@@ -9364,7 +9364,7 @@ const BLOCKER_KINDS = new Set(['review', 'decision', 'permission', 'witness']);
 // #2112 — the keys a blocker entry may carry. Before this, an unknown key was stored
 // verbatim and projected nowhere: a `kind` written then came back 200 and no query
 // could find it. All 177 live blockers on 2026-11-29 used only the first six.
-const BLOCKER_KEYS = new Set(['card', 'person', 'anyHuman', 'owner', 'status', 'note', 'kind']);
+const BLOCKER_KEYS = new Set(['card', 'person', 'anyHuman', 'anyoneBut', 'owner', 'status', 'note', 'kind']);
 
 function validateBlockers(blockers, current, incoming) {
   if (!Array.isArray(blockers)) return 'blockers must be an array of {card, owner, status}';
@@ -9398,7 +9398,7 @@ function validateBlockers(blockers, current, incoming) {
       }
       if (!(b.card === undefined || b.card === null || b.card === '')) {
         return 'a card blocker takes no kind: another card is the block, and what clearing it takes is '
-          + 'that card\'s own Done-when. Put the kind on a `person` or `anyHuman` blocker.';
+          + 'that card\'s own Done-when. Put the kind on a `person`, `anyHuman` or `anyoneBut` blocker.';
       }
     }
 
@@ -9437,7 +9437,24 @@ function validateBlockers(blockers, current, incoming) {
     }
     const hasAnyHuman = b.anyHuman === true;
 
-    if (!hasCard && !hasPerson && !hasAnyHuman) {
+    // ⭐ #2112 — A FOURTH TARGET: "anyone but <key>". Most review blockers mean any seat or
+    // person except the builder. `anyHuman` means humans, and naming one reviewing seat repeats
+    // #966's overstatement one level over: that seat's queue shows work any other could clear.
+    // So this names who CANNOT clear it, and nobody who must. An empty name would say nobody is
+    // excluded, which is anyHuman's meaning in a second slot, so it is refused.
+    const hasAnyoneBut = b.anyoneBut !== undefined;
+    if (hasAnyoneBut) {
+      if (typeof b.anyoneBut !== 'string' || !b.anyoneBut.trim()) {
+        return 'blocker.anyoneBut names the one seat or person who cannot clear it (usually the builder); '
+          + 'it must be a non-empty key. For "any human, nobody excluded" use `anyHuman: true`.';
+      }
+      if (hasCard || hasPerson || hasAnyHuman) {
+        return 'a blocker names EXACTLY ONE of `card`, `person`, `anyHuman: true` or `anyoneBut`. '
+          + '`anyoneBut` says who cannot clear it; beside another target the entry cannot be read as either.';
+      }
+    }
+
+    if (!hasCard && !hasPerson && !hasAnyHuman && !hasAnyoneBut) {
       return 'each blocker must name what blocks it: a `card` (the blocking card shortId), '
         + 'a `person` (whose pending action is itself the block), or `anyHuman: true` '
         + '(any human participant can clear it)';
@@ -9460,7 +9477,9 @@ function validateBlockers(blockers, current, incoming) {
         + 'action is the block. An entry naming both cannot be read as either.';
     }
 
-    if (hasAnyHuman) {
+    if (hasAnyoneBut) {
+      // No blockedBy requirement: like a person-blocker, the block is not a card.
+    } else if (hasAnyHuman) {
       // ⛔ NO blockedBy REQUIREMENT, for the same reason as a person-blocker and
       // one step further: there is no edge to describe AND no identity to check.
       // The whole content of the fact is "a human, unspecified, can clear this."
@@ -10087,6 +10106,7 @@ function applyRelationshipVerbs(before, add, remove) {
 const ARRAY_UPSERT_KEY = {
   acceptance: (a) => `condition:${a.condition}`,
   blockers: (b) => (b.anyHuman === true ? 'anyHuman'
+    : (typeof b.anyoneBut === 'string' && b.anyoneBut) ? `anyoneBut:${b.anyoneBut}`   // #2112
     : (b.person !== undefined && b.person !== null && b.person !== '') ? `person:${b.person}`
     : `card:${b.card}`),
   checks: (c) => `claim:${c.claim}`,

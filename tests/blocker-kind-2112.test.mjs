@@ -155,3 +155,110 @@ test('#2112 blockersUpsert carries the kind and refuses an unknown one', async (
     assert.deepEqual(await kindsInGraph(s.baseUrl), ['permission'], 'the refused upsert changed nothing');
   } finally { await s.stop(); }
 });
+
+// ── slice 2: "anyone but the builder" ───────────────────────────────────────
+//
+// Most review blockers mean "any seat or person except the one who built it".
+// `anyHuman` means humans, and pinning a review to one named seat repeats
+// #966's overstatement: the named seat's queue shows work any other seat could
+// clear. So a fourth target names who CANNOT clear it, and nobody who must.
+
+const anyoneButIn = async (baseUrl) => {
+  const q = await api(baseUrl, 'POST', '/api/graph', {
+    query: `SELECT ?but ?kind WHERE {
+      ?b a scrum:Blocker ; scrum:blockedByAnyoneBut ?but ; scrum:blocks ?c .
+      OPTIONAL { ?b scrum:blockerKind ?kind }
+      ?c schema:identifier "1" .
+    }`,
+  });
+  assert.equal(q.status, 200, JSON.stringify(q.body));
+  return q.body.rows;
+};
+
+test('#2112 a blocker can say "anyone but <builder>", and it reaches the graph with its kind', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    const r = await patchWithVersion(s.baseUrl, 1, {
+      blockers: [{ anyoneBut: 'ada', kind: 'review', status: 'open', note: 'review commit abc' }], by: 'ada',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
+    assert.deepEqual(fresh.body.blockers,
+      [{ anyoneBut: 'ada', kind: 'review', status: 'open', note: 'review commit abc' }]);
+    const rows = await anyoneButIn(s.baseUrl);
+    assert.equal(rows.length, 1);
+    assert.match(rows[0].but, /ada$/);
+    assert.equal(rows[0].kind, 'review');
+  } finally { await s.stop(); }
+});
+
+test('#2112 "anyone but X" is NOT in X\'s or anyone\'s "waiting on me" (CONTROL against a named person)', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await patchWithVersion(s.baseUrl, 1, {
+      blockers: [{ anyoneBut: 'ada', kind: 'review', status: 'open' }, { person: 'bo', kind: 'decision', status: 'open' }],
+      by: 'ada',
+    });
+    const q = await api(s.baseUrl, 'POST', '/api/graph', {
+      query: `SELECT ?p WHERE { ?b a scrum:Blocker ; scrum:blockedByPerson ?p ; scrum:blocks ?c . ?c schema:identifier "1" . }`,
+    });
+    assert.equal(q.status, 200, JSON.stringify(q.body));
+    assert.equal(q.body.rows.length, 1, 'only the named-person blocker is a person blocker');
+    assert.match(q.body.rows[0].p, /bo$/);
+  } finally { await s.stop(); }
+});
+
+test('#2112 "anyone but" names exactly one target: beside person, anyHuman or card it is refused', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    for (const extra of [{ person: 'bo' }, { anyHuman: true }, { card: 2 }]) {
+      const r = await patchWithVersion(s.baseUrl, 1, {
+        blockers: [{ anyoneBut: 'ada', status: 'open', ...extra }], by: 'ada',
+      });
+      assert.equal(r.status, 400, `${JSON.stringify(extra)}: ${JSON.stringify(r.body)}`);
+    }
+    const blank = await patchWithVersion(s.baseUrl, 1, {
+      blockers: [{ anyoneBut: '', status: 'open' }], by: 'ada',
+    });
+    assert.equal(blank.status, 400, 'an empty name says nobody, which is anyHuman\'s job');
+  } finally { await s.stop(); }
+});
+
+test('#2112 blockersUpsert matches an "anyone but" entry on its target, so a clear replaces it', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    const a = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ anyoneBut: 'ada', kind: 'review', status: 'open' }], by: 'ada',
+    });
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    const b = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ anyoneBut: 'ada', kind: 'review', status: 'cleared', note: 'bo reviewed abc' }], by: 'bo',
+    });
+    assert.equal(b.status, 200, JSON.stringify(b.body));
+    const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
+    assert.deepEqual(fresh.body.blockers,
+      [{ anyoneBut: 'ada', kind: 'review', status: 'cleared', note: 'bo reviewed abc' }]);
+  } finally { await s.stop(); }
+});
+
+test('#2112 two "anyone but" entries are two targets: an upsert clears the one it names and leaves the other', async () => {
+  // The control for the row above: with one entry, any key that matches it passes. Two entries
+  // with different excluded seats only come apart if the key carries the name.
+  const s = await startRestServer({ board: board() });
+  try {
+    const set = await patchWithVersion(s.baseUrl, 1, {
+      blockers: [{ anyoneBut: 'bo', kind: 'review', status: 'open' }, { anyoneBut: 'ada', kind: 'review', status: 'open' }],
+      by: 'ada',
+    });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+    const up = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ anyoneBut: 'ada', kind: 'review', status: 'cleared' }], by: 'cy',
+    });
+    assert.equal(up.status, 200, JSON.stringify(up.body));
+    const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
+    assert.deepEqual(fresh.body.blockers, [
+      { anyoneBut: 'bo', kind: 'review', status: 'open' },
+      { anyoneBut: 'ada', kind: 'review', status: 'cleared' },
+    ]);
+  } finally { await s.stop(); }
+});

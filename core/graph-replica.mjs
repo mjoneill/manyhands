@@ -135,7 +135,7 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:dependent', 'scrum:endedBy',   // #1474 — on an ended scrum:DependencyRecord
   'scrum:cardType', 'scrum:claimedAt', 'scrum:claimedBy', 'scrum:for',
   'scrum:assignee', 'scrum:blockedByAnyHuman', 'scrum:derivedFrom',
-  'scrum:blockerKind',   // #2112 — review | decision | permission | witness
+  'scrum:blockerKind', 'scrum:blockedByAnyoneBut',   // #2112 — review | decision | permission | witness
   'scrum:ofCard', 'scrum:blockedBy', 'scrum:expect', 'scrum:ask', 'scrum:claim',
   'scrum:compareLeft', 'scrum:compareOp', 'scrum:compareRight',   // #1610 — a two-read tripwire's parts
   'scrum:hasCheck', 'scrum:supersededBy', 'scrum:supersedes',
@@ -1867,6 +1867,20 @@ export function projectEntity(store, e) {
             if (b.status) add(bn, nn(S + 'status'), lit(b.status));
             if (b.note) add(bn, nn(S + 'note'), lit(b.note));
             if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));   // #2112
+            continue;
+          }
+
+          if (typeof b.anyoneBut === 'string' && b.anyoneBut) {
+            // #2112 — "anyone but <key>": who CANNOT clear it, as a person ref, so "can I clear
+            // this?" is a join on the seat. A different predicate from blockedByPerson by
+            // construction: a "waiting on me" query must never match it.
+            const bn = nn(`${IRI.entity}${e['@id']}/blocker/${bi}`);
+            add(bn, A, nn(S + 'Blocker'));
+            add(bn, nn(S + 'blocks'), s);
+            add(bn, nn(S + 'blockedByAnyoneBut'), personRef(b.anyoneBut));
+            if (b.status) add(bn, nn(S + 'status'), lit(b.status));
+            if (b.note) add(bn, nn(S + 'note'), lit(b.note));
+            if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));
             continue;
           }
 

@@ -70,7 +70,7 @@ export function renderCardHead(card, { doc = document, baseUrl = '', titleId = n
   if (asks.length) {
     const askEl = el('div', 'card-head-asks card-sheet-asks');
     for (const b of asks) {
-      const who = b.anyHuman ? 'any human' : (b.person || (b.card != null ? `card #${b.card}` : 'someone'));
+      const who = b.anyHuman ? 'any human' : b.anyoneBut ? `anyone but ${b.anyoneBut}` : (b.person || (b.card != null ? `card #${b.card}` : 'someone'));
       askEl.appendChild(el('div', 'card-sheet-ask', `🚧 waiting on ${who}: ${b.note || '(no detail given)'}`));
     }
     head.appendChild(askEl);

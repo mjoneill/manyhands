@@ -291,6 +291,8 @@ export const PREDICATE_SOURCE = Object.freeze({
   // #2112 — what clearing the blocker takes: review | decision | permission | witness.
   // Its own name, not `scrum:kind`, which already means a seat's kind (#1764).
   'scrum:blockerKind': 'blockers',
+  // #2112 — who CANNOT clear the blocker (usually the builder); anyone else can.
+  'scrum:blockedByAnyoneBut': 'blockers',
   'scrum:owner': 'blockers',
   'scrum:note': 'blockers',
   // #814 — acceptance evidence. `scrum:evidencedBy` is REUSED from the tending
