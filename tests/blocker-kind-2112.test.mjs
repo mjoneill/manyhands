@@ -262,3 +262,73 @@ test('#2112 two "anyone but" entries are two targets: an upsert clears the one i
     ]);
   } finally { await s.stop(); }
 });
+
+// ── the kind outlives a clear (review of slice 1) ────────────────────
+//
+// blockersUpsert replaces a matched entry whole. The habit for clearing a
+// blocker is `{person, status: "cleared"}`, which would erase `kind`, and the
+// kind is what says which wait just ended. So for blockers ONLY the stored kind
+// is carried forward when the entry leaves it out. owner and note keep the
+// insert-or-replace contract every caller already relies on.
+
+test('#2112 clearing a blocker by upsert without restating the kind keeps the kind', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'open', note: 'check abc' }], by: 'ada',
+    });
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', status: 'cleared' }], by: 'ada',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
+    assert.deepEqual(fresh.body.blockers, [{ person: 'ada', status: 'cleared', kind: 'review' }],
+      'the kind survives; the note goes, as insert-or-replace has always done');
+    assert.deepEqual(await kindsInGraph(s.baseUrl), ['review']);
+  } finally { await s.stop(); }
+});
+
+test('#2112 an upsert that states a different kind replaces it (CONTROL)', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'open' }], by: 'ada',
+    });
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'decision', status: 'open' }], by: 'ada',
+    });
+    assert.deepEqual(await kindsInGraph(s.baseUrl), ['decision']);
+  } finally { await s.stop(); }
+});
+
+test('#2112 kind: null is refused, and says how to remove a kind', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'open' }], by: 'ada',
+    });
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: null, status: 'cleared' }], by: 'ada',
+    });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.match(JSON.stringify(r.body), /ifVersion/);
+    assert.deepEqual(await kindsInGraph(s.baseUrl), ['review'], 'the refused write changed nothing');
+  } finally { await s.stop(); }
+});
+
+test('#2112 a card CREATED with a kinded blocker carries it, and an unknown kind refuses the create', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    const ok = await api(s.baseUrl, 'POST', '/api/cards', {
+      title: 'made waiting', type: 'task', column: 'backlog', createdBy: 'ada',
+      blockers: [{ anyoneBut: 'ada', kind: 'review', status: 'open' }],
+    });
+    assert.ok(ok.status === 200 || ok.status === 201, JSON.stringify(ok.body));
+    assert.deepEqual(ok.body.blockers, [{ anyoneBut: 'ada', kind: 'review', status: 'open' }]);
+    const bad = await api(s.baseUrl, 'POST', '/api/cards', {
+      title: 'made wrong', type: 'task', column: 'backlog', createdBy: 'ada',
+      blockers: [{ person: 'ada', kind: 'vibes', status: 'open' }],
+    });
+    assert.equal(bad.status, 400, JSON.stringify(bad.body));
+  } finally { await s.stop(); }
+});

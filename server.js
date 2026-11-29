@@ -9390,6 +9390,11 @@ function validateBlockers(blockers, current, incoming) {
         + `A blocker carries only ${[...BLOCKER_KEYS].join(', ')}; anything else would be stored `
         + 'and reach no query, so it is refused instead.';
     }
+    if (b.kind === null) {
+      return 'blocker kind null is refused: it would mean "remove the kind" in a slot that otherwise '
+        + 'names one. A blockersUpsert that leaves `kind` out keeps the stored kind; to remove it, write '
+        + 'the full `blockers` array without it, with `ifVersion`.';
+    }
     if (b.kind !== undefined) {
       if (!BLOCKER_KINDS.has(b.kind)) {
         return `blocker kind ${JSON.stringify(b.kind)} is not one of ${[...BLOCKER_KINDS].join(', ')}. `
@@ -10127,7 +10132,12 @@ function upsertArrayEntries(field, existing, entries) {
     }
     const k = keyOf(entry);
     const i = next.findIndex((e) => keyOf(e) === k);
-    if (i >= 0) next[i] = { ...entry }; else next.push({ ...entry });
+    // #2112 — a matched blocker keeps its stored `kind` when the entry leaves it out. The
+    // habit for clearing is `{person, status: "cleared"}`, and replacing whole would erase
+    // which kind of wait just ended. Only kind: owner and note keep insert-or-replace.
+    const carried = (field === 'blockers' && i >= 0 && !('kind' in entry) && next[i].kind !== undefined)
+      ? { kind: next[i].kind } : {};
+    if (i >= 0) next[i] = { ...entry, ...carried }; else next.push({ ...entry });
   }
   return next;
 }
