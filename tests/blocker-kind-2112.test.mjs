@@ -332,3 +332,21 @@ test('#2112 a card CREATED with a kinded blocker carries it, and an unknown kind
     assert.equal(bad.status, 400, JSON.stringify(bad.body));
   } finally { await s.stop(); }
 });
+
+// ── the tool descriptions teach the contract (review of slices 1-2) ──
+//
+// An agent learns a tool's options from its description, not its schema. A
+// target or field the prose never names goes unused, so the three blocker
+// descriptions must name anyoneBut, the four kinds, and the kind carried by an upsert.
+test('#2112 the MCP blocker descriptions name anyoneBut, the four kinds, and the kept kind', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../mcp-server.mjs', import.meta.url), 'utf8');
+  const describes = [...src.matchAll(/blockers(?:Upsert)?: z\.array\([^\n]*?\.describe\('((?:[^'\\]|\\.)*)'\)/g)].map((m) => m[1]);
+  assert.equal(describes.length, 3, 'blockers on card_create and card_update, and blockersUpsert');
+  for (const d of describes) assert.match(d, /anyoneBut/, d.slice(0, 80));
+  const full = describes.filter((d) => /REPLACES THE WHOLE ARRAY/.test(d));
+  assert.equal(full.length, 2);
+  for (const d of full) for (const k of ['review', 'decision', 'permission', 'witness']) assert.match(d, new RegExp('`' + k + '`'));
+  const upsert = describes.find((d) => /insert-or-replace/.test(d));
+  assert.match(upsert, /stored `kind` is kept/);
+});
