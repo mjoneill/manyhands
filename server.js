@@ -9402,6 +9402,10 @@ function validateBlockers(blockers, current, incoming) {
     }
     if (b.object !== undefined) {
       const o = b.object;
+      if (typeof o === 'string' && /^[0-9a-f]{40}$/i.test(o) && !BLOCKER_OBJECT_SHA.test(o)) {
+        return `blocker object ${JSON.stringify(o)} is a sha with uppercase letters. A sha must be lowercase hex, `
+          + 'as `git rev-parse` prints it: the graph keys a commit by its exact string, so case would make a second node.';
+      }
       if (typeof o === 'string' && BLOCKER_SHORT_SHA.test(o)) {
         return `blocker object ${JSON.stringify(o)} looks like a short sha. Use the full 40 characters from `
           + '`git rev-parse`: the graph cannot expand an abbreviation, so a short one would be a node of its own.';
@@ -10196,6 +10200,11 @@ function finishBlockerRecords(data, blockers, prev, by) {
       b.recordedBy = by;
       b.recordedAt = now;
     } else {
+      // ⚠️ NAMED LIMIT (PO, 94c08519): REOPENING A RECORDED BLOCKER DELETES ITS RECORD. status 'open'
+      // lands here and the entry loses recordedBy/recordedAt (an open blocker cannot carry `object`
+      // either), so the graph's clearing Action goes with it. The board's event log still holds the
+      // earlier state, so the history is recoverable; the graph's "who reviewed what" is not. Keeping
+      // records across a reopen (one wait, several clearings) is a later question: decided, not missed.
       delete b.recordedBy;
       delete b.recordedAt;
     }
@@ -10221,9 +10230,19 @@ function upsertArrayEntries(field, existing, entries) {
     const i = next.findIndex((e) => keyOf(e) === k);
     // #2112 — a matched blocker keeps its stored `kind` when the entry leaves it out. The
     // habit for clearing is `{person, status: "cleared"}`, and replacing whole would erase
-    // which kind of wait just ended. Only kind: owner and note keep insert-or-replace.
+    // which kind of wait just ended. Kind and the clearing record carry; owner and note keep
+    // insert-or-replace.
     const carried = (field === 'blockers' && i >= 0 && !('kind' in entry) && next[i].kind !== undefined)
       ? { kind: next[i].kind } : {};
+    // #2112 slice 3 (PO, 94c08519) — the clearing record is history too: an everyday clear that
+    // leaves `object` out keeps the stored object and its record. A clear that states a different
+    // object goes through the record-once rule in finishBlockerRecords; a reopen carries nothing.
+    if (field === 'blockers' && i >= 0 && entry.status === 'cleared' && !('object' in entry)
+        && next[i].status === 'cleared' && next[i].object !== undefined) {
+      carried.object = next[i].object;
+      if (next[i].recordedBy !== undefined) carried.recordedBy = next[i].recordedBy;
+      if (next[i].recordedAt !== undefined) carried.recordedAt = next[i].recordedAt;
+    }
     if (i >= 0) next[i] = { ...entry, ...carried }; else next.push({ ...entry });
   }
   return next;

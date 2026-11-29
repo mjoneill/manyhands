@@ -524,3 +524,48 @@ test('#2112 the MCP blocker schemas carry object, recordedBy and recordedAt, so 
   const describes = [...src.matchAll(/blockers(?:Upsert)?: z\.array\([^\n]*?\.describe\('((?:[^'\\]|\\.)*)'\)/g)].map((m) => m[1]);
   for (const d of describes) assert.match(d, /`object`/);
 });
+
+test('#2112 an everyday clear that leaves object out keeps the stored record (PO, 94c08519)', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+    });
+    const first = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers[0];
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', status: 'cleared', note: 'merged' }], by: 'cy',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const [b] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;
+    assert.equal(b.object, SHA);
+    assert.equal(b.recordedBy, 'bo');
+    assert.equal(b.recordedAt, first.recordedAt);
+    assert.equal(b.note, 'merged');
+    assert.equal((await clearingOf(s.baseUrl)).length, 1, 'the Action survives the everyday clear');
+  } finally { await s.stop(); }
+});
+
+test('#2112 reopening a recorded blocker drops its record: a named limit, not a carry (CONTROL)', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+    });
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ person: 'ada', status: 'open' }], by: 'bo' });
+    const [b] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;
+    assert.equal(b.object, undefined);
+    assert.equal(b.recordedBy, undefined);
+    assert.deepEqual(await clearingOf(s.baseUrl), []);
+  } finally { await s.stop(); }
+});
+
+test('#2112 an uppercase sha is refused as a sha, not as a missing card', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA.toUpperCase() }], by: 'bo',
+    });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.match(r.body.error, /lowercase/);
+  } finally { await s.stop(); }
+});
