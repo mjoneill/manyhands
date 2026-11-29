@@ -10168,6 +10168,27 @@ const ARRAY_UPSERT_KEY = {
  * already carry gets `recordedBy` (the write's `by`) and `recordedAt` (now). Sending the same
  * clearing back keeps the first record, so a read-modify-write cycle changes nothing.
  */
+/**
+ * #2112 — THE DONE GUARD (PO, c060bf4a). A blocker that carries a `kind` is its author saying "clearing
+ * this wait takes something", so a card does not ENTER Done past one that is still open. That is what
+ * keeps the review record and the Done move from drifting apart. The one-write path stays open: clear the
+ * blocker (with `object`) in the same write that moves the card. Unkinded blockers do not gate Done; the
+ * way for one to gate it is to give it a kind, not to widen this trigger. Returns the refusal, or null.
+ */
+function doneGuardRefusal(blockers) {
+  const held = (Array.isArray(blockers) ? blockers : [])
+    .filter((b) => b && typeof b === 'object' && b.kind && b.status !== 'cleared');
+  if (!held.length) return null;
+  const who = (b) => (b.anyHuman === true ? 'any human'
+    : (typeof b.anyoneBut === 'string' && b.anyoneBut) ? `anyone but ${b.anyoneBut}`
+      : (typeof b.person === 'string' && b.person) ? b.person : 'an unnamed target');
+  const list = held.map((b) => `${who(b)} (${b.kind})`).join('; ');
+  return `This card cannot enter Done: it is still waiting on ${list}. A blocker with a kind is a check its `
+    + 'author declared, so Done waits for it. Whoever did the check clears it in the same write that moves the '
+    + 'card: status "cleared" with `object` (the full sha or card shortId that was checked) beside column "done". '
+    + 'Nothing was written.';
+}
+
 function finishBlockerRecords(data, blockers, prev, by) {
   if (!Array.isArray(blockers)) return null;
   const now = new Date().toISOString();
@@ -10183,6 +10204,15 @@ function finishBlockerRecords(data, blockers, prev, by) {
     }
     const key = ARRAY_UPSERT_KEY.blockers(b);
     const before = (prev || []).find((p) => p && ARRAY_UPSERT_KEY.blockers(p) === key);
+    // #2112 (PO, c060bf4a) — the seat an anyoneBut excludes cannot clear it AT ALL, the moot clear
+    // included: "it went moot" is also a judgment about her own work. Tested on the TRANSITION to
+    // cleared, so her read-modify-write of an array someone else already cleared is an echo and passes.
+    if (typeof b.anyoneBut === 'string' && b.anyoneBut && b.anyoneBut === by && b.status === 'cleared'
+        && !(before && before.status === 'cleared')) {
+      return `${by} is the one this blocker excludes ("anyone but ${by}"), so ${by} cannot clear it, not even `
+        + 'as moot: deciding the check is no longer needed is also a judgment about her own work. Any other seat '
+        + 'or person can clear it, with `object` if the check was done or without it if it went moot.';
+    }
     if (b.status === 'cleared' && b.object !== undefined) {
       if (before && before.status === 'cleared' && before.object === b.object && before.recordedBy) {
         b.recordedBy = before.recordedBy;
@@ -11662,6 +11692,7 @@ async function handleCreateCard(req, res) {
     }
     let replayed = null;
     let createErr = null;
+    let createHeld = null;   // #2112 — the Done guard, answered 409 like the PATCH
     // #280 — the dup warning. Computed against the board AS READ inside the
     // lock, so "a similar card was created a second ago" is inside the window
     // it is meant to catch. Derived only: it rides on the 201 and is never
@@ -11706,6 +11737,10 @@ async function handleCreateCard(req, res) {
           typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : null);
         if (be) { createErr = be; return null; }
       }
+      if (card.column === 'done') {   // #2112 — a card born in Done passes the same guard as one moved there
+        const held = doneGuardRefusal(card.blockers);
+        if (held) { createHeld = held; return null; }
+      }
       // #1583 — END OF ITS COLUMN, allocated HERE, inside the write lock. A
       // create that names no order used to be born at 0, colliding with every
       // other API-created card at the top of its column. Computed against the
@@ -11735,6 +11770,7 @@ async function handleCreateCard(req, res) {
     // quietly closing it, because the near-miss is the useful part.
     if (replayed) return sendJSON(res, 200, { ...replayed, replayed: true });
     if (createErr) return sendJSON(res, 400, { error: createErr });
+    if (createHeld) return sendJSON(res, 409, { error: createHeld, code: 'DONE_HELD_BY_BLOCKER' });
     // #829 — create reports what it dropped, matching PATCH. Present only when
     // non-empty: an empty array on every response is noise a caller learns to
     // skip, which is how the original silence went unnoticed.
@@ -12104,6 +12140,12 @@ async function handleUpdateCard(req, res, idOrShortId) {
           typeof patch.by === 'string' && patch.by ? patch.by : null);
         if (blockerError) return { blockerError };
       }
+      // #2112 — the Done guard, on ENTERING Done only (an edit to a card already there is not a move),
+      // after the blockers this write composed, so the combined clear-and-move passes.
+      if (!wasDone && card.column === 'done') {
+        const doneHeld = doneGuardRefusal(card.blockers);
+        if (doneHeld) return { doneHeld };
+      }
       // #1584 — after the fields, so it sees the column and order this write set.
       if (patch.makeRoom === true) {
         let anchor;
@@ -12172,6 +12214,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
     // response is written. 409 carries the CURRENT version: a refusal that says
     // "no" without saying "no, and here is where we are" forces a blind retry.
     if (updated.blockerError) return sendJSON(res, 400, { error: updated.blockerError });   // #2112 slice 3
+    if (updated.doneHeld) return sendJSON(res, 409, { error: updated.doneHeld, code: 'DONE_HELD_BY_BLOCKER' });   // #2112
     if (updated.moveFenced) {
       return sendJSON(res, 409, {
         error: 'This move was fenced: its tab settled it as unknown, so it can no longer be applied. Nothing was written.',

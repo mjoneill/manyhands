@@ -569,3 +569,89 @@ test('#2112 an uppercase sha is refused as a sha, not as a missing card', async 
     assert.match(r.body.error, /lowercase/);
   } finally { await s.stop(); }
 });
+
+// ── the Done guard (PO, c060bf4a) ───────────────────────────────────────────
+//
+// A kind is an author saying "clearing this wait takes something". So a card does not enter
+// Done past an open blocker that carries one: the review and the Done move cannot drift apart.
+// The one-write path stays open: clear it (with `object`) in the same PATCH that moves the card.
+// Unkinded blockers keep today's behaviour; giving them a kind is how they opt in.
+
+test('#2112 Done guard: the combined write (record the clearing + move to Done) is one 200', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ anyoneBut: 'olwen', kind: 'review', status: 'open' }], by: 'olwen' });
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      column: 'done', blockersUpsert: [{ anyoneBut: 'olwen', status: 'cleared', object: SHA }], by: 'pirro',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const c = (await api(s.baseUrl, 'GET', '/api/cards/1')).body;
+    assert.equal(c.column, 'done');
+    assert.equal(c.blockers[0].recordedBy, 'pirro');
+  } finally { await s.stop(); }
+});
+
+test('#2112 Done guard: a move into Done past an open kinded blocker is refused and names it', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ anyoneBut: 'olwen', kind: 'review', status: 'open' }, { person: 'ursa', kind: 'permission', status: 'open' }], by: 'olwen',
+    });
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', { column: 'done', by: 'pirro' });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.match(r.body.error, /anyone but olwen/);
+    assert.match(r.body.error, /review/);
+    assert.match(r.body.error, /ursa/);
+    assert.match(r.body.error, /permission/);
+    assert.equal((await api(s.baseUrl, 'GET', '/api/cards/1')).body.column, 'planned', 'nothing was written');
+  } finally { await s.stop(); }
+});
+
+test('#2112 Done guard: unkinded open blockers do not gate Done, and an already-Done card can still be edited (CONTROLS)', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ person: 'ursa', status: 'open', note: 'tell him' }], by: 'bo' });
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', { column: 'done', by: 'bo' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const edit = await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ person: 'ada', kind: 'review', status: 'open' }], by: 'bo' });
+    assert.equal(edit.status, 200, 'a card already in Done is not re-entering it: ' + JSON.stringify(edit.body));
+  } finally { await s.stop(); }
+});
+
+test('#2112 Done guard holds on create: a card born in Done past an open kinded blocker is refused', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    const r = await api(s.baseUrl, 'POST', '/api/cards', {
+      title: 'born done', column: 'done', createdBy: 'bo', blockers: [{ person: 'ada', kind: 'review', status: 'open' }],
+    });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.match(r.body.error, /ada/);
+  } finally { await s.stop(); }
+});
+
+test('#2112 the seat an anyoneBut excludes cannot clear it at all, moot included; another seat can (PO, c060bf4a)', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ anyoneBut: 'olwen', kind: 'review', status: 'open' }], by: 'olwen' });
+    const self = await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ anyoneBut: 'olwen', status: 'cleared' }], by: 'olwen' });
+    assert.equal(self.status, 400, JSON.stringify(self.body));
+    assert.match(self.body.error, /moot/);
+    assert.equal((await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers[0].status, 'open');
+    const other = await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ anyoneBut: 'olwen', status: 'cleared', note: 'went moot' }], by: 'pirro' });
+    assert.equal(other.status, 200, JSON.stringify(other.body));
+    // The builder's own read-modify-write of the now-cleared array is an echo, not a clear.
+    const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
+    const echo = await patchWithVersion(s.baseUrl, 1, { blockers: fresh.body.blockers, by: 'olwen' });
+    assert.equal(echo.status, 200, JSON.stringify(echo.body));
+  } finally { await s.stop(); }
+});
+
+test('#2112 the MCP descriptions name the Done guard and the excluded seat\'s refusal', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../mcp-server.mjs', import.meta.url), 'utf8');
+  const move = src.slice(src.indexOf("registerTool('card_move'")).split('\n')[1];
+  assert.match(move, /DONE_HELD_BY_BLOCKER/);
+  const describes = [...src.matchAll(/blockers: z\.array\([^\n]*?\.describe\('((?:[^'\\]|\\.)*)'\)/g)].map((m) => m[1]);
+  assert.equal(describes.length, 2);
+  for (const d of describes) { assert.match(d, /out of Done/); assert.match(d, /not even as moot/); }
+});
