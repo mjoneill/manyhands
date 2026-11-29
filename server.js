@@ -9355,6 +9355,28 @@ function validateAcceptance(acceptance, { upsert = false } = {}) {
  */
 const BLOCKER_STATUSES = new Set(['open', 'cleared']);
 
+// #2112 — what clearing a blocker takes (decision b7a64e09). A kind earns its place only
+// if it changes who can clear the blocker or what clearing produces, so the list is
+// fixed and anything else is refused, never stored. Each kind has a schema.org Action
+// type for the record its clearing will write (ReviewAction, ChooseAction,
+// AuthorizeAction, WatchAction); a fifth kind with none is the wrong axis.
+const BLOCKER_KINDS = new Set(['review', 'decision', 'permission', 'witness']);
+
+// #2112 — the keys a blocker entry may carry. Before this, an unknown key was stored
+// verbatim and projected nowhere: a `kind` written then came back 200 and no query
+// could find it. All 177 live blockers on 2026-11-29 used only the first six.
+const BLOCKER_KEYS = new Set(['card', 'person', 'anyHuman', 'anyoneBut', 'owner', 'status', 'note', 'kind',
+  'object', 'recordedBy', 'recordedAt']);
+
+// #2112 slice 3 — the clearing record. `object` names what a clearing checked: a full 40-character commit
+// sha, or a card (shortId, resolved to its id under the write lock). It is SHAPE-checked, not
+// existence-checked: an invented sha of the right shape gets through, because the server has no repository
+// to look it up in. The defence against that is copying the sha from `git rev-parse`, not this rule.
+// `recordedBy` / `recordedAt` are the server's: stamped from the write's `by` and the server clock on the
+// write that first records a clearing, kept on every later write that sends the same clearing back.
+const BLOCKER_OBJECT_SHA = /^[0-9a-f]{40}$/;
+const BLOCKER_SHORT_SHA = /^[0-9a-f]{7,39}$/;
+
 function validateBlockers(blockers, current, incoming) {
   if (!Array.isArray(blockers)) return 'blockers must be an array of {card, owner, status}';
   // ⚠️ THE EFFECTIVE blockedBy AFTER THIS WRITE, not the one before it.
@@ -9373,6 +9395,60 @@ function validateBlockers(blockers, current, incoming) {
     : (current?.relationships?.blockedBy || [])).map(String);
   for (const b of blockers) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) return 'each blocker must be an object {card, owner, status} or {person, status}';
+    const unknownKeys = Object.keys(b).filter((k) => !BLOCKER_KEYS.has(k));
+    if (unknownKeys.length) {
+      return `a blocker has unknown key(s) ${unknownKeys.map((k) => JSON.stringify(k)).join(', ')}. `
+        + `A blocker carries only ${[...BLOCKER_KEYS].join(', ')}; anything else would be stored `
+        + 'and reach no query, so it is refused instead.';
+    }
+    if (b.object !== undefined) {
+      const o = b.object;
+      if (typeof o === 'string' && /^[0-9a-f]{40}$/i.test(o) && !BLOCKER_OBJECT_SHA.test(o)) {
+        return `blocker object ${JSON.stringify(o)} is a sha with uppercase letters. A sha must be lowercase hex, `
+          + 'as `git rev-parse` prints it: the graph keys a commit by its exact string, so case would make a second node.';
+      }
+      if (typeof o === 'string' && BLOCKER_SHORT_SHA.test(o)) {
+        return `blocker object ${JSON.stringify(o)} looks like a short sha. Use the full 40 characters from `
+          + '`git rev-parse`: the graph cannot expand an abbreviation, so a short one would be a node of its own.';
+      }
+      const shapeOk = (typeof o === 'string' && o.trim() !== '') || (Number.isInteger(o) && o > 0);
+      if (!shapeOk) {
+        return 'blocker object names what the clearing checked: a full 40-character commit sha or a card shortId.';
+      }
+      if (b.status !== 'cleared') {
+        return 'blocker object names what a CLEARING checked, so it needs status "cleared". An open blocker has '
+          + 'checked nothing yet.';
+      }
+      if (!(b.card === undefined || b.card === null || b.card === '')) {
+        return 'a card blocker takes no object: it clears when its card does, and that card is the record.';
+      }
+    }
+    if (b.recordedBy !== undefined || b.recordedAt !== undefined) {
+      const key = ARRAY_UPSERT_KEY.blockers(b);
+      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === key);
+      if (!stored || stored.recordedBy !== b.recordedBy || stored.recordedAt !== b.recordedAt
+          || stored.object !== b.object) {
+        return 'recordedBy and recordedAt are stamped by the server from the write\'s `by` and its clock, on the '
+          + 'write that records a clearing. Send `object` with status "cleared" and leave them out; sending '
+          + 'back the values you read is fine.';
+      }
+    }
+    if (b.kind === null) {
+      return 'blocker kind null is refused: it would mean "remove the kind" in a slot that otherwise '
+        + 'names one. A blockersUpsert that leaves `kind` out keeps the stored kind; to remove it, write '
+        + 'the full `blockers` array without it, with `ifVersion`.';
+    }
+    if (b.kind !== undefined) {
+      if (!BLOCKER_KINDS.has(b.kind)) {
+        return `blocker kind ${JSON.stringify(b.kind)} is not one of ${[...BLOCKER_KINDS].join(', ')}. `
+          + 'review: someone other than the builder checks the work; decision: a choice only the named '
+          + 'person holds; permission: an action only they may take or authorize; witness: they see it happen.';
+      }
+      if (!(b.card === undefined || b.card === null || b.card === '')) {
+        return 'a card blocker takes no kind: another card is the block, and what clearing it takes is '
+          + 'that card\'s own Done-when. Put the kind on a `person`, `anyHuman` or `anyoneBut` blocker.';
+      }
+    }
 
     // ⭐⭐⭐ #881 — A BLOCKER MAY NAME A CARD OR A PERSON, AND THE TWO ARE NOT
     // THE SAME RELATION.
@@ -9409,7 +9485,24 @@ function validateBlockers(blockers, current, incoming) {
     }
     const hasAnyHuman = b.anyHuman === true;
 
-    if (!hasCard && !hasPerson && !hasAnyHuman) {
+    // ⭐ #2112 — A FOURTH TARGET: "anyone but <key>". Most review blockers mean any seat or
+    // person except the builder. `anyHuman` means humans, and naming one reviewing seat repeats
+    // #966's overstatement one level over: that seat's queue shows work any other could clear.
+    // So this names who CANNOT clear it, and nobody who must. An empty name would say nobody is
+    // excluded, which is anyHuman's meaning in a second slot, so it is refused.
+    const hasAnyoneBut = b.anyoneBut !== undefined;
+    if (hasAnyoneBut) {
+      if (typeof b.anyoneBut !== 'string' || !b.anyoneBut.trim()) {
+        return 'blocker.anyoneBut names the one seat or person who cannot clear it (usually the builder); '
+          + 'it must be a non-empty key. For "any human, nobody excluded" use `anyHuman: true`.';
+      }
+      if (hasCard || hasPerson || hasAnyHuman) {
+        return 'a blocker names EXACTLY ONE of `card`, `person`, `anyHuman: true` or `anyoneBut`. '
+          + '`anyoneBut` says who cannot clear it; beside another target the entry cannot be read as either.';
+      }
+    }
+
+    if (!hasCard && !hasPerson && !hasAnyHuman && !hasAnyoneBut) {
       return 'each blocker must name what blocks it: a `card` (the blocking card shortId), '
         + 'a `person` (whose pending action is itself the block), or `anyHuman: true` '
         + '(any human participant can clear it)';
@@ -9432,7 +9525,9 @@ function validateBlockers(blockers, current, incoming) {
         + 'action is the block. An entry naming both cannot be read as either.';
     }
 
-    if (hasAnyHuman) {
+    if (hasAnyoneBut) {
+      // No blockedBy requirement: like a person-blocker, the block is not a card.
+    } else if (hasAnyHuman) {
       // ⛔ NO blockedBy REQUIREMENT, for the same reason as a person-blocker and
       // one step further: there is no edge to describe AND no identity to check.
       // The whole content of the fact is "a human, unspecified, can clear this."
@@ -10059,10 +10154,95 @@ function applyRelationshipVerbs(before, add, remove) {
 const ARRAY_UPSERT_KEY = {
   acceptance: (a) => `condition:${a.condition}`,
   blockers: (b) => (b.anyHuman === true ? 'anyHuman'
+    : (typeof b.anyoneBut === 'string' && b.anyoneBut) ? `anyoneBut:${b.anyoneBut}`   // #2112
     : (b.person !== undefined && b.person !== null && b.person !== '') ? `person:${b.person}`
     : `card:${b.card}`),
   checks: (c) => `claim:${c.claim}`,
 };
+/**
+ * #2112 slice 3 — finish a card's blockers under the write lock, after they are composed: resolve a
+ * shortId `object` to its card id, and stamp or keep the clearing record. `prev` is the array as it
+ * was before this write. Returns an error string, or null. Runs before anything is written, so a
+ * refusal leaves the card as it was.
+ *
+ * A clearing is recorded once: the entry that is cleared with an `object` the stored entry did not
+ * already carry gets `recordedBy` (the write's `by`) and `recordedAt` (now). Sending the same
+ * clearing back keeps the first record, so a read-modify-write cycle changes nothing.
+ */
+/**
+ * #2112 — THE DONE GUARD (PO, c060bf4a). A blocker that carries a `kind` is its author saying "clearing
+ * this wait takes something", so a card does not ENTER Done past one that is still open. That is what
+ * keeps the review record and the Done move from drifting apart. The one-write path stays open: clear the
+ * blocker (with `object`) in the same write that moves the card. Unkinded blockers do not gate Done; the
+ * way for one to gate it is to give it a kind, not to widen this trigger. Returns the refusal, or null.
+ */
+function doneGuardRefusal(blockers) {
+  const held = (Array.isArray(blockers) ? blockers : [])
+    .filter((b) => b && typeof b === 'object' && b.kind && b.status !== 'cleared');
+  if (!held.length) return null;
+  const who = (b) => (b.anyHuman === true ? 'any human'
+    : (typeof b.anyoneBut === 'string' && b.anyoneBut) ? `anyone but ${b.anyoneBut}`
+      : (typeof b.person === 'string' && b.person) ? b.person : 'an unnamed target');
+  const list = held.map((b) => `${who(b)} (${b.kind})`).join('; ');
+  return `This card cannot enter Done: it is still waiting on ${list}. A blocker with a kind is a check its `
+    + 'author declared, so Done waits for it. Whoever did the check clears it in the same write that moves the '
+    + 'card: status "cleared" with `object` (the full sha or card shortId that was checked) beside column "done". '
+    + 'Nothing was written.';
+}
+
+function finishBlockerRecords(data, blockers, prev, by) {
+  if (!Array.isArray(blockers)) return null;
+  const now = new Date().toISOString();
+  for (const b of blockers) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.object !== undefined && !BLOCKER_OBJECT_SHA.test(String(b.object))) {
+      const idx = findCardIndex(data, b.object);
+      if (idx < 0) {
+        return `blocker object names no card: ${JSON.stringify(b.object)}. Use a full 40-character commit sha `
+          + 'or the shortId of a card that exists.';
+      }
+      b.object = data.cards[idx].id;
+    }
+    const key = ARRAY_UPSERT_KEY.blockers(b);
+    const before = (prev || []).find((p) => p && ARRAY_UPSERT_KEY.blockers(p) === key);
+    // #2112 (PO, c060bf4a) — the seat an anyoneBut excludes cannot clear it AT ALL, the moot clear
+    // included: "it went moot" is also a judgment about her own work. Tested on the TRANSITION to
+    // cleared, so her read-modify-write of an array someone else already cleared is an echo and passes.
+    if (typeof b.anyoneBut === 'string' && b.anyoneBut && b.anyoneBut === by && b.status === 'cleared'
+        && !(before && before.status === 'cleared')) {
+      return `${by} is the one this blocker excludes ("anyone but ${by}"), so ${by} cannot clear it, not even `
+        + 'as moot: deciding the check is no longer needed is also a judgment about her own work. Any other seat '
+        + 'or person can clear it, with `object` if the check was done or without it if it went moot.';
+    }
+    if (b.status === 'cleared' && b.object !== undefined) {
+      if (before && before.status === 'cleared' && before.object === b.object && before.recordedBy) {
+        b.recordedBy = before.recordedBy;
+        b.recordedAt = before.recordedAt;
+        continue;
+      }
+      if (!by) {
+        return 'recording a clearing needs `by`: the record says who wrote it, and a record with no writer '
+          + 'is the attribution gap this field exists to close.';
+      }
+      if (typeof b.anyoneBut === 'string' && b.anyoneBut === by) {
+        return `${by} is the one this blocker excludes ("anyone but ${by}"), so ${by} cannot record its clearing: `
+          + 'the builder does not review her own work. Another seat or person records it.';
+      }
+      b.recordedBy = by;
+      b.recordedAt = now;
+    } else {
+      // ⚠️ NAMED LIMIT (PO, 94c08519): REOPENING A RECORDED BLOCKER DELETES ITS RECORD. status 'open'
+      // lands here and the entry loses recordedBy/recordedAt (an open blocker cannot carry `object`
+      // either), so the graph's clearing Action goes with it. The board's event log still holds the
+      // earlier state, so the history is recoverable; the graph's "who reviewed what" is not. Keeping
+      // records across a reopen (one wait, several clearings) is a later question: decided, not missed.
+      delete b.recordedBy;
+      delete b.recordedAt;
+    }
+  }
+  return null;
+}
+
 function upsertArrayEntries(field, existing, entries) {
   const keyOf = ARRAY_UPSERT_KEY[field];
   const next = Array.isArray(existing) ? existing.map((e) => ({ ...e })) : [];
@@ -10079,7 +10259,22 @@ function upsertArrayEntries(field, existing, entries) {
     }
     const k = keyOf(entry);
     const i = next.findIndex((e) => keyOf(e) === k);
-    if (i >= 0) next[i] = { ...entry }; else next.push({ ...entry });
+    // #2112 — a matched blocker keeps its stored `kind` when the entry leaves it out. The
+    // habit for clearing is `{person, status: "cleared"}`, and replacing whole would erase
+    // which kind of wait just ended. Kind and the clearing record carry; owner and note keep
+    // insert-or-replace.
+    const carried = (field === 'blockers' && i >= 0 && !('kind' in entry) && next[i].kind !== undefined)
+      ? { kind: next[i].kind } : {};
+    // #2112 slice 3 (PO, 94c08519) — the clearing record is history too: an everyday clear that
+    // leaves `object` out keeps the stored object and its record. A clear that states a different
+    // object goes through the record-once rule in finishBlockerRecords; a reopen carries nothing.
+    if (field === 'blockers' && i >= 0 && entry.status === 'cleared' && !('object' in entry)
+        && next[i].status === 'cleared' && next[i].object !== undefined) {
+      carried.object = next[i].object;
+      if (next[i].recordedBy !== undefined) carried.recordedBy = next[i].recordedBy;
+      if (next[i].recordedAt !== undefined) carried.recordedAt = next[i].recordedAt;
+    }
+    if (i >= 0) next[i] = { ...entry, ...carried }; else next.push({ ...entry });
   }
   return next;
 }
@@ -11498,6 +11693,7 @@ async function handleCreateCard(req, res) {
     }
     let replayed = null;
     let createErr = null;
+    let createHeld = null;   // #2112 — the Done guard, answered 409 like the PATCH
     // #280 — the dup warning. Computed against the board AS READ inside the
     // lock, so "a similar card was created a second ago" is inside the window
     // it is meant to catch. Derived only: it rides on the 201 and is never
@@ -11535,6 +11731,17 @@ async function handleCreateCard(req, res) {
       // the card it is resolving, so a create cannot canonicalise against a
       // map that was replaced while this request was in flight.
       const card = createCardFromPayload(body, data.nextShortId, aliasMap(data));
+      // #2112 slice 3 — a card born with a recorded clearing gets it stamped like any other write.
+      if (Array.isArray(card.blockers)) {
+        // The writer of a create is its `createdBy`, the field card_create sends.
+        const be = finishBlockerRecords(data, card.blockers, [],
+          typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : null);
+        if (be) { createErr = be; return null; }
+      }
+      if (card.column === 'done') {   // #2112 — a card born in Done passes the same guard as one moved there
+        const held = doneGuardRefusal(card.blockers);
+        if (held) { createHeld = held; return null; }
+      }
       // #1583 — END OF ITS COLUMN, allocated HERE, inside the write lock. A
       // create that names no order used to be born at 0, colliding with every
       // other API-created card at the top of its column. Computed against the
@@ -11564,6 +11771,7 @@ async function handleCreateCard(req, res) {
     // quietly closing it, because the near-miss is the useful part.
     if (replayed) return sendJSON(res, 200, { ...replayed, replayed: true });
     if (createErr) return sendJSON(res, 400, { error: createErr });
+    if (createHeld) return sendJSON(res, 409, { error: createHeld, code: 'DONE_HELD_BY_BLOCKER' });
     // #829 — create reports what it dropped, matching PATCH. Present only when
     // non-empty: an empty array on every response is noise a caller learns to
     // skip, which is how the original silence went unnoticed.
@@ -11764,6 +11972,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
       const idx = findCardIndex(data, idOrShortId);
       if (idx < 0) return null;
       const card = data.cards[idx];
+      const prevBlockers = (card.blockers || []).map((b) => (b && typeof b === 'object' ? { ...b } : b));   // #2112 slice 3
 
       // #534 — THE COMPARE-AND-SWAP, inside the lock and BEFORE any field is
       // applied, so the version it compares is the one the write is about to
@@ -11925,6 +12134,19 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // descendants (they moved with it). Additive only; never strips. Runs
       // AFTER the fields are applied so it sees the parent this write set.
       if ('parent' in patch && patch.parent != null) applyApexLabels(data.cards, card.id);
+      // #2112 slice 3 — after the fields and the upserts, so it sees the blockers this write composed,
+      // and before anything is written, so a refusal leaves the card as it was.
+      if (patch.blockers !== undefined || patch.blockersUpsert !== undefined) {
+        const blockerError = finishBlockerRecords(data, card.blockers, prevBlockers,
+          typeof patch.by === 'string' && patch.by ? patch.by : null);
+        if (blockerError) return { blockerError };
+      }
+      // #2112 — the Done guard, on ENTERING Done only (an edit to a card already there is not a move),
+      // after the blockers this write composed, so the combined clear-and-move passes.
+      if (!wasDone && card.column === 'done') {
+        const doneHeld = doneGuardRefusal(card.blockers);
+        if (doneHeld) return { doneHeld };
+      }
       // #1584 — after the fields, so it sees the column and order this write set.
       if (patch.makeRoom === true) {
         let anchor;
@@ -11992,6 +12214,8 @@ async function handleUpdateCard(req, res, idOrShortId) {
     // #534 — the CAS refusal, read outside the lock because that is where the
     // response is written. 409 carries the CURRENT version: a refusal that says
     // "no" without saying "no, and here is where we are" forces a blind retry.
+    if (updated.blockerError) return sendJSON(res, 400, { error: updated.blockerError });   // #2112 slice 3
+    if (updated.doneHeld) return sendJSON(res, 409, { error: updated.doneHeld, code: 'DONE_HELD_BY_BLOCKER' });   // #2112
     if (updated.moveFenced) {
       return sendJSON(res, 409, {
         error: 'This move was fenced: its tab settled it as unknown, so it can no longer be applied. Nothing was written.',

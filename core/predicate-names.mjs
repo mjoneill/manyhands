@@ -288,6 +288,20 @@ export const PREDICATE_SOURCE = Object.freeze({
   // keeping those apart is the entire point. A named-person query cannot match
   // it BY CONSTRUCTION rather than by filtering.
   'scrum:blockedByAnyHuman': 'blockers',
+  // #2112 — what clearing the blocker takes: review | decision | permission | witness.
+  // Its own name, not `scrum:kind`, which already means a seat's kind (#1764).
+  'scrum:blockerKind': 'blockers',
+  // #2112 — who CANNOT clear the blocker (usually the builder); anyone else can.
+  'scrum:blockedByAnyoneBut': 'blockers',
+  // #2112 slice 3 — the clearing record, minted from a cleared blocker that names its `object`.
+  // schema:agent is SHARED with the work-ledger transitions above: one relation, one name.
+  'scrum:clearing': null,                   // minted edge: blocker → its clearing Action
+  'scrum:recordedBy': 'blockers',           // the entry's recordedBy, server-stamped
+  'schema:object': 'blockers',              // the entry's object: a commit or a card
+  'schema:endTime': 'blockers',             // the entry's recordedAt
+  'schema:actionStatus': null,              // always CompletedActionStatus; minted
+  'schema:ReviewAction': null, 'schema:ChooseAction': null, 'schema:AuthorizeAction': null, 'schema:WatchAction': null,
+  'schema:CompletedActionStatus': null,
   'scrum:owner': 'blockers',
   'scrum:note': 'blockers',
   // #814 — acceptance evidence. `scrum:evidencedBy` is REUSED from the tending
