@@ -350,3 +350,177 @@ test('#2112 the MCP blocker descriptions name anyoneBut, the four kinds, and the
   const upsert = describes.find((d) => /insert-or-replace/.test(d));
   assert.match(upsert, /stored `kind` is kept/);
 });
+
+// ── slice 3: the clearing record ────────────────────────────────────────────
+//
+// A blocker is the waiting. When it clears BECAUSE the thing happened, the
+// clearing names what was checked (`object`: a full commit sha or a card
+// shortId) and the server stamps who recorded it and when. That writes a
+// schema.org Action the blocker points at (scrum:clearing): who reviewed,
+// decided, authorized or witnessed which commit. A clear with no `object` is
+// the "went moot" clear and writes no record.
+//
+// For a `person` blocker the Action's agent is the PERSON, not the writer: a
+// seat that types a person's permission into the board did not authorize it.
+// For anyHuman and anyoneBut the agent is the writer. On "anyone but X", X
+// cannot record the clearing: the builder does not review her own work.
+
+const SHA = 'ef4e050bf2658eae00605f11761909751681f87e';
+
+const clearingOf = async (baseUrl) => {
+  const q = await api(baseUrl, 'POST', '/api/graph', {
+    query: `SELECT ?type ?agent ?recorder ?object ?end ?status WHERE {
+      ?b a scrum:Blocker ; scrum:blocks ?c ; scrum:clearing ?a .
+      ?c schema:identifier "1" .
+      ?a a ?type ; schema:agent ?agent ; scrum:recordedBy ?recorder ; schema:object ?object ;
+         schema:endTime ?end ; schema:actionStatus ?status .
+      FILTER(?type != schema:Action)
+    }`,
+  });
+  assert.equal(q.status, 200, JSON.stringify(q.body));
+  return q.body.rows;
+};
+
+test('#2112 a clear that names what was checked records who and when, and the graph has the Action', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ursa', kind: 'permission', status: 'open', note: 'push' }], by: 'pirro',
+    });
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ursa', status: 'cleared', object: SHA }], by: 'pirro',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const [b] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;
+    assert.equal(b.kind, 'permission');
+    assert.equal(b.object, SHA);
+    assert.equal(b.recordedBy, 'pirro');
+    assert.match(b.recordedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+    const rows = await clearingOf(s.baseUrl);
+    assert.equal(rows.length, 1, JSON.stringify(rows));
+    const a = rows[0];
+    assert.match(a.type, /AuthorizeAction$/);
+    assert.match(a.agent, /ursa$/, 'a person blocker\'s agent is the person, not the writer');
+    assert.match(a.recorder, /pirro$/);
+    assert.match(a.object, new RegExp(SHA + '$'));
+    assert.match(a.status, /CompletedActionStatus$/);
+    assert.equal(a.end, b.recordedAt);
+  } finally { await s.stop(); }
+});
+
+test('#2112 a clear with no object is the moot clear: no record, no Action (CONTROL)', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ursa', kind: 'permission', status: 'open' }], by: 'pirro',
+    });
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ursa', status: 'cleared' }], by: 'pirro',
+    });
+    const [b] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;
+    assert.equal(b.recordedBy, undefined);
+    assert.equal(b.recordedAt, undefined);
+    assert.deepEqual(await clearingOf(s.baseUrl), []);
+  } finally { await s.stop(); }
+});
+
+test('#2112 on "anyone but X", the writer is the agent, and X cannot record the clearing', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ anyoneBut: 'olwen', kind: 'review', status: 'open' }], by: 'olwen',
+    });
+    const own = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ anyoneBut: 'olwen', status: 'cleared', object: SHA }], by: 'olwen',
+    });
+    assert.equal(own.status, 400, JSON.stringify(own.body));
+    assert.match(JSON.stringify(own.body), /olwen/);
+    assert.deepEqual(await clearingOf(s.baseUrl), [], 'the refused write recorded nothing');
+    const other = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ anyoneBut: 'olwen', status: 'cleared', object: SHA }], by: 'pirro',
+    });
+    assert.equal(other.status, 200, JSON.stringify(other.body));
+    const rows = await clearingOf(s.baseUrl);
+    assert.equal(rows.length, 1);
+    assert.match(rows[0].type, /ReviewAction$/);
+    assert.match(rows[0].agent, /pirro$/);
+  } finally { await s.stop(); }
+});
+
+test('#2112 object takes a full sha or an existing shortId; a short sha and a missing card are refused', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    const short = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: 'ef4e050' }], by: 'bo',
+    });
+    assert.equal(short.status, 400, JSON.stringify(short.body));
+    assert.match(short.body.error, /short sha/, 'refused as a short sha, not only as a missing card');
+    const prose = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: 'the merge' }], by: 'bo',
+    });
+    assert.equal(prose.status, 400, JSON.stringify(prose.body));
+    const missing = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: 99 }], by: 'bo',
+    });
+    assert.equal(missing.status, 400, JSON.stringify(missing.body));
+    assert.deepEqual((await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers ?? [], [], 'nothing was written');
+    const card = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: 2 }], by: 'bo',
+    });
+    assert.equal(card.status, 200, JSON.stringify(card.body));
+    const rows = await clearingOf(s.baseUrl);
+    assert.equal(rows.length, 1);
+    assert.match(rows[0].object, /k-2$/, 'a shortId resolves to the card\'s node');
+  } finally { await s.stop(); }
+});
+
+test('#2112 the record is the server\'s: a sent recordedBy is refused, an echo of the stored one round-trips', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+    });
+    const forged = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'cy', kind: 'review', status: 'cleared', object: SHA, recordedBy: 'ursa' }], by: 'bo',
+    });
+    assert.equal(forged.status, 400, JSON.stringify(forged.body));
+    const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
+    const echo = await patchWithVersion(s.baseUrl, 1, { blockers: fresh.body.blockers, by: 'cy' });
+    assert.equal(echo.status, 200, JSON.stringify(echo.body));
+    const after = await api(s.baseUrl, 'GET', '/api/cards/1');
+    assert.deepEqual(after.body.blockers, fresh.body.blockers, 'the read-modify-write cycle changes nothing');
+  } finally { await s.stop(); }
+});
+
+test('#2112 re-sending the same clearing keeps the first record; a clearing record needs a writer', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+    });
+    const first = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers[0];
+    await new Promise((r) => setTimeout(r, 15));
+    await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'ada', status: 'cleared', object: SHA }], by: 'cy',
+    });
+    const again = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers[0];
+    assert.equal(again.recordedBy, 'bo');
+    assert.equal(again.recordedAt, first.recordedAt);
+    const anon = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
+      blockersUpsert: [{ person: 'dee', kind: 'decision', status: 'cleared', object: SHA }],
+    });
+    assert.equal(anon.status, 400, JSON.stringify(anon.body));
+  } finally { await s.stop(); }
+});
+
+test('#2112 the MCP blocker schemas carry object, recordedBy and recordedAt, so an MCP echo cannot drop a record', async () => {
+  // zod strips keys a schema does not name. Without these, an MCP caller could not record a clearing,
+  // and a whole-array echo through MCP would silently erase one.
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../mcp-server.mjs', import.meta.url), 'utf8');
+  const schemas = [...src.matchAll(/blockers(?:Upsert)?: z\.array\(z\.object\(\{([^\n]*?)\}\)\)/g)].map((m) => m[1]);
+  assert.equal(schemas.length, 3);
+  for (const sch of schemas) for (const k of ['object:', 'recordedBy:', 'recordedAt:']) assert.ok(sch.includes(k), `${k} in ${sch.slice(0, 60)}`);
+  const describes = [...src.matchAll(/blockers(?:Upsert)?: z\.array\([^\n]*?\.describe\('((?:[^'\\]|\\.)*)'\)/g)].map((m) => m[1]);
+  for (const d of describes) assert.match(d, /`object`/);
+});

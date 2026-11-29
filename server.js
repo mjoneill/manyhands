@@ -9364,7 +9364,17 @@ const BLOCKER_KINDS = new Set(['review', 'decision', 'permission', 'witness']);
 // #2112 — the keys a blocker entry may carry. Before this, an unknown key was stored
 // verbatim and projected nowhere: a `kind` written then came back 200 and no query
 // could find it. All 177 live blockers on 2026-11-29 used only the first six.
-const BLOCKER_KEYS = new Set(['card', 'person', 'anyHuman', 'anyoneBut', 'owner', 'status', 'note', 'kind']);
+const BLOCKER_KEYS = new Set(['card', 'person', 'anyHuman', 'anyoneBut', 'owner', 'status', 'note', 'kind',
+  'object', 'recordedBy', 'recordedAt']);
+
+// #2112 slice 3 — the clearing record. `object` names what a clearing checked: a full 40-character commit
+// sha, or a card (shortId, resolved to its id under the write lock). It is SHAPE-checked, not
+// existence-checked: an invented sha of the right shape gets through, because the server has no repository
+// to look it up in. The defence against that is copying the sha from `git rev-parse`, not this rule.
+// `recordedBy` / `recordedAt` are the server's: stamped from the write's `by` and the server clock on the
+// write that first records a clearing, kept on every later write that sends the same clearing back.
+const BLOCKER_OBJECT_SHA = /^[0-9a-f]{40}$/;
+const BLOCKER_SHORT_SHA = /^[0-9a-f]{7,39}$/;
 
 function validateBlockers(blockers, current, incoming) {
   if (!Array.isArray(blockers)) return 'blockers must be an array of {card, owner, status}';
@@ -9389,6 +9399,34 @@ function validateBlockers(blockers, current, incoming) {
       return `a blocker has unknown key(s) ${unknownKeys.map((k) => JSON.stringify(k)).join(', ')}. `
         + `A blocker carries only ${[...BLOCKER_KEYS].join(', ')}; anything else would be stored `
         + 'and reach no query, so it is refused instead.';
+    }
+    if (b.object !== undefined) {
+      const o = b.object;
+      if (typeof o === 'string' && BLOCKER_SHORT_SHA.test(o)) {
+        return `blocker object ${JSON.stringify(o)} looks like a short sha. Use the full 40 characters from `
+          + '`git rev-parse`: the graph cannot expand an abbreviation, so a short one would be a node of its own.';
+      }
+      const shapeOk = (typeof o === 'string' && o.trim() !== '') || (Number.isInteger(o) && o > 0);
+      if (!shapeOk) {
+        return 'blocker object names what the clearing checked: a full 40-character commit sha or a card shortId.';
+      }
+      if (b.status !== 'cleared') {
+        return 'blocker object names what a CLEARING checked, so it needs status "cleared". An open blocker has '
+          + 'checked nothing yet.';
+      }
+      if (!(b.card === undefined || b.card === null || b.card === '')) {
+        return 'a card blocker takes no object: it clears when its card does, and that card is the record.';
+      }
+    }
+    if (b.recordedBy !== undefined || b.recordedAt !== undefined) {
+      const key = ARRAY_UPSERT_KEY.blockers(b);
+      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === key);
+      if (!stored || stored.recordedBy !== b.recordedBy || stored.recordedAt !== b.recordedAt
+          || stored.object !== b.object) {
+        return 'recordedBy and recordedAt are stamped by the server from the write\'s `by` and its clock, on the '
+          + 'write that records a clearing. Send `object` with status "cleared" and leave them out; sending '
+          + 'back the values you read is fine.';
+      }
     }
     if (b.kind === null) {
       return 'blocker kind null is refused: it would mean "remove the kind" in a slot that otherwise '
@@ -10116,6 +10154,55 @@ const ARRAY_UPSERT_KEY = {
     : `card:${b.card}`),
   checks: (c) => `claim:${c.claim}`,
 };
+/**
+ * #2112 slice 3 — finish a card's blockers under the write lock, after they are composed: resolve a
+ * shortId `object` to its card id, and stamp or keep the clearing record. `prev` is the array as it
+ * was before this write. Returns an error string, or null. Runs before anything is written, so a
+ * refusal leaves the card as it was.
+ *
+ * A clearing is recorded once: the entry that is cleared with an `object` the stored entry did not
+ * already carry gets `recordedBy` (the write's `by`) and `recordedAt` (now). Sending the same
+ * clearing back keeps the first record, so a read-modify-write cycle changes nothing.
+ */
+function finishBlockerRecords(data, blockers, prev, by) {
+  if (!Array.isArray(blockers)) return null;
+  const now = new Date().toISOString();
+  for (const b of blockers) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.object !== undefined && !BLOCKER_OBJECT_SHA.test(String(b.object))) {
+      const idx = findCardIndex(data, b.object);
+      if (idx < 0) {
+        return `blocker object names no card: ${JSON.stringify(b.object)}. Use a full 40-character commit sha `
+          + 'or the shortId of a card that exists.';
+      }
+      b.object = data.cards[idx].id;
+    }
+    const key = ARRAY_UPSERT_KEY.blockers(b);
+    const before = (prev || []).find((p) => p && ARRAY_UPSERT_KEY.blockers(p) === key);
+    if (b.status === 'cleared' && b.object !== undefined) {
+      if (before && before.status === 'cleared' && before.object === b.object && before.recordedBy) {
+        b.recordedBy = before.recordedBy;
+        b.recordedAt = before.recordedAt;
+        continue;
+      }
+      if (!by) {
+        return 'recording a clearing needs `by`: the record says who wrote it, and a record with no writer '
+          + 'is the attribution gap this field exists to close.';
+      }
+      if (typeof b.anyoneBut === 'string' && b.anyoneBut === by) {
+        return `${by} is the one this blocker excludes ("anyone but ${by}"), so ${by} cannot record its clearing: `
+          + 'the builder does not review her own work. Another seat or person records it.';
+      }
+      b.recordedBy = by;
+      b.recordedAt = now;
+    } else {
+      delete b.recordedBy;
+      delete b.recordedAt;
+    }
+  }
+  return null;
+}
+
 function upsertArrayEntries(field, existing, entries) {
   const keyOf = ARRAY_UPSERT_KEY[field];
   const next = Array.isArray(existing) ? existing.map((e) => ({ ...e })) : [];
@@ -11593,6 +11680,13 @@ async function handleCreateCard(req, res) {
       // the card it is resolving, so a create cannot canonicalise against a
       // map that was replaced while this request was in flight.
       const card = createCardFromPayload(body, data.nextShortId, aliasMap(data));
+      // #2112 slice 3 — a card born with a recorded clearing gets it stamped like any other write.
+      if (Array.isArray(card.blockers)) {
+        // The writer of a create is its `createdBy`, the field card_create sends.
+        const be = finishBlockerRecords(data, card.blockers, [],
+          typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : null);
+        if (be) { createErr = be; return null; }
+      }
       // #1583 — END OF ITS COLUMN, allocated HERE, inside the write lock. A
       // create that names no order used to be born at 0, colliding with every
       // other API-created card at the top of its column. Computed against the
@@ -11822,6 +11916,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
       const idx = findCardIndex(data, idOrShortId);
       if (idx < 0) return null;
       const card = data.cards[idx];
+      const prevBlockers = (card.blockers || []).map((b) => (b && typeof b === 'object' ? { ...b } : b));   // #2112 slice 3
 
       // #534 — THE COMPARE-AND-SWAP, inside the lock and BEFORE any field is
       // applied, so the version it compares is the one the write is about to
@@ -11983,6 +12078,13 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // descendants (they moved with it). Additive only; never strips. Runs
       // AFTER the fields are applied so it sees the parent this write set.
       if ('parent' in patch && patch.parent != null) applyApexLabels(data.cards, card.id);
+      // #2112 slice 3 — after the fields and the upserts, so it sees the blockers this write composed,
+      // and before anything is written, so a refusal leaves the card as it was.
+      if (patch.blockers !== undefined || patch.blockersUpsert !== undefined) {
+        const blockerError = finishBlockerRecords(data, card.blockers, prevBlockers,
+          typeof patch.by === 'string' && patch.by ? patch.by : null);
+        if (blockerError) return { blockerError };
+      }
       // #1584 — after the fields, so it sees the column and order this write set.
       if (patch.makeRoom === true) {
         let anchor;
@@ -12050,6 +12152,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
     // #534 — the CAS refusal, read outside the lock because that is where the
     // response is written. 409 carries the CURRENT version: a refusal that says
     // "no" without saying "no, and here is where we are" forces a blind retry.
+    if (updated.blockerError) return sendJSON(res, 400, { error: updated.blockerError });   // #2112 slice 3
     if (updated.moveFenced) {
       return sendJSON(res, 409, {
         error: 'This move was fenced: its tab settled it as unknown, so it can no longer be applied. Nothing was written.',

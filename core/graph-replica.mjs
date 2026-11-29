@@ -136,6 +136,8 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:cardType', 'scrum:claimedAt', 'scrum:claimedBy', 'scrum:for',
   'scrum:assignee', 'scrum:blockedByAnyHuman', 'scrum:derivedFrom',
   'scrum:blockerKind', 'scrum:blockedByAnyoneBut',   // #2112 — review | decision | permission | witness
+  'scrum:clearing', 'scrum:recordedBy', 'schema:object', 'schema:endTime', 'schema:actionStatus',   // #2112 slice 3
+  'schema:ReviewAction', 'schema:ChooseAction', 'schema:AuthorizeAction', 'schema:WatchAction', 'schema:CompletedActionStatus',
   'scrum:ofCard', 'scrum:blockedBy', 'scrum:expect', 'scrum:ask', 'scrum:claim',
   'scrum:compareLeft', 'scrum:compareOp', 'scrum:compareRight',   // #1610 — a two-read tripwire's parts
   'scrum:hasCheck', 'scrum:supersededBy', 'scrum:supersedes',
@@ -1825,6 +1827,30 @@ export function projectEntity(store, e) {
         // sweepBlockerNodes matches on it, and a derived node the sweep cannot
         // reach is the production orphan this projection has already paid for
         // twice (#687's D5 shape, on the delete path and then on the update path).
+        // #2112 slice 3 — a blocker cleared BECAUSE the thing happened points at the Action that
+        // records it: who (schema:agent), what was checked (schema:object), when (schema:endTime). Its
+        // type is the kind's schema.org Action; a clearing with no kind is a plain schema:Action. For a
+        // person blocker the agent is the PERSON (whoever typed it into the board did not authorize it);
+        // otherwise it is the writer, who is always kept as scrum:recordedBy. Under the blocker's own
+        // IRI, so the `<card>/blocker/` sweep reaches it on delete.
+        // Spelled out as nn(SC + '…') so the #875 scanner, which reads emitted terms from the source, sees each type.
+        const CLEARING_TYPE = {
+          review: () => nn(SC + 'ReviewAction'), decision: () => nn(SC + 'ChooseAction'),
+          permission: () => nn(SC + 'AuthorizeAction'), witness: () => nn(SC + 'WatchAction'),
+        };
+        const emitClearing = (bn, bi, b, agentKey) => {
+          if (b.status !== 'cleared' || b.object === undefined || !b.recordedBy) return;
+          const act = nn(`${IRI.entity}${e['@id']}/blocker/${bi}/clearing`);
+          add(act, A, nn(SC + 'Action'));
+          if (CLEARING_TYPE[b.kind]) add(act, A, CLEARING_TYPE[b.kind]());
+          add(act, nn(SC + 'agent'), personRef(agentKey));
+          add(act, nn(S + 'recordedBy'), personRef(b.recordedBy));
+          const o = String(b.object);
+          add(act, nn(SC + 'object'), nn(/^[0-9a-f]{40}$/.test(o) ? IRI.commit + o : E + o));
+          if (b.recordedAt) add(act, nn(SC + 'endTime'), lit(b.recordedAt));
+          add(act, nn(SC + 'actionStatus'), nn(SC + 'CompletedActionStatus'));
+          add(bn, nn(S + 'clearing'), act);
+        };
         for (const [bi, b] of (e['scrum:blockers'] || []).entries()) {
           if (!b) continue;
 
@@ -1867,6 +1893,7 @@ export function projectEntity(store, e) {
             if (b.status) add(bn, nn(S + 'status'), lit(b.status));
             if (b.note) add(bn, nn(S + 'note'), lit(b.note));
             if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));   // #2112
+            emitClearing(bn, bi, b, b.recordedBy);
             continue;
           }
 
@@ -1881,6 +1908,7 @@ export function projectEntity(store, e) {
             if (b.status) add(bn, nn(S + 'status'), lit(b.status));
             if (b.note) add(bn, nn(S + 'note'), lit(b.note));
             if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));
+            emitClearing(bn, bi, b, b.recordedBy);
             continue;
           }
 
@@ -1897,6 +1925,7 @@ export function projectEntity(store, e) {
             if (b.status) add(bn, nn(S + 'status'), lit(b.status));
             if (b.note) add(bn, nn(S + 'note'), lit(b.note));
             if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));   // #2112
+            emitClearing(bn, bi, b, b.person);
             continue;
           }
 
