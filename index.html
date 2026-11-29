@@ -629,6 +629,18 @@ body::before {
   background: rgba(239, 68, 68, 0.14); color: rgb(220, 38, 38);
   border-color: rgba(239, 68, 68, 0.32);
 }
+/* #2112 — what a card is waiting on: its open person / any-human / anyone-but blockers, with their
+   kind. Violet, distinct from the amber claim (hands on it) and the red blocked dot (a card in the
+   way). An indicator only, like the claim chip: filtering lives in the header menu (#498). */
+.card-waiting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; }
+.card-waiting-built { font-size: 10px; font-weight: 600; color: var(--text-muted); }
+.card-wait {
+  display: inline-flex; align-items: center; max-width: 100%;
+  font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 8px;
+  background: rgba(139, 92, 246, 0.14); color: rgb(124, 58, 237);
+  border: 1px solid rgba(139, 92, 246, 0.32);
+  overflow-wrap: anywhere;
+}
 .card-priority.priority-p0 { background: rgba(239, 68, 68, 0.18); color: rgb(220, 38, 38); border: 1px solid rgba(239, 68, 68, 0.35); }
 .card-priority.priority-p1 { background: rgba(249, 115, 22, 0.18); color: rgb(234, 88, 12); border: 1px solid rgba(249, 115, 22, 0.35); }
 .card-priority.priority-p2 { background: rgba(234, 179, 8, 0.18); color: rgb(202, 138, 4); border: 1px solid rgba(234, 179, 8, 0.35); }
@@ -843,8 +855,14 @@ body::before {
 .btn-filter:hover { color: var(--ink, #eceef5); border-color: var(--accent, #7c6cf0); }
 .btn-filter[aria-expanded="true"] { color: var(--ink, #eceef5); border-color: var(--accent, #7c6cf0); }
 .filter-menu {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  /* #2150 — was `right: 0`: right-aligned to a button near the page's LEFT edge, the menu opened
+     at -71px at 1280. Now it hangs from the button's left edge. Its width needs no cap: anchored
+     inside the narrow inline-block .filter-control, it shrink-wraps to min-width, and long names wrap
+     (overflow-wrap). A max-width cap was tried and a mutant removing it survived an 80-character name.
+     Pinned at 1280 and 390 by tests/waiting-badge-2112 W5. */
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 40;
   min-width: 210px; max-height: 60vh; overflow: auto;
+  overflow-wrap: anywhere;
   background: var(--panel, #141826); border: 1px solid var(--line, #262c3d);
   border-radius: 10px; padding: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.45);
 }
@@ -2039,6 +2057,25 @@ const activeAssignees = new Set();
 
 // ── Priority Filter State (#27, session-only) ──
 const activePriorities = new Set();
+// #2112 — the waiting filters: open blockers by kind, and by whom they wait on ("person:<key>" or
+// "anyHuman"). An anyoneBut blocker is never an on-whom value: it names who CANNOT clear it.
+const activeWaitKinds = new Set();
+const activeWaitOn = new Set();
+const WAIT_KINDS = ['review', 'decision', 'permission', 'witness'];
+/** The open blockers that wait on someone, in the card's order. Card blockers and cleared ones are not waits. */
+function openWaitsOf(card) {
+  const out = [];
+  for (const b of (Array.isArray(card && card.blockers) ? card.blockers : [])) {
+    if (!b || typeof b !== 'object' || b.status === 'cleared') continue;
+    // A card blocker needs no skip of its own: validateBlockers allows exactly one target, so it has no
+    // person, anyHuman or anyoneBut and falls through every branch below (a mutant removing a skip here survived).
+    const kind = WAIT_KINDS.includes(b.kind) ? b.kind : null;
+    if (b.anyHuman === true) out.push({ on: 'anyHuman', who: 'any human', kind });
+    else if (typeof b.anyoneBut === 'string' && b.anyoneBut) out.push({ on: null, who: `anyone but ${b.anyoneBut}`, kind });
+    else if (typeof b.person === 'string' && b.person) out.push({ on: `person:${b.person}`, who: ASSIGNEE_NAME[b.person] || b.person, kind });
+  }
+  return out;
+}
 
 // ── For Filter State ──
 let activeForFilter = '';
@@ -2087,13 +2124,21 @@ function removePriorityFromFilter(priority) {
   if (activePriorities.delete(priority)) renderBoard();
 }
 
+function toggleWaitFilter(set, value) {   // #2112
+  if (!value) return;
+  if (set.has(value)) set.delete(value); else set.add(value);
+  renderBoard();
+}
+
 function clearAllFilters() {
   if (activeLabels.size === 0 && activeAssignees.size === 0 &&
       activePriorities.size === 0 && activeForFilter.trim().length === 0 &&
-      activeSearch.trim().length === 0) return;
+      activeSearch.trim().length === 0 && activeWaitKinds.size === 0 && activeWaitOn.size === 0) return;
   activeLabels.clear();
   activeAssignees.clear();
   activePriorities.clear();
+  activeWaitKinds.clear();   // #2112
+  activeWaitOn.clear();
   activeForFilter = '';
   activeSearch = '';
   labelFilterMode = 'and';
@@ -2275,8 +2320,13 @@ function cardMatchesActiveFilter(card) {
   // Free-text search (#53): title/description/#id + field:value, multi-term AND
   const searchMatch = cardMatchesSearch(card, activeSearch);
 
+  // #2112 — waiting: OR within each group, AND with the rest. On-whom values never include anyoneBut.
+  const waits = (activeWaitKinds.size || activeWaitOn.size) ? openWaitsOf(card) : [];
+  const waitKindMatch = !activeWaitKinds.size || waits.some(w => w.kind && activeWaitKinds.has(w.kind));
+  const waitOnMatch = !activeWaitOn.size || waits.some(w => w.on && activeWaitOn.has(w.on));
+
   // All filters must match (AND between filter types)
-  return labelMatch && assigneeMatch && priorityMatch && forMatch && searchMatch;
+  return labelMatch && assigneeMatch && priorityMatch && forMatch && searchMatch && waitKindMatch && waitOnMatch;
 }
 
 // ── localStorage Persistence ──
@@ -3382,6 +3432,16 @@ function renderCard(card) {
     ${card.for ? `<span class="card-for" title="For">For: ${escapeHTML(card.for)}</span>` : ''}
   </div>
   <div class="card-title">${escapeHTML(card.title)}</div>`;
+  // #2112 — the waiting row: "built · waiting on <who> · <kind>". "built" when the card names its commits.
+  const _waits = openWaitsOf(card);
+  if (_waits.length) {
+    const built = Array.isArray(card.implementedBy) && card.implementedBy.length > 0;
+    // Spaces between the spans are TEXT, not only the flex gap, so the row reads as words to a screen
+    // reader and to textContent: "built · waiting on ada · review waiting on bo".
+    html += `<div class="card-waiting">${built ? '<span class="card-waiting-built">built ·</span> ' : ''}`
+      + _waits.map(w => `<span class="card-wait" title="${escapeAttr(`Waiting on ${w.who}${w.kind ? ` (${w.kind})` : ''}`)}">waiting on ${escapeHTML(w.who)}${w.kind ? ` · ${escapeHTML(w.kind)}` : ''}</span>`).join(' ')
+      + '</div>';
+  }
 
   // #209 — the tile draws from the hydrated body when there is one and the
   // server's excerpt otherwise. The GUARD had to move with it: keyed on
@@ -4325,10 +4385,15 @@ function renderFilterMenu() {
   const menu = document.getElementById('filter-menu');
   if (!menu) return;
   const assignees = new Set(), priorities = new Set(), labels = new Set();
+  const waitKinds = new Set(), waitOn = new Map();   // #2112
   for (const c of cards) {
     for (const a of (c.assignees || [])) if (a && a !== 'unassigned') assignees.add(a);
     if (c.priority) priorities.add(c.priority);
     for (const l of (c.labels || [])) if (l) labels.add(l);
+    for (const w of openWaitsOf(c)) {
+      if (w.kind) waitKinds.add(w.kind);
+      if (w.on) waitOn.set(w.on, w.who);
+    }
   }
   const groups = [
     ['Assignee', [...assignees].sort(), 'toggle-assignee', 'assignee', activeAssignees,
@@ -4336,6 +4401,8 @@ function renderFilterMenu() {
     ['Priority', [...priorities].sort(), 'toggle-priority', 'priority', activePriorities,
       (k) => String(k).toUpperCase()],
     ['Label', [...labels].sort(), 'toggle-label', 'label', activeLabels, (k) => k],
+    ['Waiting (kind)', WAIT_KINDS.filter(k => waitKinds.has(k)), 'toggle-wait-kind', 'wait-kind', activeWaitKinds, (k) => k],
+    ['Waiting on', [...waitOn.keys()].sort(), 'toggle-wait-on', 'wait-on', activeWaitOn, (k) => waitOn.get(k) || k],
   ];
   let html = '';
   for (const [title, values, action, attr, activeSet, render] of groups) {
@@ -4362,7 +4429,8 @@ function renderFilterStrip() {
   const strip = document.getElementById('filter-strip');
   if (!strip) return;
   strip.innerHTML = '';
-  const hasFilters = activeLabels.size > 0 || activeAssignees.size > 0 || activePriorities.size > 0;
+  const hasFilters = activeLabels.size > 0 || activeAssignees.size > 0 || activePriorities.size > 0
+    || activeWaitKinds.size > 0 || activeWaitOn.size > 0;   // #2112
   if (!hasFilters) {
     strip.classList.remove('visible');
     return;
@@ -4409,6 +4477,29 @@ function renderFilterStrip() {
     x.textContent = '×';
     chip.appendChild(x);
     strip.appendChild(chip);
+  }
+
+  // #2112 — waiting chips: one per active kind and per active on-whom value, each removable.
+  const _waitOnNames = new Map();
+  for (const c of cards) for (const w of openWaitsOf(c)) if (w.on) _waitOnNames.set(w.on, w.who);
+  for (const [set, action, attr, label] of [
+    [activeWaitKinds, 'remove-wait-kind', 'waitKind', (v) => `WAITING: ${String(v).toUpperCase()}`],
+    [activeWaitOn, 'remove-wait-on', 'waitOn', (v) => `WAITING ON ${String(_waitOnNames.get(v) || v).toUpperCase()}`],
+  ]) {
+    for (const v of set) {
+      const chip = document.createElement('span');
+      chip.className = 'filter-chip filter-chip-waiting';
+      chip.appendChild(document.createTextNode(label(v)));
+      const x = document.createElement('button');
+      x.className = 'filter-chip-x';
+      x.dataset.action = action;
+      x.dataset[attr] = v;
+      x.title = 'Remove this waiting filter';
+      x.setAttribute('aria-label', `Remove ${label(v)} from filter`);
+      x.textContent = '×';
+      chip.appendChild(x);
+      strip.appendChild(chip);
+    }
   }
 
   // Label chips (blue — original style)
@@ -5593,6 +5684,10 @@ if (filterControlEl) {
       togglePriorityFilter(item.dataset.priority); renderFilterMenu();
     } else if (act === 'toggle-label') {
       toggleLabelFilter(item.dataset.label); renderFilterMenu();
+    } else if (act === 'toggle-wait-kind') {   // #2112
+      toggleWaitFilter(activeWaitKinds, item.dataset.waitKind); renderFilterMenu();
+    } else if (act === 'toggle-wait-on') {
+      toggleWaitFilter(activeWaitOn, item.dataset.waitOn); renderFilterMenu();
     }
   });
   // click anywhere else closes the menu
@@ -5611,6 +5706,10 @@ filterStripEl.addEventListener('click', (e) => {
     removeAssigneeFromFilter(btn.dataset.assignee);
   } else if (action === 'remove-priority') {
     removePriorityFromFilter(btn.dataset.priority);
+  } else if (action === 'remove-wait-kind') {   // #2112
+    if (activeWaitKinds.delete(btn.dataset.waitKind)) renderBoard();
+  } else if (action === 'remove-wait-on') {
+    if (activeWaitOn.delete(btn.dataset.waitOn)) renderBoard();
   } else if (action === 'clear-filter') {
     clearAllFilters();
   } else if (action === 'toggle-label-mode') {
