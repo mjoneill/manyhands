@@ -176,9 +176,10 @@ const BOARD_DOCUMENT = process.env.SCRUM_BOARD_DOCUMENT ?? 'on';
 // announcement outbox lives in the executor: an origin route commits its Origin, Obligations and reservations in its own
 // card.write (slice 2's primitive), GET /api/outbox and /publish read the executor, settlement is obligation.settle, and
 // boot never requeues into the document or drains inline. In `on` nothing here runs: today's document path, unchanged.
-// ⚠️ ISOLATED AND INCOMPLETE (commons 45032): owning the outbox is CODE COVERAGE, not migrated-state readiness or cutover
-// permission. Two origin shapes still refuse here until #1629 slice 4 — a page create (wiki-create) and a done-move that
-// shifts a sibling — and existing document outbox entries are not migrated (M1/M2 deferred).
+// The two origin shapes slice 3 left refusing now work: a page create is a `wiki-create` origin (createNodeAsOrigin) and a
+// done-move that shifts a sibling carries the shifted siblings as sibling-order parts (#1744, #1629 slice 4). Boot never
+// migrates the document's pending outbox entries: the #1747 cutover importer does, from the manifest that
+// scripts/cutover-outbox-manifest-1629.mjs writes, re-proving each entry before it writes.
 const ORIGIN_EXECUTOR = BOARD_DOCUMENT !== 'on';
 // #1744 — a card create or delete must prove the derived reference index complete (core/card-ref-index.mjs): always in
 // executor-owned mode, and in mode on once its backfill has run and SCRUM_CARD_REF_INDEX=enforce (F3: backfill BEFORE
@@ -15356,7 +15357,7 @@ if (CARDS_UNIT) {
       console.error(`#1629 s3 SCRUM_BOARD_DOCUMENT=${BOARD_DOCUMENT} refuses to start: the post-sequence allocator is ${A.status} (${A.reason}); it is never created or repaired at runtime — seed exactly one, above every post and tombstone`);
       process.exit(1);
     }
-    console.error(`${new Date().toISOString()} #1629 s3 announcements are EXECUTOR-OWNED (SCRUM_BOARD_DOCUMENT=${BOARD_DOCUMENT}): ISOLATED AND INCOMPLETE — wiki-create and sibling-shifting done-moves refuse until #1629 slice 4; document outbox entries are not migrated`);
+    console.error(`${new Date().toISOString()} #1629 s3 announcements are EXECUTOR-OWNED (SCRUM_BOARD_DOCUMENT=${BOARD_DOCUMENT}): pending document outbox entries are not migrated at boot (the #1747 cutover importer carries them)`);
   }
   // #1598 K4 — re-queue any announcement the graph recorded with a card write that the document never received (the
   // process died between the two writes). Skipped when the document's outbox holds the mutation, or its post exists.
