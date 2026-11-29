@@ -288,6 +288,9 @@ export const PREDICATE_SOURCE = Object.freeze({
   // keeping those apart is the entire point. A named-person query cannot match
   // it BY CONSTRUCTION rather than by filtering.
   'scrum:blockedByAnyHuman': 'blockers',
+  // #2112 — what clearing the blocker takes: review | decision | permission | witness.
+  // Its own name, not `scrum:kind`, which already means a seat's kind (#1764).
+  'scrum:blockerKind': 'blockers',
   'scrum:owner': 'blockers',
   'scrum:note': 'blockers',
   // #814 — acceptance evidence. `scrum:evidencedBy` is REUSED from the tending

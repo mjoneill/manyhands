@@ -9354,6 +9354,18 @@ function validateAcceptance(acceptance, { upsert = false } = {}) {
  */
 const BLOCKER_STATUSES = new Set(['open', 'cleared']);
 
+// #2112 — what clearing a blocker takes (decision b7a64e09). A kind earns its place only
+// if it changes who can clear the blocker or what clearing produces, so the list is
+// fixed and anything else is refused, never stored. Each kind has a schema.org Action
+// type for the record its clearing will write (ReviewAction, ChooseAction,
+// AuthorizeAction, WatchAction); a fifth kind with none is the wrong axis.
+const BLOCKER_KINDS = new Set(['review', 'decision', 'permission', 'witness']);
+
+// #2112 — the keys a blocker entry may carry. Before this, an unknown key was stored
+// verbatim and projected nowhere: a `kind` written then came back 200 and no query
+// could find it. All 177 live blockers on 2026-11-29 used only the first six.
+const BLOCKER_KEYS = new Set(['card', 'person', 'anyHuman', 'owner', 'status', 'note', 'kind']);
+
 function validateBlockers(blockers, current, incoming) {
   if (!Array.isArray(blockers)) return 'blockers must be an array of {card, owner, status}';
   // ⚠️ THE EFFECTIVE blockedBy AFTER THIS WRITE, not the one before it.
@@ -9372,6 +9384,23 @@ function validateBlockers(blockers, current, incoming) {
     : (current?.relationships?.blockedBy || [])).map(String);
   for (const b of blockers) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) return 'each blocker must be an object {card, owner, status} or {person, status}';
+    const unknownKeys = Object.keys(b).filter((k) => !BLOCKER_KEYS.has(k));
+    if (unknownKeys.length) {
+      return `a blocker has unknown key(s) ${unknownKeys.map((k) => JSON.stringify(k)).join(', ')}. `
+        + `A blocker carries only ${[...BLOCKER_KEYS].join(', ')}; anything else would be stored `
+        + 'and reach no query, so it is refused instead.';
+    }
+    if (b.kind !== undefined) {
+      if (!BLOCKER_KINDS.has(b.kind)) {
+        return `blocker kind ${JSON.stringify(b.kind)} is not one of ${[...BLOCKER_KINDS].join(', ')}. `
+          + 'review: someone other than the builder checks the work; decision: a choice only the named '
+          + 'person holds; permission: an action only they may take or authorize; witness: they see it happen.';
+      }
+      if (!(b.card === undefined || b.card === null || b.card === '')) {
+        return 'a card blocker takes no kind: another card is the block, and what clearing it takes is '
+          + 'that card\'s own Done-when. Put the kind on a `person` or `anyHuman` blocker.';
+      }
+    }
 
     // ⭐⭐⭐ #881 — A BLOCKER MAY NAME A CARD OR A PERSON, AND THE TWO ARE NOT
     // THE SAME RELATION.
