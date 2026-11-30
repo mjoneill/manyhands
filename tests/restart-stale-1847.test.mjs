@@ -144,6 +144,8 @@ test('S1 THE DONE-WHEN: executor + projector + MCP stale, readGate lost 2 → ba
       assert.match(c, /"ask":"post-9"/); assert.match(c, /"op":"restart"/);
     }
     assert.match(r.out, /mcp/i); assert.match(r.out, /\/mcp reconnect/, 'it says what the human has to do');
+    assert.match(r.out, /scripts\/restart-mcp\.sh/, '#2159: it names the restart that checks the seats');
+    assert.doesNotMatch(r.out, /By hand: launchctl kickstart/, '#2159: never a bare kickstart, which checks nobody');
     assert.ok(!existsSync(w.lock), 'the lock is released afterwards');
     const diff = svc.posts.find((p) => /graph-executor/.test(p.body));
     assert.ok(diff, `a diff post reached the room: ${JSON.stringify(svc.posts)}`);

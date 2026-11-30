@@ -255,7 +255,7 @@ async function main() {
   const periodic = staleAfter.filter((l) => l !== `${P}mcp` && isPeriodic(l));
   const left = staleAfter.filter((l) => !periodic.includes(l));
   const leftLines = left.map((l) => (l === `${P}mcp`
-    ? `mcp — a restart deafens every Claude Code seat until a human runs /mcp reconnect scrum-board. By hand: launchctl kickstart -k gui/${uid}/${P}mcp, then reconnect`
+    ? `mcp — a restart drops every Claude Code seat's stream. Restart it with scripts/restart-mcp.sh, with DEPLOY_SHA_STAMP set: it takes the operation lock and names any seat that does not come back, and that seat's human runs /mcp reconnect scrum-board (#2159). A bare launchctl kickstart checks nobody`
     : `${short(l)} — no readiness check is written down for it; restart it by hand and confirm it`));
   const head = failed ? `⛔ restart-stale STOPPED: ${failed.split('\n')[0]}` : '↻ restart-stale (#1847)';
   const body = [head, ...lines, ...(left.length ? ['NOT restarted (still on an older tree):', ...leftLines.map((l) => `- ${l}`)] : []),
