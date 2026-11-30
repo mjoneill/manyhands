@@ -14494,6 +14494,10 @@ async function createPostThroughGraph(res, body) {
       }
     }
     if (resKey) APPLIED_RESERVATION_KEYS.add(resKey);
+    // #2153 — the post is in the graph now, and no document save follows it, so nothing else moves the generation the
+    // checks cache keys on. Without this, a cached pass kept listing a wait for up to 60 s after someone answered it
+    // on the card (8:54Z, 11-30: a plain read said 11, `fresh=1` said 7). A retry moves it too: harmless, one re-pass.
+    _graphGeneration++;
     // Announced ONCE, by the request that created it (W36): the push is a hint and R3 discovery is the authority, so a
     // retry never re-announces, and a crash between commit and notify loses a hint, never a post.
     // The hint carries the post's identity and nothing it said (decision 3dc9df18): a seat resolves it through discovery,
