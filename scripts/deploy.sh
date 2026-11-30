@@ -66,6 +66,15 @@ RESTART="${DEPLOY_RESTART:-1}"
 
 die() { printf '⛔ %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
+# #2157 — one exit path: post a deferred seat report if the run ends before its
+# re-check, THEN release the operation lock if this run holds it.
+SEAT_DEFER_LIB="$(dirname "$0")/deploy-seat-defer.sh"
+[ -f "$SEAT_DEFER_LIB" ] && . "$SEAT_DEFER_LIB"
+on_exit() {
+  [ -n "${SEAT_DEFER_LOADED:-}" ] && seat_defer_flush
+  [ -n "${OP_LOCK_HELD:-}" ] && sh "$OP_LOCK" release deploy "$OP_HOLDER" 2>/dev/null
+  return 0
+}
 
 [ -n "$CLONE" ] || die "set DEPLOY_CLONE to the git clone this deploys FROM"
 [ -n "$SERVE" ] || die "set DEPLOY_SERVE to the directory the services run FROM"
@@ -355,7 +364,8 @@ elif [ -f "$OP_LOCK" ]; then
   fi
   # The release prints its own 🔓 line so a deploy record can quote both ends
   # of the lock (the first attended run under it could quote only the acquire).
-  trap 'sh "$OP_LOCK" release deploy "$OP_HOLDER" 2>/dev/null || true' EXIT
+  OP_LOCK_HELD=1
+  trap on_exit EXIT
 else
   say "⚠️ no scripts/operation-lock.sh in the clone — deploying UNLOCKED (a second operator could restart under this one)"
 fi
@@ -545,8 +555,23 @@ fi
 # relayed it" is the exact failure this card records — the humans who can run
 # /mcp reconnect read the room, not the deploy log.
 #   DEPLOY_SEAT_SETTLE=30   seconds to wait before the after-snapshot
+#   DEPLOY_SEAT_RECHECK=300 #2157 — before NAMING a seat missing at the settle,
+#                           poll every 10 s until it is back or this many seconds
+#                           after the restart have passed. Measured from the MCP
+#                           log (265 restarts): of the seats not back at 30 s,
+#                           25/55–40/53 per seat were back by 300 s (an upper
+#                           bound — the log cannot tell a self-reconnect from a
+#                           human's /mcp reconnect). A false "needs a human"
+#                           spends a human's attention AND teaches the room to
+#                           discount the alarm. The poll runs at the END, after
+#                           the release step, with the operation lock released:
+#                           it only reads, so a missing seat never holds the lock.
+#                           Set it to the settle value (or 0) for today's
+#                           name-at-once behaviour.
+SEATS_DEFERRED=""
 if [ "$DO_MCP" = 1 ]; then
   SETTLE="${DEPLOY_SEAT_SETTLE:-30}"
+  RECHECK="${DEPLOY_SEAT_RECHECK:-300}"
   CHECK="$CLONE/scripts/deploy-seat-check.mjs"
   if [ -z "$SEATS_BEFORE" ] || [ ! -f "$CHECK" ]; then
     say "⚠️ seat check UNMEASURED after the MCP restart (no before-snapshot or no $CHECK) — look yourself: curl -s http://127.0.0.1:3001/channel/status | jq .seats"
@@ -556,7 +581,15 @@ if [ "$DO_MCP" = 1 ]; then
     SEATS_AFTER="$(mktemp -t seats-after)"
     curl -fsS --max-time 3 http://127.0.0.1:3001/channel/status >"$SEATS_AFTER" 2>/dev/null || : >"$SEATS_AFTER"
     if REPORT="$(node "$CHECK" "$SEATS_BEFORE" "$SEATS_AFTER" "$MCP_RESTART_AT" "$SETTLE")"; then
-      if [ -n "$REPORT" ]; then
+      if [ -n "$REPORT" ] && [ -n "${SEAT_DEFER_LOADED:-}" ] && [ "$RECHECK" -gt "$SETTLE" ] 2>/dev/null; then
+        # #2157 — not named yet: the poll at the end decides, and only its result is posted. Until then the
+        # exit path holds this report, so a run that never reaches the poll still names the seat (Ctrl-C, TERM).
+        SEATS_DEFERRED=1
+        seat_defer_arm "$REPORT"
+        seat_defer_traps
+        trap on_exit EXIT
+        say "⏳ $(printf '%s\n' "$REPORT" | grep -cE '^   [^ ].* (dropped|held) ') seat(s) not back ${SETTLE}s after the MCP restart — re-checking at the end, up to ${RECHECK}s after it, before naming anyone (#2157)"
+      elif [ -n "$REPORT" ]; then
         say "$REPORT"
         BODY="$(printf '%s' "$REPORT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify({author:"board",body:s})))')"
         curl -fsS --max-time 3 -X POST http://127.0.0.1:3141/api/conversations -H 'Content-Type: application/json' -d "$BODY" >/dev/null 2>&1 \
@@ -567,9 +600,9 @@ if [ "$DO_MCP" = 1 ]; then
     else
       say "⚠️ seat check UNMEASURED (deploy-seat-check exited non-zero) — look yourself: curl -s http://127.0.0.1:3001/channel/status | jq .seats"
     fi
-    rm -f "$SEATS_AFTER"
+    [ -n "$SEATS_DEFERRED" ] || rm -f "$SEATS_AFTER"
   fi
-  rm -f "$SEATS_BEFORE"
+  [ -n "$SEATS_DEFERRED" ] || rm -f "$SEATS_BEFORE"
 fi
 
 # #1026 — A DEPLOY IS A RELEASE, so it gets a name and notes a downstream
@@ -617,6 +650,28 @@ if [ "${DEPLOY_RELEASE:-1}" != "0" ]; then
     fi
     rm -f "$NOTES" "$NOTES.err"
   fi
+fi
+
+# #2157 — THE DEFERRED SEAT RE-CHECK. Everything that restarts or writes is done,
+# so the operation lock is released first: the poll only reads /channel/status,
+# and a seat that never returns must not hold the lock for the whole window.
+if [ -n "$SEATS_DEFERRED" ]; then
+  if [ -n "${OP_LOCK_HELD:-}" ]; then
+    sh "$OP_LOCK" release deploy "$OP_HOLDER" 2>/dev/null || true
+    OP_LOCK_HELD=""   # the EXIT trap stays: it still owes the held seat report if the wait is interrupted
+  fi
+  say "⏳ re-checking seats until every one is back or ${RECHECK}s after the MCP restart (#2157) — the operation lock is released"
+  if REPORT="$(node "$CHECK" recheck "$SEATS_BEFORE" "$SEATS_AFTER" "$MCP_RESTART_AT" http://127.0.0.1:3001/channel/status "$RECHECK" 10)"; then
+    seat_defer_disarm
+    if [ -n "$REPORT" ]; then
+      say "$REPORT"
+      seat_post "$REPORT" || say "   (seat report not posted to the commons — tell the room by hand)"
+    fi
+  else
+    # the held first-check report stays armed: the exit path posts it, marked not re-checked
+    say "⚠️ seat re-check UNMEASURED (deploy-seat-check recheck exited non-zero) — look yourself: curl -s http://127.0.0.1:3001/channel/status | jq .seats"
+  fi
+  rm -f "$SEATS_BEFORE" "$SEATS_AFTER"
 fi
 
 # #1847 slice 2 — the deploy is not clean while a job is still on the old tree
