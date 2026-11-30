@@ -55,6 +55,7 @@ const DECLARED_SINCE_GOLDEN = [
   'scrum:MoveFence', 'scrum:fencedMove', 'scrum:fencedAt',   // #1707 — the move fences
   'scrum:LabelAlias', 'scrum:aliasLabel', 'scrum:canonicalLabel',   // #1640 — label aliases as records
   'scrum:RosterSeat', 'scrum:RosterRoles', 'scrum:rosterOrder', 'scrum:kind', 'scrum:poSeat', 'scrum:color',   // #1764 — the configured roster
+  'scrum:reachesBy', 'scrum:opensWhen', 'scrum:dependsOnCredential',   // #2077 — how a roster seat reaches the board
   'scrum:TendingWindowReservation',   // #1786 — the whisper send guard's per-window reservation
   'scrum:CeremonyBell', 'scrum:CeremonyBellEvent',   // #1815 — the ceremony bell's reservation and its events,
   'scrum:bellKey', 'scrum:ceremonyKind', 'scrum:slotAt', 'scrum:bellState', 'scrum:stateAt', 'scrum:opener', 'scrum:openerSource',

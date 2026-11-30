@@ -79,6 +79,16 @@ function sanitizeRoster(input) {
     // and `wiki`, #600); a client that saves what it read must be able to hand
     // it back, or the round trip disarms the gate's exemption.
     if (typeof v.kind === 'string' && v.kind.trim()) out[String(key).trim().toLowerCase()].kind = v.kind.trim();
+    // #2077 — how the seat reaches the board rides the READ for the same reason: a client that saves what it read must
+    // hand these back, or the round trip erases them. Lenient here (the write path validates); a malformed value is
+    // dropped, never repaired into a guess.
+    const seatOut = out[String(key).trim().toLowerCase()];
+    if (typeof v.reachesBy === 'string' && v.reachesBy.trim()) seatOut.reachesBy = v.reachesBy.trim();
+    if (['human', 'always', 'asked'].includes(v.opensWhen)) seatOut.opensWhen = v.opensWhen;
+    if (Array.isArray(v.dependsOn)) {
+      const labels = v.dependsOn.filter((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(x));
+      if (labels.length) seatOut.dependsOn = labels;
+    }
   }
   return Object.keys(out).length ? out : null;
 }

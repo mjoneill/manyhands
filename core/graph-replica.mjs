@@ -221,6 +221,7 @@ export const GRAPH_VOCABULARY = new Set([
   // #1199 — the agent persona and its versioned prompt
   'scrum:Agent', 'scrum:AgentPrompt', 'scrum:AgentPromptVersion', 'scrum:seatKey', 'scrum:emoji',
   'scrum:RosterSeat', 'scrum:RosterRoles', 'scrum:rosterOrder', 'scrum:kind', 'scrum:poSeat', 'scrum:color',   // #1764 — the configured roster
+  'scrum:reachesBy', 'scrum:opensWhen', 'scrum:dependsOnCredential',   // #2077 — how a roster seat reaches the board
   'scrum:contextPolicy', 'scrum:toolGrant', 'scrum:budgetPerDay', 'scrum:residency', 'scrum:state',
   'scrum:currentPrompt', 'scrum:ofAgent',
   // #1271 — whether this seat is told WHEN to speak. Policy, not mechanism.
@@ -1218,6 +1219,9 @@ function projectRosterSeat(store, e) {
   if (e['scrum:glyph']) add(nn(S + 'glyph'), lit(String(e['scrum:glyph'])));
   for (const a of [].concat(e['scrum:aliases'] ?? [])) add(nn(S + 'aliases'), lit(String(a)));
   if (e['scrum:kind']) add(nn(S + 'kind'), lit(String(e['scrum:kind'])));
+  if (e['scrum:reachesBy']) add(nn(S + 'reachesBy'), lit(String(e['scrum:reachesBy'])));   // #2077
+  if (e['scrum:opensWhen']) add(nn(S + 'opensWhen'), lit(String(e['scrum:opensWhen'])));
+  for (const c of [].concat(e['scrum:dependsOnCredential'] ?? [])) add(nn(S + 'dependsOnCredential'), lit(String(c)));
 }
 function projectRosterRoles(store, e) {
   const S = IRI.scrum;

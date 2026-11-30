@@ -71,6 +71,7 @@ function refreshRoster() {
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createChannelScheduler } from './core/channel-scheduler.mjs';
+import { seatPresence } from './core/seat-presence.mjs';   // #2077
 import { deliveryStaleMs, classifyDeliveries, boundedResidentReader } from './core/delivery.mjs';   // #1346
 // #1786 — the whisper guards are GRAPH state (REST: /api/tending/windows, /api/tending/claims); this process keeps no
 // whisper-state.json and reads no whisper-pool.json. Only the pure prompt pick is local.
@@ -3971,6 +3972,16 @@ const httpServer = http.createServer(async (req, res) => {
       // blocked on its post-restart graph sync, and an unbounded read left
       // that check UNMEASURED on the first live run (5.8 s vs curl's 3 s).
       const { residents, read: residentsRead } = await residentInboxes();
+      // #2077 — a configured seat with NO stream gets a presence row instead of a missing key, from its roster record
+      // (reachesBy / opensWhen) and its own declaration. The declarations are one bounded read; unreadable ⇒ null, and
+      // then nobody is expected-absent (the payload says the declarations were not read) rather than a guess.
+      let presenceDecls = null;
+      try {
+        const st = await apiCall('GET', '/api/seats/state', undefined, { signal: AbortSignal.timeout(1500) });
+        if (Array.isArray(st?.seats)) presenceDecls = st.seats;
+      } catch { /* null: not read */ }
+      const streamedSeats = new Set(Object.entries(seats).filter(([, v]) => (v.streams ?? 0) > 0).map(([k]) => k));
+      const { presence, declarationsRead: presenceDeclarationsRead } = seatPresence({ roster: ROSTER_SEATS, streamed: streamedSeats, decls: presenceDecls });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({
         pending: channelScheduler.pending(),
@@ -3994,6 +4005,8 @@ const httpServer = http.createServer(async (req, res) => {
         receivers,
         sessions: transports.size,
         seats,
+        presence,   // #2077 — per configured seat with no stream: reads-when-asked | expected-absent | missing | unknown, never "normal"
+        presenceDeclarationsRead,
         unbound,
         unboundSessions,  // #727 — itemised: {sid, streams, lastActivity, unknownToken}
         unknownToken,   // #707 — of the unbound, how many sent a token we don't know
