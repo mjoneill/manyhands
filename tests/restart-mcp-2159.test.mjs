@@ -21,7 +21,7 @@
  *       (an unlocked hand restart could land inside a deploy). CONTROL: RESTART_MCP_UNLOCKED=1 does restart, said aloud
  *   H8  deploy.sh's printed command survives a paste (spaces, quotes, $, ;) and an unset stamp prints an instruction
  */
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -87,7 +87,9 @@ function run(f, { lock, extraEnv = {} } = {}) {
   });
 }
 
-const tmpLock = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rmcp-2159-')), 'operation-lock.json');
+const tmpDirs = [];
+const tmpLock = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rmcp-2159-')); tmpDirs.push(d); return path.join(d, 'operation-lock.json'); };
+after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });
 const lockStatus = (lock) => execFileSync('sh', [LOCKSH, 'status'], { env: { ...process.env, DEPLOY_LOCK: lock }, encoding: 'utf8' });
 const now = () => new Date(Date.now() + 60_000).toISOString();   // "has spoken since the restart"
 const BEFORE = { seats: { ada: seat('2026-11-30T21:00:00.000Z'), bo: seat('2026-11-30T21:00:00.000Z') } };
