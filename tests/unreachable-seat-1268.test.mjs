@@ -103,7 +103,8 @@ test('#1363 (was #1268\'s deception) — END TO END THROUGH THE REAL PAGE: "Save
     await openRow(page, server.baseUrl);
     await uncheckAll(page);
     await page.click(`${ROW} [data-agent-save]`);
-    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent?.length > 0, { timeout: 5000 }, `${ROW} [data-agent-msg]`);
+    // #1715 — the message shows "Saving…" (neither ok nor err) while the save is in flight; wait for the save's RESULT
+    await page.waitForFunction((sel) => { const c = document.querySelector(sel)?.classList; return !!c && (c.contains('ok') || c.contains('err')); }, { timeout: 5000 }, `${ROW} [data-agent-msg]`);
 
     const said = await page.$eval(`${ROW} [data-agent-msg]`, (e) => e.textContent.trim());
     assert.match(said, /saved/i, 'the save reports success');
