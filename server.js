@@ -7142,13 +7142,13 @@ async function handleSeatFetched(req, res, seat) {
   if (!LOGBORN || !DELIVERIES_UNIT) return sendJSON(res, 503, { error: 'fetch marks live in the deliveries unit, which this server does not run', code: 'DELIVERIES_UNIT_OFF' });
   const actor = recallSeatActor(req);
   const caller = seatKeyOfActor(actor);
-  if (!caller) { req.resume(); return sendJSON(res, 401, { error: 'a fetch is reported with the seat\'s own key (Authorization: Bearer)', code: 'NO_SEAT_KEY' }); }
-  if (caller !== seat) { req.resume(); return sendJSON(res, 403, { error: `this key is ${caller}'s; it reports only its own fetches, not ${seat}'s`, code: 'NOT_YOUR_SEAT' }); }
+  if (!caller) { req.resume(); return sendJSON(res, 401, { error: 'a fetch is reported with the seat\'s own key (Authorization: Bearer)', code: 'AUTH_REQUIRED' }); }
+  if (caller !== seat) { req.resume(); return sendJSON(res, 403, { error: `this key is ${caller}'s; it reports only its own fetches, not ${seat}'s`, code: 'SEAT_NOT_SELF' }); }
   let body;
-  try { body = JSON.parse(await readBody(req)); } catch { return sendJSON(res, 400, { error: 'the body must be JSON: { "posts": [id, …] }', code: 'BAD_BODY' }); }
+  try { body = JSON.parse(await readBody(req)); } catch { return sendJSON(res, 400, { error: 'the body must be JSON: { "posts": [id, …] }', code: 'FETCH_REPORT_INVALID' }); }
   const posts = body?.posts;
-  if (!Array.isArray(posts) || posts.some((p) => typeof p !== 'string' || !U3.POST_ID_RE.test(p))) return sendJSON(res, 400, { error: 'posts must be a list of post ids', code: 'BAD_POSTS' });
-  if (posts.length > FETCHED_MAX) return sendJSON(res, 400, { error: `at most ${FETCHED_MAX} posts per report`, code: 'TOO_MANY' });
+  if (!Array.isArray(posts) || posts.some((p) => typeof p !== 'string' || !U3.POST_ID_RE.test(p))) return sendJSON(res, 400, { error: 'posts must be a list of post ids', code: 'FETCH_REPORT_INVALID' });
+  if (posts.length > FETCHED_MAX) return sendJSON(res, 400, { error: `at most ${FETCHED_MAX} posts per report`, code: 'FETCH_REPORT_INVALID' });
   const ids = [...new Set(posts)];
   if (!ids.length) return sendJSON(res, 200, { checked: 0, marked: 0 });
   const byIri = new Map(ids.map((id) => [U3.deliveryIriOf(seat, id), id]));

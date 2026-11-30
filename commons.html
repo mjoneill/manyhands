@@ -199,6 +199,11 @@
     }
     async function loadPullWaiting() {
       try {
+        // Only a board with a pull-only seat asks for the report: elsewhere there is nothing to show, and the report needs
+        // the deliveries unit, which a board without one may not run (a 503 there would be noise in every page load).
+        const ro = await fetch('/api/roster', { cache: 'no-store' }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+        const seats = ro && ro.seats && typeof ro.seats === 'object' ? ro.seats : {};
+        if (!Object.values(seats).some((v) => v && v.opensWhen === 'asked')) { _pullWaiting = null; return; }
         const r = await fetch('/api/seats/attention', { cache: 'no-store' });
         const j = await r.json().catch(() => null);
         if (!r.ok || !j || !j.seats) { _pullWaiting = { error: (j && j.error) || `HTTP ${r.status}` }; }
