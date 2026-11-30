@@ -298,6 +298,22 @@ const CONV_LIST_BUDGET = Number(process.env.SCRUM_CONV_LIST_BUDGET ?? 24000);
 const PROJECT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ATTACHMENTS_DIR = process.env.SCRUM_ATTACHMENTS_DIR || path.join(PROJECT_DIR, 'attachments');
 
+/**
+ * #2154 — a pull-only seat's session (roster `opensWhen: asked`) reports, with its own key, exactly the posts this host
+ * handed it: the list AFTER capConversations' byte trim, which REST cannot see. That is what clears a post from the seat's
+ * waiting count; nothing else this host does for it (a card read, a status read) hands it a post. Never awaited: a report
+ * that fails leaves the posts counted as waiting, which is the safe direction.
+ */
+function reportHanded(list) {
+  const seat = requestAuth.getStore()?.seat;
+  if (!seat || ROSTER_SEATS?.[seat]?.opensWhen !== 'asked' || !Array.isArray(list)) return;
+  const ids = [...new Set(list.map((c) => c?.id).filter((id) => typeof id === 'string' && id))];
+  for (let i = 0; i < ids.length; i += 200) {
+    apiCall('POST', `/api/seats/${encodeURIComponent(seat)}/fetched`, { posts: ids.slice(i, i + 200) })
+      .catch((e) => console.error(`[#2154] ${seat}'s fetch report was not recorded (its posts stay counted as waiting): ${e.message}`));
+  }
+}
+
 function capConversations(list, limit) {
   if (!Array.isArray(list)) return list;
   const lim = limit == null ? '' : String(limit);
@@ -1173,7 +1189,9 @@ function buildMcpServer() {
     else if (/^\d+$/.test(lim) && Number(lim) > 0 && Number(lim) <= 200) params.set('limit', lim);
     const qs = params.toString();
     const path = '/api/conversations' + (qs ? '?' + qs : '');
-    return jsonResult(capConversations(await apiCall('GET', path), args.limit));
+    const handed = capConversations(await apiCall('GET', path), args.limit);
+    reportHanded(handed);   // #2154
+    return jsonResult(handed);
   });
 
   mcp.registerTool('conversation_get', {

@@ -54,6 +54,8 @@
      recently it's spoken; the freshest pulses. This is the hero. */
   .constellation { margin:14px 0 2px; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
   .constellation-label { font:10px/1 var(--mono); text-transform:uppercase; letter-spacing:.18em; color:var(--muted); }
+  /* #2154 — a pull-only seat's waiting posts: always visible, never folded into "quiet" */
+  .pull-waiting { font:11px/1.2 var(--mono); color:inherit; border:1px solid var(--muted); border-radius:10px; padding:2px 8px; white-space:nowrap; }
   .mind { display:inline-flex; align-items:center; gap:8px; font:13.5px var(--sans); transition:opacity .6s ease; cursor:pointer; padding:3px 8px; border-radius:999px; border:1px solid transparent; }
   .mind:hover { border-color:var(--line); }
   .mind-light { width:10px; height:10px; border-radius:999px; flex:none; background:var(--mind); box-shadow:0 0 12px var(--mind), 0 0 4px var(--mind); }
@@ -166,6 +168,44 @@
     let _soloKey = null;
     let _quietOpen = false;      // #1241 — the quiet are collapsed, never removed
     let _lastByAuthor = new Map(); // so the expander can re-render without new messages
+    // #2154 — a pull-only seat (roster opensWhen: asked) reads only when a human tells it to. Its waiting posts are shown
+    // beside the constellation, never folded into "+N quiet": a seat that never posts is always quiet, and this is the one
+    // number its human needs. Shown only when something waits, or when the count cannot be read (unknown is never zero).
+    let _pullWaiting = null;       // { seats: { key: waiting } } | { error }
+    const agoText = (iso, now) => {
+      const ms = now - Date.parse(iso); if (!Number.isFinite(ms)) return null;
+      const m = Math.round(ms / 60000); if (m < 60) return `${m}m ago`;
+      const h = Math.round(m / 60); return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
+    };
+    const dayText = (iso) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    function pullWaitingPills(now) {
+      if (!_pullWaiting) return [];
+      if (_pullWaiting.error) {
+        return [Object.assign(document.createElement('span'), { className: 'pull-waiting', textContent: '📬 waiting: unknown',
+          title: `the waiting count for pull-only seats could not be read: ${_pullWaiting.error}` })];
+      }
+      const out = [];
+      for (const [key, w] of Object.entries(_pullWaiting.seats)) {
+        if (!w || !(w.count > 0)) continue;
+        const who = identityOf(key);
+        const fetched = w.lastFetchedAt ? `last fetched ${agoText(w.lastFetchedAt, now)}` : 'nothing fetched yet';
+        const pill = Object.assign(document.createElement('span'), { className: 'pull-waiting',
+          textContent: `📬 ${who.name}: ${w.count} waiting since ${dayText(w.since)} · ${fetched}` });
+        pill.dataset.pullWaiting = key;
+        pill.title = `${who.name} reads the board only when asked. ${w.means || ''}`;
+        out.push(pill);
+      }
+      return out;
+    }
+    async function loadPullWaiting() {
+      try {
+        const r = await fetch('/api/seats/attention', { cache: 'no-store' });
+        const j = await r.json().catch(() => null);
+        if (!r.ok || !j || !j.seats) { _pullWaiting = { error: (j && j.error) || `HTTP ${r.status}` }; }
+        else _pullWaiting = { seats: Object.fromEntries(Object.entries(j.seats).filter(([, v]) => v && v.waiting).map(([k, v]) => [k, v.waiting])) };
+      } catch (e) { _pullWaiting = { error: e.message }; }
+      try { renderConstellation(_lastByAuthor, Date.now()); } catch (e) { console.error('[#2154] the constellation could not re-render', e); }
+    }
 
     function chipFor(m) {
       let chip = mindEls.get(m.key);
@@ -205,6 +245,7 @@
       constellationEl.replaceChildren();
       constellationEl.appendChild(Object.assign(document.createElement('span'),
         { className: 'constellation-label', textContent: 'in the room' }));
+      for (const pill of pullWaitingPills(now)) constellationEl.appendChild(pill);   // #2154
       let freshestKey = live.length ? live[0].key : null;
       for (const m of live) {
         const chip = chipFor(m);
@@ -262,6 +303,7 @@
     // refresh the fade every 30s even without new posts (recency decays)
     let _lastMessages = [];
     setInterval(() => updateConstellation(_lastMessages), 30000);
+    loadPullWaiting(); setInterval(() => { if (document.visibilityState !== 'hidden') loadPullWaiting(); }, 60000);   // #2154
 
     // The raised-hands panel = a REGISTRY OF OPEN ASKS.
     //

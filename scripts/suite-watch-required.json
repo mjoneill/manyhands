@@ -238,5 +238,6 @@
   "tests/reaction-push-2029.test.mjs",
   "tests/waiting-on-pass-2151.test.mjs",
   "tests/seat-presence-2077.test.mjs",
-  "tests/checks-cache-post-2153.test.mjs"
+  "tests/checks-cache-post-2153.test.mjs",
+  "tests/pull-only-waiting-2154.test.mjs"
 ]
