@@ -203,6 +203,9 @@ function deriveFullPeople(board, roster = {}) {
         glyph: seat?.glyph ?? null,
         aliases: [...(seat?.aliases || [])],
         resolved: id.resolved,
+        reachesBy: seat?.reachesBy ?? null,   // #2077 — how the seat reaches the board; null = not recorded
+        opensWhen: seat?.opensWhen ?? null,
+        dependsOn: [...(seat?.dependsOn || [])],
         assigned: [],
         authored: [],
         claiming: [],

@@ -133,16 +133,54 @@ export function validateRoster(input, { maxSeats = 64 } = {}) {
     // armed the gate on the words "board" and "wiki" and refused every push.
     // A string rides verbatim; anything else is not a kind and is not smuggled.
     const kind = typeof seat.kind === 'string' && seat.kind.trim() ? seat.kind.trim() : null;
+    const reach = seatReach(key, seat);   // #2077
     clean[key] = {
       name,
       ...(glyph ? { glyph } : {}),
       color,
       ...(aliases.length ? { aliases } : {}),
       ...(kind ? { kind } : {}),
+      ...reach,
     };
   }
   if (Object.keys(clean).length === 0) throw new Error('a roster with no seats of its own would empty the room — every seat sent was an agent record');
   return clean;
+}
+
+/**
+ * #2077 — how a seat reaches the board, said on its own record. Each field is optional: a seat that has not confirmed a
+ * value leaves it unset, and nothing downstream infers one (an unset `opensWhen` reads as unknown, never as `always`).
+ *   reachesBy  free text naming the harness ("Claude desktop app"), at most 120 characters, no "@" (an account
+ *              never rides in the harness name)
+ *   opensWhen  `human`  — someone has to open it, and it streams only while open
+ *              `always` — its transport PROMISES a persistent stream, so no stream is a fault (set it only where true)
+ *              `asked`  — pull-only: it holds no stream even while open and reads the board when asked
+ *   dependsOn  credential LABELS ("claude-signin"), lowercase; never an account, an email or a token, which is why the
+ *              shape is a label and an `@` is refused
+ */
+export const OPENS_WHEN = Object.freeze(['human', 'always', 'asked']);
+const CREDENTIAL_LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export function seatReach(key, seat) {
+  const out = {};
+  if (seat.reachesBy != null) {
+    const r = String(seat.reachesBy).trim();
+    if (r.length > 120) throw new Error(`seat "${key}" reachesBy is too long (max 120)`);
+    if (r.includes('@')) throw new Error(`seat "${key}" reachesBy names a harness, not an account: "@" is refused`);
+    if (r) out.reachesBy = r;
+  }
+  if (seat.opensWhen != null && seat.opensWhen !== '') {
+    if (!OPENS_WHEN.includes(seat.opensWhen)) throw new Error(`seat "${key}" opensWhen must be one of ${OPENS_WHEN.join(', ')} (got ${JSON.stringify(seat.opensWhen)})`);
+    out.opensWhen = seat.opensWhen;
+  }
+  if (seat.dependsOn != null) {
+    if (!Array.isArray(seat.dependsOn)) throw new Error(`seat "${key}" dependsOn must be a list of credential labels`);
+    const labels = [...new Set(seat.dependsOn.map((x) => String(x).trim()).filter(Boolean))];
+    const badLabel = labels.find((l) => !CREDENTIAL_LABEL_RE.test(l));
+    if (badLabel !== undefined) throw new Error(`seat "${key}" dependsOn holds "${badLabel}", which is not a credential label (lowercase letters, digits, . _ -; never an account or email)`);
+    if (labels.length > 16) throw new Error(`seat "${key}" dependsOn has more than 16 labels`);
+    if (labels.length) out.dependsOn = labels;
+  }
+  return out;
 }
 
 /** #1380 — the seat keys a save will leave out because they are merged agent records, so the caller can say so. */

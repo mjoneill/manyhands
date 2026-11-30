@@ -80,6 +80,9 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:RosterSeat': null, 'scrum:RosterRoles': null,   // #1764 — the types: a configured roster seat, the roster's roles
   'scrum:rosterOrder': 'scrum:rosterOrder',   // #1764 → the seat's position in the roster (xsd:integer; the author picker's default is first)
   'scrum:kind': 'scrum:kind',   // #1764 → the seat's `kind` (e.g. system: the history gate's only opt-out, #600)
+  'scrum:reachesBy': 'scrum:reachesBy',   // #2077 → the harness a roster seat reaches the board through (free text)
+  'scrum:opensWhen': 'scrum:opensWhen',   // #2077 → human | always | asked (unset: not confirmed)
+  'scrum:dependsOnCredential': 'scrum:dependsOnCredential',   // #2077 → a credential LABEL the seat stops without (never an account)
   'scrum:poSeat': 'scrum:poSeat',   // #1764 → roles.po, the seat holding the Product Owner grant (#1368)
   'scrum:color': 'color',   // #1764 → a roster seat's hex colour (roster.json `color`)
   'scrum:glyph': 'glyph',   // #1764 → a roster seat's glyph (roster.json `glyph`)

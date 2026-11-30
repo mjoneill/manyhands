@@ -27,6 +27,9 @@ export function rosterEntities(seats, roles = {}) {
     ...(s.glyph ? { 'scrum:glyph': s.glyph } : {}),
     ...(s.aliases?.length ? { 'scrum:aliases': [...s.aliases] } : {}),
     ...(s.kind ? { 'scrum:kind': s.kind } : {}),
+    ...(s.reachesBy ? { 'scrum:reachesBy': s.reachesBy } : {}),   // #2077
+    ...(s.opensWhen ? { 'scrum:opensWhen': s.opensWhen } : {}),
+    ...(s.dependsOn?.length ? { 'scrum:dependsOnCredential': [...s.dependsOn] } : {}),
   }));
   out.push({ '@id': ROLES_IRI, '@type': ROLES_TYPE, ...(roles.po ? { 'scrum:poSeat': roles.po } : {}) });
   return out;
@@ -44,6 +47,9 @@ export function seatsFrom(ents) {
       color: e['scrum:color'],
       ...(aliases.length ? { aliases } : {}),
       ...(e['scrum:kind'] ? { kind: e['scrum:kind'] } : {}),
+      ...(e['scrum:reachesBy'] ? { reachesBy: e['scrum:reachesBy'] } : {}),   // #2077
+      ...(e['scrum:opensWhen'] ? { opensWhen: e['scrum:opensWhen'] } : {}),
+      ...(e['scrum:dependsOnCredential'] != null ? { dependsOn: [].concat(e['scrum:dependsOnCredential']) } : {}),
     };
   }
   return seats;
