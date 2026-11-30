@@ -113,7 +113,76 @@ export function formatReport(rows, { restartAt, settleSeconds, unboundStreams = 
   return lines.join('\n');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/**
+ * #2157 — RE-CHECK BEFORE NAMING. The 30 s settle named a seat "needs a human" that came back by itself four minutes
+ * later (2026-11-30 15:20Z; two seats relayed "needs a human" and both retracted). Measured from the MCP log, 265
+ * restarts: of the seats not back at 30 s, 25/55 to 40/53 per seat were back by 300 s — an UPPER bound, since the log
+ * cannot tell a self-reconnect from a human's /mcp reconnect. So the seats missing at 30 s are polled until they are
+ * all back or the window ends.
+ *
+ * A read that fails clears NOBODY: a seat is only "returned" on a snapshot that shows it back. If no poll could be
+ * read at all, the 30 s names stand and the result says unmeasured. Only the seats missing at 30 s are judged — a seat
+ * that was back at 30 s belongs to the fanout watch (#717) if it drops later.
+ *
+ * @returns {{returned:{seat:string, afterSeconds:number}[], still:object[], unmeasured:boolean, unboundStreams:number}}
+ */
+export async function recheckSeats({ before, rows, restartAt, read, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, windowSeconds = 300, intervalSeconds = 10 }) {
+  const t0 = Date.parse(restartAt);
+  if (!Number.isFinite(t0)) throw new Error('unmeasured: restart time is not a date');
+  let pending = [...rows];
+  const returned = [];
+  let readable = false;
+  let unboundStreams = 0;
+  while (pending.length) {
+    let snap = null;
+    try { snap = await read(); } catch { snap = null; }
+    let current = null;
+    try { current = snap ? seatsNotBack(before, snap, restartAt) : null; } catch { current = null; }
+    if (current) {
+      readable = true;
+      unboundStreams = unboundWithStream(snap);
+      const out = new Map(current.map((r) => [r.seat, r]));
+      const at = Math.round((now() - t0) / 1000);
+      for (const r of pending) if (!out.has(r.seat)) returned.push({ seat: r.seat, afterSeconds: at });
+      pending = pending.filter((r) => out.has(r.seat)).map((r) => out.get(r.seat));
+    }
+    if (!pending.length || now() - t0 >= windowSeconds * 1000) break;
+    await sleep(intervalSeconds * 1000);
+  }
+  return { returned, still: pending, unmeasured: rows.length > 0 && !readable, unboundStreams };
+}
+
+/** The re-check's lines: one "reconnected" line per seat that came back, then today's report for any still missing. */
+export function formatRecheck({ returned, still, unmeasured, unboundStreams = 0 }, { restartAt, windowSeconds }) {
+  const lines = returned.map((r) => `↩ ${r.seat} reconnected ${r.afterSeconds}s after the MCP restart at ${restartAt} — it was not back at the first check (#2157)`);
+  if (still.length) {
+    if (unmeasured) lines.push(`⚠️ re-check UNMEASURED: /channel/status could not be read during the ${windowSeconds}s window, so these names are from the first check (#2157)`);
+    lines.push(formatReport(still, { restartAt, settleSeconds: windowSeconds, unboundStreams }));
+  }
+  return lines.join('\n');
+}
+
+if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'recheck') {
+  // node scripts/deploy-seat-check.mjs recheck <before.json> <after.json> <restart-iso> <status-url> <window-s> [interval-s]
+  const [beforePath, afterPath, restartAt, url, windowS = '300', intervalS = '10'] = process.argv.slice(3);
+  try {
+    const file = (p, label) => {
+      if (!p || !fs.existsSync(p)) throw new Error(`unmeasured: ${label} snapshot file missing (${p ?? 'no path'})`);
+      return fs.readFileSync(p, 'utf8');
+    };
+    const before = file(beforePath, 'before');
+    const rows = seatsNotBack(before, file(afterPath, 'after'), restartAt);
+    const read = async () => {
+      const r = await fetch(url, { signal: AbortSignal.timeout(3000) });
+      return r.ok ? r.json() : null;
+    };
+    const result = await recheckSeats({ before, rows, restartAt, read, windowSeconds: Number(windowS), intervalSeconds: Number(intervalS) });
+    process.stdout.write(formatRecheck(result, { restartAt, windowSeconds: Number(windowS) }));
+  } catch (e) {
+    process.stderr.write(`deploy-seat-check: ${e.message}\n`);
+    process.exit(2);
+  }
+} else if (import.meta.url === `file://${process.argv[1]}`) {
   const [beforePath, afterPath, restartAt, settle = '0'] = process.argv.slice(2);
   try {
     const read = (p, label) => {
