@@ -1230,6 +1230,9 @@ function agentRow(a) {
   });
   row.querySelector('[data-agent-save]').addEventListener('click', async () => {
     const btn = row.querySelector('[data-agent-save]'); btn.disabled = true;
+    // #1715 — say a save is PENDING before it is sent. Without this the previous save's "Saved" stays on screen for
+    // the whole request, so the page asserted success before this save had landed (and a test reading on `ok` raced it).
+    msg.textContent = 'Saving…'; msg.className = 'msg';
     const q = (sel) => row.querySelector(sel);
     const thinking = q('[data-agent-thinking]').value;
     const body = {
