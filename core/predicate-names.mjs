@@ -297,6 +297,9 @@ export const PREDICATE_SOURCE = Object.freeze({
   // schema:agent is SHARED with the work-ledger transitions above: one relation, one name.
   'scrum:clearing': null,                   // minted edge: blocker → its clearing Action
   'scrum:recordedBy': 'blockers',           // the entry's recordedBy, server-stamped
+  // #2151 — when the wait opened and who opened it, server-stamped on the opening write.
+  'scrum:openedBy': 'blockers',
+  'scrum:openedAt': 'blockers',
   'schema:object': 'blockers',              // the entry's object: a commit or a card
   'schema:endTime': 'blockers',             // the entry's recordedAt
   'schema:actionStatus': null,              // always CompletedActionStatus; minted

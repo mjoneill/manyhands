@@ -26,6 +26,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { patchWithVersion } from './helpers/versioned-patch.mjs';
+// #2151 — blockers now carry the server's `openedBy` / `openedAt` stamp (pinned in waiting-on-pass-2151.test.mjs); this
+// file pins the rest of the entry's shape, so it compares with the stamp set aside.
+const unstamped = (bs) => (bs || []).map(({ openedBy, openedAt, ...b }) => b);
 
 const api = async (baseUrl, method, path, body) => {
   const res = await fetch(`${baseUrl}${path}`, {
@@ -68,7 +71,7 @@ test('#2112 a person blocker\'s kind round-trips through the card and into the g
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(fresh.body.blockers,
+    assert.deepEqual(unstamped(fresh.body.blockers),
       [{ person: 'ada', kind: 'review', status: 'open', note: 'check commit abc' }]);
     assert.deepEqual(await kindsInGraph(s.baseUrl), ['review']);
   } finally { await s.stop(); }
@@ -183,7 +186,7 @@ test('#2112 a blocker can say "anyone but <builder>", and it reaches the graph w
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(fresh.body.blockers,
+    assert.deepEqual(unstamped(fresh.body.blockers),
       [{ anyoneBut: 'ada', kind: 'review', status: 'open', note: 'review commit abc' }]);
     const rows = await anyoneButIn(s.baseUrl);
     assert.equal(rows.length, 1);
@@ -236,7 +239,7 @@ test('#2112 blockersUpsert matches an "anyone but" entry on its target, so a cle
     });
     assert.equal(b.status, 200, JSON.stringify(b.body));
     const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(fresh.body.blockers,
+    assert.deepEqual(unstamped(fresh.body.blockers),
       [{ anyoneBut: 'ada', kind: 'review', status: 'cleared', note: 'bo reviewed abc' }]);
   } finally { await s.stop(); }
 });
@@ -256,7 +259,7 @@ test('#2112 two "anyone but" entries are two targets: an upsert clears the one i
     });
     assert.equal(up.status, 200, JSON.stringify(up.body));
     const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(fresh.body.blockers, [
+    assert.deepEqual(unstamped(fresh.body.blockers), [
       { anyoneBut: 'bo', kind: 'review', status: 'open' },
       { anyoneBut: 'ada', kind: 'review', status: 'cleared' },
     ]);
@@ -282,7 +285,7 @@ test('#2112 clearing a blocker by upsert without restating the kind keeps the ki
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(fresh.body.blockers, [{ person: 'ada', status: 'cleared', kind: 'review' }],
+    assert.deepEqual(unstamped(fresh.body.blockers), [{ person: 'ada', status: 'cleared', kind: 'review' }],
       'the kind survives; the note goes, as insert-or-replace has always done');
     assert.deepEqual(await kindsInGraph(s.baseUrl), ['review']);
   } finally { await s.stop(); }
@@ -324,7 +327,7 @@ test('#2112 a card CREATED with a kinded blocker carries it, and an unknown kind
       blockers: [{ anyoneBut: 'ada', kind: 'review', status: 'open' }],
     });
     assert.ok(ok.status === 200 || ok.status === 201, JSON.stringify(ok.body));
-    assert.deepEqual(ok.body.blockers, [{ anyoneBut: 'ada', kind: 'review', status: 'open' }]);
+    assert.deepEqual(unstamped(ok.body.blockers), [{ anyoneBut: 'ada', kind: 'review', status: 'open' }]);
     const bad = await api(s.baseUrl, 'POST', '/api/cards', {
       title: 'made wrong', type: 'task', column: 'backlog', createdBy: 'ada',
       blockers: [{ person: 'ada', kind: 'vibes', status: 'open' }],

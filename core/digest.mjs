@@ -51,6 +51,8 @@ const VERB = {
   'unregistered-kinds': 'kind_register',
   'unregistered-predicates': 'predicate_register',
   'phantom-block': 'clear the blocker entry (blockersUpsert status:cleared) or move the card',
+  // #2151 — an answer is a post on the card from anyone but the wait's opener; clearing it ends the wait too.
+  'unanswered-human-wait': 'answer on the card: clear the blocker (blockersUpsert status:cleared, note says who decided) or say why only they can',
 };
 
 function ageLabel(firstSeenAt, now) {

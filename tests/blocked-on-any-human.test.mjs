@@ -42,6 +42,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { patchWithVersion } from './helpers/versioned-patch.mjs';
+// #2151 — blockers now carry the server's `openedBy` / `openedAt` stamp (pinned in waiting-on-pass-2151.test.mjs); this
+// file pins the rest of the entry's shape, so it compares with the stamp set aside.
+const unstamped = (bs) => (bs || []).map(({ openedBy, openedAt, ...b }) => b);
 
 // Same shape the #881 suite defines locally — the harness exports the server,
 // not a client.
@@ -80,7 +83,7 @@ test('#966 a blocker can say ANY HUMAN, naming nobody', async () => {
     assert.equal(r.body.ignoredFields, undefined, 'must not be validated-then-discarded');
 
     const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(fresh.body.blockers,
+    assert.deepEqual(unstamped(fresh.body.blockers),
       [{ anyHuman: true, status: 'open', note: 'one bounded round trip' }]);
   } finally { await s.stop(); }
 });
