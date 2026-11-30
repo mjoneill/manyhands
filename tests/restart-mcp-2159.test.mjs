@@ -17,6 +17,8 @@
  *   H4  no before-snapshot (MCP unreadable): it still restarts, and the room is told the check is UNMEASURED, exit 3
  *   H5  the operation lock is held by someone else: it refuses, exit 1, and the restart command never runs
  *   H6  the lock it took is released when it finishes, including on the re-check path
+ *   H7  the ADVERTISED command, with neither DEPLOY_LOCK nor DEPLOY_SHA_STAMP set, refuses: exit 1, no restart, no post
+ *       (an unlocked hand restart could land inside a deploy). CONTROL: RESTART_MCP_UNLOCKED=1 does restart, said aloud
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,12 +63,13 @@ async function fake({ before, after }) {
 
 function run(f, { lock, extraEnv = {} } = {}) {
   return new Promise((resolve) => {
+    const env = { ...process.env };
+    delete env.DEPLOY_LOCK; delete env.DEPLOY_SHA_STAMP;
     const p = spawn('sh', [SCRIPT, 'test restart'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
-        ...process.env,
-        DEPLOY_LOCK: lock,
-        DEPLOY_SHA_STAMP: '',
+        ...env,
+        ...(lock ? { DEPLOY_LOCK: lock } : {}),
         RESTART_MCP_STATUS_URL: `${f.base}/channel/status`,
         SEAT_DEFER_POST_URL: `${f.base}/api/conversations`,
         RESTART_MCP_KICK: `curl -fsS ${f.base}/kick >/dev/null`,
@@ -165,4 +168,19 @@ test('#2159 H6 the lock it took is released when it finishes, on the plain path 
       assert.match(lockStatus(lock), /free/, `lock released: ${lockStatus(lock)}`);
     } finally { await f.close(); }
   }
+});
+
+test('#2159 H7 the advertised command with no lock location refuses; RESTART_MCP_UNLOCKED=1 is the said-aloud override', { timeout: 30000 }, async () => {
+  const f = await fake({ before: BEFORE, after: () => ({ seats: { ada: seat(now()), bo: seat(now()) } }) });
+  try {
+    const r = await run(f, {});
+    assert.equal(r.code, 1, r.out + r.err);
+    assert.match(r.out, /operation lock UNAVAILABLE: set DEPLOY_SHA_STAMP/);
+    assert.equal(f.kicks(), 0, 'no restart without the lock');
+    assert.deepEqual(f.posts, [], 'and nothing posted');
+    const o = await run(f, { extraEnv: { RESTART_MCP_UNLOCKED: '1' } });
+    assert.equal(o.code, 0, o.out + o.err);
+    assert.equal(f.kicks(), 1, 'CONTROL: the explicit override restarts');
+    assert.match(o.out, /restarting UNLOCKED/);
+  } finally { await f.close(); }
 });

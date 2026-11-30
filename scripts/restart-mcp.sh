@@ -16,10 +16,11 @@
 # where the humans who can run /mcp reconnect read.
 #
 # Usage (from a deploy clone or the serve tree):
-#   DEPLOY_SHA_STAMP=<stamp> sh scripts/restart-mcp.sh ["why"]
+#   DEPLOY_SHA_STAMP=<stamp> sh scripts/restart-mcp.sh ["why"]     refuses without DEPLOY_SHA_STAMP or DEPLOY_LOCK
 #
 # Environment (defaults in brackets):
-#   DEPLOY_LOCK / DEPLOY_SHA_STAMP  where the operation lock lives (see operation-lock.sh); neither = unlocked, said aloud
+#   DEPLOY_LOCK / DEPLOY_SHA_STAMP  where the operation lock lives (see operation-lock.sh); neither = REFUSE
+#   RESTART_MCP_UNLOCKED     [unset] 1 = restart without the lock when neither is set (said aloud)
 #   RESTART_MCP_STATUS_URL   [http://127.0.0.1:3001/channel/status]
 #   SEAT_DEFER_POST_URL      [http://127.0.0.1:3141/api/conversations]  where the room is told
 #   RESTART_MCP_KICK         [launchctl kickstart -k gui/<uid>/com.scrumboard.mcp]
@@ -70,8 +71,14 @@ unmeasured() {
 }
 
 # The lock first, as deploy.sh does: two operators restarting the same service unseen is #1399.
+# Without a lock location it REFUSES (unlike deploy.sh, which warns and goes on): an unlocked hand restart can land in
+# the middle of a deploy, which is the race the lock exists for. RESTART_MCP_UNLOCKED=1 is the said-aloud override.
 if [ -z "${DEPLOY_LOCK:-}" ] && [ -z "${DEPLOY_SHA_STAMP:-}" ]; then
-  say "⚠️ operation lock UNAVAILABLE (neither DEPLOY_LOCK nor DEPLOY_SHA_STAMP set) — restarting UNLOCKED"
+  if [ "${RESTART_MCP_UNLOCKED:-}" != 1 ]; then
+    say "⛔ operation lock UNAVAILABLE: set DEPLOY_SHA_STAMP (the lock lives beside the stamp) or DEPLOY_LOCK, so this restart cannot overlap a deploy (#1399). Nothing was restarted. RESTART_MCP_UNLOCKED=1 restarts without the lock."
+    exit 1
+  fi
+  say "⚠️ operation lock UNAVAILABLE and RESTART_MCP_UNLOCKED=1 — restarting UNLOCKED"
 elif sh "$OP_LOCK" acquire mcp-restart "$HOLDER" "restart-mcp.sh: $WHY"; then
   LOCK_HELD=1
 else
