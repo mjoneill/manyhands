@@ -14,6 +14,7 @@
 #   seat_defer_flush            on exit: post the held report, once
 #   seat_defer_traps            INT/TERM end the run through the EXIT trap
 #   seat_post "<text>"          post text to the commons as the board
+#   SEAT_DEFER_RUN              what ended first, in the flushed report [the deploy] (#2159: restart-mcp.sh)
 SEAT_DEFER_LOADED=1
 SEAT_DEFER_REPORT=""
 SEAT_DEFER_POST_URL="${SEAT_DEFER_POST_URL:-http://127.0.0.1:3141/api/conversations}"
@@ -28,7 +29,7 @@ seat_defer_flush() {
   [ -n "$SEAT_DEFER_REPORT" ] || return 0
   _sd_r="$SEAT_DEFER_REPORT"; SEAT_DEFER_REPORT=""
   _sd_r="$_sd_r
-   ⚠️ the re-check did not complete (the deploy ended first), so these names are from the first check and were not re-checked (#2157)."
+   ⚠️ the re-check did not complete (${SEAT_DEFER_RUN:-the deploy} ended first), so these names are from the first check and were not re-checked (#2157)."
   printf '%s\n' "$_sd_r"
   seat_post "$_sd_r" || printf '%s\n' "   (seat report not posted to the commons — tell the room by hand)"
 }

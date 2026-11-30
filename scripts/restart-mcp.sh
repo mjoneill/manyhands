@@ -1,0 +1,123 @@
+#!/bin/sh
+# #2159 — RESTART MCP BY HAND WITH THE SAME SEAT CHECK A DEPLOY RUNS.
+#
+# deploy.sh names every seat its MCP restart drops (#1324), re-checking a seat
+# missing at the settle before it asks a human (#2157). But when MCP is stuck on
+# the old tree, deploy.sh's own advice was "kickstart it by hand" — and a bare
+# `launchctl kickstart` runs no seat check at all. On 2026-11-30 a hand kickstart
+# at 21:08:12Z dropped a seat; the deploy that followed took its before-snapshot
+# AFTER that, so it reported "every seat is receiving again" while one seat sat
+# deaf, and nobody was told.
+#
+# This script is the hand restart. It takes the before-snapshot, restarts MCP,
+# and reports exactly as deploy.sh does: a seat missing at the settle is polled
+# until it is back or the window ends, a seat that came back is reported once as
+# "reconnected after Ns", and a seat still missing is named to the room, which is
+# where the humans who can run /mcp reconnect read.
+#
+# Usage (from a deploy clone or the serve tree):
+#   DEPLOY_SHA_STAMP=<stamp> sh scripts/restart-mcp.sh ["why"]
+#
+# Environment (defaults in brackets):
+#   DEPLOY_LOCK / DEPLOY_SHA_STAMP  where the operation lock lives (see operation-lock.sh); neither = unlocked, said aloud
+#   RESTART_MCP_STATUS_URL   [http://127.0.0.1:3001/channel/status]
+#   SEAT_DEFER_POST_URL      [http://127.0.0.1:3141/api/conversations]  where the room is told
+#   RESTART_MCP_KICK         [launchctl kickstart -k gui/<uid>/com.scrumboard.mcp]
+#   RESTART_MCP_SETTLE       [30]   seconds before the first check
+#   RESTART_MCP_RECHECK      [300]  seconds after the restart before a missing seat is named
+#   RESTART_MCP_INTERVAL     [10]   seconds between re-check polls
+#   RESTART_MCP_HOLDER       [$USER-restart-mcp]
+#
+# Exit: 0 checked (whatever the check found — it reports, it does not block);
+#       1 the lock is held by someone else, or the restart itself failed;
+#       3 the seat check could not be measured (said in the room, too).
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/deploy-seat-defer.sh"
+SEAT_DEFER_RUN="the hand restart"
+CHECK="$HERE/deploy-seat-check.mjs"
+OP_LOCK="$HERE/operation-lock.sh"
+STATUS_URL="${RESTART_MCP_STATUS_URL:-http://127.0.0.1:3001/channel/status}"
+KICK="${RESTART_MCP_KICK:-launchctl kickstart -k gui/$(id -u)/com.scrumboard.mcp}"
+SETTLE="${RESTART_MCP_SETTLE:-30}"
+RECHECK="${RESTART_MCP_RECHECK:-300}"
+INTERVAL="${RESTART_MCP_INTERVAL:-10}"
+HOLDER="${RESTART_MCP_HOLDER:-${USER:-operator}-restart-mcp}"
+WHY="${1:-hand restart}"
+
+say() { printf '%s\n' "$*"; }
+LOCK_HELD=""
+BEFORE=""; AFTER=""
+release_lock() {
+  [ -n "$LOCK_HELD" ] || return 0
+  sh "$OP_LOCK" release mcp-restart "$HOLDER" >/dev/null 2>&1 || true
+  LOCK_HELD=""
+}
+on_exit() {
+  seat_defer_flush
+  release_lock
+  [ -n "$BEFORE" ] && rm -f "$BEFORE"
+  [ -n "$AFTER" ] && rm -f "$AFTER"
+}
+trap on_exit EXIT
+seat_defer_traps
+
+unmeasured() {
+  _u="⚠️ MCP was restarted by hand at ${RESTART_AT:-an unknown time} (${HOLDER}), and the seat check is UNMEASURED: $1. Every Claude Code seat: if posts stop reaching you, a human at your terminal runs /mcp reconnect (#2159, #1324)."
+  say "$_u"
+  seat_post "$_u" || say "   (not posted to the commons — tell the room by hand)"
+  exit 3
+}
+
+# The lock first, as deploy.sh does: two operators restarting the same service unseen is #1399.
+if [ -z "${DEPLOY_LOCK:-}" ] && [ -z "${DEPLOY_SHA_STAMP:-}" ]; then
+  say "⚠️ operation lock UNAVAILABLE (neither DEPLOY_LOCK nor DEPLOY_SHA_STAMP set) — restarting UNLOCKED"
+elif sh "$OP_LOCK" acquire mcp-restart "$HOLDER" "restart-mcp.sh: $WHY"; then
+  LOCK_HELD=1
+else
+  exit 1
+fi
+
+# The before-snapshot. A restart is still allowed without one (a wedged MCP is exactly when you need
+# it), but then nobody can be named, so the room is told the check is unmeasured.
+BEFORE="$(mktemp -t seats-before.XXXXXX)"
+curl -fsS --max-time 3 "$STATUS_URL" >"$BEFORE" 2>/dev/null || : >"$BEFORE"
+
+seat_post "MAINTENANCE: restarting com.scrumboard.mcp by hand (${HOLDER}: ${WHY}). Claude Code streams will drop; this restart names any seat that does not come back (#2159)." \
+  || say "   (maintenance notice not posted to the commons)"
+RESTART_AT="$(node -e 'process.stdout.write(new Date().toISOString())')"
+if ! sh -c "$KICK"; then
+  say "⛔ the restart command failed: $KICK"
+  exit 1
+fi
+say "↻ MCP restarted at $RESTART_AT"
+
+[ -s "$BEFORE" ] || unmeasured "there was no before-snapshot ($STATUS_URL could not be read before the restart)"
+
+say "⏳ waiting ${SETTLE}s for seats to reconnect before naming who did not (#1324)"
+sleep "$SETTLE"
+AFTER="$(mktemp -t seats-after.XXXXXX)"
+curl -fsS --max-time 3 "$STATUS_URL" >"$AFTER" 2>/dev/null || : >"$AFTER"
+REPORT="$(node "$CHECK" "$BEFORE" "$AFTER" "$RESTART_AT" "$SETTLE")" \
+  || unmeasured "the first check could not read the seats table"
+
+if [ -z "$REPORT" ]; then
+  say "✓ every seat that was receiving before the restart is receiving again and has spoken since (${SETTLE}s settle)"
+  exit 0
+fi
+
+# Someone is missing at the settle. Hold that report (an interrupted wait still names them), release
+# the lock (the poll only reads), and re-check before asking a human (#2157).
+seat_defer_arm "$REPORT"
+release_lock
+say "⏳ $(printf '%s\n' "$REPORT" | grep -cE '^   [^ ].* (dropped|held) ') seat(s) not back ${SETTLE}s after the restart — re-checking up to ${RECHECK}s after it before naming anyone (#2157)"
+if FINAL="$(node "$CHECK" recheck "$BEFORE" "$AFTER" "$RESTART_AT" "$STATUS_URL" "$RECHECK" "$INTERVAL")"; then
+  seat_defer_disarm
+  if [ -n "$FINAL" ]; then
+    say "$FINAL"
+    seat_post "$FINAL" || say "   (seat report not posted to the commons — tell the room by hand)"
+  fi
+  exit 0
+fi
+say "⚠️ seat re-check UNMEASURED — the first check's names are posted instead"
+exit 3

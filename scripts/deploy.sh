@@ -186,7 +186,8 @@ export_tree() {
 $holders
    This deploy does NOT restart them to clear this check. Restarting a service (above all
    the graph executor) needs its own plan and the owner's go; once they run from $SERVE,
-   deploy again."
+   deploy again. If the holder is MCP: sh scripts/restart-mcp.sh \"MCP off .previous\" — it
+   names any seat the restart drops (#2159); a bare launchctl kickstart checks nobody."
     elif [ "$inuse_rc" -le 1 ] && [ -z "$inuse_out" ] && [ -z "$inuse_err" ]; then
       :   # lsof's "no matching files": nothing references it
     else
@@ -537,7 +538,7 @@ if [ -f "$RS_SCRIPT" ]; then
   node "$RS_SCRIPT" --serve "$SERVE" --under-lock deploy --holder "$OP_HOLDER" || RESTART_STALE_RC=$?
   [ "$RESTART_STALE_RC" = 3 ] && report_serve_cwd
   # 4 = everything restarted except MCP: ACTION NEEDED, not FAILED (the exit stays 4)
-  [ "$RESTART_STALE_RC" = 4 ] && say "👉 ACTION NEEDED (not a failure): MCP is still on the old tree — kickstart it by hand, then every Claude Code seat runs /mcp reconnect scrum-board"
+  [ "$RESTART_STALE_RC" = 4 ] && say "👉 ACTION NEEDED (not a failure): MCP is still on the old tree — restart it with: sh scripts/restart-mcp.sh \"MCP off .previous\" (it names any seat the restart drops, #2159; a bare launchctl kickstart checks nobody)"
 else
   say "⚠️ no $RS_SCRIPT in the clone — nothing the swap left behind is restarted"
   report_serve_cwd
