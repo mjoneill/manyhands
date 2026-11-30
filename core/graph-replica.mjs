@@ -137,6 +137,7 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:assignee', 'scrum:blockedByAnyHuman', 'scrum:derivedFrom',
   'scrum:blockerKind', 'scrum:blockedByAnyoneBut',   // #2112 — review | decision | permission | witness
   'scrum:clearing', 'scrum:recordedBy', 'schema:object', 'schema:endTime', 'schema:actionStatus',   // #2112 slice 3
+  'scrum:openedBy', 'scrum:openedAt',   // #2151 — when the wait opened, and who opened it (server-stamped)
   'schema:ReviewAction', 'schema:ChooseAction', 'schema:AuthorizeAction', 'schema:WatchAction', 'schema:CompletedActionStatus',
   'scrum:ofCard', 'scrum:blockedBy', 'scrum:expect', 'scrum:ask', 'scrum:claim',
   'scrum:compareLeft', 'scrum:compareOp', 'scrum:compareRight',   // #1610 — a two-read tripwire's parts
@@ -1851,6 +1852,12 @@ export function projectEntity(store, e) {
           add(act, nn(SC + 'actionStatus'), nn(SC + 'CompletedActionStatus'));
           add(bn, nn(S + 'clearing'), act);
         };
+        // #2151 — the wait's age, so "how long has this waited on him" is a read, not an event-log walk.
+        // Absent on a blocker that opened before the stamp existed: no triple, never an invented time.
+        const emitOpened = (bn, b) => {
+          if (b.openedBy) add(bn, nn(S + 'openedBy'), personRef(b.openedBy));
+          if (b.openedAt) add(bn, nn(S + 'openedAt'), lit(b.openedAt));
+        };
         for (const [bi, b] of (e['scrum:blockers'] || []).entries()) {
           if (!b) continue;
 
@@ -1893,6 +1900,7 @@ export function projectEntity(store, e) {
             if (b.status) add(bn, nn(S + 'status'), lit(b.status));
             if (b.note) add(bn, nn(S + 'note'), lit(b.note));
             if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));   // #2112
+            emitOpened(bn, b);
             emitClearing(bn, bi, b, b.recordedBy);
             continue;
           }
@@ -1908,6 +1916,7 @@ export function projectEntity(store, e) {
             if (b.status) add(bn, nn(S + 'status'), lit(b.status));
             if (b.note) add(bn, nn(S + 'note'), lit(b.note));
             if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));
+            emitOpened(bn, b);
             emitClearing(bn, bi, b, b.recordedBy);
             continue;
           }
@@ -1925,6 +1934,7 @@ export function projectEntity(store, e) {
             if (b.status) add(bn, nn(S + 'status'), lit(b.status));
             if (b.note) add(bn, nn(S + 'note'), lit(b.note));
             if (b.kind) add(bn, nn(S + 'blockerKind'), lit(b.kind));   // #2112
+            emitOpened(bn, b);
             emitClearing(bn, bi, b, b.person);
             continue;
           }

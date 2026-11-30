@@ -28,6 +28,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { patchWithVersion } from './helpers/versioned-patch.mjs';
+// #2151 — blockers now carry the server's `openedBy` / `openedAt` stamp (pinned in waiting-on-pass-2151.test.mjs); this
+// file pins the rest of the entry's shape, so it compares with the stamp set aside.
+const unstamped = (bs) => (bs || []).map(({ openedBy, openedAt, ...b }) => b);
 
 const api = async (baseUrl, method, path, body) => {
   const res = await fetch(`${baseUrl}${path}`, {
@@ -61,7 +64,7 @@ test('#881 a card can be blocked on a PERSON, with no blocking card', async () =
     assert.equal(r.body.ignoredFields, undefined, 'must not be validated-then-discarded');
 
     const fresh = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(fresh.body.blockers,
+    assert.deepEqual(unstamped(fresh.body.blockers),
       [{ person: 'ada', status: 'open', note: 'edit-mode choice' }]);
   } finally { await s.stop(); }
 });

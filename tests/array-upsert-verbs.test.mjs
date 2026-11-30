@@ -15,6 +15,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { patchWithVersion } from './helpers/versioned-patch.mjs';
+// #2151 — blockers now carry the server's `openedBy` / `openedAt` stamp (pinned in waiting-on-pass-2151.test.mjs); this
+// file pins the rest of the entry's shape, so it compares with the stamp set aside.
+const unstamped = (bs) => (bs || []).map(({ openedBy, openedAt, ...b }) => b);
 
 async function api(baseUrl, method, path, body) {
   const payload = body ? JSON.stringify(body) : undefined;
@@ -134,7 +137,7 @@ test('#1137 blockersUpsert keys on card | person | anyHuman; checksUpsert keys o
     });
     assert.equal(u.status, 200, JSON.stringify(u.body));
     const g = await api(s.baseUrl, 'GET', '/api/cards/1');
-    assert.deepEqual(g.body.blockers, [
+    assert.deepEqual(unstamped(g.body.blockers), [
       { card: 2, owner: 'ada', status: 'cleared', note: 'shipped' },
       { card: 3, owner: 'ada', status: 'open' },
       { person: 'grace', status: 'cleared' },

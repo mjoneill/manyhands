@@ -58,6 +58,7 @@ import { REACTION_BATCH_MAX, normalizeReactionEmoji, topEmoji, TOP_DAYS, TOP_DAY
 import { BOARD_TOOLS } from './core/board-tools.mjs';
 import { resolveAttachedTo } from './core/attached-to.mjs'; // #761
 import { attachNudge } from './core/attach-nudge.mjs'; // #695
+import { EventEmitter } from 'node:events';   // #2151 — the request a board post after a write is sent as
 import { withAttachmentFence, FENCE_BUSY, DEFAULT_WAIT_MS as DEFAULT_FENCE_WAIT_MS } from './core/attachment-fence.mjs';   // #1648
 import { promptGrantConflict, promptGrantWarning } from './core/prompt-grants.mjs'; // #1242
 import { cardContentKey } from './core/card-content-key.mjs';
@@ -8106,7 +8107,42 @@ if (shortenTypeIri(`${SCRUM_NS}Card`) !== 'scrum:Card') {
   throw new Error(`SCRUM_NS (${SCRUM_NS}) disagrees with shortenTypeIri — two spellings of the vocabulary base`);
 }
 
+// #2151 — the waits that opened before `openedAt` existed have no opening moment. They count from this cutoff, the moment
+// the check shipped, so every one of them is in the first digest, and a post written before the question existed (the
+// morning's ordinary discussion on the same card) does not count as an answer to it (PO review, 9f706653).
+const UNANSWERED_WAIT_SINCE = '2026-11-30T00:20:00.000Z';
+const SEAT_KEY_RE = /^[A-Za-z0-9_-]+$/;
+/**
+ * #2151 (PO, v5) — the human-wait check's query, built per run from the live roster's humans, so it needs no copy of the
+ * roster in the graph and names nobody in code. A key that is not a plain seat key is left out rather than spliced in.
+ */
+function unansweredHumanWaitQuery(roster) {
+  const humans = Object.entries(roster || {}).filter(([k, v]) => v && v.kind === 'human' && SEAT_KEY_RE.test(k)).map(([k]) => k);
+  const values = humans.map((k) => `<https://scrumboard.local/person/${k}>`).join(' ');
+  return 'SELECT ?card ?waitingOn ?since WHERE { '
+    + `VALUES ?who { ${values} } `
+    + '?b scrum:blocks ?c ; scrum:status "open" ; scrum:blockedByPerson ?who . '
+    + '?c schema:identifier ?card ; scrum:column ?col . FILTER(?col != <https://scrumboard.local/column/done>) '
+    + 'OPTIONAL { ?b scrum:openedAt ?openedAt } OPTIONAL { ?b scrum:openedBy ?opener } '
+    + `BIND(COALESCE(STR(?openedAt), "${UNANSWERED_WAIT_SINCE}") AS ?from) `
+    + 'BIND(COALESCE(STR(?openedAt), "not recorded") AS ?since) '
+    + 'BIND(STRAFTER(STR(?who), "/person/") AS ?waitingOn) '
+    + 'FILTER NOT EXISTS { ?p schema:about ?c ; schema:author ?a ; schema:dateCreated ?t . '
+    + 'FILTER(?a != <https://scrumboard.local/person/board> && (!BOUND(?opener) || ?a != ?opener) && STR(?t) > ?from) } }';
+}
+
 const STANDING_CHECKS = [
+  {
+    // #2151 (the owner's design, commons 9d138a6c; PO v5) — A WAIT ON A HUMAN NOBODY HAS ANSWERED. The board asks the room
+    // when the wait opens; this is the row that keeps asking until someone does. It fails only while unanswered, so a
+    // wait the room has looked at leaves the digest instead of being re-listed daily (the flaw named on the card).
+    // ⚠️ AN ANSWER IS ANY POST, NOT A VERDICT: "+1, his" clears it. The check guarantees no wait goes unanswered; the
+    // quality of the answer is the room's, not the instrument's.
+    id: 'unanswered-human-wait',
+    claim: 'every open wait on a human has been answered on its card by someone other than the seat that opened it — '
+      + 'nobody is left waiting on a person because the room never asked whether it really needs them',
+    get query() { return unansweredHumanWaitQuery(currentRoster()); },
+  },
   {
     id: 'phantom-block',
     // ⛔⛔ #895 — THE CLAIM AND THE QUERY WERE TWO HALVES OF ONE RULE AND ONLY
@@ -9366,7 +9402,7 @@ const BLOCKER_KINDS = new Set(['review', 'decision', 'permission', 'witness']);
 // verbatim and projected nowhere: a `kind` written then came back 200 and no query
 // could find it. All 177 live blockers on 2026-11-29 used only the first six.
 const BLOCKER_KEYS = new Set(['card', 'person', 'anyHuman', 'anyoneBut', 'owner', 'status', 'note', 'kind',
-  'object', 'recordedBy', 'recordedAt']);
+  'object', 'recordedBy', 'recordedAt', 'openedBy', 'openedAt']);
 
 // #2112 slice 3 — the clearing record. `object` names what a clearing checked: a full 40-character commit
 // sha, or a card (shortId, resolved to its id under the write lock). It is SHAPE-checked, not
@@ -9431,6 +9467,17 @@ function validateBlockers(blockers, current, incoming) {
         return 'recordedBy and recordedAt are stamped by the server from the write\'s `by` and its clock, on the '
           + 'write that records a clearing. Send `object` with status "cleared" and leave them out; sending '
           + 'back the values you read is fine.';
+      }
+    }
+    // #2151 — the wait's age is the server's too: `openedBy` / `openedAt` are stamped when a blocker opens. A caller
+    // may send back exactly what it read (a read-modify-write echo); any other value would let it set the age.
+    if (b.openedBy !== undefined || b.openedAt !== undefined) {
+      const key = ARRAY_UPSERT_KEY.blockers(b);
+      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === key);
+      if (!stored || stored.openedBy !== b.openedBy || stored.openedAt !== b.openedAt) {
+        return 'openedBy and openedAt are stamped by the server from the write\'s `by` and its clock, on the write '
+          + 'that opens the blocker, and kept until it is cleared. Leave them out; sending back the values you read '
+          + 'is fine.';
       }
     }
     if (b.kind === null) {
@@ -10214,6 +10261,27 @@ function finishBlockerRecords(data, blockers, prev, by) {
         + 'as moot: deciding the check is no longer needed is also a judgment about her own work. Any other seat '
         + 'or person can clear it, with `object` if the check was done or without it if it went moot.';
     }
+    // #2151 (PO, 78b4767a) — WHEN THE WAIT OPENED, and who opened it. Stamped on the write that OPENS a blocker: a
+    // new entry, or a reopen of a cleared one (a new wait, as a reopen also drops the clearing record). Every later
+    // write of the same open blocker keeps the first stamp, so an everyday re-write does not reset the age. A blocker
+    // that was already open before this field existed gets none: "not recorded" is true, "opened now" would not be.
+    // A clearing keeps the stamp it had, so the record says how long the wait lasted. A CARD blocker is not stamped: it
+    // is an edge between two cards, which already carry their own times, and no question is asked about it.
+    const openedFrom = before && before.openedAt !== undefined ? before : null;
+    const isCardEdge = !(b.card === undefined || b.card === null || b.card === '');
+    if (isCardEdge) {
+      delete b.openedBy;
+      delete b.openedAt;
+    } else if (b.status !== 'cleared' && (!before || before.status === 'cleared')) {
+      if (by) b.openedBy = by; else delete b.openedBy;
+      b.openedAt = now;
+    } else if (openedFrom) {
+      if (openedFrom.openedBy !== undefined) b.openedBy = openedFrom.openedBy; else delete b.openedBy;
+      b.openedAt = openedFrom.openedAt;
+    } else {
+      delete b.openedBy;
+      delete b.openedAt;
+    }
     if (b.status === 'cleared' && b.object !== undefined) {
       if (before && before.status === 'cleared' && before.object === b.object && before.recordedBy) {
         b.recordedBy = before.recordedBy;
@@ -10241,6 +10309,59 @@ function finishBlockerRecords(data, blockers, prev, by) {
     }
   }
   return null;
+}
+
+/**
+ * #2151 (the owner's design, commons 9d138a6c) — A WAIT ON A HUMAN IS DISCUSSED WHEN IT IS SET. When a write OPENS a
+ * blocker that names a roster seat of `kind: "human"` (a new entry, or a reopen of a cleared one: the same transition
+ * the openedAt stamp marks), the board asks the room once, on that card. Keyed on the roster's kind, never on a name,
+ * so every human on a board gets the same question. Agent seats are not asked about: the cost being saved is a
+ * human's attention.
+ *
+ * His question is kept in his words (PO, b13ee5bb), with the PO's second line after it.
+ */
+const WAIT_ASK_QUESTION = 'Is this a real block because of safety, security, privacy, or clarity, or something the room '
+  + 'should be able to resolve itself? Please weigh in.';
+function humanWaitsOpened(blockers, prev, roster) {
+  const seats = roster && typeof roster === 'object' ? roster : {};
+  return (Array.isArray(blockers) ? blockers : []).filter((b) => {
+    if (!b || typeof b !== 'object' || b.status === 'cleared' || typeof b.person !== 'string' || !b.person) return false;
+    if (seats[b.person]?.kind !== 'human') return false;
+    const before = (prev || []).find((p) => p && ARRAY_UPSERT_KEY.blockers(p) === ARRAY_UPSERT_KEY.blockers(b));
+    return !before || before.status === 'cleared';
+  });
+}
+function waitAskPost(card, b, roster) {
+  const name = (roster && roster[b.person]?.name) || b.person;
+  const oneLine = (t) => String(t).replace(/\s+/g, ' ').trim();
+  const kind = b.kind ? b.kind : 'no kind';
+  const ask = b.note && oneLine(b.note) ? `ask: ${oneLine(b.note)}` : '⚠️ no ask written';
+  const by = b.openedBy ? ` (opened by ${b.openedBy})` : '';
+  return {
+    author: CLAIM_ANNOUNCER,
+    attachedTo: card.id,
+    // A retried delivery of the same opening replays instead of posting twice (the graph path keys on author+requestId).
+    requestId: `wait-open-${crypto.createHash('sha256').update(`${card.id}|${b.person}|${b.openedAt || ''}`).digest('hex').slice(0, 40)}`,
+    body: `✋ #${card.shortId} "${oneLine(card.title || '')}" is now waiting on ${name}: ${kind} · ${ask}${by}. `
+      + `${WAIT_ASK_QUESTION} If it does need ${name}: what do we recommend, and why?`,
+  };
+}
+/**
+ * #2151 (PO, 78b4767a: best-effort after the commit) — send a board post through the ordinary POST /api/conversations
+ * handler, in a request context of its own, after the card write has landed. Not awaited by the write: a failed post
+ * never costs the write, and is logged with the card so a loss is findable. The handler is the same one every post
+ * takes, so the document path and the graph path (conversations unit on) both apply, with their checks.
+ */
+function postAsBoardAfterWrite(payload, why) {
+  const req = new EventEmitter();
+  Object.assign(req, { method: 'POST', url: '/api/conversations', headers: {}, _prebuffered: Buffer.from(JSON.stringify(payload)) });
+  let status = 0;
+  let out = '';
+  const res = { req, writeHead: (code) => { status = code; return res; }, setHeader() {}, end: (b) => { out = b == null ? '' : String(b); } };
+  return Promise.resolve()
+    .then(() => requestContext.run({ method: 'POST', shares: false, read: null }, () => handleCreateConversation(req, res)))
+    .then(() => { if (status !== 201 && status !== 200) console.error(`${why}: the post was not written (${status}): ${out.slice(0, 300)}`); })
+    .catch((e) => console.error(`${why}: the post was not written: ${e?.message ?? e}`));
 }
 
 function upsertArrayEntries(field, existing, entries) {
@@ -11694,6 +11815,7 @@ async function handleCreateCard(req, res) {
     let replayed = null;
     let createErr = null;
     let createHeld = null;   // #2112 — the Done guard, answered 409 like the PATCH
+    let createAsks = [];   // #2151 — a card born waiting on a human asks too
     // #280 — the dup warning. Computed against the board AS READ inside the
     // lock, so "a similar card was created a second ago" is inside the window
     // it is meant to catch. Derived only: it rides on the 201 and is never
@@ -11737,6 +11859,8 @@ async function handleCreateCard(req, res) {
         const be = finishBlockerRecords(data, card.blockers, [],
           typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : null);
         if (be) { createErr = be; return null; }
+        const roster = currentRoster(data);
+        createAsks = humanWaitsOpened(card.blockers, [], roster).map((b) => waitAskPost(card, b, roster));
       }
       if (card.column === 'done') {   // #2112 — a card born in Done passes the same guard as one moved there
         const held = doneGuardRefusal(card.blockers);
@@ -11772,6 +11896,7 @@ async function handleCreateCard(req, res) {
     if (replayed) return sendJSON(res, 200, { ...replayed, replayed: true });
     if (createErr) return sendJSON(res, 400, { error: createErr });
     if (createHeld) return sendJSON(res, 409, { error: createHeld, code: 'DONE_HELD_BY_BLOCKER' });
+    for (const a of createAsks) postAsBoardAfterWrite(a, `#2151 on-open ask for new card ${created?.shortId}`);
     // #829 — create reports what it dropped, matching PATCH. Present only when
     // non-empty: an empty array on every response is noise a caller learns to
     // skip, which is how the original silence went unnoticed.
@@ -11944,6 +12069,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
     // retried write can never notify with a stale nudge from an earlier pass.
     let nudge = null;
     let nudgePub = null;   // #1574 1b — the done-nudge as a publisher obligation (unit on); reset per attempt like `nudge`
+    let waitAsks = [];   // #2151 — the on-open asks this write earns; reset per attempt, sent after the commit
     let shifted = [];   // #1584 — neighbours makeRoom renumbered; reset per attempt
     // Phase 2 step 1 — a projection's comparand reads the posts GET reads. With the conversations unit on, a card's
     // comments live in the graph and the document's copy may be empty, so a comparand over `data.conversations` would
@@ -12007,6 +12133,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
       let fanout = [];        // #669 — siblings this patch rewrites via #614
       nudge = null;           // #1081 — reset per attempt; declared above the lock
       nudgePub = null;
+      waitAsks = [];
       // #831 — mirror create's precedence: `assignees` (plural) wins over the
       // `assignee` alias when a caller sends both, so the result does not
       // depend on JSON key order.
@@ -12140,6 +12267,8 @@ async function handleUpdateCard(req, res, idOrShortId) {
         const blockerError = finishBlockerRecords(data, card.blockers, prevBlockers,
           typeof patch.by === 'string' && patch.by ? patch.by : null);
         if (blockerError) return { blockerError };
+        const roster = currentRoster(data);
+        waitAsks = humanWaitsOpened(card.blockers, prevBlockers, roster).map((b) => waitAskPost(card, b, roster));
       }
       // #2112 — the Done guard, on ENTERING Done only (an edit to a card already there is not a move),
       // after the blockers this write composed, so the combined clear-and-move passes.
@@ -12261,6 +12390,8 @@ async function handleUpdateCard(req, res, idOrShortId) {
     // break a PATCH.
     if (nudge) notifyMcpOfPost(nudge);
     if (nudgePub) publishAnnouncements([nudgePub.entry]);   // #1574 1b — not awaited: the publish never holds the PATCH
+    // #2151 — after the refusals above, so a refused write never asks. Not awaited.
+    for (const a of waitAsks) postAsBoardAfterWrite(a, `#2151 on-open ask for card ${updated.shortId}`);
 
     const shiftedExcerptCap = (() => {
       const n = Number(parseQuery(req.url).excerpt);
