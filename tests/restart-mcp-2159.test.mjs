@@ -19,6 +19,7 @@
  *   H6  the lock it took is released when it finishes, including on the re-check path
  *   H7  the ADVERTISED command, with neither DEPLOY_LOCK nor DEPLOY_SHA_STAMP set, refuses: exit 1, no restart, no post
  *       (an unlocked hand restart could land inside a deploy). CONTROL: RESTART_MCP_UNLOCKED=1 does restart, said aloud
+ *   H8  deploy.sh's printed command survives a paste (spaces, quotes, $, ;) and an unset stamp prints an instruction
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -183,4 +184,27 @@ test('#2159 H7 the advertised command with no lock location refuses; RESTART_MCP
     assert.equal(f.kicks(), 1, 'CONTROL: the explicit override restarts');
     assert.match(o.out, /restarting UNLOCKED/);
   } finally { await f.close(); }
+});
+
+/** deploy.sh's two messages print restart_mcp_hint; the helper is lifted out of deploy.sh itself, not copied */
+function hint(env) {
+  const src = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy.sh'), 'utf8');
+  const fn = (name) => { const m = src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm')) ?? src.match(new RegExp(`^${name}\\(\\) \\{.*\\}$`, 'm')); assert.ok(m, `${name} is in deploy.sh`); return m[0]; };
+  const clean = { PATH: process.env.PATH, ...env };
+  return execFileSync('sh', ['-c', `${fn('shq')}\n${fn('restart_mcp_hint')}\nrestart_mcp_hint`], { env: clean, encoding: 'utf8' });
+}
+
+test('#2159 H8 the advertised command survives a paste: the stamp path and the reason arrive intact; unset prints an instruction, not a command', () => {
+  const nasty = "/tmp/a b/it's $HOME;x.json";
+  const h = hint({ DEPLOY_SHA_STAMP: nasty });
+  assert.match(h, /^DEPLOY_SHA_STAMP=.* sh scripts\/restart-mcp\.sh /);
+  // paste it into a shell, with the script swapped for something that prints what it received
+  const probe = h.replace(' sh scripts/restart-mcp.sh ', ` ${process.execPath} -e 'console.log(JSON.stringify([process.env.DEPLOY_SHA_STAMP, process.argv[1]]))' `);
+  const got = JSON.parse(execFileSync('sh', ['-c', probe], { env: { PATH: process.env.PATH, HOME: '/nowhere' }, encoding: 'utf8' }));
+  assert.deepEqual(got, [nasty, 'MCP off .previous'], 'no word-splitting, no expansion, no redirection');
+  assert.match(hint({ DEPLOY_LOCK: '/x y/lock.json' }), /^DEPLOY_LOCK='\/x y\/lock\.json' sh scripts\/restart-mcp\.sh/);
+  const unset = hint({});
+  assert.doesNotMatch(unset, /[<>]/, 'no placeholder that a shell would read as a redirection');
+  assert.doesNotMatch(unset, /^\S+=/, 'not shaped like a command');
+  assert.match(unset, /after setting DEPLOY_SHA_STAMP/);
 });

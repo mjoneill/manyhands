@@ -66,6 +66,18 @@ RESTART="${DEPLOY_RESTART:-1}"
 
 die() { printf '⛔ %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
+# #2159 — how to restart MCP by hand WITH the seat check and the lock. A copyable command only when a lock location is
+# known, single-quoted so any path survives a paste; otherwise an instruction, never a command-shaped placeholder.
+shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+restart_mcp_hint() {
+  if [ -n "${DEPLOY_SHA_STAMP:-}" ]; then
+    printf 'DEPLOY_SHA_STAMP=%s sh scripts/restart-mcp.sh %s' "$(shq "$DEPLOY_SHA_STAMP")" "$(shq 'MCP off .previous')"
+  elif [ -n "${DEPLOY_LOCK:-}" ]; then
+    printf 'DEPLOY_LOCK=%s sh scripts/restart-mcp.sh %s' "$(shq "$DEPLOY_LOCK")" "$(shq 'MCP off .previous')"
+  else
+    printf 'scripts/restart-mcp.sh, after setting DEPLOY_SHA_STAMP to the board'"'"'s sha-integrity.json (it refuses to restart without a lock location)'
+  fi
+}
 # #2157 — one exit path: post a deferred seat report if the run ends before its
 # re-check, THEN release the operation lock if this run holds it.
 SEAT_DEFER_LIB="$(dirname "$0")/deploy-seat-defer.sh"
@@ -186,7 +198,7 @@ export_tree() {
 $holders
    This deploy does NOT restart them to clear this check. Restarting a service (above all
    the graph executor) needs its own plan and the owner's go; once they run from $SERVE,
-   deploy again. If the holder is MCP: DEPLOY_SHA_STAMP=${DEPLOY_SHA_STAMP:-<stamp>} sh scripts/restart-mcp.sh \"MCP off .previous\" — it
+   deploy again. If the holder is MCP, restart it with: $(restart_mcp_hint) — it
    names any seat the restart drops (#2159); a bare launchctl kickstart checks nobody."
     elif [ "$inuse_rc" -le 1 ] && [ -z "$inuse_out" ] && [ -z "$inuse_err" ]; then
       :   # lsof's "no matching files": nothing references it
@@ -538,7 +550,7 @@ if [ -f "$RS_SCRIPT" ]; then
   node "$RS_SCRIPT" --serve "$SERVE" --under-lock deploy --holder "$OP_HOLDER" || RESTART_STALE_RC=$?
   [ "$RESTART_STALE_RC" = 3 ] && report_serve_cwd
   # 4 = everything restarted except MCP: ACTION NEEDED, not FAILED (the exit stays 4)
-  [ "$RESTART_STALE_RC" = 4 ] && say "👉 ACTION NEEDED (not a failure): MCP is still on the old tree — restart it with: DEPLOY_SHA_STAMP=${DEPLOY_SHA_STAMP:-<stamp>} sh scripts/restart-mcp.sh \"MCP off .previous\" (it takes the operation lock and names any seat the restart drops, #2159; a bare launchctl kickstart checks nobody)"
+  [ "$RESTART_STALE_RC" = 4 ] && say "👉 ACTION NEEDED (not a failure): MCP is still on the old tree — restart it with: $(restart_mcp_hint) (it takes the operation lock and names any seat the restart drops, #2159; a bare launchctl kickstart checks nobody)"
 else
   say "⚠️ no $RS_SCRIPT in the clone — nothing the swap left behind is restarted"
   report_serve_cwd
