@@ -7046,6 +7046,7 @@ async function attentionReport() {
     sel(`SELECT ?n ?seq ?post ?pat ?at WHERE { ?n <${SEAT_RS}latestFetchedSeq> ?seq ; <${SEAT_RS}latestFetchedPost> ?post ; <${SEAT_RS}latestFetchedAt> ?at . OPTIONAL { ?n <${SEAT_RS}latestFetchedPostAt> ?pat } FILTER(STRSTARTS(STR(?n), ${JSON.stringify(U3.LATEST_FETCHED_PREFIX)})) }`),
     sel(`SELECT ?p ?ps ?at WHERE { ?p <${G.type}> <${G.S}Comment> ; <${SEAT_RS}postSeq> ?ps ; <${G.S}dateCreated> ?at . FILTER NOT EXISTS { ?p <${G.S}about> ?xc } } ORDER BY DESC(?ps) LIMIT 1`),
   ]);
+  const waitingBy = await pullOnlyWaiting(seats, sel, v);   // #2154
   const lastPosts = await Promise.all(seats.map((k) => sel(`SELECT ?p ?ps ?at WHERE { ?p <${G.S}author> <${G.PERSON}${encodeURIComponent(k)}> ; <${SEAT_RS}postSeq> ?ps ; <${G.S}dateCreated> ?at } ORDER BY DESC(?ps) LIMIT 1`)));
   const board = readBoard();
   const runners = new Set((Array.isArray(board?.agents) ? board.agents : []).filter((a) => a?.['scrum:state'] === 'invited' && a['scrum:deliveryMode'] === 'channel').map((a) => a['scrum:seatKey']));
@@ -7083,6 +7084,7 @@ async function attentionReport() {
       lastCredentialedRequest: cred ? { at: cred, since: REST_STARTED_AT, means: ATTENTION_MEANS.lastCredentialedRequest }
         : { observable: false, why: key ? `no request with this seat's key since this REST process started (${REST_STARTED_AT})` : 'no key is issued to this seat', since: REST_STARTED_AT },
       ...(runnerCounts.has(k) ? { runner: { ...runnerCounts.get(k), means: ATTENTION_MEANS.runner } } : {}),
+      ...(waitingBy.has(k) ? { waiting: waitingBy.get(k) } : {}),   // #2154
     };
   });
   return {
@@ -7109,6 +7111,67 @@ async function handleSeatsAttention(req, res) {
     console.error('GET /api/seats/attention:', e.message);
     if (!res.headersSent) sendJSON(res, 500, { error: e.message });
   }
+}
+
+// ── #2154 — A PULL-ONLY SEAT'S WAITING POSTS, AND WHAT CLEARS ONE ──────────────────────────────────────────────────────────
+// A seat whose roster says `opensWhen: asked` (#2077) reads only when a human tells it to. Its waiting count is its rows
+// offered since a stated boundary that its own key has not RECEIVED. Receipt is #1902's `retrieved` mark, never activity:
+// a card read, a status read or her own write clears nothing, because none of them handed her a post. The MCP host trims a
+// room list to a byte budget after REST answers, so a REST list marks nothing either: the host reports what reached the
+// session, with the seat's own key, to POST /api/seats/:seat/fetched.
+/**
+ * The boundary: posts offered before it are not counted as waiting (they stay in `unretrieved`). A CONSTANT, fixed at ship
+ * time, the way #2151's UNANSWERED_WAIT_SINCE is: it survives restarts, has no write path, and a reader sees it here. It never
+ * moves with the seat's own writes: a post addressed to it just before an unrelated write of its own would otherwise drop out
+ * of the count, which is the false zero this card exists to prevent.
+ */
+const PULL_ONLY_SINCE = '2026-11-30T18:00:00.000Z';
+const PULL_ONLY_MEANS = 'Posts that name or concern this pull-only seat, offered since `since`, that were never HANDED to its own key: '
+  + 'a single-post fetch with its key, or a room list its MCP session was given (reported by the host after its byte trim). '
+  + 'Activity clears nothing: a card read, a status read or the seat\'s own write hands it no post. Handed is not read: '
+  + 'the post reached the seat\'s session; whether it attended to it is not observable. Rows offered before `since` are not counted here '
+  + '(they stay in `unretrieved`). lastFetchedAt is the newest mark on its rows, durable across restarts.';
+const isPullOnly = (seat) => (currentRoster() || {})[seat]?.opensWhen === 'asked';
+const FETCHED_MAX = 200;
+/**
+ * POST /api/seats/:seat/fetched { posts: [id…] } — the seat's own key reports the posts its session was handed. Only that
+ * seat's own rows are written, through the same marker a single-post fetch uses. One read finds which of the ids have an
+ * unmarked row for this seat; only those are marked.
+ */
+async function handleSeatFetched(req, res, seat) {
+  if (!LOGBORN || !DELIVERIES_UNIT) return sendJSON(res, 503, { error: 'fetch marks live in the deliveries unit, which this server does not run', code: 'DELIVERIES_UNIT_OFF' });
+  const actor = recallSeatActor(req);
+  const caller = seatKeyOfActor(actor);
+  if (!caller) { req.resume(); return sendJSON(res, 401, { error: 'a fetch is reported with the seat\'s own key (Authorization: Bearer)', code: 'AUTH_REQUIRED' }); }
+  if (caller !== seat) { req.resume(); return sendJSON(res, 403, { error: `this key is ${caller}'s; it reports only its own fetches, not ${seat}'s`, code: 'SEAT_NOT_SELF' }); }
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch { return sendJSON(res, 400, { error: 'the body must be JSON: { "posts": [id, …] }', code: 'FETCH_REPORT_INVALID' }); }
+  const posts = body?.posts;
+  if (!Array.isArray(posts) || posts.some((p) => typeof p !== 'string' || !U3.POST_ID_RE.test(p))) return sendJSON(res, 400, { error: 'posts must be a list of post ids', code: 'FETCH_REPORT_INVALID' });
+  if (posts.length > FETCHED_MAX) return sendJSON(res, 400, { error: `at most ${FETCHED_MAX} posts per report`, code: 'FETCH_REPORT_INVALID' });
+  const ids = [...new Set(posts)];
+  if (!ids.length) return sendJSON(res, 200, { checked: 0, marked: 0 });
+  const byIri = new Map(ids.map((id) => [U3.deliveryIriOf(seat, id), id]));
+  const q = await POSTS_READER.query(`SELECT ?d WHERE { VALUES ?d { ${[...byIri.keys()].map((i) => `<${i}>`).join(' ')} } ?d <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ${JSON.stringify(seat)} . FILTER NOT EXISTS { ?d <${SEAT_RS}retrievedAt> ?ra } }`);
+  if (!q.ok) return sendJSON(res, 503, { error: `which rows are unmarked could not be read: ${q.reason}`, code: 'GRAPH_UNAVAILABLE' });
+  const unmarked = q.rows.map((r) => byIri.get(r.d.value)).filter(Boolean);
+  const at = new Date().toISOString();
+  await Promise.all(unmarked.map((id) => RETRIEVAL.fetched(seat, actor, id, at).catch((e) => console.error(`[#2154] the mark for ${id} by ${seat} was not recorded: ${e?.message ?? e}`))));
+  attentionLast = null;   // the report reads the marks: the next one is fresh
+  sendJSON(res, 200, { checked: ids.length, marked: unmarked.length });
+}
+/** One read: per pull-only seat, its unmarked rows offered since the boundary, and the newest mark on any of its rows. */
+async function pullOnlyWaiting(seats, sel, v) {
+  const po = seats.filter(isPullOnly);
+  if (!po.length) return new Map();
+  const list = po.map((k) => JSON.stringify(k)).join(' ');
+  const [waiting, last] = await Promise.all([
+    sel(`SELECT ?to (COUNT(?d) AS ?n) WHERE { VALUES ?to { ${list} } ?d <${G.type}> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ?to ; <${SEAT_RS}offeredAt> ?oa . FILTER(?oa >= ${JSON.stringify(PULL_ONLY_SINCE)}) FILTER NOT EXISTS { ?d <${SEAT_RS}retrievedAt> ?ra } } GROUP BY ?to`),
+    sel(`SELECT ?to (MAX(?ra) AS ?last) WHERE { VALUES ?to { ${list} } ?d <${G.type}> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ?to ; <${SEAT_RS}retrievedAt> ?ra } GROUP BY ?to`),
+  ]);
+  const n = new Map(waiting.map((r) => [v(r, 'to'), Number(v(r, 'n'))]));
+  const l = new Map(last.map((r) => [v(r, 'to'), v(r, 'last')]));
+  return new Map(po.map((k) => [k, { count: n.get(k) ?? 0, since: PULL_ONLY_SINCE, lastFetchedAt: l.get(k) ?? null, means: PULL_ONLY_MEANS }]));
 }
 
 /** #1826 — the list's one order, on both stores: offeredAt, then the delivery id (the cursor's own tie-breaker). */
@@ -15532,6 +15595,7 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/board$/,                fn: (req, res) => handleGetBoard(req, res) },
   { method: 'GET',    re: /^\/api\/seats\/state$/,          fn: (req, res) => handleSeatStates(req, res) },
   { method: 'GET',    re: /^\/api\/seats\/attention$/,      fn: (req, res) => handleSeatsAttention(req, res) },   // #1902
+  { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/fetched$/, fn: (req, res, m) => handleSeatFetched(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'PUT',    re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatDeclare(req, res, decodeURIComponent(m[1])) },
   { method: 'DELETE', re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatClear(req, res, decodeURIComponent(m[1])) },
   { method: 'GET',    re: /^\/api\/roster$/,               fn: (req, res) => handleGetRoster(req, res) },
