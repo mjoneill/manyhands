@@ -8,8 +8,8 @@
  * cache, whatever else the investigation finds.
  *
  * ROWS:
- *   R1  (production's settings: the document off, every unit on, every read from the executor) open a wait on a human, read the checks twice without `fresh` (the second read is served from the
- *       cache: the CONTROL that the cache is really in play), answer on the card, read again without `fresh`: the card
+ *   R1  (production's settings: the document off, every unit on, every read from the executor) open a wait on a human, read the checks without `fresh` until two consecutive reads agree (that pair is served
+ *       from the cache: the CONTROL that the cache is really in play; the board's own units may write in between, #2158), answer on the card, read again without `fresh`: the card
  *       is gone and a new pass ran
  *   R2  (document path) the same sequence; the document save already moved the generation, and this row keeps it so
  */
@@ -78,12 +78,20 @@ async function sequence(s, cardId) {
   const a = await plain(s);
   assert.deepEqual(a.cards, ['1'], 'the open wait is listed');
   assert.equal(typeof a.passes, 'number', 'the payload counts its passes');
-  const b = await plain(s);
-  assert.equal(b.passes, a.passes, 'CONTROL: with no write between, the second plain read is the cached pass');
+  // CONTROL: the cache is really in play. The board's own units write in the background on the production settings (a
+  // delivery offer, a logborn row), and any write rightly moves the generation, so a single re-read can see a new pass
+  // (#2158: CI read 2 where 1 was expected). Read until two consecutive plain reads agree: that pair is a cached pass.
+  let prev = a, cached = null;
+  for (let i = 0; i < 20 && !cached; i++) {
+    const n = await plain(s);
+    if (n.passes === prev.passes) cached = n; else prev = n;
+  }
+  assert.ok(cached, `CONTROL: two consecutive plain reads agreed on a cached pass within 20 reads (last passes ${prev.passes})`);
+  assert.deepEqual(cached.cards, ['1'], 'the cached pass still lists the open wait');
   await answer(s, cardId);
   const c = await plain(s);
   assert.deepEqual(c.cards, [], 'the answer counts in the very next plain read');
-  assert.ok(c.passes > a.passes, 'a new pass ran: the post invalidated the cache');
+  assert.ok(c.passes > cached.passes, 'a new pass ran: the post invalidated the cache');
 }
 
 // PRODUCTION'S SETTINGS (com.scrumboard.rest): every unit on, every read from the executor, and the document OFF. With the
