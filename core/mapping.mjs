@@ -60,6 +60,9 @@ const NODE_TO_CONTENT = Object.fromEntries(
 // "which cards moved" answerable.
 const BOARD_KEYS = new Set(['column', 'order', 'assignees', 'priority', 'labels', 'for', 'relationships', 'claimedBy', 'claimedAt', 'version',
   'parkedBy', 'parkedAt', 'parkedUntil', 'parkedReason',
+  // #2160 — a claim's declared wait: what the holder is waiting on, and until when (at most 2 h ahead).
+  // Set only by POST /api/cards/:id/claim/wait, cleared with the claim. Same rail family as claimedBy.
+  'waitingOn', 'waitingUntil',
   // #814 — the commit that implements this card. A literal is not a node.
   'implementedBy',
   // #792/#857 §VI — falsifier tripwires. First-class rather than riding

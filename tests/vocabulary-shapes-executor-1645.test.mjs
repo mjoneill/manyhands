@@ -68,6 +68,7 @@ const DECLARED_SINCE_GOLDEN = [
   'scrum:clearing', 'scrum:recordedBy', 'schema:object', 'schema:endTime', 'schema:actionStatus', 'schema:CompletedActionStatus',
   'schema:ReviewAction', 'schema:ChooseAction', 'schema:AuthorizeAction', 'schema:WatchAction',   // #2112 — the clearing record (an Action)
   'scrum:openedBy', 'scrum:openedAt',   // #2151 — when a wait opened, and who opened it
+  'scrum:waitingOn', 'scrum:waitingUntil',   // #2160 — a claim's declared wait
 ];
 const PREFIX = { scrum: 'https://scrumboard.local/ns#', schema: 'https://schema.org/', entity: 'https://scrumboard.local/entity/', column: 'https://scrumboard.local/column/' };
 const iri = (pfx) => { const [p, l] = pfx.split(':'); return PREFIX[p] ? `<${PREFIX[p]}${l}>` : null; };

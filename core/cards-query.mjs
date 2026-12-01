@@ -54,6 +54,7 @@ const CARD_FIELDS = new Set([
   'id', 'shortId', 'title', 'description', 'type', 'assignees', 'labels',
   'for', 'priority', 'column', 'order', 'createdAt', 'updatedAt', 'createdBy',
   'relationships', 'claimedBy', 'claimedAt',
+  'waitingOn', 'waitingUntil',   // #2160 — a claim's declared wait
 ]);
 
 function summarize(card) {
@@ -115,8 +116,13 @@ function unknownValue(param, value, valid) {
  * created-only semantics: the two questions are different and conflating them
  * is how the gap went unnoticed (audit #661, finding 2).
  */
-function applyFilters(cards, { column, label, assignee, type, since, updatedSince, q }, { validColumns } = {}) {
+function applyFilters(cards, { column, label, assignee, type, since, updatedSince, q, claimed }, { validColumns } = {}) {
   let out = cards;
+  // #2160 — `claimed=1`: only claimed cards, however old. Any other value refuses rather than being read as "no filter".
+  if (claimed != null && claimed !== '') {
+    if (claimed !== '1' && claimed !== 'true') throw unknownValue('claimed', claimed, ['1', 'true']);
+    out = out.filter((c) => typeof c?.claimedBy === 'string' && c.claimedBy !== '');
+  }
   if (column != null && column !== '') {
     if (Array.isArray(validColumns) && !validColumns.includes(column)) {
       throw unknownValue('column', column, validColumns);
