@@ -438,7 +438,7 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     const lines = named.map((s) => (s.noSession
       // #731 — cut entirely: its client called with the reaped id, then nothing.
       ? `${s.seat} was cut by a server restart: its client called with a session id this server had reaped `
-        + `at ${s.firstAt} (${s.hits} hit${s.hits === 1 ? '' : 's'}), and it has held no session since`
+        + `at ${s.firstAt} (${s.hits} hit${s.hits === 1 ? '' : 's'}), and it holds no session now`
       : `${s.seat} has been re-sending a session id this server already reaped `
         + `since ${s.firstAt} (${s.hits} hit${s.hits === 1 ? '' : 's'}) and holds no open stream`));
     const staleBody = `⚠️ fanout watch: DEAF SEAT NAMED (#1195) — ${lines.join('; ')}. `
