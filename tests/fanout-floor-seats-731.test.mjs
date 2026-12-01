@@ -168,7 +168,7 @@ test('F7: #1195 names a seat cut entirely, once per episode, above the floor too
     state = out.state; return out.warnBody;
   };
   const first = tick('05:48');
-  assert.match(first, /DEAF SEAT NAMED \(#1195\) — gamma was cut by a server restart: its client called with a session id this server had reaped at 2026-12-01T04:06:12\.420Z \(2 hits\), and it has held no session since/);
+  assert.match(first, /DEAF SEAT NAMED \(#1195\) — gamma was cut by a server restart: its client called with a session id this server had reaped at 2026-12-01T04:06:12\.420Z \(2 hits\), and it holds no session now/);
   assert.doesNotMatch(first, /only \d+ seats? holds? an open stream/);   // the floor is not involved
   assert.equal(tick('05:53'), null);   // same episode: not repeated
 });
