@@ -14,7 +14,7 @@
  *   B5  executor-born rows are unchanged: they already carry `state: null` and are pointers by construction
  *   B6  the projection says what the ack then means: receipt of the summary, not of every snapshot
  */
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +23,9 @@ import { appendEvent } from '../core/event-log.mjs';
 import * as svc from '../core/cursor-service.mjs';
 
 let n = 0;
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), `brief2167-${process.pid}-${n++}-`));
+const made = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `brief2167-${process.pid}-${n++}-`)); made.push(d); return d; };
+after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });   // the suite's teardown fails a run that leaves folders behind (#1672)
 const T = (s) => `2026-12-01T04:00:${String(s).padStart(2, '0')}.000Z`;
 const KEY = 'registry:lane.brief';
 const BIG = 'x'.repeat(50_000);
