@@ -105,6 +105,15 @@ export function staleClaims({ cards = [], conversations = [], events = () => [],
     }
     const silent = nowMs - last;
     if (silent < limit) continue;
+    // #2166 — a claim can DECLARE what it waits on and until when (#2160's claim_wait).
+    // While that wait is live the holder's silence is explained, so the board does not
+    // ask; the activity watch already honours the same field. Measured 2026-12-01: the
+    // watch stayed quiet on a declared wait until 05:00Z while this ask fired on the
+    // same hold at 05:12Z. Once `until` has passed, the ask fires and names the wait.
+    const waitMs = typeof card.waitingUntil === 'string' ? Date.parse(card.waitingUntil) : NaN;
+    if (Number.isFinite(waitMs) && nowMs < waitMs) continue;
+    const lapsedWait = !Number.isFinite(waitMs) ? {}   // a lapsed wait is part of the episode (episodeKey): its expiry re-asks
+      : { waitingUntil: card.waitingUntil, ...(typeof card.waitingOn === 'string' && card.waitingOn ? { waitingOn: card.waitingOn } : {}) };
     const quietUntil = lastPost ? nextCheckFrom(lastPost.body, lastPost.createdAt) : null;
     if (quietUntil && nowMs < Date.parse(quietUntil)) continue;   // they said when; it isn't yet
     rows.push({
@@ -116,6 +125,7 @@ export function staleClaims({ cards = [], conversations = [], events = () => [],
       lastHolderWriteAt: new Date(last).toISOString(),
       silentHours: Math.round(silent / HOUR * 10) / 10,
       quietUntil,
+      ...lapsedWait,
     });
   }
   return rows.sort((a, b) => b.silentHours - a.silentHours);
