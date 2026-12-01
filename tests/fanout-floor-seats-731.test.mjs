@@ -178,4 +178,8 @@ test('F8: #903 kept — without a seats map an absent row is unknown, not deaf',
   assert.deepEqual(staleSeats(noMap), []);
   const off = { ...statusAt(1), binding: 'off' };
   assert.deepEqual(staleSeats(off).map((x) => x.seat), []);
+  // and the floor's "not back" list never names a seat #1195 would not
+  assert.deepEqual(cutSeatsFrom(off), []);
+  const on = statusAt(1);
+  for (const c of cutSeatsFrom(on)) assert.ok(staleSeats(on).some((x) => x.seat === c.seat), c.seat);
 });

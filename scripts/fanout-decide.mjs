@@ -889,7 +889,9 @@ export function listeningSeats(status) {
 export function cutSeatsFrom(status) {
   const stale = Array.isArray(status?.staleSessions) ? status.staleSessions : [];
   const seats = status?.seats && typeof status.seats === 'object' ? status.seats : null;
-  if (!seats) return [];
+  // Same precondition as staleSeats() reading an absent row as "no session":
+  // binding active. So every seat named here is also one #1195 names.
+  if (!seats || status?.binding !== 'active') return [];
   const present = new Set(Object.keys(seats));
   const first = new Map();
   for (const s of stale) {
