@@ -241,5 +241,6 @@
   "tests/checks-cache-post-2153.test.mjs",
   "tests/pull-only-waiting-2154.test.mjs",
   "tests/restart-mcp-2159.test.mjs",
-  "tests/claim-wait-2160.test.mjs"
+  "tests/claim-wait-2160.test.mjs",
+  "tests/fanout-floor-seats-731.test.mjs"
 ]

@@ -83,7 +83,7 @@ export function maintenanceFrom(changes, { now = Date.now(), windowMs = 10 * 60 
   return best;
 }
 
-export function decide({ receivers, sessions, floor, cooldownMs, now, state, staleSeats: stale = [], stoppedSeats: stopped = [], answeredSeats: answered = [], unconfirmedSeats: unconfirmed = null, writesUnreadableReason = null, stoppedRefireMs = 60 * 60 * 1000, staleFacts = null, maintenance = null, keyStreams = null, flapMs = 30 * 60 * 1000 }) {
+export function decide({ receivers, sessions, floor, cooldownMs, now, state, staleSeats: stale = [], stoppedSeats: stopped = [], answeredSeats: answered = [], unconfirmedSeats: unconfirmed = null, writesUnreadableReason = null, stoppedRefireMs = 60 * 60 * 1000, staleFacts = null, maintenance = null, keyStreams = null, flapMs = 30 * 60 * 1000, listening = null, cutSeats = [] }) {
   // Deep-copy the two containers. A spread alone leaves `sigTimes` and `hist`
   // ALIASED to the caller's objects, so decide() would edit state it was only
   // asked to read — invisible in production (each run reads fresh state off
@@ -301,18 +301,30 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
   // cooldown, so on 11-08 a collapse 3.5 h after a recovery that HELD was
   // called a flap and stayed silent for ~19 h. And a flap-suppressed dip that
   // then HOLDS past `flapMs` is no longer a bounce: it posts once, late.
+  // #731 — THE FLOOR COUNTS SEATS, NOT STREAMS. `receivers` counts open
+  // streams, and one seat can hold two (a background client cycling beside the
+  // foreground one). Measured 2026-12-01 05:48Z→11:12Z: beta went 1↔2 every
+  // 30–35 min, so the floor crossed 3 on HER rhythm and posted a false ✅ each
+  // time, while the one seat that really was deaf (gamma, cut by the 04:06Z
+  // restart) never moved and was masked inside that noise. `listening` is the
+  // number of distinct seats holding an open stream; it does not move when a
+  // seat that is already listening opens or drops a second stream. The stream
+  // DROP branch above still reads `receivers`, because a dropped stream is its
+  // subject. When the caller cannot count seats (binding off), it falls back.
+  const fl = Number.isFinite(listening) ? listening : receivers;
+  const bySeat = Number.isFinite(listening);
   const wasBelow = Boolean(st.belowFloor);
   // Was this band ever announced (entry, deeper, or held-flap post)? A state
   // written before this field existed falls back to the old entry-time rule.
   const bandAnnounced = st.floorAnnounced ?? (st.floorEntryAt != null && st.floorEntryAt >= (st.belowFloorSince ?? 0));
-  if (receivers < floor) {
-    const floorSig = `floor:${receivers}`;
+  if (fl < floor) {
+    const floorSig = `floor:${fl}`;
     // Depth is tracked in state, not read off the muted signatures: those
     // expire with the cooldown, and a collapse that deepens six hours in must
     // still post (the first cut missed exactly that).
-    const deeper = wasBelow && st.floorDepth != null && receivers < st.floorDepth;
+    const deeper = wasBelow && st.floorDepth != null && fl < st.floorDepth;
     const lastRecovery = st.floorRecoveredAt ?? null;
-    const flap = !wasBelow && lastRecovery != null && (now - lastRecovery) < flapMs && st.floorEntryDepth != null && receivers >= st.floorEntryDepth;
+    const flap = !wasBelow && lastRecovery != null && (now - lastRecovery) < flapMs && st.floorEntryDepth != null && fl >= st.floorEntryDepth;
     // A suppressed band that has now held below for flapMs is news after all.
     // Declared maintenance blocks it only while the declaration is live
     // (maintenanceFrom honours it for MAINTENANCE_WINDOW_MS, 10 min by default):
@@ -329,15 +341,18 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     const suppressedByMaintenance = Boolean(maintenance) && !deeper;
     if (suppressedByMaintenance && !wasBelow && !flap) {
       st.maintenanceSuppressed = {
-        at: now, receivers, sessions, by: maintenance.by ?? null,
+        at: now, receivers: fl, sessions, by: maintenance.by ?? null,
         announcedAt: maintenance.at ?? null,
       };
     }
     if (((!wasBelow && !flap) || deeper || heldPastFlap) && !suppressedByMaintenance) {
       // A late (held-flap) post is not a new collapse: say how long it has been below.
       const lateNote = heldPastFlap ? `, below since ${new Date(st.belowFloorSince).toISOString().slice(11, 16)}Z` : '';
-      warnBody = `⚠️ fanout watch: only ${receivers} of ${sessions} live sessions hold an open stream `
-        + `(floor: ${floor}${lateNote}). Seats without a stream receive NOTHING — no queue, no replay (#624). `
+      const headline = bySeat
+        ? `⚠️ fanout watch: only ${fl} seat${fl === 1 ? '' : 's'} hold${fl === 1 ? 's' : ''} an open stream `
+        : `⚠️ fanout watch: only ${fl} of ${sessions} live sessions hold an open stream `;
+      warnBody = headline
+        + `(floor: ${floor}${lateNote}). ${cutLine(cutSeats)}Seats without a stream receive NOTHING — no queue, no replay (#624). `
         // ⛔ SAME TWO FALSE REMEDIES AS THE DROP BRANCH ABOVE — see the note there
         // for the source proof. Kept in sync because the text a human acts on is
         // duplicated here, and a fix applied to one branch would have left the
@@ -345,13 +360,13 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
         + `No tool call restores a deaf seat's stream, and a pull does not repair push. `
         + `(Posted once for this collapse; a deeper collapse posts again, and recovery posts once. #1229)`;
       st.sigTimes[floorSig] = now;
-      if (!wasBelow) { st.floorEntryAt = now; st.floorEntryDepth = receivers; }
-      st.floorDepth = receivers;
+      if (!wasBelow) { st.floorEntryAt = now; st.floorEntryDepth = fl; }
+      st.floorDepth = fl;
       st.floorAnnounced = true;
     }
     if (!wasBelow) {
       st.belowFloor = true; st.belowFloorSince = now;
-      if (st.floorDepth == null || flap) st.floorDepth = receivers;
+      if (st.floorDepth == null || flap) st.floorDepth = fl;
       if (flap || suppressedByMaintenance) st.floorAnnounced = false;
     }
     st.warned = true;
@@ -361,7 +376,9 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     // band that stayed silent end to end ends silently too.
     if (bandAnnounced) {
       const mins = Math.round((now - (st.belowFloorSince ?? now)) / 60000);
-      warnBody = `✅ fanout watch: back above the floor — ${receivers} of ${sessions} live sessions hold an open stream `
+      warnBody = (bySeat
+        ? `✅ fanout watch: back above the floor — ${fl} seats hold an open stream `
+        : `✅ fanout watch: back above the floor — ${fl} of ${sessions} live sessions hold an open stream `)
         + `(floor: ${floor}); it was below for ${mins} min. (#1229)`;
     }
     st.belowFloor = false; st.belowFloorSince = null; st.floorDepth = null; delete st.maintenanceSuppressed;
@@ -809,4 +826,64 @@ export function seatSuffix(status) {
 export function seatBracket(status) {
   if (status?.binding !== 'active') return '';
   return ` [#703: bound=[${renderSeats(status.seats).join(',')}] unbound=${Number(status.unbound ?? 0)}]`;
+}
+
+/**
+ * #731 — how many distinct SEATS hold an open stream, or null when the payload
+ * cannot say (binding off, no seats table). The floor compares this, never the
+ * raw stream count: a listening seat that opens a second stream is still one
+ * listening seat. An unbound session holding a stream counts as its own
+ * listener, since nothing says whose it is.
+ *
+ * ⛔ It reads `streams` (open streams), NOT `liveStreams`. #1129's "live" means
+ * the client made a REQUEST inside LIVE_WINDOW_MS, which is a measure of
+ * activity, not hearing: an idle seat holding an open stream hears every post
+ * and reads `liveStreams: 0`. Measured 2026-12-01T11:19Z on the first dry run of
+ * this change: beta and alpha both read liveStreams 0 while receiving every
+ * post, and the floor said "only 0 seats hold a live stream". The test
+ * fixture had set liveStreams equal to streams, so it never saw the difference.
+ */
+export function listeningSeats(status) {
+  if (status?.binding !== 'active' || !status?.seats || typeof status.seats !== 'object') return null;
+  const live = (r) => Number(r?.streams ?? 0) > 0;
+  let n = 0;
+  for (const row of Object.values(status.seats)) if (live(row)) n++;
+  for (const u of Array.isArray(status.unboundSessions) ? status.unboundSessions : []) if (live(u)) n++;
+  return n;
+}
+
+/**
+ * #731 — seats CUT by a server restart and not back. A `staleSessions` entry
+ * is a request that arrived carrying a session id the server no longer knows:
+ * the seat's client was alive and talking when its session was reaped. If that
+ * seat holds no session in `seats` now, it wanted to listen and cannot.
+ *
+ * Measured 2026-12-01: seat gamma's old session id hit twice at 04:06:12–13Z and no
+ * gamma session existed through 11:12Z. A per-SESSION "had a stream, lost it"
+ * test sees nothing here, because the restart deleted the session it would read.
+ *
+ * ⛔ A seat whose terminal closed cleanly makes no stale hit (no request ever
+ * arrives with the dead id), so it is NOT named. That is the control.
+ * ⚠️ The list lives in the MCP server's memory: the next MCP restart clears it.
+ */
+export function cutSeatsFrom(status) {
+  const stale = Array.isArray(status?.staleSessions) ? status.staleSessions : [];
+  const seats = status?.seats && typeof status.seats === 'object' ? status.seats : null;
+  if (!seats) return [];
+  const present = new Set(Object.keys(seats));
+  const first = new Map();
+  for (const s of stale) {
+    const seat = typeof s?.seat === 'string' && s.seat ? s.seat : null;
+    if (!seat || present.has(seat)) continue;
+    const at = typeof s.firstAt === 'string' ? s.firstAt : null;
+    if (!first.has(seat) || (at && (first.get(seat) == null || at < first.get(seat)))) first.set(seat, at);
+  }
+  return [...first].map(([seat, at]) => ({ seat, at })).sort((x, y) => x.seat.localeCompare(y.seat));
+}
+
+/** #731 — the sentence the floor post carries when it can name who was cut. */
+export function cutLine(cut) {
+  if (!Array.isArray(cut) || cut.length === 0) return '';
+  const names = cut.map((c) => `${c.seat}${c.at ? ` (since ${String(c.at).slice(11, 16)}Z)` : ''}`).join(', ');
+  return `Cut by a server restart and not back: ${names}. `;
 }
