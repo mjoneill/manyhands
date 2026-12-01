@@ -112,8 +112,8 @@ export function staleClaims({ cards = [], conversations = [], events = () => [],
     // same hold at 05:12Z. Once `until` has passed, the ask fires and names the wait.
     const waitMs = typeof card.waitingUntil === 'string' ? Date.parse(card.waitingUntil) : NaN;
     if (Number.isFinite(waitMs) && nowMs < waitMs) continue;
-    const lapsedWait = Number.isFinite(waitMs) && typeof card.waitingOn === 'string' && card.waitingOn
-      ? { waitingOn: card.waitingOn, waitingUntil: card.waitingUntil } : {};
+    const lapsedWait = !Number.isFinite(waitMs) ? {}   // a lapsed wait is part of the episode (episodeKey): its expiry re-asks
+      : { waitingUntil: card.waitingUntil, ...(typeof card.waitingOn === 'string' && card.waitingOn ? { waitingOn: card.waitingOn } : {}) };
     const quietUntil = lastPost ? nextCheckFrom(lastPost.body, lastPost.createdAt) : null;
     if (quietUntil && nowMs < Date.parse(quietUntil)) continue;   // they said when; it isn't yet
     rows.push({

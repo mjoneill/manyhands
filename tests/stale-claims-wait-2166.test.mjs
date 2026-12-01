@@ -17,7 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { staleClaims } from '../core/stale-claims.mjs';
-import { renderAsk } from '../core/stale-claim-ask.mjs';
+import { renderAsk, unasked, episodeKey } from '../core/stale-claim-ask.mjs';
 
 const NOW = '2026-12-01T05:12:00.000Z';
 const card = (extra = {}) => ({
@@ -53,4 +53,21 @@ test('C2: a bare waitingUntil suppresses while live, and never renders "undefine
   const rows = run(card({ waitingUntil: '2026-12-01T05:00:00.000Z' }));
   assert.equal(rows.length, 1);
   assert.doesNotMatch(renderAsk(rows[0]), /undefined|declared a wait/);
+});
+
+test('W3: a wait declared after the ask and lapsed between ticks re-asks', () => {
+  const [first] = run(card());                                   // tick 1: asked
+  const asked = { [episodeKey(first)]: NOW };
+  const later = '2026-12-01T06:12:00.000Z';                      // tick 2: the 05:30 wait has passed
+  const rows = run(card({ waitingOn: 'CI on the PR', waitingUntil: '2026-12-01T05:30:00.000Z' }), later);
+  const { fresh } = unasked(rows, asked);
+  assert.equal(fresh.length, 1);
+  assert.match(renderAsk(fresh[0]), /declared a wait for "CI on the PR" until 2026-12-01T05:30:00\.000Z/);
+});
+
+test('C3: control — no wait declared, the next tick is the same episode and stays quiet', () => {
+  const [first] = run(card());
+  const asked = { [episodeKey(first)]: NOW };
+  const { fresh } = unasked(run(card(), '2026-12-01T06:12:00.000Z'), asked);
+  assert.equal(fresh.length, 0);
 });
