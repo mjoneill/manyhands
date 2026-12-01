@@ -158,6 +158,7 @@ export function envelopeFor(eventDir, key, { state = null, head = null, graph = 
   return {
     ...base,
     known: true,
+    ...(s.fast_forward ? { fast_forward: s.fast_forward } : {}),   // #782 — a named skip, shown wherever the cursor is
     ...(history ? { history: { frontierLogSeq: history.frontierLogSeq, frontierCommitSeq: history.frontierCommitSeq, logDrained: s.acked >= history.frontierLogSeq } } : {}),
     last_acked_seq: s.acked,
     last_served_seq: s.served,
@@ -354,6 +355,50 @@ export function briefPage(page) {
     return { ...rest, state: null, brief: true };
   });
   return { ...page, events, view: 'brief', means: BRIEF_MEANS };
+}
+
+/** #782 — what a fast-forward record IS, carried on the record itself so it is never read as delivery. */
+export const FAST_FORWARD_MEANS = 'a named SKIP, not a receipt and never an ack: this lane was moved to the head once, by '
+  + 'decision, without being served the events between from_seq and to_seq. They remain in the log and can be fetched by seq.';
+
+/**
+ * #782 — the ONE-TIME FAST-FORWARD (decision 2ed81a2d). Moves a known lane's cursor to the head once and records the move
+ * as its own field. Never backwards; never twice (a second call is refused and changes nothing); never across executor
+ * stores (a lane from another epoch or incarnation is refused: resync it first). Clears a pending serve rather than acking
+ * it. Writes only this lane's cursor record — the event log is not touched.
+ */
+export function fastForwardFor(eventDir, key, { by = null, why = null, now = new Date().toISOString(), logHead = null,
+  graphHead = null, graphEpoch = null, graphEpochBase = null, graphIncarnation = null, graphIncarnationFrom = null } = {}) {
+  if (typeof by !== 'string' || !by.trim() || typeof why !== 'string' || !why.trim()) {
+    return { ok: false, code: 'FAST_FORWARD_UNEXPLAINED', error: 'a fast-forward needs `by` (who) and `why`: an unexplained skip is what this replaces' };
+  }
+  const state = loadCursors(eventDir);
+  const s = state.seats[key];
+  if (!s) return { ok: false, code: ACK_UNKNOWN_LANE, error: `no cursor for ${key}: nothing to fast-forward, and none is created` };
+  if (s.fast_forward) {
+    return { ok: false, code: 'ALREADY_FAST_FORWARDED', error: `${key} was fast-forwarded already; it moves once`, fast_forward: s.fast_forward };
+  }
+  const moveGraph = Number.isSafeInteger(graphHead);
+  if (moveGraph && Number.isSafeInteger(graphEpoch)) {
+    const err = laneIdentityError(s, { epoch: graphEpoch, epochBase: graphEpochBase, incarnation: graphIncarnation, incarnationFrom: graphIncarnationFrom }, 'this lane\'s executor cursor');
+    if (err) return { ok: false, code: err.code, error: `${err.message} — resync the lane first; nothing moved`, reason: err.reason };
+  }
+  const head = Number.isSafeInteger(logHead) ? logHead : headSeq(eventDir);
+  const ff = { from_seq: s.acked, to_seq: Math.max(s.acked, head), at: now, by: by.trim(), why: why.trim(), means: FAST_FORWARD_MEANS };
+  if (moveGraph) {
+    ff.from_commit_seq = s.graph_acked ?? 0;
+    ff.to_commit_seq = Math.max(s.graph_acked ?? 0, graphHead);
+    s.graph_acked = ff.to_commit_seq;
+    s.graph_served = null;
+    if (Number.isSafeInteger(graphEpoch) && graphIncarnationOf(s) == null && typeof graphIncarnation === 'string') {
+      s.graph_epoch = graphEpoch; s.graph_incarnation = graphIncarnation;
+    }
+  }
+  s.acked = ff.to_seq;
+  s.served = null;   // a serve from before the skip is moot; it is cleared, never acked
+  s.fast_forward = ff;
+  saveCursors(eventDir, state);
+  return { ok: true, fast_forward: ff, envelope: envelopeFor(eventDir, key, { state }) };
 }
 
 /**

@@ -139,7 +139,8 @@ import { isLogbornWriteRoute } from './core/graph-auth.mjs';   // #1561 launch �
 // path it has no business knowing (#767).
 import {
   deliveryIdentity, registerFor, serveFor, noteInbound, reachabilityReport, markServed,
-  discardPendingServes, headSeq, PULL_LIMIT, graphAckedOf, ackFor, parseAckToken,   // #1576
+  discardPendingServes, headSeq, PULL_LIMIT, fastForwardFor,   // #782
+  graphAckedOf, ackFor, parseAckToken,   // #1576
   ACK_TOKEN_INVALID, ACK_UNKNOWN_LANE, ACK_FENCED, CURSOR_ROLLED_BACK,   // #1561 rollback
   briefPage, eventAt,   // #2167
 } from './core/cursor-service.mjs';
@@ -15270,6 +15271,37 @@ async function handleCursorRegister(req, res) {
 }
 
 /**
+ * POST /api/cursors/fast-forward — #782 (decision 2ed81a2d): move ONE known lane to the head, once, as a NAMED SKIP.
+ * Body {identity, by, why}. Never an ack: the record is its own field, the events stay in the log. 400 unexplained,
+ * 404 unknown lane, 409 already fast-forwarded (or the lane is from another executor store: resync it first).
+ * ⚠️ Like /api/cursors/register it names the lane in the body and has no caller check beyond the server's auth (#1728).
+ */
+async function handleCursorFastForward(req, res) {
+  try {
+    cursorsPath(EVENT_LOG_DIR);
+    const body = JSON.parse((await readBody(req)) || '{}');
+    if (typeof body?.identity !== 'string' || !body.identity) return sendJSON(res, 400, { error: 'identity is required (e.g. registry:<seat>.<client>)', code: 'NO_DELIVERY_IDENTITY' });
+    const head = await graphHeadOrNull();
+    let lf = null;
+    try { lf = await laneFrontier(); } catch (e) { if (graphRefused(res, e)) return; throw e; }
+    if (lf && frontierRefused(res, lf.fr)) return;
+    const out = fastForwardFor(EVENT_LOG_DIR, body.identity, {
+      by: body.by, why: body.why,
+      logHead: lf?.fr.state === 'valid' ? lf.fr.frontier.logSeq : null,   // #1762 S4 — never the log's head past F
+      graphHead: head?.through ?? null, graphEpoch: head?.epoch ?? null, graphEpochBase: head?.epochBase ?? null,
+      graphIncarnation: head?.incarnation ?? null, graphIncarnationFrom: head?.incarnationFrom ?? null,
+    });
+    if (out.ok) return sendJSON(res, 200, { identity: body.identity, ...out });
+    const status = out.code === 'FAST_FORWARD_UNEXPLAINED' ? 400 : out.code === ACK_UNKNOWN_LANE ? 404 : 409;
+    sendJSON(res, status, out);
+  } catch (e) {
+    if (e?.code === CURSOR_STATE_INVALID) return sendJSON(res, 503, { error: e.message, code: e.code, file: e.file });
+    console.error('POST /api/cursors/fast-forward:', e.message);
+    sendJSON(res, 500, { error: 'Failed to fast-forward cursor' });
+  }
+}
+
+/**
  * GET /api/cursors/pull — what this lane missed, plus an `ack_token` for the page.
  *
  * ⛔ #1576 — a pull NEVER advances the lane's durable cursor, and `res.end`'s callback
@@ -15607,6 +15639,7 @@ const API_ROUTES = [
   { method: 'POST',   re: /^\/api\/cursors\/register$/,    fn: (req, res) => handleCursorRegister(req, res) },
   { method: 'GET',    re: /^\/api\/cursors\/pull$/,        fn: (req, res) => handleCursorPull(req, res) },
   { method: 'GET',    re: /^\/api\/events\/([^\/]+)$/,      fn: (req, res, m) => handleEventAt(req, res, decodeURIComponent(m[1])) },   // #2167
+  { method: 'POST',   re: /^\/api\/cursors\/fast-forward$/, fn: (req, res) => handleCursorFastForward(req, res) },   // #782
   { method: 'POST',   re: /^\/api\/cursors\/ack$/,         fn: (req, res) => handleCursorAck(req, res) },   // #1576
   { method: 'POST',   re: /^\/api\/cursors\/inbound$/,     fn: (req, res) => handleCursorInbound(req, res) },
   { method: 'POST',   re: /^\/api\/cursors\/served$/,      fn: (req, res) => handleCursorServed(req, res) },
