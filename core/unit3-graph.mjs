@@ -105,7 +105,15 @@ function deliverySelector({ to, conversation, open, recentSince, ids } = {}) {
   // #1826 — `ids` (the delivery IRIs a page query chose) pins ?d first; any id that is not a delivery IRI is dropped, never
   // spliced into SPARQL.
   const pin = Array.isArray(ids) ? `VALUES ?d { ${ids.filter((i) => deliverySuffix(i)).map((i) => `<${i}>`).join(' ')} } ` : '';
-  return `${pin}?d <${RDF_TYPE}> ${t('Delivery')}${to ? ` ; ${t('deliveredTo')} ${lit(to)}` : ''}${conversation ? ` ; ${t('ofConversation')} <${ENTITY_PREFIX}${conversation}>` : ''} .`
+  // #1776 — the most selective triple first. The engine joins in the written order, so leading with `?d a Delivery` scanned
+  // every delivery on the board before narrowing (measured on a copy of the live store, 2026-12-01: a one-post lookup took
+  // 351–488 ms type-first and 0–2 ms post-first; a seat's 24 h read took 374–1,251 ms type-first and ~375 ms seat-first).
+  const narrowing = [
+    ...(conversation ? [`${t('ofConversation')} <${ENTITY_PREFIX}${conversation}>`] : []),
+    ...(to ? [`${t('deliveredTo')} ${lit(to)}`] : []),
+    `<${RDF_TYPE}> ${t('Delivery')}`,
+  ];
+  return `${pin}?d ${narrowing.join(' ; ')} .`
     + (open ? ` GRAPH ${BK} { ?d <urn:ex:ver> ?xv } ?xls ${t('stepOf')} ?d ; ${t('stepIndex')} ?xv ; ${t('state')} ?xst . FILTER(?xst IN ("offered", "queued", "failed"))` : '')
     // #1582 hotfix 2: `recentSince` keeps deliveries that are still ACTIVE (latest step not published or declined) OR were
     // offered at/after that instant. A seat's whole history is ~9,600 deliveries / 435k rows; the callers that list without
