@@ -2111,14 +2111,18 @@ function buildMcpServer() {
       + 'the events plus an envelope: {last_acked_seq, last_served_seq, head_seq, lag, '
       + 'oldest_unserved_at} (with the unit on, also log_lag and graph:{head_commit_seq, '
       + 'last_acked_commit_seq, last_served_commit_seq, lag}; lag is both sources). '
-      + 'Lag>0 with a stale oldest_unserved_at means you are behind the room.',
+      + 'Lag>0 with a stale oldest_unserved_at means you are behind the room. '
+      + 'VIEW (#2167): view: "brief" serves the SAME page and the same ack, projected small — posts whole, every other '
+      + 'log event as a pointer (state null, brief: true) — so a night\'s catch-up fits a turn. Its ack is receipt of '
+      + 'the SUMMARY; fetch any omitted snapshot with replay_event({seq}).',
     inputSchema: {
       limit: z.number().int().min(1).optional().describe('Max events this pull (default/ceiling 200)'),
+      view: z.enum(['full', 'brief']).optional().describe('"brief" (#2167): same events and ack, posts whole, everything else a pointer you can fetch with replay_event. Default full.'),
       // #1728 — the lane heals ITSELF. No identity argument exists: the lane is laneFor(sessionId).
       resync: z.enum(['epoch', 'rollback']).optional().describe('Only after a CURSOR_EPOCH_CHANGED ("epoch") or '
         + 'CURSOR_ROLLED_BACK ("rollback") refusal: resync THIS lane, then call replay_pull again. Serves no page.'),
     },
-  }, async ({ limit, resync } = {}, extra) => {
+  }, async ({ limit, resync, view } = {}, extra) => {
     const lane = laneFor(extra?.sessionId);
     if (!lane) {
       // No durable identity ⇒ no cursor, and it says so rather than answering
@@ -2138,6 +2142,7 @@ function buildMcpServer() {
     }
     const q = new URLSearchParams({ identity: lane.identity, via: lane.via });
     if (limit) q.set('limit', String(limit));
+    if (view) q.set('view', view);   // #2167
     let page;
     try {
       page = await apiCall('GET', `/api/cursors/pull?${q.toString()}`);
@@ -2169,6 +2174,17 @@ function buildMcpServer() {
     }
     return jsonResult(page);
   });
+
+  // ── #2167 — replay_event: what a brief pointer left out ──────────────
+  // Reads ONE log event by seq. It is not a pull: no lane, no cursor, nothing acked.
+  mcp.registerTool('replay_event', {
+    description: 'Fetch ONE change-log event by its seq, exactly as a full replay_pull would have served it (#2167). '
+      + 'Use it on a pointer from replay_pull({view: "brief"}) (brief: true, state null) when you want the snapshot '
+      + 'it left out. Reads only: it moves no cursor and acks nothing. An unknown seq is an error, never a neighbour.',
+    inputSchema: {
+      seq: z.number().int().min(1).describe('The seq a brief pointer names'),
+    },
+  }, async ({ seq }) => jsonResult(await apiCall('GET', `/api/events/${seq}`)));
 
   // ── #694 — graph_query: native graph traversal ────────────────────
   mcp.registerTool('graph_query', {

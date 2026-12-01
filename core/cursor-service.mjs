@@ -327,6 +327,36 @@ export function eventOfGraphRow(row) {
 }
 
 /**
+ * #2167 — ONE log event by seq, exactly as a full page serves it, or null. The brief view's pointers are only
+ * honest if what they leave out can be fetched afterwards; this is that fetch. Log half only: past a history
+ * frontier (#1762 S4) the log is not read, and the server answers that case through the history path.
+ */
+export function eventAt(eventDir, seq) {
+  if (!Number.isSafeInteger(seq) || seq < 1) return null;
+  const [ev] = readEvents(eventDir, { sinceSeq: seq - 1, limit: 1 });
+  return ev && ev.seq === seq ? ev : null;
+}
+
+/** #2167 — what a brief page's ack means. Said on the page, so the summary is never read as the whole replay. */
+export const BRIEF_MEANS = 'brief view: posts arrive whole; every other log event is a pointer (state omitted, brief: true). '
+  + 'Acking this page is receipt of the SUMMARY of every event, not of every snapshot. Nothing is skipped: the same events '
+  + 'and the same ack as the full view. Fetch an omitted snapshot by its seq.';
+
+/**
+ * #2167 — project a served page small. The page itself (its events, their order, its ack token) is untouched, so a
+ * brief pull can never ack a different set than a full pull would. Posts stay whole (they are ~1 KB); executor rows
+ * already carry state: null; every other log event drops its `state` and says it did.
+ */
+export function briefPage(page) {
+  const events = (page.events || []).map((ev) => {
+    if (ev?.seq == null || ev.entity?.kind === 'conversation' || ev.state == null) return ev;
+    const { state, ...rest } = ev;
+    return { ...rest, state: null, brief: true };
+  });
+  return { ...page, events, view: 'brief', means: BRIEF_MEANS };
+}
+
+/**
  * Register a lane. A lane we already know KEEPS its cursor — that is the cure.
  * `graphHead` (flag ON) starts a FRESH lane's executor cursor at the executor's head,
  * as its log cursor starts at the log's; a known lane's executor cursor is never moved.
