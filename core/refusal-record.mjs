@@ -49,12 +49,12 @@ export const ADAPTER_ROUTES = Object.freeze({ 'mcp card_create': 'card_create', 
 // Every write route's template, as routeTemplate renders the router's own regex. tests/refusal-record-1762.test.mjs G5
 // fails when a write route is added to server.js and not here, so the table is closed and never stale.
 export const ROUTE_TEMPLATES = Object.freeze(new Set([
-  'DELETE /api/cards/:p', 'DELETE /api/cards/:p/claim', 'DELETE /api/columns/:p', 'DELETE /api/seats/:p/state',
+  'DELETE /api/cards/:p', 'DELETE /api/cards/:p/claim', 'DELETE /api/cards/:p/claim/wait', 'DELETE /api/columns/:p', 'DELETE /api/seats/:p/state',
   'DELETE /api/tending/whispers/:p', 'PATCH /api/agents/:p', 'PATCH /api/cards/:p', 'PATCH /api/columns/:p',
   'PATCH /api/memories/:p', 'PATCH /api/models/:p', 'PATCH /api/nodes/:p', 'PATCH /api/obligations/:p',
   'PATCH /api/roles/:p', 'PATCH /api/talks/:p', 'PATCH /api/tending/whispers/:p', 'POST /api/agents',
   'POST /api/agents/:p/prompt', 'POST /api/artifacts', 'POST /api/assert', 'POST /api/attachments', 'POST /api/cards',
-  'POST /api/cards/:p/claim', 'POST /api/cards/:p/move-fence', 'POST /api/columns', 'POST /api/config',
+  'POST /api/cards/:p/claim', 'POST /api/cards/:p/claim/wait', 'POST /api/cards/:p/move-fence', 'POST /api/columns', 'POST /api/config',
   'POST /api/conversations', 'POST /api/conversations/:p/reactions', 'POST /api/cursors/ack', 'POST /api/cursors/inbound', 'POST /api/cursors/register',
   'POST /api/cursors/served', 'POST /api/decisions', 'POST /api/decisions/:p/relations', 'POST /api/links/attach', 'POST /api/links/:p/decide', 'POST /api/deliveries',
   'POST /api/deliveries/:p/events', 'POST /api/deliveries/events', 'POST /api/export', 'POST /api/export/preview',
