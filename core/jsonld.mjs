@@ -169,6 +169,7 @@ const FACET_TO_PROP = {
   implementedBy: 'implementedBy',
   parkedBy: 'parkedBy', parkedAt: 'scrum:parkedAt',
   parkedUntil: 'scrum:parkedUntil', parkedReason: 'scrum:parkedReason',
+  waitingOn: 'scrum:waitingOn', waitingUntil: 'scrum:waitingUntil',   // #2160
 };
 const PROP_TO_FACET = Object.fromEntries(Object.entries(FACET_TO_PROP).map(([f, p]) => [p, f]));
 

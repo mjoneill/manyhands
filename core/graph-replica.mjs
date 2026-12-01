@@ -146,6 +146,7 @@ export const GRAPH_VOCABULARY = new Set([
   // `scrum:supersedes` above is reused for decision → decision amendments.
   'scrum:duplicateOf',
   'scrum:blockedByCard', 'scrum:parkedReason', 'scrum:parkedUntil',
+  'scrum:waitingOn', 'scrum:waitingUntil',   // #2160 — a claim's declared wait
   'scrum:parkedBy',
   // #1110 — seat declarations as intervals (projected from seat-state events)
   'scrum:mode', 'scrum:acceptsRoutineWork', 'scrum:declaredAt',
@@ -1652,6 +1653,9 @@ export function projectEntity(store, e) {
       if (e['scrum:parkedAt']) add(s, nn(S + 'parkedAt'), lit(e['scrum:parkedAt']));
       if (e['scrum:parkedUntil']) add(s, nn(S + 'parkedUntil'), lit(e['scrum:parkedUntil']));
       if (e['scrum:parkedReason']) add(s, nn(S + 'parkedReason'), lit(e['scrum:parkedReason']));
+      // #2160 — a claim's declared wait rides beside the claim it qualifies.
+      if (e['scrum:waitingOn']) add(s, nn(S + 'waitingOn'), lit(e['scrum:waitingOn']));
+      if (e['scrum:waitingUntil']) add(s, nn(S + 'waitingUntil'), lit(e['scrum:waitingUntil']));
       // #814 — mint one node per sha, however many cards cite it, so the
       // inverse ("what did this commit implement") is a hop rather than a scan.
       // The node carries the sha and nothing else: subject, author and date

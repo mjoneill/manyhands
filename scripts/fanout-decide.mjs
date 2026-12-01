@@ -530,7 +530,9 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
       + `${s.lastWriteAt
         ? ` and its last attributed board write was ${s.lastWriteAt}, itself older than the ${thresholdText(s)} threshold`
         : ' and no board write is attributed to it in the window read'}`
-      + (s.answeredAt ? ` — it answered through another door at ${s.answeredAt} (last answered ${Math.round((now - Date.parse(s.answeredAt)) / 60000)} min ago) and nothing since` : ''));
+      + (s.answeredAt ? ` — it answered through another door at ${s.answeredAt} (last answered ${Math.round((now - Date.parse(s.answeredAt)) / 60000)} min ago) and nothing since` : '')
+      // #2160 (c) — a lapsed wait is named, so the reader knows what the seat expected to be doing.
+      + (s.waits?.length ? s.waits.map((w) => ` — it declared a wait on #${w.card} for "${w.what}" until ${w.until}, which has passed`).join('') : ''));
     // #1601 fix-1 — the only evidence here is SILENCE through the observed doors (no client request, no attributed write).
     // A seat waiting on a ~30 min CI run or a long local test run produces exactly that, so the headline says what was
     // measured (activity unconfirmed) and asks, instead of asserting a state (STOPPED) nobody saw. Escalation is unchanged.
@@ -580,7 +582,7 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
  * and is not named. Absent = UNKNOWN, and unknown does not rescue: the client
  * reading alone then decides, as it did before this fix.
  */
-export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 1000, claimsBySeat = {}, lastWriteBySeat = {} } = {}) {
+export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 1000, claimsBySeat = {}, lastWriteBySeat = {}, waitsByCard = {} } = {}) {
   const out = [];
   for (const [seat, s] of Object.entries(status?.seats ?? {})) {
     const streams = Number(s?.streams);
@@ -595,11 +597,19 @@ export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 100
     }
     const claims = claimsBySeat[seat] || [];
     if (!claims.length) continue;                       // resting, not stopped — the rail case
+    // #2160 — a claim can say what it is waiting on, until when (at most 2 h ahead, server-enforced). 39 of this watch's
+    // first 46 fires were seats waiting on CI or a suite, which leaves no attributed write by its nature. The silence is
+    // explained only while EVERY claim carries a live wait: one unexplained claim is still unexplained. After `until`
+    // the seat is named as before, and its line says what it had declared.
+    const waits = claims.map((c) => (waitsByCard?.[c] ? { card: c, what: waitsByCard[c].what, until: waitsByCard[c].until } : null)).filter(Boolean);
+    // `until` is the card's waitingUntil (fanout-watch reads it with claimed=1); live while it is later than now.
+    const live = (w) => Number.isFinite(Date.parse(w.until)) && Date.parse(w.until) > now;
+    if (waits.length === claims.length && waits.every(live)) continue;
     // #1262 — `staleMs` on this entry is the AGE, and the caller composing the
     // post needs the THRESHOLD to say why a named write does not count. Two
     // different quantities were sharing one name across the boundary, so the
     // threshold is carried explicitly rather than re-derived or guessed.
-    out.push({ seat, lastClientRequestAt: s.lastClientRequestAt, lastWriteAt: typeof lastWrite === 'string' ? lastWrite : null, staleMs: age, thresholdMs: staleMs, claims: [...claims] });
+    out.push({ seat, lastClientRequestAt: s.lastClientRequestAt, lastWriteAt: typeof lastWrite === 'string' ? lastWrite : null, staleMs: age, thresholdMs: staleMs, claims: [...claims], ...(waits.some((w) => !live(w)) ? { waits: waits.filter((w) => !live(w)) } : {}) });
   }
   return out.sort((a, b) => a.seat.localeCompare(b.seat));
 }

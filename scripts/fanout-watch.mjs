@@ -128,10 +128,18 @@ const STOPPED_AFTER_MS = Number(process.env.SCRUM_STOPPED_AFTER_MS ?? 20 * 60 * 
 const STOPPED_REFIRE_MS = Number(process.env.SCRUM_STOPPED_REFIRE_MS ?? 3 * STOPPED_AFTER_MS);
 const CARDS_URL = (process.env.SCRUM_POST_URL || 'http://127.0.0.1:3141/api/conversations').replace(/\/api\/conversations$/, '/api/cards');
 let claimsBySeat = {};
+const waitsByCard = {};   // #2160 — a claim's declared wait, keyed by shortId
 try {
-  const r = await fetch(`${CARDS_URL}?limit=500&fields=claimedBy,shortId`, { signal: AbortSignal.timeout(5000) });
+  // #2160 — `claimed=1`: every claimed card. The old read was the newest 500 cards, and the board passed 2,000, so a
+  // claim on an older card was invisible here (measured 2026-12-01: the page held #1658..#2161).
+  const r = await fetch(`${CARDS_URL}?claimed=1&limit=500&fields=claimedBy,shortId,waitingOn,waitingUntil`, { signal: AbortSignal.timeout(5000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();
-  for (const c of (Array.isArray(j) ? j : (j?.cards ?? []))) if (c?.claimedBy) (claimsBySeat[c.claimedBy] ??= []).push(c.shortId);
+  for (const c of (Array.isArray(j) ? j : (j?.cards ?? []))) {
+    if (!c?.claimedBy) continue;
+    (claimsBySeat[c.claimedBy] ??= []).push(c.shortId);
+    if (c.waitingOn && c.waitingUntil) waitsByCard[c.shortId] = { what: c.waitingOn, until: c.waitingUntil };
+  }
 } catch (e) { console.log(`${now} claims unreadable (${e.message}) — no seat can be named STOPPED this tick`); claimsBySeat = null; }
 // #717 false positive (2026-09-05): a seat working through REST and shell makes no
 // MCP client request and was named STOPPED for 147 minutes of continuous work.
@@ -174,7 +182,7 @@ try {
 }
 // On an unreadable tick the client-request reading alone still says who it CANNOT
 // confirm; decide() reports them as a degraded observation, never as STOPPED.
-const candidates = claimsBySeat ? stoppedSeats(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat }) : [];
+const candidates = claimsBySeat ? stoppedSeats(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat, waitsByCard }) : [];
 const stopped = writesUnreadable ? [] : candidates;
 const unconfirmed = writesUnreadable ? candidates : null;
 const answeredSeats = claimsBySeat ? answeredSeatsFrom(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat }) : [];

@@ -11547,6 +11547,7 @@ async function handleGetPerson(req, res, key) {
 const CARD_LIST_PARAMS = new Set([
   'limit', 'before', 'fields', 'as', 'bestEffort',
   'column', 'label', 'assignee', 'type', 'since', 'updatedSince',
+  'claimed',   // #2160 — every claimed card; the fanout watch's newest-500 read missed claims on older cards
   'q',   // #656 — free-text over title+description+labels. The miss log asked for it.
   'facet',  // #629 — count → facet → refine, before paying for rows
   // #912 — "everything under apex X, containment only, depth ≤ N".
@@ -11656,7 +11657,7 @@ function handleListCards(req, res) {
       return sendJSON(res, 200, facetCards(data.cards, {
         facet: q.facet,
         column: q.column, label: q.label, assignee: q.assignee, type: q.type,
-        since: q.since, updatedSince: q.updatedSince, q: q.q,
+        since: q.since, updatedSince: q.updatedSince, q: q.q, claimed: q.claimed,
       }, { validColumns: data.columns.map((c) => c.id) }));
     }
 
@@ -11692,7 +11693,7 @@ function handleListCards(req, res) {
       excerpt: q.excerpt, legacyIndex: q.legacyIndex,
       limit: q.limit, before: q.before, fields: q.fields,
       column: q.column, label: q.label, assignee: q.assignee, type: q.type, since: q.since,
-      updatedSince: q.updatedSince, q: q.q,
+      updatedSince: q.updatedSince, q: q.q, claimed: q.claimed,
     }, { validColumns: data.columns.map((c) => c.id), storeCards: data.cards });
     if (unsupported.length) result.unsupported = unsupported; // best-effort confesses
     sendJSON(res, 200, result);
@@ -12673,6 +12674,67 @@ async function handleClaimCard(req, res, idOrShortId) {
   }
 }
 
+// ── POST/DELETE /api/cards/:id/claim/wait — a claim's declared wait (#2160) ──
+// "I hold this card and I am waiting on <what> until <until>": the fanout watch
+// stays quiet on the holder until then, and names the wait if it fires after.
+// Measured before this existed: 39 of the watch's first 46 fires were seats
+// waiting on CI or a local suite, which leaves no attributed write by its nature.
+// ⛔ The 2 h cap is the point. Without it the field is a mute button; the board
+// already caps a seat's own declared absence (seat_declare, 168 h).
+// Only the holder may set or clear it, under the same lock as claim, and a
+// release clears it with the claim.
+const CLAIM_WAIT_MAX_MS = 2 * 60 * 60 * 1000;
+const CLAIM_WAIT_WHAT_MAX = 200;
+async function handleClaimWait(req, res, idOrShortId, clear) {
+  try {
+    const raw = await readBody(req);
+    let body = {};
+    try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
+    const by = body.by;
+    if (typeof by !== 'string' || !ASSIGNEE_KEY_RE.test(by)) return sendJSON(res, 400, { error: 'invalid claimant' });
+    let what = null;
+    let until = null;
+    if (!clear) {
+      what = typeof body.what === 'string' ? body.what.trim() : '';
+      if (!what) return sendJSON(res, 400, { error: 'what is required: name what you are waiting on, e.g. "PR #295 CI"' });
+      if (what.length > CLAIM_WAIT_WHAT_MAX) return sendJSON(res, 400, { error: `what must be at most ${CLAIM_WAIT_WHAT_MAX} characters` });
+      const t = typeof body.until === 'string' ? Date.parse(body.until) : NaN;
+      if (!Number.isFinite(t)) return sendJSON(res, 400, { error: 'until must be an ISO-8601 timestamp' });
+      const ahead = t - Date.now();
+      if (ahead <= 0) return sendJSON(res, 400, { error: 'until must be in the future' });
+      if (ahead > CLAIM_WAIT_MAX_MS) return sendJSON(res, 400, { error: 'until must be at most 2 h ahead: a longer wait is a release and a declared blocker, not a claim' });
+      until = new Date(t).toISOString();
+    }
+    const result = await withWriteLock(async () => {
+      const data = readBoard();
+      assertPostSeqWritable(data);   // #1592
+      const idx = findCardIndex(data, idOrShortId);
+      if (idx < 0) return { status: 404, payload: { error: 'Card not found' } };
+      const card = data.cards[idx];
+      if (card.claimedBy !== by) {
+        return { status: 409, payload: { error: card.claimedBy ? 'held by other' : 'not claimed: claim the card before declaring a wait on it', holder: card.claimedBy ?? null } };
+      }
+      if (clear) {
+        if (card.waitingOn == null && card.waitingUntil == null) return { status: 200, payload: { cleared: false } };
+        delete card.waitingOn;
+        delete card.waitingUntil;
+      } else {
+        card.waitingOn = what;
+        card.waitingUntil = until;
+      }
+      card.updatedAt = new Date().toISOString();
+      bumpCardVersion(card);   // #534 — a wait is a card write
+      writeBoard(data, [cardEvent('update', card, by)]);
+      return { status: 200, payload: clear ? { cleared: true } : { waitingOn: what, waitingUntil: until } };
+    });
+    sendJSON(res, result.status, result.payload);
+  } catch (e) {
+    if (e instanceof PostSeqStateCorrupt) return sendJSON(res, 500, e.body);   // #1592
+    console.error(`${clear ? 'DELETE' : 'POST'} /api/cards/:id/claim/wait:`, e.message);
+    sendJSON(res, 500, { error: 'Failed to record the wait' });
+  }
+}
+
 // ── DELETE /api/cards/:id/claim — release a claim (#348) ──
 // Idempotent when already unclaimed. A held claim can only be released by its
 // holder (a non-holder gets 409), so an agent can't steal a card by releasing it.
@@ -12697,6 +12759,9 @@ async function handleReleaseCard(req, res, idOrShortId) {
       const wasHeld = Boolean(card.claimedBy);
       card.claimedBy = null;
       card.claimedAt = null;
+      // #2160 — a wait qualifies a claim and cannot outlive it.
+      delete card.waitingOn;
+      delete card.waitingUntil;
       card.updatedAt = new Date().toISOString();
       bumpCardVersion(card);   // #534 — a release is a card write
       // #1574 1b — the conversations unit on: a real transition's announcement is an obligation, never a document post.
@@ -15632,6 +15697,8 @@ const API_ROUTES = [
   { method: 'POST',   re: /^\/api\/cards\/([^\/]+)\/move-fence$/, fn: (req, res, m) => handleMoveFence(req, res, decodeURIComponent(m[1])) },   // #1584
   { method: 'POST',   re: /^\/api\/cards\/([^\/]+)\/claim$/, fn: (req, res, m) => handleClaimCard(req, res, m[1]) },
   { method: 'DELETE', re: /^\/api\/cards\/([^\/]+)\/claim$/, fn: (req, res, m) => handleReleaseCard(req, res, m[1]) },
+  { method: 'POST',   re: /^\/api\/cards\/([^\/]+)\/claim\/wait$/, fn: (req, res, m) => handleClaimWait(req, res, m[1], false) },   // #2160
+  { method: 'DELETE', re: /^\/api\/cards\/([^\/]+)\/claim\/wait$/, fn: (req, res, m) => handleClaimWait(req, res, m[1], true) },
   { method: 'GET',    re: /^\/api\/outbox$/,              fn: (req, res) => handleGetOutbox(req, res) },                    // #1574 C3a
   { method: 'GET',    re: /^\/api\/outbox\/summary$/,     fn: (req, res) => handleGetOutboxSummary(req, res) },             // #1751
   { method: 'POST',   re: /^\/api\/outbox\/([^\/]+)\/complete$/, fn: (req, res, m) => handleCompleteOutbox(req, res, m[1]) }, // #1574 C3a

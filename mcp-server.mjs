@@ -975,6 +975,20 @@ function buildMcpServer() {
     jsonResult(await claimApiCall('DELETE', `/api/cards/${encodeURIComponent(id)}/claim`, { by }))
   );
 
+  // #2160 — a claim can say what it is waiting on, so the activity watch does not ask a seat that is waiting on CI.
+  mcp.registerTool('claim_wait', {
+    description: 'Declare what a claim you hold is waiting on, and until when, so the fanout activity watch stays quiet on you until then (#2160). For a wait YOU own the next step of: CI, a local suite, a deploy. `until` must be in the future and at most 2 h ahead (400 otherwise); a longer wait, or one on someone else, is a release plus a declared blocker. Only the holder can set it (409 otherwise). If the watch fires after `until`, its post names the wait. `clear: true` removes it; releasing the claim clears it too. Returns {waitingOn, waitingUntil} or {cleared}.',
+    inputSchema: {
+      id: z.string().describe('Card UUID or shortId of a card you have claimed'),
+      by: z.string().describe('Your agent key (must match the current holder)'),
+      what: z.string().optional().describe('What you are waiting on, e.g. "PR #295 CI". Required unless clear is true.'),
+      until: z.string().optional().describe('ISO-8601, in the future, at most 2 h ahead. Required unless clear is true.'),
+      clear: z.boolean().optional().describe('true removes the wait'),
+    },
+  }, async ({ id, by, what, until, clear }) =>
+    jsonResult(await claimApiCall(clear ? 'DELETE' : 'POST', `/api/cards/${encodeURIComponent(id)}/claim/wait`, clear ? { by } : { by, what, until }))
+  );
+
   // ── Column tools ─────────────────────────────────────────────────
   mcp.registerTool('column_list', {
     description: 'List all columns in display order.',
