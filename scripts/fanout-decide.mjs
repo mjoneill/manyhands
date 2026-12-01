@@ -376,10 +376,15 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     // band that stayed silent end to end ends silently too.
     if (bandAnnounced) {
       const mins = Math.round((now - (st.belowFloorSince ?? now)) / 60000);
+      // #731 — a recovery must not read as "everyone is back" while a seat a
+      // restart cut is still missing: a third, unrelated seat opening a stream
+      // lifts the count without returning the cut one.
+      const stillCut = Array.isArray(cutSeats) && cutSeats.length
+        ? ` Still not back: ${cutSeats.map((c) => c.seat).join(', ')}.` : '';
       warnBody = (bySeat
         ? `✅ fanout watch: back above the floor — ${fl} seats hold an open stream `
         : `✅ fanout watch: back above the floor — ${fl} of ${sessions} live sessions hold an open stream `)
-        + `(floor: ${floor}); it was below for ${mins} min. (#1229)`;
+        + `(floor: ${floor}); it was below for ${mins} min.${stillCut} (#1229)`;
     }
     st.belowFloor = false; st.belowFloorSince = null; st.floorDepth = null; delete st.maintenanceSuppressed;
     st.floorRecoveredAt = now; delete st.floorAnnounced;
@@ -430,8 +435,12 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     if (!facts.has(key)) delete st.staleEpisodes[key];   // the reaped-id fact is gone, or a new episode replaced it
   }
   if (named.length) {
-    const lines = named.map((s) => `${s.seat} has been re-sending a session id this server already reaped `
-      + `since ${s.firstAt} (${s.hits} hit${s.hits === 1 ? '' : 's'}) and holds no open stream`);
+    const lines = named.map((s) => (s.noSession
+      // #731 — cut entirely: its client called with the reaped id, then nothing.
+      ? `${s.seat} was cut by a server restart: its client called with a session id this server had reaped `
+        + `at ${s.firstAt} (${s.hits} hit${s.hits === 1 ? '' : 's'}), and it has held no session since`
+      : `${s.seat} has been re-sending a session id this server already reaped `
+        + `since ${s.firstAt} (${s.hits} hit${s.hits === 1 ? '' : 's'}) and holds no open stream`));
     const staleBody = `⚠️ fanout watch: DEAF SEAT NAMED (#1195) — ${lines.join('; ')}. `
       + `${named.map((s) => s.seat).join(', ')} cannot read this. The only measured repair is a human `
       + `restarting that seat's client (the Claude Code TUI); no tool call and no pull restores push (#664). `
@@ -686,6 +695,15 @@ export function lastWriteBySeatFrom(changes) {
  * ⚠️ An ABSENT stream count is UNKNOWN, not zero (#903's rule): a seat whose
  * streams we cannot read is not named as deaf on that basis alone.
  *
+ * #731 narrows that rule, and only for one case. With binding ACTIVE, the server
+ * builds `seats` from the sessions it holds (one row per seat that has any), so
+ * a seat with NO ROW is a measurement: it holds no session at all. That is the
+ * deafest seat there is, and the old rule skipped exactly it. Measured
+ * 2026-12-01: a restart at 04:06Z reaped seat gamma's session, its client hit the
+ * dead id twice, and gamma had no row in `seats` for seven hours; #1195 never
+ * named it because Number(undefined) is not finite. Without a `seats` map, or
+ * with binding off, an absent row stays UNKNOWN and is not named.
+ *
  * @returns {Array<{seat:string, firstAt:string, lastAt:string|null, hits:number}>}
  */
 /** Every (seat, firstAt) reaped-id fact in the payload, streams IGNORED — the episode identity for decide(). */
@@ -697,13 +715,15 @@ export function staleSeats(status) {
   const out = new Map();
   for (const s of status?.staleSessions ?? []) {
     if (!s?.seat) continue;
-    const streams = Number(status?.seats?.[s.seat]?.streams);
+    const row = status?.seats?.[s.seat];
+    const bound = status?.binding === 'active' && status?.seats && typeof status.seats === 'object';
+    const streams = row ? Number(row.streams) : (bound ? 0 : NaN);
     if (!Number.isFinite(streams) || streams > 0) continue;
     const prev = out.get(s.seat);
     // Several stale sids for one seat collapse to the earliest episode.
     if (!prev || (s.firstAt && s.firstAt < prev.firstAt)) {
       out.set(s.seat, { seat: s.seat, firstAt: s.firstAt ?? null, lastAt: s.lastAt ?? null,
-        hits: (prev?.hits ?? 0) + Number(s.hits ?? 0) });
+        hits: (prev?.hits ?? 0) + Number(s.hits ?? 0), ...(row ? {} : { noSession: true }) });
     } else prev.hits += Number(s.hits ?? 0);
   }
   return [...out.values()].sort((a, b) => a.seat.localeCompare(b.seat));

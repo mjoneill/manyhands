@@ -22,10 +22,15 @@
  *   F4  binding off → no seat count → the old stream wording, unchanged
  *   F5  an idle seat with an open stream counts (liveStreams is request recency,
  *       not hearing: #1129); a seat with sessions but no stream does not
+ *   F6  (review control) a THIRD, unrelated seat lifts the count while the cut
+ *       seat is still missing: the ✅ says so, and never reads as "all back"
+ *   F7  #1195 names a seat the restart cut ENTIRELY (no row in seats), once per
+ *       episode, whatever the floor says
+ *   F8  #903 kept: with no seats map, an absent row is unknown and not named
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, listeningSeats, cutSeatsFrom, cutLine } from '../scripts/fanout-decide.mjs';
+import { decide, listeningSeats, cutSeatsFrom, cutLine, staleSeats, staleFacts } from '../scripts/fanout-decide.mjs';
 
 const MIN = 60 * 1000;
 const at = (hhmm) => Date.parse(`2026-12-01T${hhmm}:00.000Z`);
@@ -132,4 +137,45 @@ test('F5: an IDLE seat with an open stream is listening; an unbound stream count
   assert.equal(listeningSeats(s), 1);
   s.unboundSessions = [{ sid: 'u1', streams: 1 }];
   assert.equal(listeningSeats(s), 2);
+});
+
+test('F6: a third seat lifting the count does not read as the cut seat coming back', () => {
+  let state = structuredClone(fresh);
+  const below = statusAt(1);
+  let out = decide({ ...base, now: at('05:48'), state, receivers: 2, sessions: 8,
+    listening: listeningSeats(below), cutSeats: cutSeatsFrom(below) });
+  state = out.state;
+  assert.match(out.warnBody, /only 2 seats hold an open stream/);
+  const delta = statusAt(1);
+  delta.seats.delta = { streams: 1, liveStreams: 1, sessions: 1 };   // unrelated seat opens a stream
+  out = decide({ ...base, now: at('05:53'), state, receivers: 3, sessions: 9,
+    listening: listeningSeats(delta), cutSeats: cutSeatsFrom(delta) });
+  assert.match(out.warnBody, /^✅ fanout watch: back above the floor — 3 seats hold an open stream/);
+  assert.match(out.warnBody, /Still not back: gamma\./);
+});
+
+test('F7: #1195 names a seat cut entirely, once per episode, above the floor too', () => {
+  const s = statusAt(2);           // 2 listening seats…
+  s.seats.delta = { streams: 1, liveStreams: 1, sessions: 1 };   // …plus a third: ABOVE the floor
+  assert.equal(listeningSeats(s), 3);
+  const stale = staleSeats(s);
+  assert.deepEqual(stale.map((x) => [x.seat, x.noSession === true]), [['gamma', true]]);
+  let state = structuredClone(fresh);
+  const tick = (hhmm) => {
+    const out = decide({ ...base, now: at(hhmm), state, receivers: 4, sessions: 9,
+      staleSeats: staleSeats(s), staleFacts: staleFacts(s),
+      listening: listeningSeats(s), cutSeats: cutSeatsFrom(s) });
+    state = out.state; return out.warnBody;
+  };
+  const first = tick('05:48');
+  assert.match(first, /DEAF SEAT NAMED \(#1195\) — gamma was cut by a server restart: its client called with a session id this server had reaped at 2026-12-01T04:06:12\.420Z \(2 hits\), and it has held no session since/);
+  assert.doesNotMatch(first, /only \d+ seats? holds? an open stream/);   // the floor is not involved
+  assert.equal(tick('05:53'), null);   // same episode: not repeated
+});
+
+test('F8: #903 kept — without a seats map an absent row is unknown, not deaf', () => {
+  const noMap = { binding: 'active', staleSessions: STALE };
+  assert.deepEqual(staleSeats(noMap), []);
+  const off = { ...statusAt(1), binding: 'off' };
+  assert.deepEqual(staleSeats(off).map((x) => x.seat), []);
 });
