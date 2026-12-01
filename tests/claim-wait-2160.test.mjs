@@ -132,3 +132,89 @@ test('#2160 W7: a wait on one of two claims does not silence the seat', () => {
     waitsByCard: { 2160: { what: 'PR #297 CI', until: iso(T0 + 10 * MIN) } } });
   assert.deepEqual(r.map((s) => s.seat), ['ada'], '#731 has no wait, so the silence is unexplained');
 });
+
+// ---- Through the real watch script, against a stub board (the #717 harness shape) ----
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { after } from 'node:test';
+
+const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'fanout-watch.mjs');
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+const tmpDirs = [];
+after(() => { for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
+/** `claimed` is every claimed card, newest first; the stub pages it by `before` exactly as /api/cards does. `lie` drops a page. */
+async function stubBoard({ claimed, lie = false }) {
+  const requestAt = ago(52 * MIN);
+  const s = { posts: [], cardReads: [], sockets: new Set() };
+  s.server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (u.pathname === '/channel/status') return json(200, { receivers: 3, sessions: 3, seats: { alpha: { streams: 1, lastClientRequestAt: requestAt }, beta: { streams: 1, lastClientRequestAt: ago(MIN) }, gamma: { streams: 1, lastClientRequestAt: ago(MIN) } } });
+    if (u.pathname === '/api/cards') {
+      s.cardReads.push(u.search);
+      if (u.searchParams.get('claimed') !== '1') return json(400, { error: 'the watch must ask for claimed=1' });
+      const limit = Number(u.searchParams.get('limit'));
+      const before = u.searchParams.get('before');
+      const pool = [...claimed].sort((a, b) => a.shortId - b.shortId).filter((c) => before == null || c.shortId < Number(before));
+      const page = lie && before != null ? [] : pool.slice(Math.max(0, pool.length - limit));
+      return json(200, { cards: page, cardsTotal: claimed.length });
+    }
+    if (u.pathname === '/api/changes') return json(200, { changes: [] });
+    if (u.pathname === '/api/conversations' && req.method === 'POST') { req.resume(); return json(201, { id: 'p' }); }
+    json(404, {});
+  });
+  s.server.on('connection', (k) => { s.sockets.add(k); k.on('close', () => s.sockets.delete(k)); });
+  await new Promise((r) => s.server.listen(0, '127.0.0.1', r));
+  s.base = `http://127.0.0.1:${s.server.address().port}`;
+  s.stop = () => new Promise((r) => { for (const k of s.sockets) k.destroy(); s.server.close(() => r()); });
+  return s;
+}
+function tick(stub) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw2160-')); tmpDirs.push(dir);
+  return new Promise((resolve) => {
+    const env = { ...process.env, SCRUM_STATUS_URL: `${stub.base}/channel/status`, SCRUM_POST_URL: `${stub.base}/api/conversations`, SCRUM_FANOUT_STATE: path.join(dir, 'watch.state'), SCRUM_FANOUT_FLOOR: '3', SCRUM_FANOUT_DRYRUN: '1' };
+    delete env.SCRUM_STOPPED_AFTER_MS; delete env.SCRUM_STOPPED_REFIRE_MS;
+    const child = spawn(process.execPath, [SCRIPT], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+    const t = setTimeout(() => child.kill('SIGKILL'), 40000);
+    child.on('close', () => { clearTimeout(t); resolve(out); });
+  });
+}
+const alphaNamed = (out) => /activity unconfirmed — please report/.test(out) && /\balpha\b/.test(out);
+const filler = (n, from) => Array.from({ length: n }, (_, i) => ({ shortId: from + i, claimedBy: 'beta' }));
+
+test('#2160 W8: through the watch, a live wait on alpha\'s only claim silences it; the CONTROL with no wait names it', async () => {
+  const waited = await stubBoard({ claimed: [{ shortId: 2160, claimedBy: 'alpha', waitingOn: 'PR #297 CI', waitingUntil: new Date(Date.now() + 30 * MIN).toISOString() }] });
+  const plain = await stubBoard({ claimed: [{ shortId: 2160, claimedBy: 'alpha' }] });
+  try {
+    assert.equal(alphaNamed(await tick(waited)), false, 'a live wait explains the silence');
+    assert.ok(alphaNamed(await tick(plain)), 'CONTROL: no wait, alpha is named');
+  } finally { await waited.stop(); await plain.stop(); }
+});
+
+test('#2160 W9 (review on PR #297): every PAGE of claims is read; an unwaited claim on page 2 still names alpha', async () => {
+  // 600 claimed cards: alpha's waited #2160 is on the newest page, alpha's unwaited #5 is on the second.
+  const claimed = [{ shortId: 5, claimedBy: 'alpha' }, ...filler(598, 1000),
+    { shortId: 2160, claimedBy: 'alpha', waitingOn: 'PR #297 CI', waitingUntil: new Date(Date.now() + 30 * MIN).toISOString() }];
+  const stub = await stubBoard({ claimed });
+  try {
+    const out = await tick(stub);
+    assert.ok(stub.cardReads.length >= 2, `the watch read a second page (${stub.cardReads.join(' | ')})`);
+    assert.ok(alphaNamed(out), `#5 has no wait, so alpha's silence is unexplained:\n${out}`);
+  } finally { await stub.stop(); }
+});
+
+test('#2160 W10: a claims read that cannot account for every claim is UNREADABLE, and names nobody as stopped', async () => {
+  const claimed = [{ shortId: 5, claimedBy: 'alpha' }, ...filler(599, 1000)];
+  const stub = await stubBoard({ claimed, lie: true });
+  try {
+    const out = await tick(stub);
+    assert.match(out, /claims unreadable \(read 500 of 600 claimed cards\)/);
+    assert.equal(alphaNamed(out), false, 'a partial read is not evidence');
+  } finally { await stub.stop(); }
+});

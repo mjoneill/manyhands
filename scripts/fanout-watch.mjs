@@ -132,13 +132,29 @@ const waitsByCard = {};   // #2160 — a claim's declared wait, keyed by shortId
 try {
   // #2160 — `claimed=1`: every claimed card. The old read was the newest 500 cards, and the board passed 2,000, so a
   // claim on an older card was invisible here (measured 2026-12-01: the page held #1658..#2161).
-  const r = await fetch(`${CARDS_URL}?claimed=1&limit=500&fields=claimedBy,shortId,waitingOn,waitingUntil`, { signal: AbortSignal.timeout(5000) });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const j = await r.json();
-  for (const c of (Array.isArray(j) ? j : (j?.cards ?? []))) {
-    if (!c?.claimedBy) continue;
-    (claimsBySeat[c.claimedBy] ??= []).push(c.shortId);
-    if (c.waitingOn && c.waitingUntil) waitsByCard[c.shortId] = { what: c.waitingOn, until: c.waitingUntil };
+  // ⛔ And EVERY page of them (review on PR #297): one page of claimed cards is the same truncation one size up, and
+  // worse here, because an unread claim with no wait could let a seat's visible waited claims silence it. Page with
+  // `before` until cardsTotal is reached; a read that cannot account for every claim is UNREADABLE, never partial.
+  const seen = new Set();
+  let before = null;
+  for (let page = 0; ; page++) {
+    if (page >= 20) throw new Error('more than 20 pages of claimed cards');
+    const r = await fetch(`${CARDS_URL}?claimed=1&limit=500&fields=claimedBy,shortId,waitingOn,waitingUntil${before != null ? `&before=${before}` : ''}`, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    const cards = Array.isArray(j) ? j : (j?.cards ?? []);
+    const total = Array.isArray(j) ? cards.length : Number(j?.cardsTotal);
+    if (!Number.isInteger(total)) throw new Error('no cardsTotal: cannot tell whether every claim was read');
+    for (const c of cards) {
+      if (seen.has(c?.shortId)) continue;
+      seen.add(c?.shortId);
+      if (!c?.claimedBy) continue;
+      (claimsBySeat[c.claimedBy] ??= []).push(c.shortId);
+      if (c.waitingOn && c.waitingUntil) waitsByCard[c.shortId] = { what: c.waitingOn, until: c.waitingUntil };
+    }
+    if (seen.size >= total) break;
+    if (!cards.length) throw new Error(`read ${seen.size} of ${total} claimed cards`);
+    before = Math.min(...cards.map((c) => c.shortId));
   }
 } catch (e) { console.log(`${now} claims unreadable (${e.message}) — no seat can be named STOPPED this tick`); claimsBySeat = null; }
 // #717 false positive (2026-09-05): a seat working through REST and shell makes no
