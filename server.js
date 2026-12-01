@@ -139,8 +139,10 @@ import { isLogbornWriteRoute } from './core/graph-auth.mjs';   // #1561 launch �
 // path it has no business knowing (#767).
 import {
   deliveryIdentity, registerFor, serveFor, noteInbound, reachabilityReport, markServed,
-  discardPendingServes, headSeq, PULL_LIMIT, graphAckedOf, ackFor, parseAckToken,   // #1576
+  discardPendingServes, headSeq, PULL_LIMIT, fastForwardFor,   // #782
+  graphAckedOf, ackFor, parseAckToken,   // #1576
   ACK_TOKEN_INVALID, ACK_UNKNOWN_LANE, ACK_FENCED, CURSOR_ROLLED_BACK,   // #1561 rollback
+  briefPage, eventAt,   // #2167
 } from './core/cursor-service.mjs';
 import { setCursorsDataDir, setCursorsOwnedFile, cursorsPath, loadCursors, CURSOR_STATE_INVALID } from './core/cursors.mjs';
 import { lanePageFromHistory } from './core/history-lane.mjs';   // #1762 S4 — the proven lane log half past F   // #1762 S4 — the relocated lane state
@@ -15085,6 +15087,10 @@ async function handleUpdateNode(req, res, idOrShortId) {
 // was simply never applied. A new surface starts with it.
 const CURSOR_PARAMS = new Set(['identity', 'limit', 'via', 'as']);
 
+// #2167 — the pull alone takes `view` (full | brief); the other cursor routes keep refusing it
+const PULL_PARAMS = new Set([...CURSOR_PARAMS, 'view']);
+const PULL_VIEWS = new Set(['full', 'brief']);
+
 function queryGuard(req, res, extra = CURSOR_PARAMS) {
   const q = parseQuery(req.url);
   const unsupported = Object.keys(q).filter((k) => !extra.has(k));
@@ -15265,6 +15271,37 @@ async function handleCursorRegister(req, res) {
 }
 
 /**
+ * POST /api/cursors/fast-forward — #782 (decision 2ed81a2d): move ONE known lane to the head, once, as a NAMED SKIP.
+ * Body {identity, by, why}. Never an ack: the record is its own field, the events stay in the log. 400 unexplained,
+ * 404 unknown lane, 409 already fast-forwarded (or the lane is from another executor store: resync it first).
+ * ⚠️ Like /api/cursors/register it names the lane in the body and has no caller check beyond the server's auth (#1728).
+ */
+async function handleCursorFastForward(req, res) {
+  try {
+    cursorsPath(EVENT_LOG_DIR);
+    const body = JSON.parse((await readBody(req)) || '{}');
+    if (typeof body?.identity !== 'string' || !body.identity) return sendJSON(res, 400, { error: 'identity is required (e.g. registry:<seat>.<client>)', code: 'NO_DELIVERY_IDENTITY' });
+    const head = await graphHeadOrNull();
+    let lf = null;
+    try { lf = await laneFrontier(); } catch (e) { if (graphRefused(res, e)) return; throw e; }
+    if (lf && frontierRefused(res, lf.fr)) return;
+    const out = fastForwardFor(EVENT_LOG_DIR, body.identity, {
+      by: body.by, why: body.why,
+      logHead: lf?.fr.state === 'valid' ? lf.fr.frontier.logSeq : null,   // #1762 S4 — never the log's head past F
+      graphHead: head?.through ?? null, graphEpoch: head?.epoch ?? null, graphEpochBase: head?.epochBase ?? null,
+      graphIncarnation: head?.incarnation ?? null, graphIncarnationFrom: head?.incarnationFrom ?? null,
+    });
+    if (out.ok) return sendJSON(res, 200, { identity: body.identity, ...out });
+    const status = out.code === 'FAST_FORWARD_UNEXPLAINED' ? 400 : out.code === ACK_UNKNOWN_LANE ? 404 : 409;
+    sendJSON(res, status, out);
+  } catch (e) {
+    if (e?.code === CURSOR_STATE_INVALID) return sendJSON(res, 503, { error: e.message, code: e.code, file: e.file });
+    console.error('POST /api/cursors/fast-forward:', e.message);
+    sendJSON(res, 500, { error: 'Failed to fast-forward cursor' });
+  }
+}
+
+/**
  * GET /api/cursors/pull — what this lane missed, plus an `ack_token` for the page.
  *
  * ⛔ #1576 — a pull NEVER advances the lane's durable cursor, and `res.end`'s callback
@@ -15276,8 +15313,9 @@ async function handleCursorRegister(req, res) {
  * never acks is re-served the same page.
  */
 async function handleCursorPull(req, res) {
-  const q = queryGuard(req, res);
+  const q = queryGuard(req, res, PULL_PARAMS);
   if (!q) return;
+  if (q.view != null && !PULL_VIEWS.has(q.view)) return sendJSON(res, 400, { error: `view must be one of: ${[...PULL_VIEWS].join(', ')}`, code: 'PULL_VIEW_INVALID' });
   if (!q.identity) {
     // #799 — the example must TEACH the format without naming a real seat. This
     // is the only seat name that ever reached an API response body; every other
@@ -15367,11 +15405,41 @@ async function handleCursorPull(req, res) {
     // #1576 — record the SERVE before writing (it is the ceiling an ack is clamped to, so it
     // must exist before the client can ack). Nothing here, and nothing in `res.end`, acks.
     pull.commit();
-    sendJSON(res, 200, { events: pull.events, envelope: pull.envelope, ack_token: pull.ack_token });
+    const body = { events: pull.events, envelope: pull.envelope, ack_token: pull.ack_token };
+    // #2167 — a projection of THIS page (same events, same token); never a different page
+    sendJSON(res, 200, q.view === 'brief' ? briefPage(body) : body);
   } catch (e) {
     if (e?.code === CURSOR_STATE_INVALID) return sendJSON(res, 503, { error: e.message, code: e.code, file: e.file });   // #1762 S4
     console.error('GET /api/cursors/pull:', e.message);
     sendJSON(res, 500, { error: 'Failed to serve replay' });
+  }
+}
+
+/**
+ * GET /api/events/:seq — #2167: ONE log event, exactly as a full pull serves it. The brief view's pointers name a seq;
+ * this is how what they left out is fetched. Past a valid history frontier (#1762 S4) the log is not read: the event
+ * comes from the same proven history path the pull uses, or the request is refused — never answered from the log.
+ */
+async function handleEventAt(req, res, raw) {
+  const seq = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(seq) || seq < 1) return sendJSON(res, 400, { error: 'seq must be a positive integer', code: 'EVENT_SEQ_INVALID' });
+  try {
+    const lf = await lifecycleFrontier(res);
+    if (lf === undefined) return;
+    let ev;
+    if (lf?.fr.state === 'valid') {
+      const page = await lanePageFromHistory({ query: lf.query, readPost: readGraphPost, F: lf.fr.frontier, acked: seq - 1, limit: 1 });
+      ev = page.events[0] && page.events[0].seq === seq ? page.events[0] : null;
+    } else {
+      ev = eventAt(EVENT_LOG_DIR, seq);
+    }
+    if (!ev) return sendJSON(res, 404, { error: `no log event at seq ${seq}`, code: 'EVENT_NOT_FOUND' });
+    sendJSON(res, 200, { event: ev });
+  } catch (e) {
+    if (graphRefused(res, e)) return;
+    if (e?.code === 'HISTORY_COVERAGE_CHANGED' || e?.code === 'HISTORY_LEGACY_POST_MISSING') return sendJSON(res, 503, { error: e.message, code: e.code });
+    console.error('GET /api/events/:seq:', e.message);
+    sendJSON(res, 500, { error: 'Failed to read event' });
   }
 }
 
@@ -15570,6 +15638,8 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/cursors$/,              fn: (req, res) => handleCursorReport(req, res) },
   { method: 'POST',   re: /^\/api\/cursors\/register$/,    fn: (req, res) => handleCursorRegister(req, res) },
   { method: 'GET',    re: /^\/api\/cursors\/pull$/,        fn: (req, res) => handleCursorPull(req, res) },
+  { method: 'GET',    re: /^\/api\/events\/([^\/]+)$/,      fn: (req, res, m) => handleEventAt(req, res, decodeURIComponent(m[1])) },   // #2167
+  { method: 'POST',   re: /^\/api\/cursors\/fast-forward$/, fn: (req, res) => handleCursorFastForward(req, res) },   // #782
   { method: 'POST',   re: /^\/api\/cursors\/ack$/,         fn: (req, res) => handleCursorAck(req, res) },   // #1576
   { method: 'POST',   re: /^\/api\/cursors\/inbound$/,     fn: (req, res) => handleCursorInbound(req, res) },
   { method: 'POST',   re: /^\/api\/cursors\/served$/,      fn: (req, res) => handleCursorServed(req, res) },

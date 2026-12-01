@@ -116,7 +116,8 @@ test('#1728 schema: replay_pull takes limit and resync, and NO identity key', { 
   const s = await seat(w, null);
   const tools = (await s.listTools()).result.tools;
   const t = tools.find((x) => x.name === 'replay_pull');
-  assert.deepEqual(Object.keys(t.inputSchema.properties).sort(), ['limit', 'resync']);
+  // #2167 added `view` (full | brief): a projection of the same page, still no identity key
+  assert.deepEqual(Object.keys(t.inputSchema.properties).sort(), ['limit', 'resync', 'view']);
   assert.deepEqual([...t.inputSchema.properties.resync.enum].sort(), ['epoch', 'rollback']);
   assert.match(t.description, /CURSOR_EPOCH_CHANGED[^]*resync: "epoch"/);
   assert.match(t.description, /CURSOR_ROLLED_BACK[^]*resync: "rollback"/);
