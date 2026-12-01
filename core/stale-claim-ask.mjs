@@ -36,7 +36,9 @@ export function staleClaimStateFilePath() {
   return path.join(__dirname, '..', 'stale-claim-state.json');
 }
 
-export const episodeKey = (r) => `${r.id}|${r.claimedAt}|${r.lastHolderWriteAt}|${r.quietUntil || ''}|${r.waitingUntil || ''}`;   // #2166: a wait that lapses between ticks is a new episode
+// #2166: a wait that lapses between ticks is a new episode. With no wait the key is the pre-#2166 key, byte for byte,
+// so asks already stored before a deploy still match and are not repeated.
+export const episodeKey = (r) => `${r.id}|${r.claimedAt}|${r.lastHolderWriteAt}|${r.quietUntil || ''}${r.waitingUntil ? `|${r.waitingUntil}` : ''}`;
 
 const hours = (h) => (h >= 48 ? `${Math.round(h / 24)} d` : `${h} h`);
 

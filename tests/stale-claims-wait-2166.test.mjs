@@ -71,3 +71,10 @@ test('C3: control — no wait declared, the next tick is the same episode and st
   const { fresh } = unasked(run(card(), '2026-12-01T06:12:00.000Z'), asked);
   assert.equal(fresh.length, 0);
 });
+
+test('C4: a pre-#2166 stored key still matches a no-wait row (no repeat on deploy)', () => {
+  const [row] = run(card());
+  const preDeployKey = `${row.id}|${row.claimedAt}|${row.lastHolderWriteAt}|${row.quietUntil || ''}`;   // the old formula, verbatim
+  assert.equal(episodeKey(row), preDeployKey);
+  assert.equal(unasked([row], { [preDeployKey]: NOW }).fresh.length, 0);
+});
