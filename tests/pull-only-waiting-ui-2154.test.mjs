@@ -6,6 +6,8 @@
  *   U2  CONTROL nothing waiting: no pill (the bar is not noise)
  *   U3  the report cannot be read: "waiting: unknown", never silence and never zero
  *   U4  a roster with no pull-only seat never asks for the report (no request, so no 503 noise on boards without one)
+ *   U5  #2170 an open tab asks for the report at most once per 5 min: each report costs ~1.2–1.5 s of graph reads,
+ *       and a 60 s poll from one tab was a steady load on the executor (measured 12-01, 18:45–19:05Z)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -64,4 +66,34 @@ test('#2154 U4 a roster with no pull-only seat never asks for the report', { tim
   const p = await pills({ roster: { kit: PULL_ROSTER.kit }, status: 503, body: { error: 'unreachable' } });
   assert.deepEqual(p, []);
   assert.equal(attentionAsked, false, 'no request was made');
+});
+
+// #2170: the page's own timers run SCALE times faster, so 1.5 s of wall time is 25 min of page time. Only long timers
+// (>= 30 s) are scaled; a short timer (a render debounce, a fade) keeps its delay.
+test('#2170 U5 an open tab asks for the attention report at most once per 5 min', { timeout: 60000 }, async () => {
+  const SCALE = 1000, WALL_MS = 1500, PAGE_MIN = (WALL_MS * SCALE) / 60000;   // 25 page-minutes
+  const asks = [];
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument((scale) => {
+      const si = window.setInterval.bind(window);
+      window.setInterval = (fn, ms, ...a) => si(fn, ms >= 30000 ? ms / scale : ms, ...a);
+    }, SCALE);
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      if (req.url().includes('/api/roster')) return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ seats: PULL_ROSTER }) });
+      if (req.url().includes('/api/seats/attention')) { asks.push(Date.now());
+        return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ seats: { olwen: seat({ count: 1, since, lastFetchedAt: null, means: '' }) } }) });
+      }
+      req.continue();
+    });
+    await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'domcontentloaded' });   // scaled timers poll nonstop: the network never idles
+    await page.waitForSelector('#constellation .pull-waiting', { timeout: 8000 });
+    const start = asks.length;
+    assert.ok(start >= 1, 'PRECONDITION: the page asked once on load');
+    await new Promise((r) => setTimeout(r, WALL_MS));
+    const polled = asks.length - start;
+    assert.ok(polled >= 1, `CONTROL: the scaled clock ran, so the poll fired at least once in ${PAGE_MIN} page-minutes (${polled})`);
+    assert.ok(polled <= Math.ceil(PAGE_MIN / 5) + 1, `at most one ask per 5 page-minutes: ${polled} asks in ${PAGE_MIN} page-minutes`);
+  });
 });

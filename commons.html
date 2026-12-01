@@ -308,7 +308,8 @@
     // refresh the fade every 30s even without new posts (recency decays)
     let _lastMessages = [];
     setInterval(() => updateConstellation(_lastMessages), 30000);
-    loadPullWaiting(); setInterval(() => { if (document.visibilityState !== 'hidden') loadPullWaiting(); }, 60000);   // #2154
+    // #2170: every 5 min, not every minute. One report costs ~1.2–1.5 s of graph reads, and the pill says "N waiting since <day>".
+    loadPullWaiting(); setInterval(() => { if (document.visibilityState !== 'hidden') loadPullWaiting(); }, 300000);   // #2154
 
     // The raised-hands panel = a REGISTRY OF OPEN ASKS.
     //
