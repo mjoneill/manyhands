@@ -27,6 +27,7 @@
  * beta:4,gamma:1] unbound=2, receivers 9→8, sessions flat. The fixtures use
  * those numbers.
  */
+import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

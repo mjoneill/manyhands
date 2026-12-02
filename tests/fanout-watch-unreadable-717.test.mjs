@@ -35,6 +35,7 @@
  * degraded condition re-posts (cooldown for the degraded post is the builder's call, but see EPISODES); the 5 s timeout length (the tests
  * wait for it); the floor alarm under a degraded read (not exercised here).
  */
+import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

@@ -21,6 +21,7 @@
  *       (an unlocked hand restart could land inside a deploy). CONTROL: RESTART_MCP_UNLOCKED=1 does restart, said aloud
  *   H8  deploy.sh's printed command survives a paste (spaces, quotes, $, ;) and an unset stamp prints an instruction
  */
+import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

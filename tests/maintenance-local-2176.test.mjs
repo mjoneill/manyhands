@@ -17,6 +17,7 @@
  *      directory is tightened to 0700
  *   L7 restart-mcp.sh writes the declaration before it kicks MCP
  */
+import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

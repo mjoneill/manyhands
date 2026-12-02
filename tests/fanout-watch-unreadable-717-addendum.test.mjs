@@ -10,6 +10,7 @@
  *      would have named, not for every stale seat.
  *   A4 an unreadable read with a seat whose last request is RECENT posts nothing either.
  */
+import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
