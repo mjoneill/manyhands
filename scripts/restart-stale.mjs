@@ -23,7 +23,7 @@
  *   3. rest, if stale (or lost > 0): a MAINTENANCE post first (#1273), kickstart, wait for graph.ready.
  *   4. activity-projector, if stale: kickstart, wait for a new pid. ⚠️ Its real readiness proof is "projected N
  *      item(s)" after a write; this does not make a write, and says so.
- *   5. mcp: NEVER. A kick deafens every Claude Code seat until a human types /mcp reconnect. It is NAMED, with the
+ *   5. mcp: NEVER. A kick deafens every Claude Code seat until its own next MCP tool call (#624; /mcp reconnect is the fallback). It is NAMED, with the
  *      command, and the exit is non-zero. Any other stale job is named and left too: nobody has written down how
  *      to tell it is ready.
  *   6. THE DIFF. The same two reads again; every job whose pid or folder changed, and every job still stale, goes
@@ -31,7 +31,7 @@
  *      claim and note while it acted.
  *
  * Exit: 0 nothing left stale · 1 a step failed, or a job other than MCP is left stale · 2 no baseline · 3 the lock
- * refused · 4 ACTION NEEDED: everything restarted except MCP, which needs a human (kickstart, then /mcp reconnect).
+ * refused · 4 ACTION NEEDED: everything restarted except MCP, which needs a deliberate restart (scripts/restart-mcp.sh).
  * 4 is separate from 1 on purpose: MCP is left on almost every deploy, and a failure that fires every time is ignored
  * the one time it is real.
  *
@@ -255,7 +255,7 @@ async function main() {
   const periodic = staleAfter.filter((l) => l !== `${P}mcp` && isPeriodic(l));
   const left = staleAfter.filter((l) => !periodic.includes(l));
   const leftLines = left.map((l) => (l === `${P}mcp`
-    ? `mcp — a restart drops every Claude Code seat's stream. Restart it with scripts/restart-mcp.sh, with DEPLOY_SHA_STAMP set: it takes the operation lock and names any seat that does not come back, and that seat's human runs /mcp reconnect scrum-board (#2159). A bare launchctl kickstart checks nobody`
+    ? `mcp — a restart drops every Claude Code seat's stream. Restart it with scripts/restart-mcp.sh, with DEPLOY_SHA_STAMP set: it takes the operation lock and names any seat that does not come back, and a Claude Code seat recovers on its own next MCP tool call (#624) and hears nothing until then; if one is still deaf after its own call, /mcp reconnect scrum-board at its terminal is the fallback (#2159, #2177). A bare launchctl kickstart checks nobody`
     : `${short(l)} — no readiness check is written down for it; restart it by hand and confirm it`));
   const head = failed ? `⛔ restart-stale STOPPED: ${failed.split('\n')[0]}` : '↻ restart-stale (#1847)';
   const body = [head, ...lines, ...(left.length ? ['NOT restarted (still on an older tree):', ...leftLines.map((l) => `- ${l}`)] : []),
