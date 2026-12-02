@@ -17,6 +17,7 @@
  * reasoning about branches, is what actually answers these questions.
  */
 
+import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

@@ -22,6 +22,7 @@
  *   W7  a wait on ONE of two claims does not silence the seat: the other claim
  *       is still unexplained.
  */
+import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, stoppedSeats } from '../scripts/fanout-decide.mjs';

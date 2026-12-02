@@ -90,7 +90,11 @@ fi
 BEFORE="$(mktemp -t seats-before.XXXXXX)"
 curl -fsS --max-time 3 "$STATUS_URL" >"$BEFORE" 2>/dev/null || : >"$BEFORE"
 
-seat_post "MAINTENANCE: restarting com.scrumboard.mcp by hand (${HOLDER}: ${WHY}). Claude Code streams will drop; this restart names any seat that does not come back (#2159)." \
+MAINT_TEXT="MAINTENANCE: restarting com.scrumboard.mcp by hand (${HOLDER}: ${WHY}). Claude Code streams will drop; this restart names any seat that does not come back (#2159)."
+# #2176 — declared LOCALLY too, so the fanout watch can read it without REST. Best-effort, like the post.
+node "$HERE/maintenance-declaration.mjs" declare restart-mcp "$MAINT_TEXT" >/dev/null 2>&1 \
+  || say "   (local maintenance declaration not written — the watch alarms if it cannot read the post)"
+seat_post "$MAINT_TEXT" \
   || say "   (maintenance notice not posted to the commons)"
 RESTART_AT="$(node -e 'process.stdout.write(new Date().toISOString())')"
 if ! sh -c "$KICK"; then
