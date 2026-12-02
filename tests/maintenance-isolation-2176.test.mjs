@@ -62,10 +62,10 @@ test('I2 READER: a fresh declaration in the home folder does not mute the fanout
 });
 
 test('I3 POPULATION: every test that spawns fanout-watch.mjs or restart-mcp.sh imports the isolation helper', () => {
-  const SPAWNS = /'fanout-watch\.mjs'|fanout-watch\.mjs'\)|FANOUT_WATCH_SCRIPT|'restart-mcp\.sh'|restart-mcp\.sh'\)/;
+  const SPAWNS = /'fanout-watch\.mjs'|fanout-watch\.mjs'\)|FANOUT_WATCH_SCRIPT|'restart-mcp\.sh'|restart-mcp\.sh'\)|restart-stale\.mjs'/;   // #2177: restart-stale writes it too
   const files = fs.readdirSync(TESTS).filter((f) => f.endsWith('.test.mjs') && f !== path.basename(fileURLToPath(import.meta.url)) && SPAWNS.test(fs.readFileSync(path.join(TESTS, f), 'utf8')));
   // CONTROL: the matcher finds the files known to spawn them today (a matcher that finds nothing passes vacuously)
-  for (const known of ['restart-mcp-2159.test.mjs', 'fanout-loser-1546.test.mjs', 'fanout-watch-unreadable-717.test.mjs']) {
+  for (const known of ['restart-mcp-2159.test.mjs', 'fanout-loser-1546.test.mjs', 'fanout-watch-unreadable-717.test.mjs', 'restart-stale-1847.test.mjs']) {
     assert.ok(files.includes(known), `CONTROL: the matcher finds ${known} (found: ${files.join(', ')})`);
   }
   const missing = files.filter((f) => !/from '\.\/helpers\/isolate-maintenance\.mjs'|import '\.\/helpers\/isolate-maintenance\.mjs'/.test(fs.readFileSync(path.join(TESTS, f), 'utf8')));
