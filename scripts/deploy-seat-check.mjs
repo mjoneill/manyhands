@@ -107,7 +107,8 @@ export function formatReport(rows, { restartAt, settleSeconds, unboundStreams = 
     ...(unboundStreams > 0
       ? [`   ⚠️ ${unboundStreams} unbound session${unboundStreams === 1 ? '' : 's'} hold${unboundStreams === 1 ? 's' : ''} a stream — a named seat may be back but not yet registered; re-check before reconnecting (#1353).`]
       : []),
-    '   A Claude Code seat needs a human at its terminal to run /mcp reconnect (#697, #664). Sending still works from a deaf seat, so it will not notice on its own.',
+    // #2175 — measured twice on 2026-12-01 with no human (#624): the seat's own next tool call re-initializes it
+    '   An idle Claude Code seat recovers on its own next tool call (#624) and hears nothing until then, including a post asking it to call. If it is still down after its own call, run /mcp reconnect at its terminal (#697).',
     '   Re-check: curl -s http://127.0.0.1:3001/channel/status | jq .seats',
   ];
   return lines.join('\n');

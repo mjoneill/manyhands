@@ -116,6 +116,9 @@ test('F3: control — a cleanly closed seat and a returned seat are not named', 
     listening: listeningSeats(closedCleanly), cutSeats: cutSeatsFrom(closedCleanly) });
   assert.match(out.warnBody, /only 2 seats hold an open stream/);
   assert.doesNotMatch(out.warnBody, /Cut by/);
+  // #2175 — the floor line is scoped by cause: after a restart the next tool call recovers a seat (#624, measured)
+  assert.match(out.warnBody, /After a server restart, a Claude Code seat recovers on its own next tool call/);
+  assert.doesNotMatch(out.warnBody, /No tool call restores a deaf seat's stream/, 'measured wrong after a restart');
 });
 
 test('F4: binding off → no seat count → the stream wording is unchanged', () => {

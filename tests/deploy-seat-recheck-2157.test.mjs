@@ -73,7 +73,10 @@ test('#2157 K2 CONTROL a seat still missing when the window ends is named exactl
   assert.ok(c.now() - T0 < 300_000 + 10_000, 'and no longer than one interval past it');
   const text = formatRecheck(r, { restartAt: RESTART_AT, windowSeconds: 300 });
   assert.match(text, /⛔ 2 seats not back 300s after the MCP restart/);
-  assert.match(text, /A Claude Code seat needs a human at its terminal to run \/mcp reconnect/, 'the same wording as today');
+  // #2175 — the remedy says what was measured (#624): the seat's own next tool call; a human only as the fallback
+  assert.match(text, /An idle Claude Code seat recovers on its own next tool call/);
+  assert.match(text, /still down after its own call, run \/mcp reconnect/);
+  assert.doesNotMatch(text, /needs a human at its terminal/);
   assert.match(text, /ada\s+dropped/); assert.match(text, /bo\s+dropped/);
 });
 

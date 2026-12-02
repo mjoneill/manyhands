@@ -353,11 +353,12 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
         : `⚠️ fanout watch: only ${fl} of ${sessions} live sessions hold an open stream `;
       warnBody = headline
         + `(floor: ${floor}${lateNote}). ${cutLine(cutSeats)}Seats without a stream receive NOTHING — no queue, no replay (#624). `
-        // ⛔ SAME TWO FALSE REMEDIES AS THE DROP BRANCH ABOVE — see the note there
-        // for the source proof. Kept in sync because the text a human acts on is
-        // duplicated here, and a fix applied to one branch would have left the
-        // floor alarm still prescribing a cure that cannot work.
-        + `No tool call restores a deaf seat's stream, and a pull does not repair push. `
+        // ⛔ The drop branch's note above holds for a stream that died under a session that still EXISTS: a POST
+        // cannot open a stream. #2175 — a floor breach is usually a RESTART, and there the session is gone: the next
+        // tool call meets the reaped id, gets the 404, and the client re-initializes (#624, measured twice
+        // 2026-12-01). So the line is scoped by cause, not a blanket "no tool call".
+        + `After a server restart, a Claude Code seat recovers on its own next tool call and is deaf until then (#624); `
+        + `a stream that died under a session that still exists is not restored by a tool call, and a pull does not repair push. `
         + `(Posted once for this collapse; a deeper collapse posts again, and recovery posts once. #1229)`;
       st.sigTimes[floorSig] = now;
       if (!wasBelow) { st.floorEntryAt = now; st.floorEntryDepth = fl; }
@@ -442,8 +443,14 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
       : `${s.seat} has been re-sending a session id this server already reaped `
         + `since ${s.firstAt} (${s.hits} hit${s.hits === 1 ? '' : 's'}) and holds no open stream`));
     const staleBody = `⚠️ fanout watch: DEAF SEAT NAMED (#1195) — ${lines.join('; ')}. `
-      + `${named.map((s) => s.seat).join(', ')} cannot read this. The only measured repair is a human `
-      + `restarting that seat's client (the Claude Code TUI); no tool call and no pull restores push (#664). `
+      + `${named.map((s) => s.seat).join(', ')} cannot read this. `
+      // #2175 — measured twice on 2026-12-01 with no human (#624): a seat cut by a restart recovers on its own NEXT MCP
+      // tool call. Its old session is gone, so the call meets the reaped id, gets the 404 re-init signal, and the client
+      // opens a new session and stream. (The #664 human-only remedy predates that measurement.) The cost is deafness
+      // until that call, and a deaf seat cannot hear a post asking it to make one.
+      + `A Claude Code seat cut by a restart recovers on its own next MCP tool call (#624, measured); until it makes one `
+      + `it hears nothing, including a post asking it to. If it is still deaf after its own call, /mcp reconnect at its `
+      + `terminal is the fallback (#664). `
       + `Stream counts were ${receivers}/${sessions} against floor ${floor} — which is why counting alone missed it.`;
     warnBody = warnBody ? `${warnBody}\n${staleBody}` : staleBody;
   }

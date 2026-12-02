@@ -5,6 +5,6 @@
     { "name": "parkedUntil", "source": "core/ready-query.mjs:353", "why": "A card is parked, and left out of the ready queue, while parkedUntil is later than now." },
     { "name": "claimedAt", "source": "core/stale-claims.mjs:82", "why": "A claim older than the stale limit (hours since claimedAt) is flagged stale; core/in-flight.mjs:65 windows the same field." },
     { "name": "quietUntil", "source": "core/stale-claims.mjs:118", "why": "A stale claim whose holder said when they would be back is skipped while now is before quietUntil." },
-    { "name": "waitingUntil", "source": "scripts/fanout-decide.mjs:631", "why": "A claim whose waitingUntil is later than now explains its holder's silence, so the fanout activity watch does not name that seat (#2160)." }
+    { "name": "waitingUntil", "source": "scripts/fanout-decide.mjs:638", "why": "A claim whose waitingUntil is later than now explains its holder's silence, so the fanout activity watch does not name that seat (#2160)." }
   ]
 }
