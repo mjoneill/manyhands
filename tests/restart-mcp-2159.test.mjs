@@ -102,7 +102,7 @@ test('#2159 H1 CONTROL a seat dropped by the hand restart and absent through the
     assert.equal(r.code, 0, r.out + r.err);
     assert.equal(f.kicks(), 1, 'the restart ran once');
     assert.match(f.posts[0].body, /^MAINTENANCE: restarting com\.scrumboard\.mcp by hand/, 'the room is told before the restart');
-    const named = f.posts.filter((p) => /needs a human at its terminal/.test(p.body));
+    const named = f.posts.filter((p) => /recovers on its own next tool call/.test(p.body));   // #2175 wording
     assert.equal(named.length, 1, `exactly one naming post: ${JSON.stringify(f.posts)}`);
     assert.match(named[0].body, /ada\s+dropped/);
     assert.doesNotMatch(named[0].body, /\bbo\b/, 'the seat that came back is not named');

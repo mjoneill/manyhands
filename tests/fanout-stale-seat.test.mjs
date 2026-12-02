@@ -50,7 +50,10 @@ test('#1195 the night itself: receivers at the floor, nothing armed — and the 
   assert.match(warnBody, /05:44/, 'and since WHEN');
   assert.match(warnBody, /no open stream|deaf/i);
   assert.doesNotMatch(warnBody, /beta/, 'a seat that re-registered is not accused');
-  assert.match(warnBody, /human|restart/i, 'the only measured repair is named, not a tool-call cure (#664 header)');
+  // #2175 — measured twice on 2026-12-01 (#624): a seat cut by a restart recovers on its own NEXT tool call
+  assert.match(warnBody, /its own next MCP tool call/i, 'the measured repair is named: the seat\'s own next tool call (#624)');
+  assert.doesNotMatch(warnBody, /only measured repair is a human/, 'the human-only remedy was measured wrong (#2175)');
+  assert.match(warnBody, /\/mcp reconnect/, 'the human step stays, as the fallback');
 });
 
 test('#1195 one episode warns ONCE; a new episode (new firstAt) warns again', () => {
