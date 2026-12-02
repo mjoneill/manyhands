@@ -22,6 +22,7 @@
  *   (d) restart REST whatever readGate says    → S2
  *   (e) restart the executor before the backup → S1, S6
  */
+import './helpers/isolate-maintenance.mjs';   // #2176/#2177: never the live declaration
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync, appendFileSync, statSync } from 'node:fs';
@@ -60,6 +61,8 @@ if (a[0] === 'kickstart') {
   const label = a[a.length - 1].split('/').pop();
   let lock = 'none'; try { lock = fs.readFileSync(s.lock, 'utf8').trim(); } catch {}
   fs.appendFileSync(s.log, 'kickstart ' + label.replace('${P}', '') + ' lock=' + lock + '\\n');
+  // #2177 — was the local maintenance declaration already written when this service was kicked?
+  fs.appendFileSync(s.log, 'decl-at-kick ' + label.replace('${P}', '') + ' ' + (fs.existsSync(process.env.SCRUM_MAINTENANCE_FILE || '/nonexistent') ? 'yes' : 'no') + '\\n');
   if (s.failKickstart.includes(label.replace('${P}', ''))) process.exit(1);
   const j = s.jobs[label]; j.pid = (j.pid ?? 0) + 1000; j.cwd = 'serve';
   fs.writeFileSync(F, JSON.stringify(s)); process.exit(0);
@@ -79,7 +82,8 @@ process.stdout.write('p' + pid + '\\nfcwd\\ni' + fs.statSync(p).ino + '\\nn' + p
   const n = join(dir, 'backup-runs');
   writeFileSync(backup, `#!/bin/sh\necho backup >> ${JSON.stringify(log)}\nif [ -n "\${FAKE_BACKUP_SEQ:-}" ]; then\n  i=$(cat ${JSON.stringify(n)} 2>/dev/null || echo 0); echo $((i + 1)) > ${JSON.stringify(n)}\n  rc=$(printf '%s' "$FAKE_BACKUP_SEQ" | tr ',' '\\n' | sed -n "$((i + 1))p"); [ -n "$rc" ] || rc=$(printf '%s' "$FAKE_BACKUP_SEQ" | tr ',' '\\n' | tail -n 1)\n  exit "$rc"\nfi\nexit \${FAKE_BACKUP_RC:-0}\n`); chmodSync(backup, 0o755);
   const agents = join(dir, 'LaunchAgents'); mkdirSync(agents);   // #1876 — the plists this world's jobs have; empty unless a row writes one
-  return { dir, serve, stateFile, log, lock, bin, backup, agents, calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
+  const decl = join(dir, 'decl', 'maintenance.json');   // #2177 — this world's own declaration path, never the live one
+  return { dir, serve, stateFile, log, lock, bin, backup, agents, decl, calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
 }
 
 /** Fake executor (/health) and REST (/api/health, /api/conversations), logging into the world's log. */
@@ -113,7 +117,9 @@ function restart(w, svc, args, extraEnv = {}) {
       env: {
         PATH: `${w.bin}:${process.env.PATH}`, DEPLOY_LOCK: w.lock, DEPLOY_BOARD_API: svc.restUrl,
         RESTART_REST_URL: svc.restUrl, RESTART_EXECUTOR_URL: svc.execUrl, RESTART_BACKUP_CMD: w.backup,
-        RESTART_POLL_MS: '30', RESTART_READY_TIMEOUT_MS: '1500', RESTART_LAUNCHAGENTS_DIR: w.agents, ...extraEnv,
+        RESTART_POLL_MS: '30', RESTART_READY_TIMEOUT_MS: '1500', RESTART_LAUNCHAGENTS_DIR: w.agents,
+        // #2177 — this env is LITERAL (no HOME), so os.homedir() would fall back to the passwd entry: the REAL home. Always name the file.
+        SCRUM_MAINTENANCE_FILE: w.decl, ...extraEnv,
       },
     });
     let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
@@ -338,5 +344,26 @@ test('S16 #1876 a stale job with NO plist, or KeepAlive given as a dict, is not 
     const r = await restart(w, svc, ['--holder', 'alpha']);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /ghost-alpha — no readiness check/); assert.match(r.out, /cond-alpha — no readiness check/);
+  } finally { await svc.close(); }
+});
+
+test('S13 #2177 REST RESTART → the local maintenance declaration is written BEFORE REST is kicked, so the fanout watch can read it while REST is down', async () => {
+  const w = world(STALE3()); const svc = await services(w, { lost: 2 });
+  try {
+    const r = await restart(w, svc, ['--holder', 'alpha']);
+    assert.ok(kicks(w.calls()).includes('rest'), `PRECONDITION: REST really was restarted\n${r.out}`);
+    assert.ok(w.calls().includes('decl-at-kick rest yes'), `the declaration existed when REST was kicked\n${w.calls().join('\n')}`);
+    const j = JSON.parse(readFileSync(w.decl, 'utf8'));
+    assert.equal(j.by, 'restart-stale');
+    assert.match(j.text, /^MAINTENANCE: restart-stale restarting com\.scrumboard\.rest/, 'the same text the room is told');
+  } finally { await svc.close(); }
+});
+
+test('S14 #2177 CONTROL: no REST restart → no declaration (it is written for the restart that drops the board, nothing else)', async () => {
+  const w = world({ 'graph-executor': { pid: 12, cwd: 'previous' }, rest: { pid: 11, cwd: 'serve' } }); const svc = await services(w, { lost: 0 });
+  try {
+    const r = await restart(w, svc, ['--holder', 'alpha']);
+    assert.deepEqual(kicks(w.calls()), ['graph-executor'], `PRECONDITION: the executor only\n${r.out}`);
+    assert.equal(existsSync(w.decl), false, 'nothing declared for a restart that does not take REST down');
   } finally { await svc.close(); }
 });

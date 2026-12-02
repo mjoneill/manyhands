@@ -20,7 +20,7 @@
  *      RESTART_BACKUP_CMD); a failed backup stops everything. Then kickstart, then readiness: a new pid AND
  *      /health status OK. Not ready → stop. Then REST's readGate.lost: above 0, REST is restarted too (a lost slot
  *      is held until both have restarted, core/read-admission.mjs).
- *   3. rest, if stale (or lost > 0): a MAINTENANCE post first (#1273), kickstart, wait for graph.ready.
+ *   3. rest, if stale (or lost > 0): a MAINTENANCE declaration first, local (#2176/#2177) then posted (#1273), kickstart, wait for graph.ready.
  *   4. activity-projector, if stale: kickstart, wait for a new pid. ⚠️ Its real readiness proof is "projected N
  *      item(s)" after a write; this does not make a write, and says so.
  *   5. mcp: NEVER. A kick deafens every Claude Code seat until its own next MCP tool call (#624; /mcp reconnect is the fallback). It is NAMED, with the
@@ -47,6 +47,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseLaunchctl } from './serve-cwd-check.mjs';
+import { declareMaintenance } from './maintenance-declaration.mjs';   // #2177
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOCK_SCRIPT = path.join(HERE, 'operation-lock.sh');
@@ -221,7 +222,11 @@ async function main() {
   // 3. rest
   const RS = `${P}rest`;
   if (!failed && restartRest) {
-    if (!(await post('MAINTENANCE: restart-stale restarting com.scrumboard.rest — streams will drop and recover. (#1273, #1847)'))) say('   (maintenance notice not posted — REST unreachable)');
+    const MAINT = 'MAINTENANCE: restart-stale restarting com.scrumboard.rest — streams will drop and recover. (#1273, #1847)';
+    // #2177 — declared LOCALLY first, as deploy.sh and restart-mcp.sh do (#2176): the fanout watch reads it without REST, which
+    // is exactly what is about to go down. Best-effort, like the post (tooling state outside aaf1774b, decision bed72936).
+    try { declareMaintenance({ by: 'restart-stale', text: MAINT }); } catch (e) { say(`   (local maintenance declaration not written: ${e.message} — the watch alarms if it cannot read the post)`); }
+    if (!(await post(MAINT))) say('   (maintenance notice not posted — REST unreachable)');
     if (!kickstart(RS)) failed = 'kickstart rest failed';
     else {
       const w = await waitReady(RS, before.pids[RS], async () => ((await getJson(`${REST}/api/health`))?.graph?.ready === true ? true : 'graph not ready'));
