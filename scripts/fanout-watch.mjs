@@ -26,11 +26,14 @@
  *   bad luck.
  *
  * ⇒ What this script is FOR, restated honestly: it tells a HUMAN that the room
- *   is degraded. It does not tell anyone how to repair it, because as of this
- *   writing the only measured repair is a human re-establishing each seat's
- *   client connection by hand, once per seat. Push readiness after any restart
- *   should be read as UNKNOWN until a probe travels the real push path and gets
- *   a sequence-linked acknowledgement back — which does not exist yet either.
+ *   is degraded. Push readiness after any restart should be read as UNKNOWN until
+ *   a probe travels the real push path and gets a sequence-linked acknowledgement
+ *   back — which does not exist yet either.
+ *   #2175/#2176 (2026-12-02): the old line here said the only measured repair was a
+ *   human reconnecting each seat by hand. Measured twice on 2026-12-01 (#624), a
+ *   Claude Code seat whose SESSION a restart reaped recovers on its own next MCP
+ *   tool call (404 → re-init → new session and stream); a human is the fallback.
+ *   The note above still holds for a stream that died under a session that lives.
  *
  * ⚠️ Three copies of one false claim: this header and two warn strings. Fixing
  *   the first one found would have left the room still being told the cure.
@@ -50,6 +53,7 @@ import fs from 'node:fs';
 // #726 — the decision lives in a pure, tested module. See fanout-decide.mjs for
 // why: six production fixes, no test, and the seventh change had a failure mode
 // (a watch that stops warning) indistinguishable from a healthy room.
+import { maintenanceFromFile, maintenanceFilePath } from './maintenance-declaration.mjs';   // #2176
 import { decide, keyStreamsFrom, seatSuffix, seatBracket, staleSeats, staleFacts, stoppedSeats, answeredSeatsFrom, lastWriteBySeatFrom, maintenanceFrom, listeningSeats, cutSeatsFrom } from './fanout-decide.mjs';
 
 const STATUS_URL = process.env.SCRUM_STATUS_URL || 'http://127.0.0.1:3001/channel/status';
@@ -195,6 +199,16 @@ try {
   writesUnreadable = e.message;
   console.log(`${now} attributed writes UNREADABLE (${e.message}) — no seat can be named STOPPED this tick`);
   lastWriteBySeat = {};
+}
+// #2176 — and the LOCAL declaration the restarting scripts write, read with no REST at all: the service being restarted is
+// usually REST, so the page above is least readable exactly when an announced restart needs it (00:24:07Z, 2026-12-02).
+// The newer of the two wins. Same window, same anchored marker, a future date refused (maintenance-declaration.mjs).
+{
+  const local = maintenanceFromFile({ file: maintenanceFilePath(), now: Date.now(), windowMs: MAINTENANCE_WINDOW_MS });
+  if (local && (!maintenance || local.at > maintenance.at)) {
+    maintenance = local;
+    console.log(`${now} maintenance declared locally by ${local.by ?? 'unknown'} at ${new Date(local.at).toISOString()} (#2176)`);
+  }
 }
 // On an unreadable tick the client-request reading alone still says who it CANNOT
 // confirm; decide() reports them as a degraded observation, never as STOPPED.

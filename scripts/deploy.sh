@@ -460,6 +460,9 @@ if [ "$DO_REST" = 1 ]; then
   # rather than left to whoever is at the keyboard: a convention that depends on
   # a human remembering is a convention that fires when it is least needed.
   # Best-effort — a failed post must never block a deploy.
+  # #2176 — and LOCALLY first: the watch cannot read the post while REST is the thing restarting. Best-effort too.
+  node "$CLONE/scripts/maintenance-declaration.mjs" declare deploy "MAINTENANCE: deploy restarting com.scrumboard.rest — streams will drop and recover. (#1273)" >/dev/null 2>&1 \
+    || say "   (local maintenance declaration not written — the watch alarms if it cannot read the post)"
   curl -fsS --max-time 3 -X POST http://127.0.0.1:3141/api/conversations \
     -H 'Content-Type: application/json' \
     -d "{\"author\":\"board\",\"body\":\"MAINTENANCE: deploy restarting com.scrumboard.rest — streams will drop and recover. (#1273)\"}" \
@@ -480,11 +483,13 @@ if [ "$DO_MCP" = 1 ]; then
   SEATS_BEFORE="$(mktemp -t seats-before)"
   curl -fsS --max-time 3 http://127.0.0.1:3001/channel/status >"$SEATS_BEFORE" 2>/dev/null \
     || { rm -f "$SEATS_BEFORE"; SEATS_BEFORE=""; say "   (could not snapshot /channel/status before the restart — seat check will be UNMEASURED)"; }
+  node "$CLONE/scripts/maintenance-declaration.mjs" declare deploy "MAINTENANCE: deploy restarting com.scrumboard.mcp — streams will drop and recover. (#1273)" >/dev/null 2>&1 \
+    || say "   (local maintenance declaration not written — the watch alarms if it cannot read the post)"   # #2176
   curl -fsS --max-time 3 -X POST http://127.0.0.1:3141/api/conversations \
     -H 'Content-Type: application/json' \
     -d "{\"author\":\"board\",\"body\":\"MAINTENANCE: deploy restarting com.scrumboard.mcp — streams will drop and recover. (#1273)\"}" \
     >/dev/null 2>&1 || true
-  say "   ↻ com.scrumboard.mcp   ⚠️ Claude Code seats on :3001 will need /mcp reconnect"
+  say "   ↻ com.scrumboard.mcp   ⚠️ Claude Code seats on :3001 go deaf until their own next tool call (#624); /mcp reconnect only if still down after one"   # #2176/#2175
   MCP_RESTART_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   launchctl kickstart -k "gui/$uid/com.scrumboard.mcp"  || die "mcp restart failed"
 fi
