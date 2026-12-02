@@ -4,7 +4,7 @@
  *
  * Done-when (the groom on #1847, 2026-11-09, extended 2026-11-10 from #1018's conditions 3 and 5):
  *   - executor + projector + MCP stale → backup, then executor, then its readiness, then REST only if readGate lost
- *     anything; the projector is restarted; MCP is NOT (a kick deafens every stream seat until a human reconnects),
+ *     anything; the projector is restarted; MCP is NOT (a kick deafens every stream seat until its own next tool call, #624/#2177),
  *     it is NAMED, and the exit is non-zero;
  *   - with the lock held by another operation, nothing is restarted;
  *   - no baseline → nothing is restarted;
@@ -143,7 +143,10 @@ test('S1 THE DONE-WHEN: executor + projector + MCP stale, readGate lost 2 → ba
       assert.match(c, /"holder":"alpha"/, `every kickstart happened under OUR lock: ${c}`);
       assert.match(c, /"ask":"post-9"/); assert.match(c, /"op":"restart"/);
     }
-    assert.match(r.out, /mcp/i); assert.match(r.out, /\/mcp reconnect/, 'it says what the human has to do');
+    assert.match(r.out, /mcp/i); assert.match(r.out, /\/mcp reconnect/, 'it still names the fallback');
+    // #2177 — #624 measured a Claude Code seat recovering on its OWN next MCP tool call after a restart; a human is the fallback
+    assert.match(r.out, /recovers on its own next (MCP )?tool call/i, '#2177: it says the seat recovers on its own next tool call (#624)');
+    assert.doesNotMatch(r.out, /that seat's human runs \/mcp reconnect/, '#2177: not the measured-wrong "a human must reconnect"');
     assert.match(r.out, /scripts\/restart-mcp\.sh/, '#2159: it names the restart that checks the seats');
     assert.doesNotMatch(r.out, /By hand: launchctl kickstart/, '#2159: never a bare kickstart, which checks nobody');
     assert.ok(!existsSync(w.lock), 'the lock is released afterwards');
