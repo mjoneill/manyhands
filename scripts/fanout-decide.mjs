@@ -469,6 +469,12 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
   // a request from the seat ends the episode; a later stall is a new fact.
   // A threshold with no number is still honest; a threshold printed as NaN is
   // not. Absent thresholdMs ⇒ say "staleness" and name no minutes.
+  // #2190 — lastClientRequestAt is per SEAT: the newest request across every stream the seat has bound right now
+  // (mcp-server.mjs /channel/status). With several streams it moves whenever one binds or unbinds, and on 12-02 a jump from
+  // 13:00Z to 23:03Z was read as a session waking. Say what was measured whenever there is more than one stream to max over.
+  const acrossText = (s) => (Number(s?.streams) > 1
+    ? ` (the newest request across its ${Number(s.streams)} bound streams; a claim belongs to the seat, not to one stream)`
+    : '');
   const thresholdText = (s) => (Number.isFinite(s?.thresholdMs) ? `${Math.round(s.thresholdMs / 60000)}-min` : 'staleness');
   // #1358 — AN EPISODE SURVIVES A RESCUE. Measured 2026-09-13 (15:47, 16:12,
   // 16:52Z): a seat working through REST wrote to the commons, which removed
@@ -505,7 +511,7 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     }
     for (const key of Object.keys(st.unconfirmedEpisodes)) if (!keys.has(key)) delete st.unconfirmedEpisodes[key];
     if (fresh.length) {
-      const lines = fresh.map((s) => `${s.seat} (open stream, ${s.claims?.length ? `claim${s.claims.length === 1 ? '' : 's'} on ${s.claims.map((c) => `#${c}`).join(', ')}` : 'a claim'}, no MCP request since ${s.lastClientRequestAt}, ${Math.round(s.staleMs / 60000)} min)`);
+      const lines = fresh.map((s) => `${s.seat} (open stream, ${s.claims?.length ? `claim${s.claims.length === 1 ? '' : 's'} on ${s.claims.map((c) => `#${c}`).join(', ')}` : 'a claim'}, no MCP request since ${s.lastClientRequestAt}${acrossText(s)}, ${Math.round(s.staleMs / 60000)} min)`);
       const degradedBody = `⚠ fanout watch: attributed-write read UNREADABLE this tick (${writesUnreadableReason ?? 'unknown reason'}) — cannot confirm the state of ${lines.join('; ')}. `
         + `Nobody is named as stopped: an unread window is not evidence that a seat wrote nothing. `
         + `The next readable tick decides (#717).`;
@@ -559,7 +565,7 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     // one clause above it. Derived from the same value now, so it cannot.
     const namedWrite = stoppedNamed.some((s) => s.lastWriteAt);
     const lines = stoppedNamed.map((s) => `${s.seat} holds an open stream and ${s.claims?.length ? `claim${s.claims.length === 1 ? '' : 's'} on ${s.claims.map((c) => `#${c}`).join(', ')}` : 'a claim'} `
-      + `but has made no request since ${s.lastClientRequestAt} (${Math.round(s.staleMs / 60000)} min)`
+      + `but has made no request since ${s.lastClientRequestAt}${acrossText(s)} (${Math.round(s.staleMs / 60000)} min)`
       + `${s.lastWriteAt
         ? ` and its last attributed board write was ${s.lastWriteAt}, itself older than the ${thresholdText(s)} threshold`
         : ' and no board write is attributed to it in the window read'}`
@@ -642,7 +648,7 @@ export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 100
     // post needs the THRESHOLD to say why a named write does not count. Two
     // different quantities were sharing one name across the boundary, so the
     // threshold is carried explicitly rather than re-derived or guessed.
-    out.push({ seat, lastClientRequestAt: s.lastClientRequestAt, lastWriteAt: typeof lastWrite === 'string' ? lastWrite : null, staleMs: age, thresholdMs: staleMs, claims: [...claims], ...(waits.some((w) => !live(w)) ? { waits: waits.filter((w) => !live(w)) } : {}) });
+    out.push({ seat, streams, lastClientRequestAt: s.lastClientRequestAt, lastWriteAt: typeof lastWrite === 'string' ? lastWrite : null, staleMs: age, thresholdMs: staleMs, claims: [...claims], ...(waits.some((w) => !live(w)) ? { waits: waits.filter((w) => !live(w)) } : {}) });
   }
   return out.sort((a, b) => a.seat.localeCompare(b.seat));
 }
