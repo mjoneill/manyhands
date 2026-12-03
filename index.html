@@ -527,6 +527,11 @@ body::before {
 .card-detail-groom:hover { color: var(--text-primary, #e2e8f0); border-color: #a78bfa; }
 .card-detail-decisions { margin: 6px 0 14px; padding: 10px 12px; border-left: 3px solid #7c3aed; background: rgba(124, 58, 237, .08); border-radius: 0 6px 6px 0; font-size: 13px; }
 .card-detail-decisions-head { font-weight: 600; margin-bottom: 6px; }
+/* #335 — what the card waits on, in the pop-out */
+.card-detail-waits { margin: 0.75rem 0; padding: 0.5rem 0.75rem; border-left: 3px solid var(--wait-accent, #c98a1b); }
+.card-detail-waits-head { font-weight: 600; margin-bottom: 0.25rem; }
+.card-detail-waits ul { margin: 0; padding-left: 1.1rem; }
+.card-detail-wait-kind { font-variant: small-caps; }
 /* #758 — the card's thread in the pop-out */
 .card-detail-thread-head { font: 600 11px/1 var(--mono, ui-monospace); text-transform: uppercase; letter-spacing: .12em; color: var(--text-muted, #8b92aa); margin: 18px 0 4px; }
 .card-detail-thread .cv-toolbar { display: none; }
@@ -2070,9 +2075,10 @@ function openWaitsOf(card) {
     // A card blocker needs no skip of its own: validateBlockers allows exactly one target, so it has no
     // person, anyHuman or anyoneBut and falls through every branch below (a mutant removing a skip here survived).
     const kind = WAIT_KINDS.includes(b.kind) ? b.kind : null;
-    if (b.anyHuman === true) out.push({ on: 'anyHuman', who: 'any human', kind });
-    else if (typeof b.anyoneBut === 'string' && b.anyoneBut) out.push({ on: null, who: `anyone but ${b.anyoneBut}`, kind });
-    else if (typeof b.person === 'string' && b.person) out.push({ on: `person:${b.person}`, who: ASSIGNEE_NAME[b.person] || b.person, kind });
+    const note = typeof b.note === 'string' ? b.note : '';   // #335 — the ask itself, for the pop-out
+    if (b.anyHuman === true) out.push({ on: 'anyHuman', who: 'any human', kind, note });
+    else if (typeof b.anyoneBut === 'string' && b.anyoneBut) out.push({ on: null, who: `anyone but ${b.anyoneBut}`, kind, note });
+    else if (typeof b.person === 'string' && b.person) out.push({ on: `person:${b.person}`, who: ASSIGNEE_NAME[b.person] || b.person, kind, note });
   }
   return out;
 }
@@ -4052,6 +4058,18 @@ function openCardDetail(shortId, push = true) {
   if (seats) html += `<span class="card-assignee">${escapeHTML(seats)}</span>`;
   for (const l of (card.labels || [])) html += `<span class="label-tag">${escapeHTML(l)}</span>`;
   html += '</div>';
+  // #335 — what this card is waiting on, and the ask itself. The blocked panel links here, so the
+  // person it waits on lands on this view; before this, the ask lived only in the blocker note and
+  // showed nowhere unless the description repeated it. Open waits only: a cleared one is history.
+  const waits = openWaitsOf(card);
+  if (waits.length) {
+    html += '<div class="card-detail-waits"><div class="card-detail-waits-head">⏳ Waiting on</div><ul>'
+      + waits.map((w) => '<li><span class="card-detail-wait-who">' + escapeHTML(w.who) + '</span>'
+        + (w.kind ? ' · <span class="card-detail-wait-kind">' + escapeHTML(w.kind) + '</span>' : '')
+        + (w.note ? ' — <span class="card-detail-wait-note">' + escapeHTML(w.note) + '</span>' : '')
+        + '</li>').join('')
+      + '</ul></div>';
+  }
   // #614 — edges render or authors can't tell they landed, and the
   // measurement can't tell suppression from disinterest. supersededBy is
   // maintained by the system, shown read-only like the rest.
