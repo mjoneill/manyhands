@@ -124,7 +124,7 @@ import { deriveGraph, personByKey, EXCLUDED_IDENTITIES } from './core/people.mjs
 import { queryCards, facetCards, excerptOf, EXCERPT_CEILING } from './core/cards-query.mjs';
 import { similarCards } from './core/similar-cards.mjs';
 import { queryChangesFromLog, parseSince, EPOCH_CHANGED, incarnationTag } from './core/changes-log-query.mjs';
-import { feedQuery, feedRowsFromBindings, postFeedQuery, postFeedRows, REDACTED_IDS_QUERY, redactedIdsFrom } from './core/logborn-feed.mjs';   // #1561 — the unit's writes in the change feed
+import { feedQuery, feedRowsFromBindings, postFeedQuery, postFeedRows, REDACTED_IDS_QUERY, redactedIdsFrom, windowFloor } from './core/logborn-feed.mjs';   // #1561 — the unit's writes in the change feed
 import { FRONTIER_QUERY, classifyFrontier } from './core/history-frontier.mjs';   // #1762 S3 — card history from the graph past F
 import { legacyQuery, legacyEventsFromBindings, nativeQuery, nativeRowsFromBindings, refusalQuery, refusalRowsFromBindings, markerOf, instantKey } from './core/history-graph-read.mjs';
 import { readEvents, nextSeq, oldestRetainedAt, seqAsOf, seqOfEntityEvent, activityReadWindow, advanceActivityCursor } from './core/event-log.mjs';
@@ -10656,11 +10656,15 @@ async function handleChangesFromGraph(res, { q, from, F, marker, histQuery, conv
   // ONE PAGE, ONE SNAPSHOT (contract v2 §1). The reads are separate queries, so every one also reads the store's commit
   // high-water, and F and the marker are re-read at the end. The page is served only if all of them saw the snapshot the
   // first frontier read saw. Otherwise it is read again ONCE, and refused on a second miss; rows that never coexisted are never served.
+  // #2184 — a `since=` read bounds both feed queries by a loose floor (core/logborn-feed.mjs windowFloor): without it they fetched every
+  // receipt ever committed (live: 33 MB of posts for a window of 23) and the window below kept a handful. The exact window is still
+  // `inWindow`; the floor only removes rows it would drop. A cursor read is already bounded by `after`.
+  const notBefore = from.cursor ? null : windowFloor(q.since);
   const readPage = async (expectHw) => {
     const legacyB = await histQuery(legacyQuery({ logSeqMax: F.logSeq, sinceIso: from.cursor ? null : q.since, afterSeq: from.cursor ? from.log : null }));
     const after = from.cursor ? from.graph : 0;
-    const graph = feedRowsFromBindings(await (LOGBORN ? logbornFeedQuery(feedQuery(after)) : convQuery(feedQuery(after))));
-    graph.rows = [...graph.rows, ...postFeedRows(await convQuery(postFeedQuery(after)), graph.through)];
+    const graph = feedRowsFromBindings(await (LOGBORN ? logbornFeedQuery(feedQuery(after, { notBefore })) : convQuery(feedQuery(after, { notBefore }))));
+    graph.rows = [...graph.rows, ...postFeedRows(await convQuery(postFeedQuery(after, { notBefore })), graph.through)];
     const redactedPostIds = redactedIdsFrom(await convQuery(REDACTED_IDS_QUERY));
     const nativeB = await histQuery(nativeQuery({ afterCommitSeq: F.commitSeq, through: graph.through }));
     const refusalB = await histQuery(refusalQuery({ afterCommitSeq: F.commitSeq, through: graph.through }));

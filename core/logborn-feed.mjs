@@ -34,6 +34,37 @@ import { PERSON_BASE } from './logborn-unit.mjs';
 import { incarnationTag, INCARNATION_TAG } from './changes-log-query.mjs';   // #1577
 
 export const LIVE_OP_PREFIX = `${NS}op/logborn/`;
+
+/**
+ * #2184 — a LOOSE time floor for a `since=` read. Without it a windowed read fetched every receipt ever committed (live:
+ * 23,270 post rows, 33 MB, ~3 s, for a window of 23) and kept the window in JS. The floor only has to return a SUPERSET of
+ * the in-window ops: the caller still applies the exact window at full precision. So an `at` that is not an xsd:dateTime
+ * is KEPT (DATATYPE is not dateTime), and a comparison that errors is KEPT (COALESCE ... true): neither is guessed away.
+ * The marker row (the commit high-water) is a separate UNION branch and never sees this filter.
+ */
+const XSD_DATETIME = 'http://www.w3.org/2001/XMLSchema#dateTime';
+export const WINDOW_FLOOR_MARGIN_MS = 60 * 60 * 1000;
+function atFloorFilter(notBefore, fn) {
+  if (notBefore == null) return '';
+  if (typeof notBefore !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(notBefore) || !Number.isFinite(Date.parse(notBefore))) {
+    throw new Error(`${fn}: notBefore must be an ISO instant (got ${JSON.stringify(notBefore)})`);
+  }
+  const iso = new Date(Date.parse(notBefore)).toISOString();   // re-serialized: only digits reach the SPARQL text
+  return `\n    FILTER(COALESCE(DATATYPE(?at) != <${XSD_DATETIME}> || ?at >= "${iso}"^^<${XSD_DATETIME}>, true))`;
+}
+
+/**
+ * The floor a `since=<ISO>` read passes as notBefore: `since` minus WINDOW_FLOOR_MARGIN_MS, or null when `since` is not an
+ * instant (the caller's own validation answers that). The margin is not slack for clocks: in handleChangesFromGraph a post's
+ * feed row and its native twin are FOLDED before the window is applied, so a floor exactly at `since` could drop the feed
+ * row while the twin stays, and serve a content-free native row the unbounded path never served. Both rows of one op share
+ * one commit, so an hour is far past any gap between their times.
+ */
+export function windowFloor(since) {
+  if (typeof since !== 'string') return null;
+  const t = Date.parse(since);
+  return Number.isFinite(t) ? new Date(t - WINDOW_FLOOR_MARGIN_MS).toISOString() : null;
+}
 const I = (x) => `<${x}>`;
 const RX = (local) => `<${NS}${local}>`;
 
@@ -42,16 +73,17 @@ const RX = (local) => `<${NS}${local}>`;
  * domain facts its op recorded, the target's seat / owner, and the store's commit
  * high-water (the marker row) — the receipts returned are exactly those ≤ that mark.
  */
-export function feedQuery(afterCommitSeq = 0) {
+export function feedQuery(afterCommitSeq = 0, { notBefore = null } = {}) {
   const n = Number(afterCommitSeq);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error(`feedQuery: afterCommitSeq must be a non-negative integer (got ${afterCommitSeq})`);
+  const floor = atFloorFilter(notBefore, 'feedQuery');
   const keep = [TM.type, TM.ofMemory, TM.version, TM.author, TM.decidedBy, TM.declaredSeat].map(I).join(', ');
   return `SELECT ?hw ?ep ?eb ?inc ?incf ?op ?seq ?at ?actor ?target ?tseat ?towner ?rec ?rp ?ro WHERE {
   { GRAPH ${BK} { ${RX('dataset')} ${RX('commitSeq')} ?hw ; ${RX('epoch')} ?ep . OPTIONAL { ${RX('dataset')} ${RX('epochBase')} ?eb }
       OPTIONAL { ${RX('dataset')} ${RX('incarnation')} ?inc } OPTIONAL { ${RX('dataset')} ${RX('incarnationFrom')} ?incf } } }
   UNION
   { GRAPH ${BK} { ?op ${RX('outcome')} ${RX('APPLIED')} ; ${RX('commitSeq')} ?seq ; ${RX('at')} ?at ; ${RX('actor')} ?actor }
-    FILTER(STRSTARTS(STR(?op), ${JSON.stringify(LIVE_OP_PREFIX)}) && ?seq > ${n})
+    FILTER(STRSTARTS(STR(?op), ${JSON.stringify(LIVE_OP_PREFIX)}) && ?seq > ${n})${floor}
     OPTIONAL { GRAPH ${BK} { ?op ${RX('target')} ?target }
       OPTIONAL { ?target ${I(TM.declaredSeat)} ?tseat }
       OPTIONAL { ?target ${I(TM.owner)} ?towner } }
@@ -170,13 +202,14 @@ const T_REDACTED = 'https://scrumboard.local/ns#RedactedPost', T_POSTSEQ = 'http
 const T_RECBY = 'urn:ex:recordedBy', T_REDBY = 'https://scrumboard.local/ns#redactedBy';
 const ENTITY_IRI = 'https://scrumboard.local/entity/', PERSON_IRI = 'https://scrumboard.local/person/';
 
-export function postFeedQuery(afterCommitSeq = 0) {
+export function postFeedQuery(afterCommitSeq = 0, { notBefore = null } = {}) {
   const n = Number(afterCommitSeq);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error(`postFeedQuery: afterCommitSeq must be a non-negative integer (got ${afterCommitSeq})`);
+  const floor = atFloorFilter(notBefore, 'postFeedQuery');
   const pre = POST_OP_PREFIXES.map((p) => `STRSTARTS(STR(?op), ${JSON.stringify(p)})`).join(' || ');
   return `SELECT ?op ?seq ?at ?actor ?p ?t ?text ?author WHERE {
   GRAPH ${BK} { ?op ${RX('outcome')} ${RX('APPLIED')} ; ${RX('commitSeq')} ?seq ; ${RX('at')} ?at ; ${RX('actor')} ?actor }
-  FILTER((${pre}) && ?seq > ${n})
+  FILTER((${pre}) && ?seq > ${n})${floor}
   { GRAPH ${BK} { ?p <${T_RECBY}> ?op } } UNION { ?p <${T_REDBY}> ?op }
   ?p <${T_POSTSEQ}> ?ps .
   OPTIONAL { ?p <${RDF_T}> ?t } OPTIONAL { ?p <${S_TEXT}> ?text } OPTIONAL { ?p <${S_AUTHOR}> ?author }
