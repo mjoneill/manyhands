@@ -909,7 +909,7 @@ export function mountConversationView(opts = {}) {
     // (never above the default), so the thing being answered stays on screen.
     const win = doc.defaultView;
     const maxHeight = () => Math.max(120, Math.min(480, Math.round(((win && win.innerHeight) || 900) * 0.33)));   // a function: follows the window (#1431)
-    mountEditor(ta, { doc, render: renderChatMarkdown, onSubmit: () => fm.requestSubmit(), maxHeight });
+    const editor = mountEditor(ta, { doc, render: renderChatMarkdown, onSubmit: () => fm.requestSubmit(), maxHeight });
     // #1366 — the draft is keyed by THREAD (`card:<id>` or the whole commons),
     // so a misclick to a #NNN and back restores this box and no other; the
     // leaving guard names it. Released only after the post is confirmed.
@@ -957,7 +957,9 @@ export function mountConversationView(opts = {}) {
       let ok = false;
       try { ok = await post(body, who.value, pending); }
       finally { sending = false; send.disabled = false; }
-      if (ok) { ta.value = ''; pending = []; renderPending(chips); try { watch?.clearDraft(); } catch { /* never break the post */ } }
+      // #1431 — clearing the value fires no `input`, so the editor never re-measured and the box kept
+      // the height of the text it no longer held. Re-measure it here.
+      if (ok) { ta.value = ''; try { editor?.grow?.(); } catch { /* never break the post */ } pending = []; renderPending(chips); try { watch?.clearDraft(); } catch { /* never break the post */ } }
     });
     return fm;
   }
