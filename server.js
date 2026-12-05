@@ -7162,6 +7162,35 @@ async function handleSeatFetched(req, res, seat) {
   attentionLast = null;   // the report reads the marks: the next one is fresh
   sendJSON(res, 200, { checked: ids.length, marked: unmarked.length });
 }
+const WAITING_PAGE_MAX = 50;
+/**
+ * #2154 (PO decision 2026-12-05 05:22Z) — GET /api/seats/:seat/waiting?limit=N: the seat's OWN key reads its own waiting
+ * posts, the rows the 📬 count counts (offered since PULL_ONLY_SINCE, no retrieval mark), OLDEST first, at most N (default
+ * and cap WAITING_PAGE_MAX). A room list hands the newest of the whole room, so a seat whose waiting posts are older than
+ * one page never reaches them; this reaches them in order. It marks NOTHING: the MCP host trims the page to its byte budget
+ * and reports what it handed to /fetched, so only a handed post clears. A row whose post the graph no longer holds comes
+ * back as { id, absent: true }, so the queue can still drain past it.
+ */
+async function handleSeatWaiting(req, res, seat) {
+  try { return await handleSeatWaitingInner(req, res, seat); }
+  catch (e) { console.error('GET /api/seats/:seat/waiting:', e.message); if (!res.headersSent) sendJSON(res, 500, { error: e.message }); }
+}
+async function handleSeatWaitingInner(req, res, seat) {
+  if (!LOGBORN || !DELIVERIES_UNIT) return sendJSON(res, 503, { error: 'waiting rows live in the deliveries unit, which this server does not run', code: 'DELIVERIES_UNIT_OFF' });
+  const caller = seatKeyOfActor(recallSeatActor(req));
+  if (!caller) return sendJSON(res, 401, { error: 'a seat reads its waiting posts with its own key (Authorization: Bearer)', code: 'AUTH_REQUIRED' });
+  if (caller !== seat) return sendJSON(res, 403, { error: `this key is ${caller}'s; it reads only its own waiting posts, not ${seat}'s`, code: 'SEAT_NOT_SELF' });
+  const parsed = Number.parseInt(parseQuery(req.url).limit, 10);
+  const limit = Number.isInteger(parsed) && parsed > 0 ? Math.min(parsed, WAITING_PAGE_MAX) : WAITING_PAGE_MAX;
+  const q = await POSTS_READER.query(`SELECT ?c ?oa ?d WHERE { ?d <${G.type}> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ${JSON.stringify(seat)} ; <${SEAT_RS}ofConversation> ?c ; <${SEAT_RS}offeredAt> ?oa . FILTER(?oa >= ${JSON.stringify(PULL_ONLY_SINCE)}) FILTER NOT EXISTS { ?d <${SEAT_RS}retrievedAt> ?ra } } ORDER BY ?oa ?d LIMIT ${limit + 1}`);
+  if (!q.ok) return sendJSON(res, 503, { error: `the waiting rows could not be read: ${q.reason}`, code: 'GRAPH_UNAVAILABLE' });
+  const ids = q.rows.slice(0, limit).map((r) => r.c?.value).filter((iri) => typeof iri === 'string' && iri.startsWith(G.ENTITY)).map((iri) => iri.slice(G.ENTITY.length));
+  const read = await Promise.all(ids.map((id) => readGraphPost(id)));
+  const down = read.find((g) => g.unavailable);
+  if (down) return sendJSON(res, 503, { error: `a waiting post could not be read: ${down.unavailable}`, code: 'GRAPH_UNAVAILABLE' });
+  const posts = read.map((g, i) => g.redacted ?? g.post ?? { id: ids[i], absent: true });
+  sendJSON(res, 200, { seat, since: PULL_ONLY_SINCE, posts, more: q.rows.length > limit });
+}
 /** One read: per pull-only seat, its unmarked rows offered since the boundary, and the newest mark on any of its rows. */
 async function pullOnlyWaiting(seats, sel, v) {
   const po = seats.filter(isPullOnly);
@@ -15735,6 +15764,7 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/seats\/state$/,          fn: (req, res) => handleSeatStates(req, res) },
   { method: 'GET',    re: /^\/api\/seats\/attention$/,      fn: (req, res) => handleSeatsAttention(req, res) },   // #1902
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/fetched$/, fn: (req, res, m) => handleSeatFetched(req, res, decodeURIComponent(m[1])) },   // #2154
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/waiting$/, fn: (req, res, m) => handleSeatWaiting(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'PUT',    re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatDeclare(req, res, decodeURIComponent(m[1])) },
   { method: 'DELETE', re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatClear(req, res, decodeURIComponent(m[1])) },
   { method: 'GET',    re: /^\/api\/roster$/,               fn: (req, res) => handleGetRoster(req, res) },

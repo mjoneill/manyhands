@@ -1208,6 +1208,31 @@ function buildMcpServer() {
     return jsonResult(handed);
   });
 
+  // #2154 (PO decision 2026-12-05 05:22Z) — "check the board", for a pull-only seat, means "pull MY waiting posts". A room
+  // list hands the newest of the whole room; this hands the caller's own unmarked rows OLDEST first, trimmed to the same
+  // byte budget, and reports exactly the ids it handed (awaited, so the answer can say what cleared). The seat is the
+  // session key's, never an argument: no tool input can reach another seat's rows.
+  mcp.registerTool('my_waiting_posts', {
+    description: 'Hand me MY waiting posts: the posts that name or concern my seat and that my key has not been handed yet, OLDEST first, as many as fit the tool-result budget. Use this when you are asked to "check the board". Each call hands the next oldest, and the posts it hands stop counting as waiting. `more: true` means call again. Needs a seat key on this session; it reads only your own seat\'s posts.',
+    inputSchema: {},
+  }, async () => {
+    const seat = requestAuth.getStore()?.seat;
+    if (!seat) return { content: [{ type: 'text', text: 'my_waiting_posts reads the waiting posts of the seat whose key this session carries, and this session carries no seat key, so there is no "my" to read.' }], isError: true };
+    const page = await apiCall('GET', `/api/seats/${encodeURIComponent(seat)}/waiting`);
+    const all = Array.isArray(page?.posts) ? page.posts : [];
+    const posts = [];
+    let size = 2;
+    for (const p of all) {   // oldest first: keep the head of the queue, stop at the budget (always at least one)
+      const s = JSON.stringify(p).length + 1;
+      if (posts.length > 0 && size + s > CONV_LIST_BUDGET) break;
+      posts.push(p);
+      size += s;
+    }
+    const ids = posts.map((p) => p?.id).filter((id) => typeof id === 'string' && id);
+    const report = ids.length ? await apiCall('POST', `/api/seats/${encodeURIComponent(seat)}/fetched`, { posts: ids }) : { marked: 0 };
+    return jsonResult({ seat, handed: ids.length, marked: report?.marked ?? null, more: Boolean(page?.more) || posts.length < all.length, posts });
+  });
+
   mcp.registerTool('conversation_get', {
     description: 'Get a single conversation by UUID.',
     inputSchema: { id: z.string().describe('Conversation UUID') },
