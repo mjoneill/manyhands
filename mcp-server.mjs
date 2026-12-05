@@ -1208,29 +1208,47 @@ function buildMcpServer() {
     return jsonResult(handed);
   });
 
-  // #2154 (PO decision 2026-12-05 05:22Z) — "check the board", for a pull-only seat, means "pull MY waiting posts". A room
-  // list hands the newest of the whole room; this hands the caller's own unmarked rows OLDEST first, trimmed to the same
-  // byte budget, and reports exactly the ids it handed (awaited, so the answer can say what cleared). The seat is the
-  // session key's, never an argument: no tool input can reach another seat's rows.
+  // #2154 (PO decision 2026-12-05 05:22Z; bound revised 08:19Z, b8deeedd) — "check the board", for a pull-only seat, means
+  // "pull MY waiting posts". A room list hands the newest of the whole room; this hands the caller's own unmarked rows OLDEST
+  // first, within CONV_LIST_BUDGET counted in UTF-8 BYTES, and reports exactly the ids it handed (awaited, so the answer can
+  // say what cleared). A post too big for the budget goes out as a bounded EXCERPT and is NOT reported: an excerpt is not a
+  // delivery, so it stays waiting until a whole-post conversation_get with the seat's key marks it. The page keeps filling
+  // behind it, so one big post cannot stall the queue. The seat is the session key's, never an argument.
+  const bytesOf = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8');
+  const EXCERPT_BYTES = Math.min(2048, Math.floor(CONV_LIST_BUDGET / 4));
+  /** the longest prefix of `text` whose UTF-8 is at most `max` bytes, cut on a code-point boundary */
+  const utf8Prefix = (text, max) => {
+    let out = '', n = 0;
+    for (const ch of String(text ?? '')) { const b = Buffer.byteLength(ch, 'utf8'); if (n + b > max) break; out += ch; n += b; }
+    return out;
+  };
+  const excerptOf = (p) => ({
+    id: p.id, author: p.author, createdAt: p.createdAt, attachedTo: p.attachedTo ?? null,
+    body: utf8Prefix(p.body, EXCERPT_BYTES), truncated: true, bytes: bytesOf(p),
+    read: `This post is ${bytesOf(p)} bytes, too big for one answer, so this is an excerpt and the post still counts as waiting. Read it whole with conversation_get ${p.id}; that clears it.`,
+  });
   mcp.registerTool('my_waiting_posts', {
-    description: 'Hand me MY waiting posts: the posts that name or concern my seat and that my key has not been handed yet, OLDEST first, as many as fit the tool-result budget. Use this when you are asked to "check the board". Each call hands the next oldest, and the posts it hands stop counting as waiting. `more: true` means call again. Needs a seat key on this session; it reads only your own seat\'s posts.',
+    description: 'Hand me MY waiting posts: the posts that name or concern my seat and that my key has not been handed yet, OLDEST first, as many as fit the tool-result budget. Use this when you are asked to "check the board". Each call hands the next oldest, and the posts it hands stop counting as waiting. A post too big to hand whole comes as an excerpt marked `truncated`, and stays waiting until you read it with conversation_get. `more: true` means call again. Needs a seat key on this session; it reads only your own seat\'s posts.',
     inputSchema: {},
   }, async () => {
     const seat = requestAuth.getStore()?.seat;
     if (!seat) return { content: [{ type: 'text', text: 'my_waiting_posts reads the waiting posts of the seat whose key this session carries, and this session carries no seat key, so there is no "my" to read.' }], isError: true };
     const page = await apiCall('GET', `/api/seats/${encodeURIComponent(seat)}/waiting`);
     const all = Array.isArray(page?.posts) ? page.posts : [];
+    // The budget holds for the result AS SENT: jsonResult pretty-prints, so each candidate page is measured as the whole
+    // answer jsonResult will emit (counts at their widest: `marked` may be null, `more` may be false).
+    const sentBytes = (page) => Buffer.byteLength(JSON.stringify({ seat, handed: 9999, marked: null, more: false, posts: page }, null, 2), 'utf8');
     const posts = [];
-    let size = 2;
-    for (const p of all) {   // oldest first: keep the head of the queue, stop at the budget (always at least one)
-      const s = JSON.stringify(p).length + 1;
-      if (posts.length > 0 && size + s > CONV_LIST_BUDGET) break;
-      posts.push(p);
-      size += s;
+    const ids = [];
+    for (const p of all) {   // oldest first: keep queue order, stop at the first post that does not fit
+      const oversized = sentBytes([p]) > CONV_LIST_BUDGET;   // too big to hand whole even as the only post on the page
+      const item = oversized ? excerptOf(p) : p;
+      if (sentBytes([...posts, item]) > CONV_LIST_BUDGET) break;
+      posts.push(item);
+      if (!oversized && typeof p?.id === 'string' && p.id) ids.push(p.id);
     }
-    const ids = posts.map((p) => p?.id).filter((id) => typeof id === 'string' && id);
     const report = ids.length ? await apiCall('POST', `/api/seats/${encodeURIComponent(seat)}/fetched`, { posts: ids }) : { marked: 0 };
-    return jsonResult({ seat, handed: ids.length, marked: report?.marked ?? null, more: Boolean(page?.more) || posts.length < all.length, posts });
+    return jsonResult({ seat, handed: ids.length, marked: report?.marked ?? null, more: Boolean(page?.more) || ids.length < all.length, posts });
   });
 
   mcp.registerTool('conversation_get', {
