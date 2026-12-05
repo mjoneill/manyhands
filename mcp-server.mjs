@@ -1235,16 +1235,16 @@ function buildMcpServer() {
     if (!seat) return { content: [{ type: 'text', text: 'my_waiting_posts reads the waiting posts of the seat whose key this session carries, and this session carries no seat key, so there is no "my" to read.' }], isError: true };
     const page = await apiCall('GET', `/api/seats/${encodeURIComponent(seat)}/waiting`);
     const all = Array.isArray(page?.posts) ? page.posts : [];
+    // The budget holds for the result AS SENT: jsonResult pretty-prints, so each candidate page is measured as the whole
+    // answer jsonResult will emit (counts at their widest: `marked` may be null, `more` may be false).
+    const sentBytes = (page) => Buffer.byteLength(JSON.stringify({ seat, handed: 9999, marked: null, more: false, posts: page }, null, 2), 'utf8');
     const posts = [];
     const ids = [];
-    let size = 2;
     for (const p of all) {   // oldest first: keep queue order, stop at the first post that does not fit
-      const oversized = bytesOf(p) + 2 > CONV_LIST_BUDGET;   // too big to hand whole even as the only post on the page
+      const oversized = sentBytes([p]) > CONV_LIST_BUDGET;   // too big to hand whole even as the only post on the page
       const item = oversized ? excerptOf(p) : p;
-      const s = bytesOf(item) + 1;
-      if (size + s > CONV_LIST_BUDGET) break;
+      if (sentBytes([...posts, item]) > CONV_LIST_BUDGET) break;
       posts.push(item);
-      size += s;
       if (!oversized && typeof p?.id === 'string' && p.id) ids.push(p.id);
     }
     const report = ids.length ? await apiCall('POST', `/api/seats/${encodeURIComponent(seat)}/fetched`, { posts: ids }) : { marked: 0 };
