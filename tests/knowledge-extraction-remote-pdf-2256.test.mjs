@@ -55,7 +55,7 @@ after(() => new Promise((r) => srv.close(r)));
 const serve = (p, type, body) => { routes.set(p, { type, body: Buffer.isBuffer(body) ? body : Buffer.from(body) }); return `${base}${p}`; };
 const local = (opts = {}) => createFetcher({ allowHttp: true, allowPrivate: true, ...opts });
 
-test('#2256 P1 a real PDF over HTTP converts here, page breaks kept, its bytes unaltered on the way', { skip: !canConvert && 'needs pdftotext and sandbox-exec (macOS)' }, async () => {
+test('#2256 P1 a real PDF over HTTP converts here, page breaks kept, its bytes unaltered on the way', { skip: !canConvert && 'UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)' }, async () => {
   const pdf = twoPagePdf();
   const seen = [];
   const convertPdf = (bytes) => { seen.push(Buffer.from(bytes)); return pdfBytesToText(bytes); };
@@ -87,7 +87,7 @@ test('#2256 P4 a body served as application/pdf that is not a PDF is refused, an
   assert.equal(called, 0);
 });
 
-test('#2256 P5 pdfBytesToText leaves no temp file behind, and says when a PDF holds no text', { skip: !canConvert && 'needs pdftotext and sandbox-exec (macOS)' }, () => {
+test('#2256 P5 pdfBytesToText leaves no temp file behind, and says when a PDF holds no text', { skip: !canConvert && 'UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)' }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kx-pdf-p5-'));
   try {
     assert.match(pdfBytesToText(twoPagePdf(), { tmpRoot: tmp }), /first page/);
@@ -115,7 +115,7 @@ import { pdfSandboxProfile } from '../core/knowledge-extraction-file.mjs';
 const haveSandbox = process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');
 const sandboxed = (profile, bin, args) => { try { return { code: 0, out: execFileSync('/usr/bin/sandbox-exec', ['-p', profile, bin, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 }) }; } catch (e) { return { code: e.status ?? 1, out: String(e.stderr ?? '') }; } };
 
-test('#2256 P7 a PDF from a link is converted INSIDE the sandbox, and still converts', { skip: (!havePdftotext || !haveSandbox) && 'needs pdftotext and sandbox-exec (macOS)' }, () => {
+test('#2256 P7 a PDF from a link is converted INSIDE the sandbox, and still converts', { skip: (!havePdftotext || !haveSandbox) && 'UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)' }, () => {
   const calls = [];
   const spy = (cmd, args, opts) => { calls.push({ cmd, args }); return execFileSync(cmd, args, opts); };
   const text = pdfBytesToText(twoPagePdf(), { exec: spy });
@@ -127,7 +127,7 @@ test('#2256 P7 a PDF from a link is converted INSIDE the sandbox, and still conv
   assert.match(calls[0].args[2], /\/pdftotext$/, 'naming the real binary');
 });
 
-test('#2256 P8 the sandbox profile denies what an exploited parser would want: secrets outside the input, the network, and every write', { skip: !haveSandbox && 'needs sandbox-exec (macOS)' }, async () => {
+test('#2256 P8 the sandbox profile denies what an exploited parser would want: secrets outside the input, the network, and every write', { skip: !haveSandbox && 'UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)' }, async () => {
   const input = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kx-sbx-in-')));
   const other = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kx-sbx-secret-')));
   const homeProbe = path.join(os.homedir(), `.kx-sandbox-probe-${process.pid}`);

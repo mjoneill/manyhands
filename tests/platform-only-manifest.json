@@ -133,5 +133,30 @@
     "file": "tests/extract-file-1854.test.mjs",
     "name": "D3 a .docx run cites each claim by BLOCK only: no page in the summary, none in the finish post",
     "reason": "UNAVAILABLE: no textutil on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/knowledge-extraction-remote-pdf-2256.test.mjs",
+    "name": "#2256 P1 a real PDF over HTTP converts here, page breaks kept, its bytes unaltered on the way",
+    "reason": "UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)"
+  },
+  {
+    "file": "tests/knowledge-extraction-remote-pdf-2256.test.mjs",
+    "name": "#2256 P5 pdfBytesToText leaves no temp file behind, and says when a PDF holds no text",
+    "reason": "UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)"
+  },
+  {
+    "file": "tests/knowledge-extraction-remote-pdf-2256.test.mjs",
+    "name": "#2256 P7 a PDF from a link is converted INSIDE the sandbox, and still converts",
+    "reason": "UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)"
+  },
+  {
+    "file": "tests/knowledge-extraction-remote-pdf-2256.test.mjs",
+    "name": "#2256 P8 the sandbox profile denies what an exploited parser would want: secrets outside the input, the network, and every write",
+    "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/knowledge-extraction-entry-1810.test.mjs",
+    "name": "#2256 R14p — a shared link to a PDF is read: the entry converts it here and the model reads its pages, where before it was refused as \"unsupported content type\"",
+    "reason": "UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)"
   }
 ]

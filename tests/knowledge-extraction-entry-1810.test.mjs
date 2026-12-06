@@ -235,8 +235,8 @@ fs.copyFileSync(${JSON.stringify(path.join(DIR, 'fake.vtt'))}, out);
 });
 
 test('#2256 R14p — a shared link to a PDF is read: the entry converts it here and the model reads its pages, where before it was refused as "unsupported content type"', { skip: SKIP }, async (t) => {
-  try { (await import('node:child_process')).execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); } catch { t.skip('pdftotext is not installed'); return; }
-  if (process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec')) { t.skip('a linked PDF converts only inside the macOS sandbox'); return; }
+  try { (await import('node:child_process')).execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); } catch { t.skip('UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)'); return; }
+  if (process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec')) { t.skip('UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)'); return; }
   // many short lines on a full page: pdftotext crops text that runs past the page edge
   const page = (n, lines) => { const body = `BT /F1 10 Tf 12 TL 20 760 Td ${lines.map((l) => `(${l}) Tj T*`).join(' ')} ET`;
     return `${n} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${n + 1} 0 R /Resources << /Font << /F1 9 0 R >> >> >> endobj\n`
