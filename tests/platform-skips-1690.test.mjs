@@ -390,7 +390,7 @@ test('#1690 (G5) FAILS CLOSED: a receipt missing its sha or manifest hash, or un
 
 // ------------------------------------------------------------------- the real manifest and the real workflow
 
-test('#1690 (W1) the checked-in manifest lists exactly the 27 platform-only tests (seven before #1634, its 18 APFS clone rows, and #1854\'s 2 textutil rows), each with a reason, in a file that exists and names it', () => {
+test('#1690 (W1) the checked-in manifest lists exactly the 32 platform-only tests (seven before #1634, its 18 APFS clone rows, #1854\'s 2 textutil rows and #2256\'s 5 sandboxed-PDF rows), each with a reason, in a file that exists and names it', () => {
   assert.ok(fs.existsSync(REAL_MANIFEST), 'tests/platform-only-manifest.json must exist');
   const m = JSON.parse(fs.readFileSync(REAL_MANIFEST, 'utf8'));
   // The census is EXACT on purpose: a new platform skip must change this row, in review, not slip into CI. #1634 added 18 clone rows that need APFS
@@ -400,9 +400,13 @@ test('#1690 (W1) the checked-in manifest lists exactly the 27 platform-only test
   // #1854 slice 3: the two rows that need a real .docx, made by macOS's textutil (Linux CI has none). D2 and D4 use a fake
   // converter and run in CI, so they must NOT appear here.
   const TEXTUTIL_1854 = ['D1', 'D3'];
-  assert.equal(m.length, BEFORE_1634.length + CLONE_1634.length + TEXTUTIL_1854.length, `27 entries today: I1 to I5, RL, #1764 B3, #1634's 18 clone rows and #1854's D1 and D3 (got ${m.length})`);
-  const ids = m.map((e) => e.name.split(' ')[0]).sort();
-  assert.deepEqual(ids, [...BEFORE_1634, ...CLONE_1634, ...TEXTUTIL_1854].sort());
+  // #2256 remote PDFs: the rows that convert a real PDF inside macOS's sandbox-exec (Linux CI has none). Their names all begin
+  // "#2256", so they are known by their second word. P2-P4, P6 and P9 use fakes or no sandbox and run in CI, so they must NOT appear here.
+  const PDF_2256 = ['P1', 'P5', 'P7', 'P8', 'R14p'];
+  const idOf = (name) => { const [a, b] = name.split(' '); return a === '#2256' ? b : a; };
+  assert.equal(m.length, BEFORE_1634.length + CLONE_1634.length + TEXTUTIL_1854.length + PDF_2256.length, `32 entries today: I1 to I5, RL, #1764 B3, #1634's 18 clone rows, #1854's D1 and D3, and #2256's P1, P5, P7, P8 and R14p (got ${m.length})`);
+  const ids = m.map((e) => idOf(e.name)).sort();
+  assert.deepEqual(ids, [...BEFORE_1634, ...CLONE_1634, ...TEXTUTIL_1854, ...PDF_2256].sort());
   assert.equal(new Set(m.map((e) => e.name)).size, m.length, 'no test is listed twice');
   for (const e of m.filter((x) => CLONE_1634.includes(x.name.split(' ')[0]))) {
     assert.equal(e.file, 'tests/graph-store-backup-clone-1634.test.mjs', `${e.name.slice(0, 20)}: a #1634 clone row lives in the clone file`);
@@ -412,7 +416,11 @@ test('#1690 (W1) the checked-in manifest lists exactly the 27 platform-only test
     assert.equal(e.file, 'tests/extract-file-1854.test.mjs', `${e.name.slice(0, 20)}: a #1854 textutil row lives in the file-extraction file`);
     assert.match(e.reason, /textutil/, `${e.name.slice(0, 20)}: its reason names the tool it needs`);
   }
-  for (const runs of ['K0', 'K13b', 'K13u', 'D2', 'D4']) assert.ok(!ids.includes(runs), `${runs} runs in CI, so it must not be listed as platform-only`);
+  for (const e of m.filter((x) => PDF_2256.includes(idOf(x.name)))) {
+    assert.ok(['tests/knowledge-extraction-remote-pdf-2256.test.mjs', 'tests/knowledge-extraction-entry-1810.test.mjs'].includes(e.file), `${e.name.slice(0, 20)}: a #2256 PDF row lives in the remote-PDF or the entry file`);
+    assert.match(e.reason, /sandbox-exec/, `${e.name.slice(0, 20)}: its reason names the tool it needs`);
+  }
+  for (const runs of ['K0', 'K13b', 'K13u', 'D2', 'D4', 'P2', 'P3', 'P4', 'P6', 'P9']) assert.ok(!ids.includes(runs), `${runs} runs in CI, so it must not be listed as platform-only`);
   for (const e of m) {
     assert.ok(e.reason && /\S/.test(e.reason), `${e.name}: a reason`);
     const file = path.join(REPO, e.file);

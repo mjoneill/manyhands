@@ -20,6 +20,9 @@ import https from 'node:https';
 export const MAX_HOPS = 5;
 export const DEFAULT_MAX_BYTES = 3_000_000;
 const TEXT_TYPES = /^(text\/|application\/(xhtml\+xml|xml|json|ld\+json|rss\+xml|atom\+xml))/i;
+/** #2256: a PDF is read when a converter is configured, under its own cap: the two PDFs in the log were refused, one at 7.8 MB. */
+const PDF_TYPE = /^application\/(x-)?pdf\b/i;
+export const DEFAULT_PDF_MAX_BYTES = 25_000_000;
 
 export class RefusedDestination extends Error {
   constructor(url, why) { super(`refused destination ${url}: ${why}`); this.name = 'RefusedDestination'; this.url = url; this.why = why; }
@@ -106,11 +109,14 @@ export function pinnedRequest({ url, address, family, headers = {}, timeoutMs = 
       lookup: (_host, opts, cb) => (opts && opts.all ? cb(null, [{ address, family }]) : cb(null, address, family)),
       servername: u.hostname, timeout: timeoutMs,
     }, (res) => {
+      // #2256: the cap may depend on the kind of body (a PDF gets its own); `maxBytes` is a number or a function of the content type
+      const cap = typeof maxBytes === 'function' ? maxBytes(String(res.headers['content-type'] ?? '')) : maxBytes;
       const declared = Number(res.headers['content-length']);
-      if (Number.isFinite(declared) && declared > maxBytes) { res.destroy(); return reject(new Error(`fetch: body is ${declared} bytes, over the ${maxBytes}-byte cap`)); }
+      if (Number.isFinite(declared) && declared > cap) { res.destroy(); return reject(new Error(`fetch: body is ${declared} bytes, over the ${cap}-byte cap`)); }
       const chunks = []; let size = 0;
-      res.on('data', (c) => { size += c.length; if (size > maxBytes) { res.destroy(); reject(new Error(`fetch: body exceeds the ${maxBytes}-byte cap`)); return; } chunks.push(c); });
-      res.on('end', () => resolve({ status: res.statusCode, headers: { get: (k) => res.headers[String(k).toLowerCase()] ?? null }, text: Buffer.concat(chunks).toString('utf8') }));
+      res.on('data', (c) => { size += c.length; if (size > cap) { res.destroy(); reject(new Error(`fetch: body exceeds the ${cap}-byte cap`)); return; } chunks.push(c); });
+      // the raw bytes travel too: a PDF decoded as UTF-8 on the way is a different, broken file (#2256)
+      res.on('end', () => { const bytes = Buffer.concat(chunks); resolve({ status: res.statusCode, headers: { get: (k) => res.headers[String(k).toLowerCase()] ?? null }, text: bytes.toString('utf8'), bytes }); });
       res.on('error', reject);
     });
     req.on('timeout', () => { req.destroy(new Error('fetch: timeout')); });
@@ -119,7 +125,10 @@ export function pinnedRequest({ url, address, family, headers = {}, timeoutMs = 
   });
 }
 
-export function createFetcher({ allowHttp = false, allowPrivate = false, maxBytes = DEFAULT_MAX_BYTES, maxHops = MAX_HOPS, resolve = defaultResolve, request = pinnedRequest, timeoutMs = 30_000, userAgent = 'manyhands-extractor/1810' } = {}) {
+export function createFetcher({ allowHttp = false, allowPrivate = false, maxBytes = DEFAULT_MAX_BYTES, maxHops = MAX_HOPS, resolve = defaultResolve, request = pinnedRequest, timeoutMs = 30_000, userAgent = 'manyhands-extractor/1810', convertPdf = null, pdfMaxBytes = DEFAULT_PDF_MAX_BYTES } = {}) {
+  // #2256: with a converter, a PDF is read under its own cap; without one, it is refused as before
+  const capFor = (type) => (convertPdf && PDF_TYPE.test(type) ? pdfMaxBytes : maxBytes);
+  const accept = `text/html, text/plain;q=0.9, ${convertPdf ? 'application/pdf;q=0.8, ' : ''}*/*;q=0.1`;
   /** The check: scheme, then the literal or every resolved address. Returns the url AND the address to connect to. Never connects. */
   async function check(urlText) {
     let u;
@@ -145,7 +154,7 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
     let current = String(urlText);
     for (let hop = 0; hop <= maxHops; hop++) {
       const { u, address, family } = await check(current);   // before EVERY connection, the first included
-      const res = await request({ url: u.href, address, family, headers: { accept: 'text/html, text/plain;q=0.9, */*;q=0.1', 'user-agent': userAgent }, timeoutMs, maxBytes });
+      const res = await request({ url: u.href, address, family, headers: { accept, 'user-agent': userAgent }, timeoutMs, maxBytes: capFor });
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         const loc = res.headers.get('location');
         if (!loc) throw new Error(`fetch: ${res.status} without a Location`);
@@ -155,6 +164,13 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
       }
       if (res.status < 200 || res.status >= 300) throw new Error(`fetch: ${res.status}`);
       const type = (res.headers.get('content-type') || '').trim();
+      if (convertPdf && PDF_TYPE.test(type)) {
+        const bytes = Buffer.isBuffer(res.bytes) ? res.bytes : Buffer.from(String(res.text ?? ''), 'latin1');
+        if (bytes.length > pdfMaxBytes) throw new Error(`fetch: body exceeds the ${pdfMaxBytes}-byte cap`);
+        // a login page or an error page served as application/pdf is not a PDF: refuse it before converting anything
+        if (!bytes.subarray(0, 1024).toString('latin1').includes('%PDF-')) throw new Error('fetch: served as application/pdf but is not a PDF (no %PDF- header)');
+        return { text: await convertPdf(bytes), encodingFormat: 'application/pdf', finalUrl: u.href };
+      }
       if (type && !TEXT_TYPES.test(type)) throw new Error(`fetch: unsupported content type ${type.split(';')[0]} (text only)`);
       const body = String(res.text ?? '');
       if (Buffer.byteLength(body, 'utf8') > maxBytes) throw new Error(`fetch: body exceeds the ${maxBytes}-byte cap`);
