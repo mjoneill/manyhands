@@ -1439,6 +1439,7 @@ function buildMcpServer() {
       everyMinutes: z.number().min(1).optional().describe('#1226 — the schedule wake interval, when wakeOn includes schedule'),
       deliveryMode: z.enum(['wake', 'channel']).optional().describe('#1346 — how the resident HEARS the room. `wake` (default): mention / assignment / schedule, per wakeOn. `channel`: every commons post is offered through the Channel Delivery mode (Off / Soft / Hard); mention and schedule wakes are superseded, assignment still wakes. Slice 1 stores the choice; the resident inbox that delivers on it is slices 2–4.'),
       maxHops: z.number().int().min(1).max(20).optional().describe('#1196 — how many times this seat may look something up before it must answer. Deployment data, not a property of the loop: a hosted seat spends four hops in seconds where a local one pays a model reload for each. Omit to use the default.'),
+      aliases: z.array(z.string()).optional().describe('#2258 — earlier seat keys this seat was renamed from. Posts, mentions and memories under an alias are this seat\'s: filters match them, reads serve them under this key, and @<alias> still reaches it. An alias that is another seat\'s key or alias, or not a key, is refused.'),
       by: z.string().min(1).describe('Who defines this colleague. Declared, not authenticated.'),
     },
   }, async (args) => jsonResult(await apiCall('POST', '/api/agents', args)));

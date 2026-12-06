@@ -322,6 +322,8 @@ test('#1436 bindingRulings — live decisions naming the seat, its held role, or
   assert.deepEqual(byName.map((d) => d.id), ['fd13308e-aaaa']);
   assert.deepEqual(bindingRulings(DECISIONS, { seatKey: 'nobody' }), []);
   assert.deepEqual(bindingRulings(null, { seatKey: 'otto' }), []);
+  // #2258 — a seat renamed from `otto` is still bound by the ruling that named its old key
+  assert.deepEqual(bindingRulings(DECISIONS, { seatKey: 'renamed', aliases: ['otto'] }).map((d) => d.id), ['fd13308e-aaaa']);
 });
 
 test('#1436 buildMessages carries the binding rulings ABOVE the change rows, as settled rules with what reopens them', () => {

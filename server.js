@@ -147,7 +147,7 @@ import {
 } from './core/cursor-service.mjs';
 import { setCursorsDataDir, setCursorsOwnedFile, cursorsPath, loadCursors, CURSOR_STATE_INVALID } from './core/cursors.mjs';
 import { lanePageFromHistory } from './core/history-lane.mjs';   // #1762 S4 — the proven lane log half past F   // #1762 S4 — the relocated lane state
-import { configureIdentities, usingDefaultRoster } from './core/identity.mjs';
+import { configureIdentities, usingDefaultRoster, canonicalKey, spellingsOf } from './core/identity.mjs';
 import { hostAllowed, parseAllowedHosts, refuseHost } from './core/host-guard.mjs';
 import { createSessionReader, cookieValue, originAllowed, updateStore as updateSessionStore, redeemCode, addSession, endSession, findSession, listSessions, readSessionEvents, appendSessionEvent, isHumanSeat, sessionCookie, clearedCookie, HONEST_LIMIT } from './core/browser-sessions.mjs';   // #1906
 import { agentConstraints, unseenLayers } from './core/agent-constraints.mjs';   // #1350
@@ -380,7 +380,8 @@ function agentSeats(data) {
   const out = {};
   for (const a of (Array.isArray(data?.agents) ? data.agents : [])) {
     if (a?.['scrum:state'] !== 'invited' || !a['scrum:seatKey']) continue;
-    out[a['scrum:seatKey']] = { name: a.name || a['scrum:seatKey'], glyph: a['scrum:emoji'] || '◍', color: a['scrum:color'] || agentSeatColor(a['scrum:seatKey']), agent: true };
+    out[a['scrum:seatKey']] = { name: a.name || a['scrum:seatKey'], glyph: a['scrum:emoji'] || '◍', color: a['scrum:color'] || agentSeatColor(a['scrum:seatKey']), agent: true,
+      ...(Array.isArray(a['scrum:aliases']) && a['scrum:aliases'].length ? { aliases: [...a['scrum:aliases']] } : {}) };   // #2258
   }
   return out;
 }
@@ -451,6 +452,31 @@ function mergeSeats(fileSeats, agents) {
   const out = { ...fileSeats };
   for (const [k, v] of Object.entries(agents)) if (!(k in out)) out[k] = v;
   return out;
+}
+
+/**
+ * #2258 — a seat renamed keeps its history. Its earlier keys are `aliases` on the seat (the roster file, or the agent
+ * record); posts written before the rename carry the old key. `seatSpellings` is every key a seat's posts may carry, for a
+ * filter; `seatKeyOf` is the seat a key belongs to now. An unknown key is returned as given.
+ */
+const seatSpellings = (raw) => spellingsOf(raw, currentRoster() || {});
+function seatKeyOf(raw) {
+  if (typeof raw !== 'string') return raw;
+  const lower = raw.trim().toLowerCase();
+  const key = canonicalKey(raw, currentRoster() || {});
+  return key !== lower ? key : raw;   // only an alias is rewritten; any other author keeps its spelling, as before
+}
+/** #2258 — an agent's aliases: lowercase keys, never another seat's key or its own. Returns {aliases} or {error}. */
+function validAgentAliases(list, seat, data) {
+  if (!Array.isArray(list)) return { error: 'aliases must be a list of seat keys (an earlier key this seat was renamed from)' };
+  const out = [...new Set(list.map((a) => (typeof a === 'string' ? a.trim().toLowerCase() : '')))];
+  const bad = out.find((a) => !/^[a-z][a-z0-9_-]{1,31}$/.test(a));
+  if (bad !== undefined) return { error: `alias ${JSON.stringify(bad)} is not a seat key: 2–32 chars, lowercase letters, digits, - or _, starting with a letter` };
+  const seats = currentRoster(data) || {};
+  const taken = out.find((a) => a === seat || (Object.prototype.hasOwnProperty.call(seats, a) && a !== seat)
+    || Object.entries(seats).some(([k, v]) => k !== seat && Array.isArray(v?.aliases) && v.aliases.includes(a)));
+  if (taken !== undefined) return { error: `alias ${JSON.stringify(taken)} is already a seat's key or alias — two seats cannot answer to one name` };
+  return { aliases: out };
 }
 
 /**
@@ -2950,10 +2976,15 @@ function memoriesOf(data) {
 
 function memoryToWire(identity, versions) {
   const newest = versions[versions.length - 1];
+  // #2258 — a memory owned under a key its seat was renamed from belongs to the seat now: a renamed seat wakes with its own
+  // memories. The key as written stays beside it.
+  const writtenOwner = identity['scrum:owner'] || null;
+  const owner = typeof writtenOwner === 'string' ? seatKeyOf(writtenOwner) : writtenOwner;
   return {
     id: identity.identifier,
     title: identity.name,
-    owner: identity['scrum:owner'] || null,
+    owner,
+    ...(owner !== writtenOwner ? { ownerAsWritten: writtenOwner } : {}),
     tags: [].concat(identity['scrum:tag'] || []),
     ...(identity['scrum:priority'] ? { priority: identity['scrum:priority'] } : {}),   // #971 — unset by default
     body: newest ? newest['scrum:body'] : '',
@@ -3608,7 +3639,7 @@ async function handleAssembleMemories(req, res) {
   let all;
   try { all = await liveMemories(); } catch (e) { if (graphRefused(res, e)) return; throw e; }
   const memories = [...all.values()].map(({ identity, versions }) => memoryToWire(identity, versions));
-  sendJSON(res, 200, assembleMemories(memories, { owner: q.owner, budgetBytes, tag: q.tag || null }));   // #1473 — optional ?tag=
+  sendJSON(res, 200, assembleMemories(memories, { owner: seatKeyOf(q.owner), budgetBytes, tag: q.tag || null }));   // #1473 — optional ?tag=; #2258 an alias asks for its seat
 }
 
 async function handleListMemories(req, res) {
@@ -3616,7 +3647,7 @@ async function handleListMemories(req, res) {
   let all;
   try { all = await liveMemories(); } catch (e) { if (graphRefused(res, e)) return; throw e; }
   let out = [...all.values()].map(({ identity, versions }) => memoryToWire(identity, versions));
-  if (q.owner) out = out.filter((m) => m.owner === q.owner);
+  if (q.owner) { const owner = seatKeyOf(q.owner); out = out.filter((m) => m.owner === owner); }   // #2258 — owner is the seat's key now
   if (q.tag) out = out.filter((m) => m.tags.includes(q.tag));
   // #971 — rows an older document still carries: counted, never read (#1143's
   // shape). Slice 3 drives this to zero; until then it is the migration's meter.
@@ -5288,6 +5319,7 @@ function agentToWire(data, e) {
     // unconditional; this is the policy half, default OFF by ruling cb82348e.
     participationClause: e['scrum:participationClause'] ?? null,
     maxHops: e['scrum:maxHops'] ?? null,
+    aliases: Array.isArray(e['scrum:aliases']) ? e['scrum:aliases'] : [],   // #2258
     // #1242 — the prompt/grant contradiction, if the last write left one.
     conflict: e['scrum:promptGrantConflict'] ? { phrase: e['scrum:promptGrantConflict'], reason: e['scrum:promptGrantConflictReason'] ?? null, since: e['scrum:promptGrantConflictSince'] ?? null } : null,
     prompt: current ? { id: current['@id'], version: current['scrum:version'], body: current['scrum:body'], by: current.author ?? null, at: current['scrum:importedAt'] ?? null } : null,
@@ -5334,6 +5366,8 @@ async function handleCreateAgent(req, res) {
     const now = new Date().toISOString();
     const result = await withWriteLock(async () => {
       const data = readBoard();
+      const al = body.aliases === undefined ? { aliases: [] } : validAgentAliases(body.aliases, seat, data);   // #2258
+      if (al.error) return { status: 400, wire: { error: al.error } };
       if (findAgent(data, seat)) return { status: 409, wire: { error: `an agent with seatKey "${seat}" already exists — PATCH it, or version its prompt; creating it again would fork the identity` } };
       const registered = modelKey ? findModel(data, modelKey) : null;
       if (modelKey && !registered) return { status: 400, wire: { error: `modelKey "${modelKey}" is not a registered model — POST /api/models first` } };
@@ -5351,6 +5385,7 @@ async function handleCreateAgent(req, res) {
         'scrum:everyMinutes': body.everyMinutes == null ? null : Number(body.everyMinutes),
         ...(body.deliveryMode !== undefined ? { 'scrum:deliveryMode': body.deliveryMode } : {}),   // #1346 — validated above
         'scrum:maxHops': body.maxHops == null ? null : Number(body.maxHops),
+        ...(al.aliases.length ? { 'scrum:aliases': al.aliases } : {}),   // #2258
       };
       const identity = { '@id': promptId, '@type': 'scrum:AgentPrompt', 'scrum:ofAgent': agent['@id'], 'scrum:importedAt': now };
       const version = { '@id': v1, '@type': 'scrum:AgentPromptVersion', 'scrum:ofPrompt': promptId, 'scrum:version': 1, 'scrum:body': body.prompt, author: by, 'scrum:importedAt': now };
@@ -5413,7 +5448,7 @@ async function handleAgentPromptVersion(req, res, seat) {
 // nobody happened to read the value back.
 const AGENT_PATCH_FIELDS = new Set(['by', 'state', 'contextPolicy', 'toolGrants', 'budgetPerDay', 'model', 'modelKey',
   'name', 'emoji', 'color', 'residency', 'wakeOn', 'everyMinutes', 'thinking', 'maxHops', 'prompt', 'sampling',
-  'participationClause', 'deliveryMode', 'memoryBudgetBytes']);   // #1346, #1473
+  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases']);   // #1346, #1473, #2258
 // #1258 — sampling is BEHAVIOUR and lives on the agent: two seats can share one
 // registered model and run different temperatures. Until this field existed the
 // only ways to write it replaced the whole model spec (`model`, which also
@@ -5575,6 +5610,11 @@ async function handlePatchAgent(req, res, seat) {
       if (body.thinking !== undefined) updated['scrum:thinking'] = body.thinking === null ? null : !!body.thinking;
       if (body.participationClause !== undefined) updated['scrum:participationClause'] = body.participationClause === null ? null : !!body.participationClause;
       if (body.maxHops !== undefined) updated['scrum:maxHops'] = body.maxHops === null ? null : Number(body.maxHops);
+      if (body.aliases !== undefined) {   // #2258
+        const al = validAgentAliases(body.aliases, agent['scrum:seatKey'], data);
+        if (al.error) return { status: 400, wire: { error: al.error } };
+        updated['scrum:aliases'] = al.aliases;
+      }
       const warning = reconcilePromptGrants(data, updated, updated.dateModified); // #1242
       data.agents = agentsOf(data).map((a) => (a['@id'] === agent['@id'] ? updated : a));
       writeBoard(data, [agentEvent('update', updated, by), ...releasedEvents]);
@@ -7744,7 +7784,22 @@ function recallForget(ids, queue = recallUnit().queue, projection = recallUnit()
  * post with nothing offered, nothing pending, is returned AS IT WAS (the same object), byte for byte. A redacted post never
  * carries one. With no cache file the cache is rebuilt from the graph ONCE per process, in the background, never awaited here.
  */
+/**
+ * #2258 — a post as the seat that wrote it is known NOW. A post written under a key the seat has since been renamed from (an
+ * alias) is served under the seat's key, with the key as written kept beside it in `authorAsWritten`; a mention of an alias
+ * is served as the seat's key. The stored post is unchanged. Every post read that goes through withRecall gets this, so the
+ * page, conversation_list and a seat's own runner all see one author for the seat's whole history.
+ */
+function asSeatNow(post) {
+  if (!post || typeof post !== 'object') return post;
+  const author = typeof post.author === 'string' ? seatKeyOf(post.author) : post.author;
+  const mentions = Array.isArray(post.mentions) ? [...new Set(post.mentions.map((m) => (typeof m === 'string' ? seatKeyOf(m) : m)))] : post.mentions;
+  const mentionsChanged = Array.isArray(post.mentions) && (mentions.length !== post.mentions.length || mentions.some((m, i) => m !== post.mentions[i]));
+  if (author === post.author && !mentionsChanged) return post;
+  return { ...post, author, ...(author !== post.author ? { authorAsWritten: post.author } : {}), ...(mentionsChanged ? { mentions } : {}) };
+}
 function withRecall(post) {
+  post = asSeatNow(post);   // #2258
   if (!post || typeof post !== 'object' || post.redacted || typeof post.id !== 'string') return post;
   let r;
   try {
@@ -13634,7 +13689,7 @@ function createConversationFromPayload(body, attachedTo = null, conversation = n
   return {
     id: crypto.randomUUID(),
     body: text,
-    author: (typeof body.author === 'string' && body.author.length > 0) ? body.author : 'unassigned',
+    author: (typeof body.author === 'string' && body.author.length > 0) ? seatKeyOf(body.author) : 'unassigned',   // #2258: an alias is stored as its seat
     attachedTo,
     // #1401 — the 1:1 view's tag, resolved inside the lock like attachedTo;
     // absent on every post that is not part of a talk.
@@ -13855,11 +13910,11 @@ async function handleListConversations(req, res) {
       try {
         t = await targetedPosts(data.conversations, {
           limit: capped, bulk: !hasLimit,   // #1609 — every match requested: the long budget
-          ...(q.author !== undefined ? { author: q.author } : {}),
+          ...(q.author !== undefined ? { author: [...new Set([q.author, ...seatSpellings(q.author)])] } : {}),   // #2258
           ...(q.attachedTo !== undefined ? { attachedTo: q.attachedTo === 'null' ? null : q.attachedTo } : {}),
           ...(typeof q.since === 'string' ? { since: q.since } : {}),
           ...(typeof q.before === 'string' ? { before: q.before } : {}),
-          ...(typeof q.mentions_me === 'string' ? { mentions: q.mentions_me.toLowerCase() } : {}),
+          ...(typeof q.mentions_me === 'string' ? { mentions: seatSpellings(q.mentions_me) } : {}),   // #2258
         });
       } catch (e) { if (e && e.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${e.unavailable}`, code: 'GRAPH_UNAVAILABLE' }); throw e; }
       if (t) { res.setHeader('X-Total-Count', String(t.total)); return sendJSON(res, 200, t.posts.map(withRecall)); }   // #1689
@@ -13907,14 +13962,15 @@ async function handleListConversations(req, res) {
       }
     }
     if (typeof q.author === 'string') {
-      convs = convs.filter(c => c.author === q.author);
+      const spellings = seatSpellings(q.author);   // #2258 — the seat's posts under an earlier key too
+      convs = convs.filter(c => c.author === q.author || spellings.includes(c.author));
     }
     if (typeof q.since === 'string') {
       convs = convs.filter(c => typeof c.createdAt === 'string' && c.createdAt >= q.since);
     }
     if (typeof q.mentions_me === 'string') {
-      const who = q.mentions_me.toLowerCase();
-      convs = convs.filter(c => Array.isArray(c.mentions) && c.mentions.includes(who));
+      const spellings = seatSpellings(q.mentions_me);   // #2258 — an old ask recorded the earlier key
+      convs = convs.filter(c => Array.isArray(c.mentions) && c.mentions.some((m) => spellings.includes(m)));
     }
     // #1010 — FULL-TEXT SEARCH OVER THE WHOLE CORPUS, and it is 14ms.
     //
@@ -14151,24 +14207,29 @@ async function buildDocHeld(docPosts, key) {
 // shapes cannot go into a query safely and take the bulk path.
 const SAFE_SINCE = /^[0-9TZ:.+-]{1,40}$/;
 async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, since, before, mentions, order = 'seq', bulk = false } = {}) {
-  if (author !== undefined && !SAFE_ID.test(author)) return null;
+  // #2258 — author and mentions may each be one key or several (a seat and its aliases)
+  const authors = author === undefined ? undefined : [].concat(author);
+  const mentionsAny = mentions === undefined ? undefined : [].concat(mentions);
+  if (authors !== undefined && (!authors.length || !authors.every((a) => typeof a === 'string' && SAFE_ID.test(a)))) return null;
   if (attachedTo !== undefined && attachedTo !== null && !SAFE_ID.test(attachedTo)) return null;
   if (since !== undefined && !SAFE_SINCE.test(since)) return null;
   if (before !== undefined && !SAFE_SINCE.test(before)) return null;   // #1607/#1608 — the runner's scan pages backward with before=
-  if (mentions !== undefined && !SAFE_ID.test(mentions)) return null;
+  if (mentionsAny !== undefined && (!mentionsAny.length || !mentionsAny.every((m) => typeof m === 'string' && SAFE_ID.test(m)))) return null;
   docPosts = Array.isArray(docPosts) ? docPosts : [];
   const held = await docHeldIds(docPosts);
-  const match = (p) => (author === undefined || p.author === author)
+  const match = (p) => (authors === undefined || authors.includes(p.author))
     && (attachedTo === undefined || (attachedTo === null ? p.attachedTo === null : p.attachedTo === attachedTo))
     && (since === undefined || (typeof p.createdAt === 'string' && p.createdAt >= since))
     && (before === undefined || (typeof p.createdAt === 'string' && p.createdAt < before))
-    && (mentions === undefined || (Array.isArray(p.mentions) && p.mentions.includes(mentions)));
+    && (mentionsAny === undefined || (Array.isArray(p.mentions) && p.mentions.some((m) => mentionsAny.includes(m))));
   const docVisible = docPosts.filter((p) => p && !held.has(p.id) && match(p));
   let where = `?s <${G.type}> <${G.S}Comment> ; <${G.NS}postSeq> ?n .`;
-  if (author !== undefined) where += ` ?s <${G.S}author> <${G.PERSON}${author}> .`;
+  if (authors !== undefined) where += authors.length === 1 ? ` ?s <${G.S}author> <${G.PERSON}${authors[0]}> .`
+    : ` VALUES ?au { ${authors.map((a) => `<${G.PERSON}${a}>`).join(' ')} } ?s <${G.S}author> ?au .`;
   if (attachedTo === null) where += ` FILTER NOT EXISTS { ?s <${G.S}about> ?ab }`;
   else if (attachedTo !== undefined) where += ` ?s <${G.S}about> <${G.ENTITY}${attachedTo}> .`;
-  if (mentions !== undefined) where += ` ?s <${G.NS}mentionsName> ${JSON.stringify(mentions)} .`;
+  if (mentionsAny !== undefined) where += mentionsAny.length === 1 ? ` ?s <${G.NS}mentionsName> ${JSON.stringify(mentionsAny[0])} .`
+    : ` VALUES ?mn { ${mentionsAny.map((m) => JSON.stringify(m)).join(' ')} } ?s <${G.NS}mentionsName> ?mn .`;
   if (since !== undefined || before !== undefined) {
     where += ` ?s <${G.S}dateCreated> ?sinceC .`;
     if (since !== undefined) where += ` FILTER(STR(?sinceC) >= ${JSON.stringify(since)})`;
@@ -14393,11 +14454,12 @@ async function handleRecentReactions(req, res) {
     }
     const excerpt = (body) => { const t = String(body || '').replace(/\s+/g, ' ').trim(); return t.length > 80 ? `${t.slice(0, 79)}…` : t; };
     const author = typeof q.author === 'string' && q.author.trim() ? q.author.trim() : null;
+    const authorSpellings = author ? seatSpellings(author) : [];
     const out = [];
     for (const x of r.reactions) {
       const p = posts.get(x.post);
-      if (!p || (author && p.author !== author)) continue;
-      out.push({ post: x.post, postAuthor: p.author, excerpt: excerpt(p.body), emoji: x.emoji, by: x.seat, at: x.at });
+      if (!p || (author && p.author !== author && !authorSpellings.includes(p.author))) continue;   // #2258
+      out.push({ post: x.post, postAuthor: seatKeyOf(p.author), excerpt: excerpt(p.body), emoji: x.emoji, by: seatKeyOf(x.seat), at: x.at });   // #2258
     }
     sendJSON(res, 200, { enabled: true, reactions: out, truncated: postsDropped > 0, postsDropped });
   } catch (e) {

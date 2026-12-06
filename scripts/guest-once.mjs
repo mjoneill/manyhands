@@ -517,7 +517,7 @@ const r = await guestOnce({
   rulings: async (seatKey) => {
     const all = (await get('/api/decisions?live=1'));
     const list = Array.isArray(all) ? all : (all?.decisions ?? all?.rows ?? []);
-    return bindingRulings(list, { seatKey, roleKey: agent.roleKey ?? null, displayName: agent.name ?? null });
+    return bindingRulings(list, { seatKey, roleKey: agent.roleKey ?? null, displayName: agent.name ?? null, aliases: agent.aliases ?? [] });   // #2258
   },
   // #1237 — the file ledger (dry runs; the fallback when the board sink refuses)
   // lives BESIDE THE STATE FILE, which is always writable. The default is next
