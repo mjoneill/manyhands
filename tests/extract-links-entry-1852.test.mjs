@@ -31,6 +31,7 @@ import { mintToken, hashToken } from '../core/credentials.mjs';
 import { createGraphClient, WRITE_PROTOCOL, WRITE_PROTOCOL_HEADER } from '../core/graph-client.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 import { cardIriOf } from '../core/cards-graph.mjs';
+import { readable } from './helpers/readable-article.mjs';
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
 const havePdftotext = (() => { try { execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
@@ -67,7 +68,7 @@ async function fakeProvider() {
 const GATE = 'A gate checks every push before it lands.';
 const DEPLOY = 'A deploy copies the tracked files to the server.';
 const FRUIT = 'Bananas are yellow.';
-const ARTICLE = ['Notes on shipping.', GATE, DEPLOY, FRUIT].join('\n');
+const ARTICLE = readable(['Notes on shipping.', GATE, DEPLOY, FRUIT]);   // #2256: long enough to be read, not hollow
 const item = (block, span, gist) => ({ block, type: 'empirical', span, subject: 'work', predicate: 'scrum:relatedTo', object: 'server', ...(gist ? { gist } : {}) });
 async function fakeSite() {
   const srv = http.createServer((req, res) => { res.setHeader('content-type', 'text/plain'); res.end(ARTICLE); });

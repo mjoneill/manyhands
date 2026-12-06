@@ -30,6 +30,7 @@ import { createExtractor } from '../core/knowledge-extraction.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
+import { readable } from './helpers/readable-article.mjs';
 
 const URL1 = 'https://example.test/articles/harness';
 const RUN = 'https://scrumboard.local/activity/run-abc';
@@ -149,7 +150,7 @@ test('B5: the announcer never throws; a failed post comes back as an error', asy
 // ── against a real executor and REST test server: the wiring, and the query the finish post hands a person ──
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
-const ARTICLE = ['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.'].join('\n');
+const ARTICLE = readable(['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.']);   // #2256: long enough to be read, not hollow
 let exec, client, SRV, DIR, STORE;
 before(async () => {
   if (SKIP) return;
