@@ -133,6 +133,7 @@ import { staleClaims, STALE_CLAIM_HOURS } from './core/stale-claims.mjs';   // #
 import { readStoreMeter, meterLine, meterCeilings } from './core/store-meter.mjs';   // #1386
 import { roleShortening, roleExpiryRows } from './core/role-expiry.mjs';   // #1400
 import { loadCredentials, resolveBearer, authDecision, needFor, assertActor, credentialExpiryRows, readAuthMode } from './core/credentials.mjs';   // #1343
+import { createWouldRefuseLog } from './core/would-refuse.mjs';   // #310
 import { isLogbornWriteRoute } from './core/graph-auth.mjs';   // #1561 launch — the unit's write routes need a key in observe too
 // #683 — the deafness cure's server half. REST owns the event log, so it owns
 // the cursors that index it; mcp-server asks over HTTP rather than learning a
@@ -302,6 +303,8 @@ const AUTH_MODE = readAuthMode(process.env.SCRUM_AUTH);
 const BROWSER_SESSIONS_PATH = process.env.SCRUM_BROWSER_SESSIONS || path.join(DATA_DIR, 'browser-sessions.json');
 const BROWSER_SESSIONS = createSessionReader(BROWSER_SESSIONS_PATH);
 const authStats = { refused: 0, unknownBearers: 0, expiredBearers: 0, mismatched: 0 };
+// #310 — in `observe`, every request `required` WOULD refuse, by caller (core/would-refuse.mjs): the list enforcement breaks, measured.
+const WOULD_REFUSE = createWouldRefuseLog({ log: (line) => console.log(line) });
 let _creds = null, _credsMtime = -1, _credsCheckedAt = 0;
 /**
  * The credential file, re-read when its mtime changes (checked at most every
@@ -8594,7 +8597,7 @@ async function handleHealth(req, res) {
     auth: { mode: AUTH_MODE, credentials: creds.byHash.size,
       seats: req.auth?.seat ? [...creds.seats.keys()] : creds.seats.size,
       legacy: req.auth?.seat ? creds.legacy : creds.legacy.length,
-      ...authStats },
+      ...authStats, wouldRefuse: WOULD_REFUSE.total() },   // #310 a count only: the rows are at /api/auth/would-refuse
     // #1645 — `ready` = the executor answered THIS probe's position read (or the
     // read it joined). position is the executor's own marker, "E:S"; positionReadAt
     // is when that answer arrived, and positionAgeMs its age as this response is
@@ -15683,6 +15686,7 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/graph\/neighbors$/,     fn: (req, res) => handleGraphNeighbors(req, res) },   // #1484
   { method: 'GET',    re: /^\/api\/ready$/,                fn: (req, res) => handleReady(req, res) },       // #815
   { method: 'GET',    re: /^\/api\/health$/,               fn: (req, res) => handleHealth(req, res) },      // #1404 — the door that costs nothing
+  { method: 'GET',    re: /^\/api\/auth\/would-refuse$/,    fn: (req, res) => sendJSON(res, 200, { mode: AUTH_MODE, ...WOULD_REFUSE.report() }) },   // #310
   { method: 'GET',    re: /^\/api\/checks$/,               fn: (req, res) => handleChecks(req, res) },      // #792
   { method: 'GET',    re: /^\/api\/misses$/,               fn: (req, res) => handleMisses(req, res) },      // #801
   // #857 §IV — the controlled vocabulary. `collisions` is declared before the
@@ -16407,6 +16411,9 @@ function handleRequest(req, res) {
     }
   }
   const decision = authDecision({ binding, mode: AUTH_MODE, need: needFor(method, urlPath) });
+  if (AUTH_MODE === 'observe') {   // #310 observe ONLY: ask what `required` would say, and record a refusal without acting on it. Not `!decision.enforced`: a real refusal carries no `enforced`, so under `required` that would log every refusal here under the wrong name
+    WOULD_REFUSE.record({ decision: authDecision({ binding, mode: 'required', need: needFor(method, urlPath) }), method, urlPath, binding, userAgent: req.headers['user-agent'] });
+  }
   if (!decision.ok) {
     authStats.refused++;
     req.resume();

@@ -56,6 +56,8 @@ import fs from 'node:fs';
 import { maintenanceFromFile, maintenanceFilePath } from './maintenance-declaration.mjs';   // #2176
 import { decide, keyStreamsFrom, seatSuffix, seatBracket, staleSeats, staleFacts, stoppedSeats, answeredSeatsFrom, lastWriteBySeatFrom, maintenanceFrom, listeningSeats, cutSeatsFrom } from './fanout-decide.mjs';
 
+import { seatBearerHeaders } from '../core/seat-bearer.mjs';   // #310
+const AUTH = seatBearerHeaders();   // #310 the board key for REST when SCRUM_SEAT_TOKEN_FILE names one; {} when unset
 const STATUS_URL = process.env.SCRUM_STATUS_URL || 'http://127.0.0.1:3001/channel/status';
 const POST_URL = process.env.SCRUM_POST_URL || 'http://127.0.0.1:3141/api/conversations';
 const FLOOR = Number(process.env.SCRUM_FANOUT_FLOOR || 3);
@@ -143,7 +145,7 @@ try {
   let before = null;
   for (let page = 0; ; page++) {
     if (page >= 20) throw new Error('more than 20 pages of claimed cards');
-    const r = await fetch(`${CARDS_URL}?claimed=1&limit=500&fields=claimedBy,shortId,waitingOn,waitingUntil${before != null ? `&before=${before}` : ''}`, { signal: AbortSignal.timeout(5000) });
+    const r = await fetch(`${CARDS_URL}?claimed=1&limit=500&fields=claimedBy,shortId,waitingOn,waitingUntil${before != null ? `&before=${before}` : ''}`, { headers: AUTH, signal: AbortSignal.timeout(5000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const j = await r.json();
     const cards = Array.isArray(j) ? j : (j?.cards ?? []);
@@ -185,7 +187,7 @@ try {
   // and "no board write in the window read" is true of a window that was too
   // short to hold the answer.
   const since = new Date(Date.now() - Math.max(STOPPED_AFTER_MS, STOPPED_REFIRE_MS) - 60_000).toISOString();
-  const r = await fetch(`${CHANGES_URL}?since=${encodeURIComponent(since)}&limit=500`, { signal: AbortSignal.timeout(5000) });
+  const r = await fetch(`${CHANGES_URL}?since=${encodeURIComponent(since)}&limit=500`, { headers: AUTH, signal: AbortSignal.timeout(5000) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();
   if (!Array.isArray(j?.changes)) throw new Error('no changes array in the response');
@@ -262,7 +264,7 @@ if (DRYRUN) {
 try {
   const r = await fetch(POST_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...AUTH },
     body: JSON.stringify({ body, author: 'board' }),
     signal: AbortSignal.timeout(5000),
   });

@@ -23,12 +23,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateSchedule, latestSlot } from '../core/ceremony-bell.mjs';
 import { fallbackDecide, FALLBACK_DELAY_MS, FALLBACK_WINDOW_MS } from '../core/ceremony-fallback.mjs';
+import { seatBearerHeaders } from '../core/seat-bearer.mjs';   // #310 the board's key when SCRUM_SEAT_TOKEN_FILE names one
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCHEDULE = process.env.SCRUM_CEREMONY_SCHEDULE_FILE || path.join(here, '..', 'ceremony-schedule.json');
 const REST = (process.env.SCRUM_REST_URL || 'http://127.0.0.1:3141').replace(/\/$/, '');
 const SEATS = (process.env.CEREMONY_FALLBACK_SEATS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const DRYRUN = process.env.CEREMONY_FALLBACK_DRYRUN === '1';
+const AUTH = seatBearerHeaders();   // #310 {} when unset; throws (the job fails loudly) when set but unreadable
 const nowIso = (DRYRUN && process.env.CEREMONY_FALLBACK_NOW) || new Date().toISOString();
 const nowMs = Date.parse(nowIso);
 const log = (m) => console.log(`${new Date().toISOString()} [#1858] ${m}`);
@@ -48,7 +50,7 @@ if (!live.length) { log(`no ceremony in its fallback window at ${nowIso}`); proc
 const since = new Date(Math.min(...live.map((e) => latestSlot(e, nowMs)))).toISOString();
 let posts;
 try {
-  const r = await fetch(`${REST}/api/conversations?author=board&since=${encodeURIComponent(since)}&limit=200`, { signal: AbortSignal.timeout(20000) });
+  const r = await fetch(`${REST}/api/conversations?author=board&since=${encodeURIComponent(since)}&limit=200`, { headers: AUTH, signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   posts = await r.json();
   if (!Array.isArray(posts)) throw new Error('not a list');
@@ -63,7 +65,7 @@ for (const d of fallbackDecide({ now: nowMs, entries: live, posts, seats: SEATS 
   if (d.action !== 'post') { log(`${d.key}: ${d.action}`); continue; }
   if (DRYRUN) { log(`${d.key}: DRY RUN, would post: ${d.body}`); continue; }
   try {
-    const r = await fetch(`${REST}/api/conversations`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const r = await fetch(`${REST}/api/conversations`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...AUTH },
       body: JSON.stringify({ author: 'board', body: d.body }), signal: AbortSignal.timeout(30000) });
     if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
     log(`${d.key}: posted ${(await r.json()).id}`);
