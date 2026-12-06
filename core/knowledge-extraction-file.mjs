@@ -62,9 +62,13 @@ export function rejoinWrapped(text) {
 export const CONVERSION = Object.freeze({ '.pdf': 'pdftotext+rejoin@2', '.docx': 'docx-xml+headings@1' });   // #1961: was textutil-txt@1
 const LEGACY_CONVERSION = 'pdftotext@1';   // slice 1's raw lines: its jobs keep their original ids
 
+/** #2256: a converter now reads bytes from the network, and a malformed or hostile file can make it spin: every run is bounded and killed. */
+export const CONVERT_TIMEOUT_MS = 60_000;
+const BOUNDED = Object.freeze({ timeout: CONVERT_TIMEOUT_MS, killSignal: 'SIGKILL' });
+
 const CONVERTERS = Object.freeze({
   '.pdf': { from: 'application/pdf', converter: CONVERSION['.pdf'], paged: true, empty: ' (a scanned PDF needs OCR, which this machine does not have yet)',
-    run: (file, exec) => rejoinWrapped(exec('pdftotext', ['-enc', 'UTF-8', file, '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })) },
+    run: (file, exec) => rejoinWrapped(exec('pdftotext', ['-enc', 'UTF-8', file, '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...BOUNDED })) },
   '.docx': { from: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', converter: CONVERSION['.docx'], paged: false, empty: '',
     run: (file, exec) => docxText(readDocxParts(file, exec)) },
 });
@@ -74,7 +78,7 @@ const CONVERTERS = Object.freeze({
  * this machine with `unzip -p` (nothing is sent anywhere). textutil could not be used: its .docx reader drops heading styles.
  */
 function readDocxParts(file, exec) {
-  const part = (name) => String(exec('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+  const part = (name) => String(exec('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...BOUNDED }));
   let stylesXml = '';
   try { stylesXml = part('word/styles.xml'); } catch { /* a .docx may carry no styles part: then nothing is a heading */ }
   return { documentXml: part('word/document.xml'), stylesXml };
@@ -126,7 +130,12 @@ export function convertFile(file, { exec = execFileSync } = {}) {
   const ext = path.extname(file).toLowerCase();
   const c = CONVERTERS[ext];
   if (!c) throw new Error(`no local converter for ${ext || 'a file without an extension'} yet (supported: ${Object.keys(CONVERTERS).join(', ')}); nothing was sent anywhere`);
-  const text = c.run(file, exec);
+  let text;
+  try { text = c.run(file, exec); } catch (e) {
+    // execFileSync reports a time limit as code ETIMEDOUT, or as the kill signal: either way, say the limit, not a crash
+    if (e?.code === 'ETIMEDOUT' || e?.signal === BOUNDED.killSignal) throw new Error(`${path.basename(file)} could not be converted in ${CONVERT_TIMEOUT_MS / 1000} s (${c.converter} was stopped); nothing was sent anywhere`);
+    throw e;
+  }
   if (typeof text !== 'string' || !text.trim()) throw new Error(`${c.converter} produced no text from ${path.basename(file)}${c.empty}; nothing was sent anywhere`);
   return { text, from: c.from, converter: c.converter, paged: c.paged };
 }

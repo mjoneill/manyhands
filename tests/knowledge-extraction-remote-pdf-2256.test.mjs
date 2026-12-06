@@ -95,3 +95,14 @@ test('#2256 P5 pdfBytesToText leaves no temp file behind, and says when a PDF ho
     assert.deepEqual(fs.readdirSync(tmp), [], 'every temp file is removed, on success and on failure');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('#2256 P6 pdftotext runs under a time limit: a converter that times out fails the read, naming the limit; the fetcher passes the failure on', async () => {
+  const seen = [];
+  const hang = (cmd, args, opts) => { seen.push({ cmd, opts }); const e = new Error('spawnSync pdftotext ETIMEDOUT'); e.code = 'ETIMEDOUT'; throw e; };
+  assert.throws(() => pdfBytesToText(twoPagePdf(), { exec: hang }), /could not be converted in 60 s/);
+  assert.equal(seen[0].cmd, 'pdftotext');
+  assert.equal(seen[0].opts.timeout, 60_000, 'the limit is on the call itself');
+  assert.equal(seen[0].opts.killSignal, 'SIGKILL', 'and a stuck converter is killed, not asked');
+  await assert.rejects(local({ convertPdf: (b) => pdfBytesToText(b, { exec: hang }) })(serve('/slow.pdf', 'application/pdf', twoPagePdf())), /could not be converted in 60 s/,
+    'a shared PDF that will not convert fails as a fetch, before any run or model call (the intake turns a fetch failure into a failed job: #1810 R9b)');
+});
