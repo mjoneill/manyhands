@@ -100,11 +100,13 @@ test('#2256 W1 a long source is read in windows: one call each, every block sent
 });
 
 test('#2256 W2 one window fails: the others are still published, the failure is counted, and the outcome is partial', { skip: SKIP }, async () => {
-  const model = windowModel({ fail: (k) => k === 1 });
+  // #2264: a failed window is retried once, immediately, so call 2 is window 1's retry: failing both leaves the hole
+  const model = windowModel({ fail: (k) => k === 1 || k === 2 });
   const r = await runOn(extractorWith(model), longText(200));
-  assert.ok(model.bodies.length >= 3, 'the row needs a window on each side of the failed one');
-  assert.equal(r.published.length, model.bodies.length - 1, 'every window but the failed one yields its claim');
-  assert.equal(r.counters.providerFailures, 1);
+  const windows = model.bodies.length - 1;   // one body is the retry
+  assert.ok(windows >= 3, 'the row needs a window on each side of the failed one');
+  assert.equal(r.published.length, windows - 1, 'every window but the failed one yields its claim');
+  assert.equal(r.counters.providerFailures, 2, 'the failed call and its failed retry');
   assert.equal(r.outcome, 'partial', 'a reading with a hole in it is never reported complete');
 });
 
@@ -131,9 +133,10 @@ test('#2256 W4 a block longer than a window is sent whole, in a window of its ow
 });
 
 test('#2256 W5 the result says how many windows were read and how many failed', { skip: SKIP }, async () => {
-  const model = windowModel({ fail: (k) => k === 0 });
+  // #2264: window 0 fails, and so does its one retry (call 1)
+  const model = windowModel({ fail: (k) => k === 0 || k === 1 });
   const r = await runOn(extractorWith(model), longText(200));
-  assert.deepEqual(r.windows, { total: model.bodies.length, failed: 1, synopsis: 'whole' });
+  assert.deepEqual(r.windows, { total: model.bodies.length - 1, failed: 1, retried: 1, synopsis: 'whole' });
 });
 
 const synopsisOf = async (extractor, r) => (await extractor.state({ jobId: r.jobId })).values;

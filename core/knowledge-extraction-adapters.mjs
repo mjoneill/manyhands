@@ -106,6 +106,10 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
     const requestId = `kx-${crypto.randomUUID()}`;
     const wire = { ...body, model: id };
     const payload = JSON.stringify(wire);
+    // #2264: the ledger records what this call was ALLOWED and how it sampled, so a capped or retried call is visible
+    const sampling = Object.fromEntries([['maxTokens', body?.max_tokens], ['seed', body?.seed], ['temperature', body?.temperature]]
+      .filter(([, v]) => v !== undefined && v !== null));
+    const smp = Object.keys(sampling).length ? { sampling } : {};
     // #2259 — ONE deadline over the request AND the body. The signal closes a real socket; the race rejects even when a
     // fetch (or a body read) ignores the signal, so no provider can hold the extractor past it.
     const ac = new AbortController();
@@ -127,13 +131,13 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
     } catch (e) {
       const m = ac.signal.aborted && ac.signal.reason?.code === 'EXTRACT_TIMEOUT' ? ac.signal.reason.message : (e?.message ?? String(e));
       if (ac.signal.aborted) console.error(`[#2259] extractor call ${requestId} to ${id}: ${m}`);
-      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ok: false, error: `transport: ${m}`.slice(0, 300), latencyMs: Date.now() - t0, at: now() });
+      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ...smp, ok: false, error: `transport: ${m}`.slice(0, 300), latencyMs: Date.now() - t0, at: now() });
       throw ac.signal.aborted && ac.signal.reason?.code === 'EXTRACT_TIMEOUT' ? ac.signal.reason : e;
     } finally { clearTimeout(timer); }
     const latencyMs = Date.now() - t0;
     let json = null; try { json = text ? JSON.parse(text) : null; } catch { /* not json */ }
     if (res.status !== 200) {
-      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ok: false, error: `http ${res.status}: ${(json?.error?.message ?? text).slice(0, 200)}`, latencyMs, at: now() });
+      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ...smp, ok: false, error: `http ${res.status}: ${(json?.error?.message ?? text).slice(0, 200)}`, latencyMs, at: now() });
       return { status: res.status, json: null };
     }
     const content = json?.choices?.[0]?.message?.content;
@@ -143,7 +147,7 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
     // provider that never sends one needs its own rule. The 200 stays visible in `error`.
     const stopReason = json?.choices?.[0]?.finish_reason ?? null;
     const finished = stopReason === 'stop';
-    await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ok: finished,
+    await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ...smp, ok: finished,
       ...(finished ? {} : { error: stopReason === null ? 'http 200 with no finish_reason: completion unproven' : `http 200 with finish_reason "${stopReason}": the model did not finish` }),
       tokensIn: json?.usage?.prompt_tokens ?? null, tokensOut: json?.usage?.completion_tokens ?? null,
       stopReason, latencyMs, at: now() });
