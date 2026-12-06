@@ -74,7 +74,23 @@ export function createRestBoard({ baseUrl, token, by, fetchImpl = fetch } = {}) 
   return { ensureProcedureVersion, createRun, generated, recordModelCall, actor };
 }
 
-export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai/api/v1', modelId, fetchImpl = fetch, ledger = null, by = 'extractor', now = () => new Date().toISOString() } = {}) {
+/**
+ * #2259 — the deadline for ONE provider call, the request and the reading of its body together. A call with no deadline
+ * held the paid bench at 0% CPU on one open connection for 24 min, twice on the same PDF. The default is above the slowest
+ * SUCCESSFUL extractor call in the model-call ledger (683 s on 2026-11-17: 28k tokens out; latency follows the answer's
+ * length), so no call that would have finished is cut off. SCRUM_EXTRACT_TIMEOUT_MS overrides it.
+ */
+export const EXTRACT_TIMEOUT_DEFAULT_MS = 15 * 60 * 1000;
+export function extractTimeoutMs(env = process.env) {
+  const raw = env?.SCRUM_EXTRACT_TIMEOUT_MS;
+  if (raw === undefined || raw === '') return EXTRACT_TIMEOUT_DEFAULT_MS;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`SCRUM_EXTRACT_TIMEOUT_MS must be a positive whole number of milliseconds (got ${JSON.stringify(raw)})`);
+  return n;
+}
+
+export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai/api/v1', modelId, fetchImpl = fetch, ledger = null, by = 'extractor', now = () => new Date().toISOString(), timeoutMs = EXTRACT_TIMEOUT_DEFAULT_MS } = {}) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error(`timeoutMs must be a positive whole number of milliseconds (got ${JSON.stringify(timeoutMs)})`);
   const key = need(apiKey, 'apiKey: set OPENROUTER_API_KEY in the service\'s environment (never in a file)');
   const id = need(modelId, 'modelId: the provider\'s model id for the registry key');
   const base = need(baseUrl, 'baseUrl').replace(/\/$/, '');
@@ -89,14 +105,31 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
     // #1843: ONE id per call, on every row this call writes. The graph ledger (#1582) refuses a row without one.
     const requestId = `kx-${crypto.randomUUID()}`;
     const wire = { ...body, model: id };
+    const payload = JSON.stringify(wire);
+    // #2259 — ONE deadline over the request AND the body. The signal closes a real socket; the race rejects even when a
+    // fetch (or a body read) ignores the signal, so no provider can hold the extractor past it.
+    const ac = new AbortController();
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const e = new Error(`timed out after ${timeoutMs} ms (request ${Buffer.byteLength(payload)} bytes)`);
+        e.code = 'EXTRACT_TIMEOUT';
+        ac.abort(e);
+        reject(e);
+      }, timeoutMs);
+    });
     let res, text = '';
     try {
-      res = await fetchImpl(`${base}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify(wire) });
-      text = await res.text();
+      text = await Promise.race([deadline, (async () => {
+        res = await fetchImpl(`${base}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${key}` }, body: payload, signal: ac.signal });
+        return res.text();
+      })()]);
     } catch (e) {
-      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ok: false, error: `transport: ${e?.message ?? e}`.slice(0, 300), latencyMs: Date.now() - t0, at: now() });
-      throw e;
-    }
+      const m = ac.signal.aborted && ac.signal.reason?.code === 'EXTRACT_TIMEOUT' ? ac.signal.reason.message : (e?.message ?? String(e));
+      if (ac.signal.aborted) console.error(`[#2259] extractor call ${requestId} to ${id}: ${m}`);
+      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ok: false, error: `transport: ${m}`.slice(0, 300), latencyMs: Date.now() - t0, at: now() });
+      throw ac.signal.aborted && ac.signal.reason?.code === 'EXTRACT_TIMEOUT' ? ac.signal.reason : e;
+    } finally { clearTimeout(timer); }
     const latencyMs = Date.now() - t0;
     let json = null; try { json = text ? JSON.parse(text) : null; } catch { /* not json */ }
     if (res.status !== 200) {

@@ -12,7 +12,7 @@
  * the same board adapter, the same extractor. Environment, by NAME (values are never printed):
  *   OPENROUTER_API_KEY (from the Keychain: security find-generic-password -s OPENROUTER_API_KEY -w)
  *   SCRUM_SEAT_TOKEN_FILE, SCRUM_GRAPH_EXECUTOR_URL, SCRUM_GRAPH_DATASET_ID, SCRUM_EXTRACT_SOURCES_DIR   (required)
- *   SCRUM_BOARD_URL, SCRUM_EXTRACT_MODEL_KEY, SCRUM_EXTRACT_PROMPT                                     (optional)
+ *   SCRUM_BOARD_URL, SCRUM_EXTRACT_MODEL_KEY, SCRUM_EXTRACT_PROMPT, SCRUM_EXTRACT_TIMEOUT_MS (#2259)   (optional)
  *   SCRUM_EXTRACT_REPORTS=0    do NOT post the run's start and finish to the commons (#1862; default: both are posted)
  *
  * #1852: the run is then linked to our cards exactly as a link's run is (core/knowledge-linking-supply.mjs), at the threshold
@@ -23,7 +23,7 @@
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor } from '../core/knowledge-extraction.mjs';
-import { createRestBoard, createOpenRouterModel } from '../core/knowledge-extraction-adapters.mjs';
+import { createRestBoard, createOpenRouterModel, extractTimeoutMs } from '../core/knowledge-extraction-adapters.mjs';
 import { extractFile, convertFile } from '../core/knowledge-extraction-file.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
@@ -78,7 +78,7 @@ async function main() {
 
   const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'extractor' });
   const board = createRestBoard({ baseUrl: BOARD, token, by: ACTOR });
-  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger: board, by: ACTOR });
+  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR });
   // #1862: the run reports itself in the room, as a link's run does. A refused post never fails the run.
   const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ post: async (body) => {

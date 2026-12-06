@@ -38,6 +38,7 @@
  *   SCRUM_EXTRACT_SHARERS         comma-separated authors whose links become jobs (required: the PO's ruling, 51192 — the owner's
  *                                 shares, not seats' links; the roster cannot tell a person from a seat, so this is configuration)
  *   SCRUM_EXTRACT_YTDLP           the yt-dlp binary that reads a video's captions (default yt-dlp on PATH; #2256)
+ *   SCRUM_EXTRACT_TIMEOUT_MS      one model call's deadline, request and body (default 900000: above the slowest successful call, 683 s; #2259)
  *   SCRUM_EXTRACT_ALLOW_HTTP_SOURCES=1     accept http:// links too          (tests on loopback only; never set in production)
  *   SCRUM_EXTRACT_ALLOW_PRIVATE_SOURCES=1  accept loopback/private hosts     (tests on loopback only; never set in production)
  *   SCRUM_EXTRACT_REPORTS=0       do NOT post run reports to the commons (#1862; default: a start and an end post per run)
@@ -45,7 +46,7 @@
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor } from '../core/knowledge-extraction.mjs';
-import { createRestBoard, createOpenRouterModel } from '../core/knowledge-extraction-adapters.mjs';
+import { createRestBoard, createOpenRouterModel, extractTimeoutMs } from '../core/knowledge-extraction-adapters.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
 import { createYouTubeFetcher, withYouTube } from '../core/knowledge-extraction-youtube.mjs';
 import { createFetcher } from '../core/knowledge-extraction-fetch.mjs';
@@ -103,7 +104,7 @@ async function main() {
 
   const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'extractor' });
   const board = createRestBoard({ baseUrl: BOARD, token, by: ACTOR });
-  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger: board, by: ACTOR });
+  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR });
   // #2256 slice 2: a video link is read from its transcript (yt-dlp; SCRUM_EXTRACT_YTDLP names the binary), every other link
   // from its page, as before. A video page fetched as a page is its title and footer, nothing a claim can rest on.
