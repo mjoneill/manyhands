@@ -248,5 +248,6 @@
   "tests/fanout-floor-seats-731.test.mjs",
   "tests/stale-claims-wait-2166.test.mjs",
   "tests/graph-executor-host-guard-2243.test.mjs",
-  "tests/knowledge-extraction-windows-2256.test.mjs"
+  "tests/knowledge-extraction-windows-2256.test.mjs",
+  "tests/knowledge-extraction-hollow-2256.test.mjs"
 ]
