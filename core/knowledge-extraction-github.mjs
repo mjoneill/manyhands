@@ -4,9 +4,10 @@
  * into ONE source. One share stays one job, so the job model, its resume path and the per-share cost are unchanged.
  *
  * Every page is read at ONE commit: the ref is resolved to a sha first, and each page comes from raw.githubusercontent.com
- * at that sha. Each page opens with a heading line naming the page and that immutable URL, so a claim is cited by page
- * (#1961's heading path) and can be checked against exactly the text that was read. A README's own headings are pushed
- * down one level to nest under its page; a "#" line inside a code fence is indented one space so it is never a heading.
+ * at that sha. Each page's text is kept BYTE FOR BYTE (review: anchors stay verbatim against the real page), under a header
+ * line naming the page and that immutable URL; each page after the first begins with a form feed, so a claim is cited by
+ * page number, page k being the k-th header. The header lines and the title are ADDED by this reader, so the fetch returns
+ * their block indices as `synthetic` and the anchor check refuses any claim on them: every published span is in the page.
  *
  * Text only: no new parser. Everything goes through the caller's fetcher (the pinned, capped one in production). Two API
  * calls per share (the commit, the root listing): unauthenticated use allows 60 an hour, so a 403 or 429 is a REFUSAL.
@@ -39,17 +40,7 @@ function refusedOrMissing(e, what, slug) {
   return new Error(`github: could not read ${what} of ${slug}: ${e?.message ?? e}`);
 }
 
-/** A page's own markdown, its headings one level down, a fenced "#" line indented so it is not a heading. */
-function nestUnderPage(md) {
-  let fence = false;
-  return String(md).replace(/\r\n?/g, '\n').split('\n').map((l) => {
-    if (/^\s{0,3}(```|~~~)/.test(l)) { fence = !fence; return l; }
-    if (fence) return /^#/.test(l) ? ` ${l}` : l;
-    return /^#{1,8} /.test(l) ? `#${l}` : l;
-  }).join('\n').trim();
-}
-
-/** A fetcher for repo links: { text, encodingFormat } — the title line, then each page under its heading. */
+/** A fetcher for repo links: { text, encodingFormat, synthetic } — the title line, then each page verbatim under its header. */
 export function createGitHubFetcher({ fetchSource, api = 'https://api.github.com', raw = 'https://raw.githubusercontent.com', maxLessons = MAX_LESSONS, maxChars = MAX_CHARS } = {}) {
   if (typeof fetchSource !== 'function') throw new Error('createGitHubFetcher needs the page fetcher');
   return async function readRepo(url) {
@@ -80,9 +71,12 @@ export function createGitHubFetcher({ fetchSource, api = 'https://api.github.com
         if (statusOf(e) === 404 && p !== readme?.name) continue;   // a lesson directory without a README.md: nothing of it to read
         throw refusedOrMissing(e, p, slug);
       }
-      const page = `# ${p} (${pageUrl})\n\n${nestUnderPage(body)}`;
-      if (size + page.length + 2 + 200 > maxChars) { stoppedAtCap = true; break; }   // 200: room for the title line
-      pages.push({ p, page }); size += page.length + 2;
+      // a form feed of the page's own would shift every later page number: refuse rather than cite the wrong page
+      if (String(body).includes('\f')) throw new Error(`github: ${p} of ${slug} contains a form feed, which would misnumber its pages; it was not read`);
+      const header = `# ${p} (${pageUrl})`;
+      const cost = header.length + 2 + String(body).length + 2;
+      if (size + cost + 200 > maxChars) { stoppedAtCap = true; break; }   // 200: room for the title line
+      pages.push({ p, header, body: String(body) }); size += cost;
     }
     if (!pages.length) throw new Error(`github: no page of ${slug} fits the ${maxChars}-character cap`);
     const nLessons = pages.filter((x) => x.p !== readme?.name).length;
@@ -91,7 +85,12 @@ export function createGitHubFetcher({ fetchSource, api = 'https://api.github.com
     if (stoppedAtCap) notes.push(`stopped at ${pages.length} of ${paths.length} pages: character cap ${maxChars}`);
     else if (numbered.length > lessons.length) notes.push(`stopped at ${lessons.length} of ${numbered.length} numbered directories`);
     const title = `${slug}: ${what}${notes.length ? ` (${notes.join('; ')})` : ''}`;
-    return { text: [title, '', ...pages.map((x) => x.page)].join('\n\n').replace(/\n\n\n\n/, '\n\n'), encodingFormat: 'text/markdown' };
+    // lines, so the added ones can be named by block index (blocksOf splits on \n; a page's own \r stays inside its lines)
+    const lines = [title]; const synthetic = [0];
+    // every page after the first starts with a form feed, so a claim's page is a PAGE NUMBER (pageOfBlock, as for a PDF): page k is
+    // the k-th header, and the citation survives a README's own top-level heading, which would reset a heading path
+    pages.forEach((x, k) => { lines.push(''); synthetic.push(lines.length); lines.push(`${k ? '\f' : ''}${x.header}`, ''); lines.push(...x.body.split('\n')); });
+    return { text: lines.join('\n'), encodingFormat: 'text/markdown', synthetic };
   };
 }
 

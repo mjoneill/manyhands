@@ -111,10 +111,12 @@ export function windowsOf(blocks, maxChars) {
 }
 
 /** Shape and ANCHOR check of one model item against the source blocks. Pure. */
-export function validateItem(item, blocks) {
+export function validateItem(item, blocks, synthetic = null) {
   if (!item || typeof item !== 'object') return { ok: false, reason: 'bad-shape', detail: 'an item is an object' };
   if (!ALLOWED_TYPES.includes(item.type)) return { ok: false, reason: 'bad-type', detail: `type ${JSON.stringify(item.type)} is not one of ${ALLOWED_TYPES.join(', ')}` };
   if (!Number.isInteger(item.block) || item.block < 0 || item.block >= blocks.length) return { ok: false, reason: 'bad-block', detail: `block ${JSON.stringify(item.block)} is not in 0..${blocks.length - 1}` };
+  // #2256: a line the reader ADDED (a joined source's page header) is in no page, so nothing may be anchored on it
+  if (synthetic && synthetic.includes(item.block)) return { ok: false, reason: 'synthetic-block', detail: `block ${item.block} was added by the reader, not read from the source` };
   if (typeof item.span !== 'string' || !item.span.trim()) return { ok: false, reason: 'span-mismatch', detail: 'the span is empty' };
   if (!blocks[item.block].includes(item.span)) return { ok: false, reason: 'span-mismatch', detail: `the span is not a verbatim substring of block ${item.block}` };
   // the floor (PO, 51171 finding 3): a one-word span anchors anything, so a span is at least three words, or the whole block
@@ -128,13 +130,15 @@ export function validateItem(item, blocks) {
  * The source as a SourceVersion: pointer + hash, never payload. The IRI is DERIVED from the hash, so the same bytes
  * ingested twice are one node (R1); the compiler keeps it out of `fresh` for the same reason.
  */
-export function ingestSource({ text, url, contentUrl = url, encodingFormat = 'text/plain', retrievedAt = null, wasDerivedFrom = null } = {}) {
+export function ingestSource({ text, url, contentUrl = url, encodingFormat = 'text/plain', retrievedAt = null, wasDerivedFrom = null, synthetic = null } = {}) {
   if (typeof text !== 'string') throw new Error('ingestSource needs the text');
   const hex = sha256(text);
+  // #2256: block indices the READER added (page headers of a joined source): never anchorable, never published as source metadata
+  const added = Array.isArray(synthetic) ? [...new Set(synthetic.filter((i) => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b) : [];
   return {
     iri: `${ENTITY}source/${hex}`, contentHash: `sha256:${hex}`, contentUrl: String(contentUrl), encodingFormat, ...(url ? { url: String(url) } : {}),
     ...(retrievedAt ? { retrievedAt } : {}), ...(wasDerivedFrom ? { wasDerivedFrom } : {}),
-    blocks: blocksOf(text),
+    blocks: blocksOf(text), ...(added.length ? { synthetic: added } : {}),
   };
 }
 
@@ -198,7 +202,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       ...(typeof r.item?.span === 'string' ? { span: r.item.span } : {}), ...(typeof r.item?.type === 'string' ? { type: r.item.type } : {}),
       ...(r.detail ? { detail: r.detail } : {}),
     }));
-    const { blocks, ...sourceRecord } = source;
+    const { blocks, synthetic: _added, ...sourceRecord } = source;
     // a run that published nothing writes no name or abstract: a failed run must not label the source (R10b)
     const described = assertions.length > 0 ? { ...(title ? { name: title } : {}), ...(synopsis ? { abstract: synopsis } : {}) } : {};
     return {
@@ -277,7 +281,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     }
     first ??= verdicts[0] ?? { ok: false };
     for (const it of proposed) {
-      let v = validateItem(it, source.blocks);
+      let v = validateItem(it, source.blocks, source.synthetic);
       let final = it;
       if (!v.ok && v.reason === 'span-mismatch') {
         // ONE bounded repair: re-ask for a verbatim span of the named block. Never a loop. Past the call limit, none.
@@ -288,7 +292,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
         if (again && !again.ok) counters.providerFailures += 1;
         const fixed = again?.ok && Array.isArray(again.json?.items) ? again.json.items[0] : null;
         // the repair may change ONLY the span (51171 finding 2): subject, predicate, object and type stay the item's own
-        if (fixed && typeof fixed.span === 'string') { const cand = { ...it, span: fixed.span }; const v2 = validateItem(cand, source.blocks); if (v2.ok) { final = cand; v = v2; } }
+        if (fixed && typeof fixed.span === 'string') { const cand = { ...it, span: fixed.span }; const v2 = validateItem(cand, source.blocks, source.synthetic); if (v2.ok) { final = cand; v = v2; } }
       }
       if (!v.ok) {
         if (v.reason === 'span-mismatch') counters.spanInventions += 1;
