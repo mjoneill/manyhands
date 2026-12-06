@@ -140,16 +140,57 @@ export function convertFile(file, { exec = execFileSync } = {}) {
   return { text, from: c.from, converter: c.converter, paged: c.paged };
 }
 
+/** The real path of a command on PATH, or null. The sandbox names binaries by real path, so a Homebrew symlink is resolved. */
+function resolveBin(cmd) {
+  for (const dir of String(process.env.PATH ?? '').split(':')) {
+    if (!dir) continue;
+    const p = path.join(dir, cmd);
+    try { if (fs.statSync(p).isFile()) return fs.realpathSync(p); } catch { /* not here */ }
+  }
+  return null;
+}
+const sbQuote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/**
+ * #2256 (review 7d4cf454): the macOS sandbox profile a linked PDF is converted in. A PDF from a link is untrusted bytes fed to
+ * a native parser; if one exploits it, this is what the code can do. Deny everything, then allow only:
+ *   - running the named binaries (by real path), and no other program;
+ *   - reading the system and its libraries, but NOT the home folders, mounted volumes or the temp areas where other runs'
+ *     files live, except `inputDir` itself (the parser's output goes to the model and the graph, so a readable secret
+ *     could leave through it);
+ *   - writing only to stdout, stderr and /dev/null. No network at all, loopback included.
+ * Measured on this machine: pdftotext converts under it; cat of a home file, curl to 127.0.0.1 and touch in $HOME are denied.
+ */
+export function pdfSandboxProfile({ inputDir, binaries }) {
+  if (!inputDir || !Array.isArray(binaries) || !binaries.length) throw new Error('pdfSandboxProfile needs inputDir and binaries');
+  return [
+    '(version 1)', '(deny default)',
+    `(allow process-exec ${binaries.map((b) => `(literal ${sbQuote(b)})`).join(' ')})`,
+    '(allow file-read-metadata)', '(allow sysctl-read)',
+    '(allow file-read*)',
+    '(deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders") (subpath "/private/tmp"))',
+    `(allow file-read* (subpath ${sbQuote(inputDir)}))`,
+    '(allow file-write-data (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr"))',
+  ].join('\n');
+}
+
 /**
  * #2256: the bytes of a PDF fetched from a shared link, converted here by the same path as a named file (pdftotext +
- * rejoin), so a remote PDF keeps its page breaks and is cited by page. The bytes go to a temp file that is always removed.
+ * rejoin), so a remote PDF keeps its page breaks and is cited by page. pdftotext runs INSIDE pdfSandboxProfile, under
+ * convertFile's time limit. With no sandbox available it FAILS CLOSED: a linked PDF is never parsed unsandboxed.
+ * The bytes go to a temp file that is always removed.
  */
-export function pdfBytesToText(bytes, { exec = execFileSync, tmpRoot = os.tmpdir() } = {}) {
-  const dir = fs.mkdtempSync(path.join(tmpRoot, 'kx-pdf-'));
+export function pdfBytesToText(bytes, { exec = execFileSync, tmpRoot = os.tmpdir(), sandboxBin = '/usr/bin/sandbox-exec' } = {}) {
+  if (!fs.existsSync(sandboxBin)) throw new Error(`a PDF from a link is not converted without a sandbox (${sandboxBin} is not here); nothing was sent anywhere`);
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'kx-pdf-')));
   try {
     const file = path.join(dir, 'source.pdf');
     fs.writeFileSync(file, bytes);
-    return convertFile(file, { exec }).text;
+    const sandboxed = (cmd, args, opts) => {
+      const bin = resolveBin(cmd) ?? cmd;
+      return exec(sandboxBin, ['-p', pdfSandboxProfile({ inputDir: dir, binaries: [bin] }), bin, ...args], opts);
+    };
+    return convertFile(file, { exec: sandboxed }).text;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 

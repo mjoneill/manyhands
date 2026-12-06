@@ -24,6 +24,8 @@ import { createFetcher } from '../core/knowledge-extraction-fetch.mjs';
 import { pdfBytesToText } from '../core/knowledge-extraction-file.mjs';
 
 const havePdftotext = (() => { try { execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+// a linked PDF is converted only inside the macOS sandbox (it fails closed elsewhere), so a real conversion needs both
+const canConvert = havePdftotext && process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');
 
 /** A real two-page PDF, written by hand (pdftotext repairs the cross-reference table). `pad` adds a PDF comment of that many bytes. */
 function twoPagePdf({ pad = 0 } = {}) {
@@ -53,7 +55,7 @@ after(() => new Promise((r) => srv.close(r)));
 const serve = (p, type, body) => { routes.set(p, { type, body: Buffer.isBuffer(body) ? body : Buffer.from(body) }); return `${base}${p}`; };
 const local = (opts = {}) => createFetcher({ allowHttp: true, allowPrivate: true, ...opts });
 
-test('#2256 P1 a real PDF over HTTP converts here, page breaks kept, its bytes unaltered on the way', { skip: !havePdftotext && 'pdftotext is not installed' }, async () => {
+test('#2256 P1 a real PDF over HTTP converts here, page breaks kept, its bytes unaltered on the way', { skip: !canConvert && 'needs pdftotext and sandbox-exec (macOS)' }, async () => {
   const pdf = twoPagePdf();
   const seen = [];
   const convertPdf = (bytes) => { seen.push(Buffer.from(bytes)); return pdfBytesToText(bytes); };
@@ -85,7 +87,7 @@ test('#2256 P4 a body served as application/pdf that is not a PDF is refused, an
   assert.equal(called, 0);
 });
 
-test('#2256 P5 pdfBytesToText leaves no temp file behind, and says when a PDF holds no text', { skip: !havePdftotext && 'pdftotext is not installed' }, () => {
+test('#2256 P5 pdfBytesToText leaves no temp file behind, and says when a PDF holds no text', { skip: !canConvert && 'needs pdftotext and sandbox-exec (macOS)' }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kx-pdf-p5-'));
   try {
     assert.match(pdfBytesToText(twoPagePdf(), { tmpRoot: tmp }), /first page/);
@@ -99,10 +101,54 @@ test('#2256 P5 pdfBytesToText leaves no temp file behind, and says when a PDF ho
 test('#2256 P6 pdftotext runs under a time limit: a converter that times out fails the read, naming the limit; the fetcher passes the failure on', async () => {
   const seen = [];
   const hang = (cmd, args, opts) => { seen.push({ cmd, opts }); const e = new Error('spawnSync pdftotext ETIMEDOUT'); e.code = 'ETIMEDOUT'; throw e; };
-  assert.throws(() => pdfBytesToText(twoPagePdf(), { exec: hang }), /could not be converted in 60 s/);
-  assert.equal(seen[0].cmd, 'pdftotext');
+  const anyFile = process.execPath;   // the exec is a stub: the sandbox path only has to exist, on any platform
+  assert.throws(() => pdfBytesToText(twoPagePdf(), { exec: hang, sandboxBin: anyFile }), /could not be converted in 60 s/);
+  assert.equal(seen[0].cmd, anyFile, 'started through the sandbox');
   assert.equal(seen[0].opts.timeout, 60_000, 'the limit is on the call itself');
   assert.equal(seen[0].opts.killSignal, 'SIGKILL', 'and a stuck converter is killed, not asked');
-  await assert.rejects(local({ convertPdf: (b) => pdfBytesToText(b, { exec: hang }) })(serve('/slow.pdf', 'application/pdf', twoPagePdf())), /could not be converted in 60 s/,
+  await assert.rejects(local({ convertPdf: (b) => pdfBytesToText(b, { exec: hang, sandboxBin: anyFile }) })(serve('/slow.pdf', 'application/pdf', twoPagePdf())), /could not be converted in 60 s/,
     'a shared PDF that will not convert fails as a fetch, before any run or model call (the intake turns a fetch failure into a failed job: #1810 R9b)');
+});
+
+// ── the sandbox (review 7d4cf454): a PDF from a link is untrusted bytes fed to a native parser ─────────────────────────
+import { pdfSandboxProfile } from '../core/knowledge-extraction-file.mjs';
+const haveSandbox = process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');
+const sandboxed = (profile, bin, args) => { try { return { code: 0, out: execFileSync('/usr/bin/sandbox-exec', ['-p', profile, bin, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 }) }; } catch (e) { return { code: e.status ?? 1, out: String(e.stderr ?? '') }; } };
+
+test('#2256 P7 a PDF from a link is converted INSIDE the sandbox, and still converts', { skip: (!havePdftotext || !haveSandbox) && 'needs pdftotext and sandbox-exec (macOS)' }, () => {
+  const calls = [];
+  const spy = (cmd, args, opts) => { calls.push({ cmd, args }); return execFileSync(cmd, args, opts); };
+  const text = pdfBytesToText(twoPagePdf(), { exec: spy });
+  assert.match(text, /The first page says one thing plainly\./);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, '/usr/bin/sandbox-exec', 'pdftotext is started by the sandbox, never directly');
+  assert.equal(calls[0].args[0], '-p');
+  assert.match(calls[0].args[1], /^\(version 1\)\n\(deny default\)/m, 'from a deny-everything profile');
+  assert.match(calls[0].args[2], /\/pdftotext$/, 'naming the real binary');
+});
+
+test('#2256 P8 the sandbox profile denies what an exploited parser would want: secrets outside the input, the network, and every write', { skip: !haveSandbox && 'needs sandbox-exec (macOS)' }, async () => {
+  const input = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kx-sbx-in-')));
+  const other = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kx-sbx-secret-')));
+  const homeProbe = path.join(os.homedir(), `.kx-sandbox-probe-${process.pid}`);
+  try {
+    fs.writeFileSync(path.join(input, 'in.txt'), 'the input');
+    fs.writeFileSync(path.join(other, 'secret.txt'), 'a secret');
+    const profile = pdfSandboxProfile({ inputDir: input, binaries: ['/bin/cat', '/usr/bin/curl', '/usr/bin/touch'] });
+    assert.equal(sandboxed(profile, '/bin/cat', [path.join(input, 'in.txt')]).out, 'the input', 'CONTROL: the input itself is readable, so a denial below is the profile, not a broken run');
+    assert.notEqual(sandboxed(profile, '/bin/cat', [path.join(other, 'secret.txt')]).code, 0, 'a file outside the input is not readable');
+    assert.notEqual(sandboxed(profile, '/bin/cat', [path.join(os.homedir(), '.zshrc')]).code, 0, 'nothing in the home folder is readable');
+    assert.notEqual(sandboxed(profile, '/usr/bin/curl', ['-sS', '-m', '5', '-o', '/dev/null', `${base}/`]).code, 0, 'no network, loopback included');
+    assert.notEqual(sandboxed(profile, '/usr/bin/touch', [homeProbe]).code, 0, 'no write to the home folder');
+    assert.equal(fs.existsSync(homeProbe), false);
+    assert.notEqual(sandboxed(profile, '/usr/bin/touch', [path.join(input, 'x')]).code, 0, 'no write at all, the input folder included');
+  } finally {
+    fs.rmSync(input, { recursive: true, force: true }); fs.rmSync(other, { recursive: true, force: true }); fs.rmSync(homeProbe, { force: true });
+  }
+});
+
+test('#2256 P9 fail closed: with no sandbox available, a PDF from a link is not converted at all', () => {
+  let ran = 0;
+  assert.throws(() => pdfBytesToText(twoPagePdf(), { exec: () => { ran += 1; return 'x'; }, sandboxBin: '/nonexistent/sandbox-exec' }), /not converted without a sandbox/);
+  assert.equal(ran, 0, 'the parser never ran');
 });
