@@ -196,3 +196,40 @@ test('#1810 R14c — the launchd template names the Keychain item, the entry and
     /^OPENROUTER_API_KEY="\$\(security find-generic-password -s OPENROUTER_API_KEY -w\)" exec "__NODE__" "__SERVE__\/scripts\/extract-once\.mjs"$/, /^-c$/, /^deepseek-v4-flash$/];
   for (const v of values) assert.ok(allowed.some((re) => re.test(v)), `a value that is not a placeholder, a system path, the loopback url, the label, the shell line or the model key: ${JSON.stringify(v)}`);
 });
+
+test('#2256 R14y — a shared video link is read from its transcript: the entry runs yt-dlp (here a fake, by SCRUM_EXTRACT_YTDLP), never fetches the page, and anchors the claim to a timestamped transcript block', { skip: SKIP }, async () => {
+  const ID = 'AbCdEfGhIj0';
+  const spoken = ['A harness is the layer between a model and the world.', ...Array.from({ length: 30 }, (_, i) => `and then line ${i} of the talk goes on about tools`)];
+  const ts = (s) => `00:00:${String(s).padStart(2, '0')}.000`;
+  const vtt = ['WEBVTT', 'Kind: captions', 'Language: en', '', ...spoken.flatMap((l, i) => [`${ts(5 + i)} --> ${ts(6 + i)} align:start position:0%`, l, ''])].join('\n');
+  const fake = path.join(DIR, 'fake-yt-dlp.mjs');
+  const calls = path.join(DIR, 'fake-yt-dlp.calls');
+  fs.writeFileSync(path.join(DIR, 'fake.vtt'), vtt);
+  fs.writeFileSync(fake, `#!${process.execPath}
+import fs from 'node:fs';
+const a = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + '\\n');
+if (a.includes('-J')) { process.stdout.write(JSON.stringify({ id: ${JSON.stringify(ID)}, title: 'A talk on harnesses', subtitles: {}, automatic_captions: { 'en-orig': [{ ext: 'vtt' }] } })); process.exit(0); }
+const out = a[a.indexOf('-o') + 1].replace('%(id)s', ${JSON.stringify(ID)}).replace('%(ext)s', 'en-orig.vtt');
+fs.copyFileSync(${JSON.stringify(path.join(DIR, 'fake.vtt'))}, out);
+`, { mode: 0o755 });
+  const before = { site: site.hits(), provider: provider.seen.length };
+  const url = `https://youtu.be/${ID}?si=shared`;
+  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `watch this: ${url}` }) });
+  const r = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key', SCRUM_EXTRACT_YTDLP: fake });
+  assert.equal(r.status, 0, `exit 0 (stderr: ${r.stderr.slice(0, 800)})`);
+  const summary = JSON.parse(r.stdout.trim().split('\n').pop());
+  const job = summary.started.find((s) => s.url === url);
+  assert.ok(job, `the video became a job (${r.stdout.slice(0, 600)})`);
+  assert.equal(job.outcome, 'complete');
+  const argv = fs.readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(argv.length, 2, 'yt-dlp was asked twice: what tracks exist, then the track');
+  assert.equal(argv[1].at(-1), `https://www.youtube.com/watch?v=${ID}`, 'on the URL rebuilt from the id, not the shared string');
+  assert.equal(site.hits(), before.site, 'no page was fetched for it');
+  assert.equal(provider.seen.length, before.provider + 1, 'the model was asked once');
+  assert.match(provider.seen.at(-1).body.messages[1].content, /^\[0\] A talk on harnesses\n\[1\] \[00:05\] A harness is the layer between a model and the world\./, 'the model read the title, then the timestamped transcript');
+  const text = fs.readdirSync(path.join(DIR, 'sources')).map((f) => fs.readFileSync(path.join(DIR, 'sources', f), 'utf8')).find((t) => t.startsWith('A talk on harnesses\n'));
+  assert.ok(text, 'the transcript is the kept source');
+  const hash = crypto.createHash('sha256').update(text).digest('hex');
+  assert.equal((await q(`SELECT ?a WHERE { ?a <${RS}expressedIn> <https://scrumboard.local/source/${hash}/block/1> }`)).length, 1, 'the claim is anchored to the transcript block that starts at 00:05');
+});
