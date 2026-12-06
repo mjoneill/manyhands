@@ -88,6 +88,25 @@ export function conceptIri(name) {
   return `${ENTITY}concept/${slug}`;
 }
 
+/** #2256: the characters of numbered source text sent in one model call. About 3k tokens of source per call. */
+export const WINDOW_CHARS = 12000;
+
+/**
+ * #2256: split blocks into consecutive windows [from, to) whose numbered text ("[i] block" lines joined by newlines) fits in
+ * `maxChars`. A block too long for any window is sent whole, alone: never cut (its span must stay verbatim) and never dropped.
+ * Every block lands in exactly one window. Pure.
+ */
+export function windowsOf(blocks, maxChars) {
+  const out = []; let from = 0; let size = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const len = `[${i}] `.length + blocks[i].length;
+    if (i > from && size + 1 + len > maxChars) { out.push([from, i]); from = i; size = 0; }
+    size += (i > from ? 1 : 0) + len;
+  }
+  if (blocks.length > from) out.push([from, blocks.length]);
+  return out;
+}
+
 /** Shape and ANCHOR check of one model item against the source blocks. Pure. */
 export function validateItem(item, blocks) {
   if (!item || typeof item !== 'object') return { ok: false, reason: 'bad-shape', detail: 'an item is an object' };
@@ -138,12 +157,13 @@ const JobState = Annotation.Root({
   source: Annotation(), modelKey: Annotation(), prompt: Annotation(),
   runId: Annotation(), performedUsing: Annotation(),
   proposals: Annotation(), items: Annotation(), rejected: Annotation(), counters: Annotation(), repairs: Annotation(), outcome: Annotation(),
-  title: Annotation(), synopsis: Annotation(), stopReason: Annotation(), finished: Annotation(),
+  title: Annotation(), synopsis: Annotation(), stopReason: Annotation(), finished: Annotation(), windows: Annotation(),
   result: Annotation(),
 });
 
-export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString() } = {}) {
+export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS } = {}) {
   for (const [k, v] of Object.entries({ graphClient, runs, model, registry })) if (!v) throw new Error(`createExtractor needs ${k}`);
+  if (!Number.isInteger(windowChars) || windowChars < 1) throw new Error(`createExtractor: windowChars must be a positive integer, got ${JSON.stringify(windowChars)}`);
   const actorIri = `${ENTITY}person/${actor}`;
   const opId = () => `urn:ex:op/${crypto.randomUUID()}`;
 
@@ -207,7 +227,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     messages: [{ role: 'system', content: SYSTEM_PROMPT(prompt, registry) }, { role: 'user', content: user }],
     response_format: { type: 'json_schema', json_schema: { name: 'extraction', strict: true, schema: ITEM_SCHEMA } },
   });
-  const numbered = (blocks) => blocks.map((b, i) => `[${i}] ${b}`).join('\n');
+  // every line keeps the block's GLOBAL index, so an item names the same block whichever window it came from
+  const numberedWindow = (blocks, [from, to]) => blocks.slice(from, to).map((b, k) => `[${from + k}] ${b}`).join('\n');
 
   // ── the three nodes ─────────────────────────────────────────────────────────────────────────────────────────────
   async function record(st) {
@@ -221,9 +242,19 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const counters = { spanInventions: 0, providerFailures: 0 };
     let repairs = 0;   // #1862: model calls spent re-asking for a verbatim span (kept OUT of the R6 counters: a cost, not a score)
     const items = []; const rejected = [];
-    const first = await send(body(modelKey, prompt, numbered(source.blocks)));
-    if (!first.ok) counters.providerFailures += 1;
-    const proposed = first.ok && Array.isArray(first.json?.items) ? first.json.items : [];
+    // #2256 slice 4: one call per WINDOW of blocks, not one for the whole source. A single reply bounds how many claims a call
+    // can return, so one call over a long text read its opening and stopped (352k chars → 18 claims, last anchor at 39%).
+    const windows = windowsOf(source.blocks, windowChars);
+    const verdicts = []; const proposed = [];
+    let failedWindows = 0; let first = null;   // `first` = the first window that answered: its title and synopsis name the source
+    for (const w of windows) {
+      const res = await send(body(modelKey, prompt, numberedWindow(source.blocks, w)));
+      verdicts.push(res);
+      if (!res.ok) { counters.providerFailures += 1; failedWindows += 1; continue; }
+      if (!first) first = res;
+      if (Array.isArray(res.json?.items)) proposed.push(...res.json.items);
+    }
+    first ??= verdicts[0] ?? { ok: false };
     for (const it of proposed) {
       let v = validateItem(it, source.blocks);
       let final = it;
@@ -248,12 +279,15 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       // death past the write checks exactly these: no matching, no guessing (51179)
       items.push({ ...final, predicate, ...(proposedPredicate ? { proposedPredicate } : {}), iri: `${ENTITY}assertion/${crypto.randomUUID()}` });
     }
-    const outcome = items.length === 0 ? 'failed' : rejected.length > 0 ? 'partial' : 'complete';
+    // a window that failed is a hole in the reading: the run is partial, never complete (#2256)
+    const outcome = items.length === 0 ? 'failed' : (rejected.length > 0 || failedWindows > 0) ? 'partial' : 'complete';
     // the title and synopsis are strings or nothing: the schema is closed, a number or a list is not a title (R10b)
     const title = typeof first.json?.title === 'string' && first.json.title.trim() ? first.json.title.trim() : null;
     const synopsis = typeof first.json?.synopsis === 'string' && first.json.synopsis.trim() ? first.json.synopsis.trim() : null;
-    return { proposals: proposed.length, items, rejected, counters, repairs, outcome, title, synopsis, stopReason: first.stopReason ?? null,
-      finished: typeof first.finished === 'boolean' ? first.finished : null };   // #1870: the main call's verdict, for the report
+    // #1870: the main call's verdict, for the report. With windows, a window that did not finish speaks for the run; else the first.
+    const verdict = verdicts.find((v) => v.finished === false) ?? verdicts[0] ?? {};
+    return { proposals: proposed.length, items, rejected, counters, repairs, outcome, title, synopsis, stopReason: verdict.stopReason ?? null,
+      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows } };
   }
 
   /**
@@ -280,7 +314,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const prior = await alreadyPublished(st);
     if (prior) {
       await runs.generated({ run: st.runId, iris: prior.map((p) => p.iri) });
-      return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null,
+      return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null,
         rejected: st.rejected.map((r, k) => ({ iri: `${st.runId}/rejected/${k + 1}`, reason: r.reason, item: r.item, detail: r.detail })) } };
     }
     const intention = await intentionFor({
@@ -297,6 +331,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       runId: st.runId, outcome: st.outcome, published, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals,
       stopReason: st.stopReason ?? null,   // #1867: the main call's finish reason ("stop" = it finished on its own)
       finished: st.finished ?? null,       // #1870: the verdict the failure count used (a missing reason can be false)
+      // #2256: how many windows the source was read in, and how many calls failed
+      windows: st.windows ?? null,
       rejected: intention.rejected.map((r, k) => ({ iri: r.iri, reason: r.reason, item: st.rejected[k].item, detail: st.rejected[k].detail })),
     };
     return { result };
