@@ -64,9 +64,11 @@ export const HOLLOW_MIN_CHARS = 700;
 
 /**
  * Why a fetched text is too thin to extract from, or null when it is not. Length is counted after collapsing whitespace,
- * so padding is not content. Pure.
+ * so padding is not content. A short text is not proven junk, so the reason says "too short" and how to get past it. Pure.
  */
 export function hollowReason(text, { minChars = HOLLOW_MIN_CHARS } = {}) {
   const n = String(text ?? '').replace(/\s+/g, ' ').trim().length;
-  return n < minChars ? `hollow: ${n} characters of text, fewer than the ${minChars} a page needs to be read (page chrome or a page that renders by script?)` : null;
+  // it says TOO SHORT, not junk: a real memo can be this short (review 5d5b255a), so it names the way to have it read anyway
+  return n < minChars ? `too short to read: ${n} characters of text, fewer than the ${minChars} a page needs (often page chrome, or a page that renders by script). `
+    + 'If this really is the whole source, post the link again with "re-run" and it will be extracted anyway.' : null;
 }

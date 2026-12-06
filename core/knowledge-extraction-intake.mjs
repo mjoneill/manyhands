@@ -353,7 +353,8 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         if (!got || typeof got.text !== 'string') { failed.push({ url, jobId, reason: 'fetch: no text' }); await tell({ kind: 'fail', url, reason: 'fetch: no text', retry: false }); continue; }
         // #2256 slice 1: page chrome is not the thing that was shared. A text too thin to read fails HERE, before any run or
         // model call, and says so: it was 4 of 47 shares (video footers, script-rendered titles), each "complete" with junk claims.
-        const hollow = hollowReason(got.text, { minChars: minTextChars });
+        // a sharer's "re-run" is the way past it: they have looked, and the short text IS the source (review 5d5b255a)
+        const hollow = asksRerun ? null : hollowReason(got.text, { minChars: minTextChars });
         if (hollow) { failed.push({ url, jobId, reason: hollow }); await tell({ kind: 'fail', url, reason: hollow, retry: false }); continue; }
         const contentUrl = keep(got.text);
         const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', retrievedAt: now(), wasDerivedFrom: `${ENTITY}${post.id}` });

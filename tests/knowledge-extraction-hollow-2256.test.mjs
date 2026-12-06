@@ -12,6 +12,8 @@
  *       created, no model call is made; the room is told once, as a failure that is not retried
  *   H2  CONTROL: a real-sized text from the same share path is extracted as before (so H1 is the floor, not a broken path)
  *   H3  the rule itself: length after collapsing whitespace, so a page of padding is still hollow; 699 is hollow, 700 is not
+ *   H4  a source that really IS short gets through: its sharer posts the link again with "re-run", and it is extracted.
+ *       The failure only says the text is too short to read, not that it is junk, and says how to get it read (review 5d5b255a)
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -80,14 +82,15 @@ test('#2256 H1 each real hollow page is a failed job that says why: no run, no m
     assert.equal(tick.started.length, 0, `${what}: no job started`);
     const f = tick.failed.find((x) => x.url === url);
     assert.ok(f, `${what}: it is a FAILED job (${JSON.stringify(tick)})`);
-    assert.match(f.reason, /^hollow: /, `${what}: the reason says hollow`);
+    assert.match(f.reason, /^too short to read: /, `${what}: the reason says it is too short to read`);
+    assert.match(f.reason, /re-run/, `${what}: and says how to have it read anyway`);
     assert.match(f.reason, new RegExp(`\\b${text.replace(/\s+/g, ' ').trim().length} characters\\b`), `${what}: and names the length it saw`);
     assert.equal(model.bodies.length, 0, `${what}: the model is never asked about page chrome`);
     assert.equal(runs.made.length, 0, `${what}: no run record is made`);
     const fails = told.filter((e) => e.kind === 'fail');
     assert.equal(fails.length, 1, `${what}: the room is told once`);
     assert.equal(fails[0].retry, false);
-    assert.match(fails[0].reason, /^hollow: /);
+    assert.match(fails[0].reason, /^too short to read: /);
     assert.equal(told.filter((e) => e.kind === 'start').length, 0, `${what}: no "started" post for a job that never ran`);
   }
 });
@@ -104,9 +107,25 @@ test('#2256 H2 CONTROL: a real-sized page on the same path is extracted as befor
 test('#2256 H3 the rule: characters after collapsing whitespace; 699 is hollow, 700 is not', () => {
   assert.equal(HOLLOW_MIN_CHARS, 700);
   assert.equal(hollowReason('x'.repeat(700)), null);
-  assert.match(hollowReason('x'.repeat(699)), /^hollow: 699 characters of text/);
-  assert.match(hollowReason(`${'   \n\t'.repeat(500)}Agents | Kaggle${' '.repeat(2000)}`), /^hollow: 15 characters/, 'padding is not content');
+  assert.match(hollowReason('x'.repeat(699)), /^too short to read: 699 characters of text/);
+  assert.match(hollowReason(`${'   \n\t'.repeat(500)}Agents | Kaggle${' '.repeat(2000)}`), /^too short to read: 15 characters/, 'padding is not content');
   assert.equal(hollowReason('a b', { minChars: 3 }), null);
   for (const t of Object.values(HOLLOW)) assert.ok(hollowReason(t), `hollow: ${t.slice(0, 30)}`);
   assert.equal(hollowReason(REAL), null);
+});
+
+test('#2256 H4 a source that really is short is read when its sharer posts it again with "re-run"', { skip: SKIP }, async () => {
+  const url = `https://example.test/memo/${crypto.randomUUID()}`;
+  const memo = ['What is a harness?', 'A harness is the layer between a model and the world.', 'That is the whole memo.'].join('\n');
+  const first = await shareOnce(url, memo);
+  assert.equal(first.tick.started.length, 0, 'the first share fails as too short');
+  assert.ok(first.tick.failed.some((f) => f.url === url));
+  const cursor = await cursorNow();
+  fs.writeFileSync(first.stateFile, JSON.stringify({ cursor }));
+  await post('person-a', `re-run ${url}`);
+  const again = await first.intake.tick();
+  assert.deepEqual(again.failed, [], 'the re-run is not refused for length');
+  assert.equal(again.started.length, 1, 'it runs');
+  assert.equal(again.started[0].outcome, 'complete');
+  assert.equal(first.model.bodies.length, 1, 'one model call: the re-run\'s');
 });
