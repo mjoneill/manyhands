@@ -54,3 +54,19 @@ export function addressOf(section) {
   const where = section.path.join(' › ');
   return section.para == null ? where : (where ? `${where} ¶${section.para}` : `¶${section.para}`);
 }
+
+/**
+ * #2256 slice 1 — the fewest characters of text a fetched page must hold to be READ, not called hollow. The extractor's own
+ * store set it: the four hollow reads it kept (a video page's footer, a script-rendered page's bare title) were 15-253 bytes,
+ * and the smallest real source was 3,490 bytes.
+ */
+export const HOLLOW_MIN_CHARS = 700;
+
+/**
+ * Why a fetched text is too thin to extract from, or null when it is not. Length is counted after collapsing whitespace,
+ * so padding is not content. Pure.
+ */
+export function hollowReason(text, { minChars = HOLLOW_MIN_CHARS } = {}) {
+  const n = String(text ?? '').replace(/\s+/g, ' ').trim().length;
+  return n < minChars ? `hollow: ${n} characters of text, fewer than the ${minChars} a page needs to be read (page chrome or a page that renders by script?)` : null;
+}

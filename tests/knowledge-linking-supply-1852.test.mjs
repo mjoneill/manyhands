@@ -48,12 +48,13 @@ import { finishBody } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker, linkPublished, linkSummary } from '../core/knowledge-linking-supply.mjs';
 import { createRestSearch, proposeLinks } from '../core/knowledge-linking.mjs';
 import { cardIriOf } from '../core/cards-graph.mjs';
+import { readable } from './helpers/readable-article.mjs';
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const RS = 'https://scrumboard.local/ns#';
 const PROV = 'http://www.w3.org/ns/prov#';
-const ARTICLE = ['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.'].join('\n');
+const ARTICLE = readable(['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.']);   // #2256: long enough to be read, not hollow
 const SPAN1 = 'A harness is the layer between a model and the world.';
 const SPAN2 = 'Tools are how it acts.';
 const GIST1 = 'a harness sits between the model and the world';

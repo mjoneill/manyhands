@@ -29,6 +29,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ingestSource } from './knowledge-extraction.mjs';
+import { hollowReason, HOLLOW_MIN_CHARS } from './knowledge-blocks.mjs';
 import { linkPublished, linkAgain, linkSummary } from './knowledge-linking-supply.mjs';
 
 export const NON_SOURCE_AUTHORS = Object.freeze(['board', 'system']);
@@ -64,7 +65,7 @@ export const MAX_RERUNS = 3;
 export const MAX_LINK_TRIES = 3;
 export const MAX_LINK_RETRIES_PER_TICK = 2;
 
-export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fetchSource, extractor, modelKey, prompt, sharers, limit = 200, allowHttp = false, fetchImpl = fetch, now = () => new Date().toISOString(), actor = 'extractor', log = (line) => process.stderr.write(`${line}\n`), report = null, link = null } = {}) {
+export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fetchSource, extractor, modelKey, prompt, sharers, limit = 200, allowHttp = false, fetchImpl = fetch, now = () => new Date().toISOString(), actor = 'extractor', log = (line) => process.stderr.write(`${line}\n`), report = null, link = null, minTextChars = HOLLOW_MIN_CHARS } = {}) {
   for (const [k, v] of Object.entries({ boardUrl, stateFile, sourcesDir, fetchSource, extractor, modelKey })) if (!v) throw new Error(`createIntake needs ${k}`);
   if (typeof prompt !== 'string') throw new Error('createIntake needs the prompt text');
   if (!(sharers instanceof Set) || sharers.size === 0) throw new Error('createIntake needs sharers: the configured set of authors whose links become jobs (the PO\'s ruling, 51192). Empty means nobody, so nothing would ever run; refusing to construct.');
@@ -350,6 +351,10 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         let got;
         try { got = await fetchSource(url); } catch (e) { failed.push({ url, jobId, reason: `fetch: ${e?.message ?? e}` }); await tell({ kind: 'fail', url, reason: failed.at(-1).reason, retry: false }); continue; }
         if (!got || typeof got.text !== 'string') { failed.push({ url, jobId, reason: 'fetch: no text' }); await tell({ kind: 'fail', url, reason: 'fetch: no text', retry: false }); continue; }
+        // #2256 slice 1: page chrome is not the thing that was shared. A text too thin to read fails HERE, before any run or
+        // model call, and says so: it was 4 of 47 shares (video footers, script-rendered titles), each "complete" with junk claims.
+        const hollow = hollowReason(got.text, { minChars: minTextChars });
+        if (hollow) { failed.push({ url, jobId, reason: hollow }); await tell({ kind: 'fail', url, reason: hollow, retry: false }); continue; }
         const contentUrl = keep(got.text);
         const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', retrievedAt: now(), wasDerivedFrom: `${ENTITY}${post.id}` });
         // PENDING before the run, so a death mid-run leaves a record the next tick resumes from

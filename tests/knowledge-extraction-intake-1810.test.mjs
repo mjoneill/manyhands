@@ -25,12 +25,13 @@ import { createGraphClient } from '../core/graph-client.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 import { createExtractor } from '../core/knowledge-extraction.mjs';
 import { createIntake, linksOf, MAX_RERUNS } from '../core/knowledge-extraction-intake.mjs';
+import { readable } from './helpers/readable-article.mjs';
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
 const RS = 'https://scrumboard.local/ns#';
 const PROV = 'http://www.w3.org/ns/prov#';
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const ARTICLE = ['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.'].join('\n');
+const ARTICLE = readable(['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.']);   // #2256: long enough to be read, not hollow
 const U = 'https://example.test/articles/harness';
 
 let exec, client, SRV, DIR, STORE;

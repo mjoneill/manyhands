@@ -31,10 +31,11 @@ import { createGraphClient } from '../core/graph-client.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 import { createExtractor } from '../core/knowledge-extraction.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
+import { readable } from './helpers/readable-article.mjs';
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
 const DSID = 'kx-cursor';
-const ARTICLE = ['What is a cursor?', 'A cursor is a position the reader can resume from.', 'A stale one is a resync.'].join('\n');
+const ARTICLE = readable(['What is a cursor?', 'A cursor is a position the reader can resume from.', 'A stale one is a resync.']);   // #2256: long enough to be read, not hollow
 
 let exec, client, DOC, GRAPH, DIR, STORE;
 before(async () => {

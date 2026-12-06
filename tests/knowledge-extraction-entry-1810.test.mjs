@@ -29,13 +29,14 @@ import { startRestServer } from './helpers/harness.mjs';
 import { mintToken, hashToken } from '../core/credentials.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
+import { readable } from './helpers/readable-article.mjs';
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = path.join(ROOT, 'scripts', 'extract-once.mjs');
 const TEMPLATE = path.join(ROOT, 'scripts', 'launchd', 'com.scrumboard.extractor.plist.template');
 const RS = 'https://scrumboard.local/ns#';
-const ARTICLE = ['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.'].join('\n');
+const ARTICLE = readable(['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.']);   // #2256: long enough to be read, not hollow
 
 /** A server that answers like OpenRouter's chat/completions and counts what it saw. */
 async function fakeProvider() {
