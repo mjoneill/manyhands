@@ -1436,6 +1436,79 @@ class Executor:
                 'flushes': self.flushes, 'updates': self.updates, 'writeRevision': self.write_revision(), 'syncMode': SYNC_MODE, 'listenBacklog': LISTEN_BACKLOG}
 
 
+# #2243 — the Host guard, #1338's rule (core/host-guard.mjs) for the executor. It binds 127.0.0.1 and asks no credential,
+# so a page that DNS-rebinds its own name to 127.0.0.1 is SAME-ORIGIN with it: no preflight, no CORS, and /query hands it
+# the whole graph. The one thing that differs from a real client is the Host header. Serve a loopback name (localhost,
+# 127.0.0.1, [::1]) bare or on THIS server's port, or an exact name from SCRUM_ALLOWED_HOSTS; refuse everything else,
+# an ABSENT Host included (a header the attacker can omit is not one the guard can default). This is not
+# authentication: a local process still reaches the executor (#2221 item 9). It closes the browser path only.
+HOST_LOOPBACK = frozenset({'localhost', '127.0.0.1', '[::1]'})
+
+
+def parse_authority(raw):
+    """'name' or 'name:port' or '[v6]' or '[v6]:port' → (name lower-cased, port or None); None when malformed."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip().lower()
+    if not s or any(c in s for c in ' /\\@?#'):
+        return None
+    if s.startswith('['):
+        end = s.find(']')
+        if end < 0:
+            return None
+        name, rest = s[:end + 1], s[end + 1:]
+        if rest == '':
+            port_text = None
+        elif rest.startswith(':'):
+            port_text = rest[1:]
+        else:
+            return None
+    else:
+        parts = s.split(':')
+        if len(parts) > 2:
+            return None
+        name = parts[0]
+        port_text = parts[1] if len(parts) == 2 else None
+    if not name:
+        return None
+    port = None
+    if port_text is not None:
+        if not (port_text.isdigit() and 1 <= len(port_text) <= 5):
+            return None
+        port = int(port_text)
+        if not 1 <= port <= 65535:
+            return None
+    return name, port
+
+
+def parse_allowed_hosts(text):
+    return [t.strip().lower() for t in (text or '').split(',') if t.strip()]
+
+
+def host_allowed(raw, port, extra=()):
+    got = parse_authority(raw)
+    if not got:
+        return False
+    name, p = got
+    port_ok = p is None or p == port
+    if name in HOST_LOOPBACK:
+        return port_ok
+    for entry in extra:
+        want = parse_authority(entry)
+        if not want or want[0] != name:
+            continue
+        if want[1] is not None:
+            if p == want[1]:
+                return True
+            continue
+        if port_ok:
+            return True
+    return False
+
+
+ALLOWED_HOSTS = parse_allowed_hosts(os.environ.get('SCRUM_ALLOWED_HOSTS'))
+
+
 def make_handler(ex):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -1449,7 +1522,29 @@ def make_handler(ex):
             self.end_headers()
             self.wfile.write(data)
 
+        def _host_refused(self, drain=False):
+            """#2243 True when the Host does not name this server; the 421 is already sent, carrying nothing from the graph."""
+            raw = self.headers.get('host')
+            if host_allowed(raw, self.server.server_address[1], ALLOWED_HOSTS):
+                return False
+            if drain:   # read (and drop) a bounded body first: closing on unread bytes resets the socket before the client reads the 421
+                try:
+                    n = int(self.headers.get('content-length', 0) or 0)
+                except ValueError:
+                    n = 0
+                if 0 < n <= 16 * 1024 * 1024:
+                    self.rfile.read(n)
+            shown = (raw or '(absent)')[:120]
+            shown = ''.join(c if 0x20 <= ord(c) <= 0x7e else '?' for c in shown)
+            ex.log(None, self.path.split('?')[0].lstrip('/') or 'root', 'REFUSED-HOST', 0, '-')   # never the caller's op id: it is theirs to forge
+            self.close_connection = True
+            self._send(421, {'error': 'MISDIRECTED', 'reason': f'this executor serves localhost / 127.0.0.1 only; got Host: {shown}. '
+                             'If it is reached by another local name, list it in SCRUM_ALLOWED_HOSTS (comma-separated). (#2243, #1338)'})
+            return True
+
         def do_GET(self):
+            if self._host_refused():
+                return
             if self.path == '/health':
                 return self._send(200, ex.health())
             if self.path.startswith('/receipt/'):
@@ -1461,6 +1556,8 @@ def make_handler(ex):
             self._send(404, {'error': 'not found'})
 
         def do_POST(self):
+            if self._host_refused(drain=True):   # #2243 before the body is parsed or anything is run
+                return
             t0 = time.perf_counter()
             raw = self.rfile.read(int(self.headers.get('content-length', 0)))
             sha = hashlib.sha256(raw).hexdigest()
