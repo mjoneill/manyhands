@@ -96,6 +96,9 @@ export const WINDOW_CHARS = 12000;
  * `maxChars`. A block too long for any window is sent whole, alone: never cut (its span must stay verbatim) and never dropped.
  * Every block lands in exactly one window. Pure.
  */
+/** #2256: the most model calls one run may make, windows, span repairs and the closing call together. The bound on spend. */
+export const MAX_CALLS = 100;
+
 export function windowsOf(blocks, maxChars) {
   const out = []; let from = 0; let size = 0;
   for (let i = 0; i < blocks.length; i += 1) {
@@ -157,11 +160,11 @@ const JobState = Annotation.Root({
   source: Annotation(), modelKey: Annotation(), prompt: Annotation(),
   runId: Annotation(), performedUsing: Annotation(),
   proposals: Annotation(), items: Annotation(), rejected: Annotation(), counters: Annotation(), repairs: Annotation(), outcome: Annotation(),
-  title: Annotation(), synopsis: Annotation(), stopReason: Annotation(), finished: Annotation(), windows: Annotation(),
+  title: Annotation(), synopsis: Annotation(), stopReason: Annotation(), finished: Annotation(), windows: Annotation(), calls: Annotation(),
   result: Annotation(),
 });
 
-export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS } = {}) {
+export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS, maxCalls = MAX_CALLS } = {}) {
   for (const [k, v] of Object.entries({ graphClient, runs, model, registry })) if (!v) throw new Error(`createExtractor needs ${k}`);
   if (!Number.isInteger(windowChars) || windowChars < 1) throw new Error(`createExtractor: windowChars must be a positive integer, got ${JSON.stringify(windowChars)}`);
   const actorIri = `${ENTITY}person/${actor}`;
@@ -254,14 +257,19 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const { source, modelKey, prompt } = st;
     const counters = { spanInventions: 0, providerFailures: 0 };
     let repairs = 0;   // #1862: model calls spent re-asking for a verbatim span (kept OUT of the R6 counters: a cost, not a score)
+    // #2256: every call goes through `call`, which refuses past maxCalls. A refused call is not a provider failure: nothing was sent.
+    let made = 0; let stopped = false;
+    const call = async (b) => { if (made >= maxCalls) { stopped = true; return null; } made += 1; return send(b); };
     const items = []; const rejected = [];
     // #2256 slice 4: one call per WINDOW of blocks, not one for the whole source. A single reply bounds how many claims a call
     // can return, so one call over a long text read its opening and stopped (352k chars → 18 claims, last anchor at 39%).
     const windows = windowsOf(source.blocks, windowChars);
     const verdicts = []; const proposed = [];
     let failedWindows = 0; let first = null;   // `first` = the first window that answered: its title and synopsis name the source
+    let unreadWindows = 0;
     for (const w of windows) {
-      const res = await send(body(modelKey, prompt, numberedWindow(source.blocks, w)));
+      const res = await call(body(modelKey, prompt, numberedWindow(source.blocks, w)));
+      if (res === null) { unreadWindows += 1; continue; }
       verdicts.push(res);
       if (!res.ok) { counters.providerFailures += 1; failedWindows += 1; continue; }
       if (!first) first = res;
@@ -272,13 +280,13 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       let v = validateItem(it, source.blocks);
       let final = it;
       if (!v.ok && v.reason === 'span-mismatch') {
-        // ONE bounded repair: re-ask for a verbatim span of the named block. Never a loop.
-        repairs += 1;
-        const again = await send(body(modelKey, prompt, `Block [${it.block}]:\n${source.blocks[it.block] ?? ''}\n\nYour item's span was not a `
+        // ONE bounded repair: re-ask for a verbatim span of the named block. Never a loop. Past the call limit, none.
+        const again = await call(body(modelKey, prompt, `Block [${it.block}]:\n${source.blocks[it.block] ?? ''}\n\nYour item's span was not a `
           + `verbatim substring of that block. Return the SAME item (same subject, predicate, object, type) with a span copied `
           + `exactly from the block, as {"items":[item]}.\n\nItem: ${JSON.stringify(it)}`));
-        if (!again.ok) counters.providerFailures += 1;
-        const fixed = again.ok && Array.isArray(again.json?.items) ? again.json.items[0] : null;
+        if (again) repairs += 1;
+        if (again && !again.ok) counters.providerFailures += 1;
+        const fixed = again?.ok && Array.isArray(again.json?.items) ? again.json.items[0] : null;
         // the repair may change ONLY the span (51171 finding 2): subject, predicate, object and type stay the item's own
         if (fixed && typeof fixed.span === 'string') { const cand = { ...it, span: fixed.span }; const v2 = validateItem(cand, source.blocks); if (v2.ok) { final = cand; v = v2; } }
       }
@@ -293,7 +301,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       items.push({ ...final, predicate, ...(proposedPredicate ? { proposedPredicate } : {}), iri: `${ENTITY}assertion/${crypto.randomUUID()}` });
     }
     // a window that failed is a hole in the reading: the run is partial, never complete (#2256)
-    const outcome = items.length === 0 ? 'failed' : (rejected.length > 0 || failedWindows > 0) ? 'partial' : 'complete';
+    // a window never sent because of the call limit is a hole too
+    const outcome = items.length === 0 ? 'failed' : (rejected.length > 0 || failedWindows > 0 || unreadWindows > 0) ? 'partial' : 'complete';
     // the title and synopsis are strings or nothing: the schema is closed, a number or a list is not a title (R10b)
     const named = (j) => ({ title: typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null,
       synopsis: typeof j?.synopsis === 'string' && j.synopsis.trim() ? j.synopsis.trim() : null });
@@ -303,14 +312,15 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     // could not be rewritten is not a hole in the reading, so neither the outcome nor the R6 counters change.
     let synopsisFrom = windows.length > 1 ? 'first-window' : 'whole';
     if (windows.length > 1 && items.length > 0) {
-      const closing = await send(body(modelKey, prompt, summaryRequest(items, windows.length)));
-      const better = closing.ok ? named(closing.json) : {};
+      const closing = await call(body(modelKey, prompt, summaryRequest(items, windows.length)));
+      const better = closing?.ok ? named(closing.json) : {};
       if (better.title && better.synopsis) { ({ title, synopsis } = better); synopsisFrom = 'whole'; }
     }
     // #1870: the main call's verdict, for the report. With windows, a window that did not finish speaks for the run; else the first.
     const verdict = verdicts.find((v) => v.finished === false) ?? verdicts[0] ?? {};
     return { proposals: proposed.length, items, rejected, counters, repairs, outcome, title, synopsis, stopReason: verdict.stopReason ?? null,
-      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, synopsis: synopsisFrom } };
+      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, synopsis: synopsisFrom },
+      calls: { made, limit: maxCalls, unreadWindows, stopped: stopped ? `stopped at the call limit (${maxCalls})` : null } };
   }
 
   /**
@@ -337,7 +347,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const prior = await alreadyPublished(st);
     if (prior) {
       await runs.generated({ run: st.runId, iris: prior.map((p) => p.iri) });
-      return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null,
+      return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null, calls: st.calls ?? null,
         rejected: st.rejected.map((r, k) => ({ iri: `${st.runId}/rejected/${k + 1}`, reason: r.reason, item: r.item, detail: r.detail })) } };
     }
     const intention = await intentionFor({
@@ -356,6 +366,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       finished: st.finished ?? null,       // #1870: the verdict the failure count used (a missing reason can be false)
       // #2256: how many windows the source was read in, and how many calls failed
       windows: st.windows ?? null,
+      // #2256: how many model calls the run made against its limit, and whether the limit stopped it
+      calls: st.calls ?? null,
       rejected: intention.rejected.map((r, k) => ({ iri: r.iri, reason: r.reason, item: st.rejected[k].item, detail: st.rejected[k].detail })),
     };
     return { result };
