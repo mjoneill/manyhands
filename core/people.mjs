@@ -85,6 +85,14 @@ export function extractMentions(text, seats = {}) {
     const name = v && typeof v.name === 'string' ? v.name.toLowerCase() : null;
     if (name) canon.set(name, k);
   }
+  // #2258 — an alias (a key the seat was renamed from) is recorded as the seat's key, so old text still reaches it. Set
+  // after every key and name, so an alias never shadows a seat's own key or display name.
+  for (const [key, v] of Object.entries(seats || {})) {
+    for (const a of Array.isArray(v?.aliases) ? v.aliases : []) {
+      const al = String(a).trim().toLowerCase();
+      if (al && !canon.has(al)) canon.set(al, String(key).toLowerCase());
+    }
+  }
   const found = new Set();
   for (const m of stripCode(text).matchAll(/@(\w+)/g)) {
     const hit = canon.get(m[1].toLowerCase());

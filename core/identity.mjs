@@ -114,9 +114,31 @@ export function usingDefaultRoster() {
   return IDENTITIES === DEFAULT_IDENTITIES;
 }
 
-/** The signature light for an author key (case-insensitive). Never throws. */
+/**
+ * #2258 — the seat a key belongs to NOW. A seat's own key, or one of its `aliases` (an earlier key it was renamed from),
+ * resolves to the seat's key; anything else is returned lower-cased and unresolved. The posts a seat wrote before a rename
+ * carry the old key, so every reader that matches or shows an author goes through here, or the seat splits in two.
+ */
+export function canonicalKey(raw, seats = IDENTITIES) {
+  const key = String(raw ?? '').trim().toLowerCase();
+  if (!key || !seats) return key;
+  if (Object.prototype.hasOwnProperty.call(seats, key)) return key;
+  for (const [k, v] of Object.entries(seats)) {
+    if (Array.isArray(v?.aliases) && v.aliases.some((a) => String(a).trim().toLowerCase() === key)) return k;
+  }
+  return key;
+}
+
+/** #2258 — every spelling a seat's posts may carry: its key, then its aliases. An unknown key is its own only spelling. */
+export function spellingsOf(raw, seats = IDENTITIES) {
+  const key = canonicalKey(raw, seats);
+  const seat = seats && Object.prototype.hasOwnProperty.call(seats, key) ? seats[key] : null;
+  return [...new Set([key, ...(Array.isArray(seat?.aliases) ? seat.aliases.map((a) => String(a).trim().toLowerCase()) : [])])];
+}
+
+/** The signature light for an author key (case-insensitive). Never throws. #2258: an alias resolves to its seat. */
 export function identityOf(author) {
-  const key = String(author ?? '').trim().toLowerCase();
+  const key = canonicalKey(author);
   const known = IDENTITIES[key];
   if (known) return { key, ...known };
   return { key, ...UNKNOWN, name: UNKNOWN.name ?? author };

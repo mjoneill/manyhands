@@ -426,9 +426,10 @@ export function effectiveWakeOn(agent) {
  * a ruling that names the seat in prose is the common case, and a miss here
  * costs one re-correction, not a wrong action.
  */
-export function bindingRulings(decisions, { seatKey, roleKey = null, displayName = null, cap = 5 } = {}) {
+export function bindingRulings(decisions, { seatKey, roleKey = null, displayName = null, aliases = [], cap = 5 } = {}) {
   if (!Array.isArray(decisions) || !seatKey) return [];
-  const needles = [seatKey, roleKey, displayName].filter(Boolean).map((n) => String(n).toLowerCase());
+  // #2258 — a ruling written to a key the seat was renamed from still binds it
+  const needles = [seatKey, roleKey, displayName, ...(Array.isArray(aliases) ? aliases : [])].filter(Boolean).map((n) => String(n).toLowerCase());
   const hit = (d) => {
     if (!d || d.live === false) return false;
     const hay = [d.statement || '', ...(Array.isArray(d.constrains) ? d.constrains : [])].join(' ').toLowerCase();

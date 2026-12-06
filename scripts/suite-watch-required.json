@@ -251,5 +251,6 @@
   "tests/knowledge-extraction-call-limit-2256.test.mjs",
   "tests/knowledge-extraction-synthetic-2256.test.mjs",
   "tests/knowledge-extraction-windows-2256.test.mjs",
-  "tests/knowledge-extraction-hollow-2256.test.mjs"
+  "tests/knowledge-extraction-hollow-2256.test.mjs",
+  "tests/seat-alias-2258.test.mjs"
 ]
