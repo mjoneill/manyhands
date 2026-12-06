@@ -57,6 +57,9 @@ let closing = false;
 let internalSeq = 0;
 
 const out = (msg) => {
+  // A frame with a null id and no method answers nothing the client sent. Claude Code fails its schema check and drops the
+  // connection, so it never goes out: it is logged here instead.
+  if (msg && msg.id === null && !msg.method) { log(`withheld a frame with a null id: ${JSON.stringify(msg).slice(0, 200)}`); return; }
   if (!protocolVersion && msg?.result?.protocolVersion && msg.result.serverInfo) protocolVersion = msg.result.protocolVersion;   // the board's initialize answer, passing through
   process.stdout.write(`${JSON.stringify(msg)}\n`);
 };
@@ -112,11 +115,16 @@ async function postRaw(msg, deliver) {
   const sid = res.headers.get('mcp-session-id');
   if (sid) sessionId = sid;
   if (res.status === 202 || res.status === 204) { await res.body?.cancel(); return res.status; }
+  // A 404 on a session we hold means the board reaped it. That is a signal to re-handshake (forward() does), not a
+  // reply: its body is the board's {error, id: null} and must not reach the client.
+  if (res.status === 404 && sessionId && msg.method !== 'initialize') { await res.body?.cancel(); return res.status; }
+  // Any other error frame the board sends with a null id answers THIS request: give it the request's id.
+  const own = (m) => deliver(m && m.id === null && m.error && msg.id !== undefined ? { ...m, id: msg.id } : m);
   const ct = res.headers.get('content-type') || '';
-  if (ct.includes('text/event-stream')) await readSse(res.body, deliver);
+  if (ct.includes('text/event-stream')) await readSse(res.body, own);
   else {
     const text = await res.text();
-    if (text.trim()) { try { const j = JSON.parse(text); (Array.isArray(j) ? j : [j]).forEach(deliver); } catch { log(`unparsable reply HTTP ${res.status}: ${text.slice(0, 200)}`); } }
+    if (text.trim()) { try { const j = JSON.parse(text); (Array.isArray(j) ? j : [j]).forEach(own); } catch { log(`unparsable reply HTTP ${res.status}: ${text.slice(0, 200)}`); } }
   }
   return res.status;
 }

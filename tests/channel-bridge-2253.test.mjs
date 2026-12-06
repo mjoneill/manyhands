@@ -175,3 +175,40 @@ test('#2253 B7 a key the board refuses ends the bridge instead of a silent retry
     assert.ok(err?.error, 'the client gets an error reply for its initialize, not silence');
   } finally { await b.stop(); await stop(); }
 });
+
+/** A stub board: session s1 at birth, its stream held open and silent; a call on s1 gets the board's own 404 frame
+ *  (mcp-server.mjs jsonRpcError: {jsonrpc, error, id: null}); a fresh initialize gets s2, where calls are answered. */
+async function stubBoard() {
+  const http = await import('node:http');
+  const st = { inits: 0, holds: [] };
+  st.server = http.createServer((req, res) => {
+    const sid = req.headers['mcp-session-id'];
+    if (req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); st.holds.push(res); return; }
+    if (req.method === 'DELETE') { res.writeHead(200); return res.end(); }
+    let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => {
+      const m = JSON.parse(body);
+      const json = (code, obj, h = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...h }); res.end(JSON.stringify(obj)); };
+      if (m.method === 'initialize') { st.inits++; return json(200, { jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { experimental: { 'claude/channel': {} } }, serverInfo: { name: 'stub', version: '1' } } }, { 'mcp-session-id': `s${st.inits}` }); }
+      if (m.id === undefined) { res.writeHead(202); return res.end(); }
+      if (sid === 's1') return json(404, { jsonrpc: '2.0', error: { code: -32001, message: 'Session not found — re-initialize' }, id: null });
+      return json(200, { jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'conversation_post' }] } });
+    });
+  });
+  await new Promise((r) => st.server.listen(0, '127.0.0.1', r));
+  st.url = `http://127.0.0.1:${st.server.address().port}/mcp`;
+  st.stop = () => new Promise((r) => { for (const h of st.holds) h.destroy(); st.server.close(() => r()); });
+  return st;
+}
+
+test('#2253 B8 a call that lands on a reaped session gets its real answer, and the board\'s 404 frame (id null) never reaches the client', async () => {
+  const st = await stubBoard();
+  const b = startBridge(st.url, { keyFile: KEY_FILE });
+  try {
+    await b.init();
+    const t = await b.request('tools/list');
+    assert.ok(t.result?.tools?.length, `the call is answered on a fresh session: ${JSON.stringify(t).slice(0, 300)}`);
+    assert.equal(st.inits, 2, 'anti-vacuity: the call really did land on the reaped session and force a re-handshake');
+    const bad = b.msgs.filter((m) => m.id === null || (m.error && m.id === undefined && !m.method));
+    assert.deepEqual(bad, [], 'no JSON-RPC frame with a null id is forwarded: Claude Code drops the connection on it');
+  } finally { await b.stop(); await st.stop(); }
+});
