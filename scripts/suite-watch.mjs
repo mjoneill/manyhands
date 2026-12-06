@@ -37,6 +37,7 @@ import { rmTreeForce, withSystemBins } from './watch-env.mjs';   // #1417
 import { parseTap, classify, loadExclusions, loadRequired, verdictLine } from './suite-watch-verdict.mjs';   // #1637
 import { HOST_GUARD_EXIT } from './host-guard.mjs';   // #1799
 import { hungFilesIn, timeoutReading } from './suite-watch-timeout.mjs';   // #1778
+import { seatBearerHeaders } from '../core/seat-bearer.mjs';   // #310 the board key when SCRUM_SEAT_TOKEN_FILE names one
 
 const REPO = process.env.SUITE_WATCH_REPO
   || path.join(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -408,7 +409,7 @@ for (const body of bodies) {
     try {
       const res = await fetch(POST_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...seatBearerHeaders() },
         body: JSON.stringify({ body, author: 'board' }),
         signal: AbortSignal.timeout(5000),
       });
