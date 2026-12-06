@@ -175,6 +175,9 @@ export const GAP_PREFACE = 'This passage comes from inside a longer source. A fi
 /** #2273: how long a window waits, after the provider refuses it 429, before its one retry. */
 export const RATE_LIMIT_BACKOFF_MS = 5000;
 
+/** The extraction prompt the service runs when SCRUM_EXTRACT_PROMPT is not set; the bench uses the same one, so it measures what runs. */
+export const DEFAULT_PROMPT = 'Extract what this source says: its concepts, the claims it makes about them, and a short synopsis.';
+
 export function windowsOf(blocks, maxChars) {
   const out = []; let from = 0; let size = 0;
   for (let i = 0; i < blocks.length; i += 1) {

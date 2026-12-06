@@ -48,21 +48,14 @@
  */
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
-import { createExtractor, extractorRegistry } from '../core/knowledge-extraction.mjs';
+import { createExtractor, extractorRegistry, DEFAULT_PROMPT } from '../core/knowledge-extraction.mjs';
 import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
-import { createYouTubeFetcher, withYouTube, createYouTubePlaylistFetcher, withYouTubePlaylist } from '../core/knowledge-extraction-youtube.mjs';
-import { createFetcher } from '../core/knowledge-extraction-fetch.mjs';
-import { withArxiv } from '../core/knowledge-extraction-arxiv.mjs';
-import { createGitHubFetcher, withGitHub } from '../core/knowledge-extraction-github.mjs';
-import { createCourseFetcher, withCourse } from '../core/knowledge-extraction-course.mjs';
-import { withKaggleWhitepaper } from '../core/knowledge-extraction-kaggle.mjs';   // #2268
-import { pdfBytesToText } from '../core/knowledge-extraction-file.mjs';
+import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
 
 const ACTOR = 'extractor';
-const DEFAULT_PROMPT = 'Extract what this source says: its concepts, the claims it makes about them, and a short synopsis.';
 
 function need(name, hint) {
   const v = process.env[name];
@@ -112,15 +105,9 @@ async function main() {
   const board = createRestBoard({ baseUrl: BOARD, token, by: ACTOR });
   const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR, windowConcurrency: extractWindowConcurrency(), reasoning: extractReasoning() });   // #2273, #2276
-  // #2256 slice 2: a video link is read from its transcript (yt-dlp; SCRUM_EXTRACT_YTDLP names the binary), every other link
-  // from its page, as before. A video page fetched as a page is its title and footer, nothing a claim can rest on.
-  const pageFetcher = createFetcher({ allowHttp: ALLOW_HTTP, allowPrivate: ALLOW_PRIVATE, convertPdf: (bytes) => pdfBytesToText(bytes) });
-  // #2256 slice 3: a repo root is read by its structure (README + numbered lesson READMEs, one commit), through the same pinned fetcher
-  const ytBin = process.env.SCRUM_EXTRACT_YTDLP || 'yt-dlp';
-  const readVideo = createYouTubeFetcher({ bin: ytBin });
-  // #2186 — a playlist link is read as its videos (outermost: a page fetch of a playlist fails on its ~18 KB of headers)
-  const fetchSource = withYouTubePlaylist(withYouTube(withGitHub(withCourse(withArxiv(withKaggleWhitepaper(pageFetcher)), createCourseFetcher({ fetchSource: pageFetcher })), createGitHubFetcher({ fetchSource: pageFetcher })), readVideo),
-    createYouTubePlaylistFetcher({ bin: ytBin, readVideo }));
+  // #2256: every kind of link is read through ONE chain, built in core/knowledge-extraction-sources.mjs, the one place the
+  // bench (scripts/extract-bench.mjs) builds it too, so the bench measures what the service reads.
+  const fetchSource = createSourceFetcher({ allowHttp: ALLOW_HTTP, allowPrivate: ALLOW_PRIVATE, ytdlp: process.env.SCRUM_EXTRACT_YTDLP || 'yt-dlp' });
   // #1862 — each run reports itself in the room: one post when it starts, one when it ends or fails. Never a stream, and
   // a refused post never fails a job (createAnnouncer returns the error; the tick counts it in reportErrors).
   // SCRUM_EXTRACT_REPORTS=0 turns the posts off.
