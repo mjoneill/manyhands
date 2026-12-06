@@ -17,6 +17,7 @@
  *   W4  two card ids collapse to one row, count 2
  *   W5  /api/health is never recorded; an unknown bearer is recorded as unknown-credential and its value appears nowhere
  *   W6  /api/health reports only the total; the rows are at /api/auth/would-refuse
+ *   W7  under `required` nothing is recorded: a real refusal is not a would-refuse
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -108,4 +109,17 @@ test('#310 W6 health carries only the total; the rows live behind /api/auth/woul
   assert.equal(typeof h.json.auth.wouldRefuse, 'number', 'a count');
   assert.equal(h.json.auth.wouldRefuse, (await report()).total);
   assert.ok(!JSON.stringify(h.json).includes('would-refuse-310-no-such-role'), 'no rows in health');
+});
+
+test('#310 W7 under `required` a real refusal is NOT also recorded as a would-refuse (the list stays observe-only)', async () => {
+  const strict = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_SEAT_TOKENS: TOKENS, SCRUM_AUTH: 'required' } });
+  try {
+    const refusedR = await fetch(`${strict.baseUrl}/api/board/status`);
+    assert.equal(refusedR.status, 401, 'anti-vacuity: the request really is refused');
+    const rep = await fetch(`${strict.baseUrl}/api/auth/would-refuse`, { headers: { authorization: `Bearer ${KEY}` } });
+    assert.equal(rep.status, 200);
+    const j = await rep.json();
+    assert.equal(j.mode, 'required');
+    assert.equal(j.total, 0, 'a refusal that happened is not a refusal that would happen');
+  } finally { await strict.stop(); }
 });

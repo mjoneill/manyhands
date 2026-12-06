@@ -16411,7 +16411,7 @@ function handleRequest(req, res) {
     }
   }
   const decision = authDecision({ binding, mode: AUTH_MODE, need: needFor(method, urlPath) });
-  if (!decision.enforced) {   // #310 observe: ask what `required` would say, and record a refusal without acting on it
+  if (AUTH_MODE === 'observe') {   // #310 observe ONLY: ask what `required` would say, and record a refusal without acting on it. Not `!decision.enforced`: a real refusal carries no `enforced`, so under `required` that would log every refusal here under the wrong name
     WOULD_REFUSE.record({ decision: authDecision({ binding, mode: 'required', need: needFor(method, urlPath) }), method, urlPath, binding, userAgent: req.headers['user-agent'] });
   }
   if (!decision.ok) {
