@@ -50,6 +50,7 @@ import { createIntake } from '../core/knowledge-extraction-intake.mjs';
 import { createYouTubeFetcher, withYouTube } from '../core/knowledge-extraction-youtube.mjs';
 import { createFetcher } from '../core/knowledge-extraction-fetch.mjs';
 import { createGitHubFetcher, withGitHub } from '../core/knowledge-extraction-github.mjs';
+import { pdfBytesToText } from '../core/knowledge-extraction-file.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
 
@@ -106,7 +107,7 @@ async function main() {
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR });
   // #2256 slice 2: a video link is read from its transcript (yt-dlp; SCRUM_EXTRACT_YTDLP names the binary), every other link
   // from its page, as before. A video page fetched as a page is its title and footer, nothing a claim can rest on.
-  const pageFetcher = createFetcher({ allowHttp: ALLOW_HTTP, allowPrivate: ALLOW_PRIVATE });
+  const pageFetcher = createFetcher({ allowHttp: ALLOW_HTTP, allowPrivate: ALLOW_PRIVATE, convertPdf: (bytes) => pdfBytesToText(bytes) });
   // #2256 slice 3: a repo root is read by its structure (README + numbered lesson READMEs, one commit), through the same pinned fetcher
   const fetchSource = withYouTube(withGitHub(pageFetcher, createGitHubFetcher({ fetchSource: pageFetcher })), createYouTubeFetcher({ bin: process.env.SCRUM_EXTRACT_YTDLP || 'yt-dlp' }));
   // #1862 — each run reports itself in the room: one post when it starts, one when it ends or fails. Never a stream, and

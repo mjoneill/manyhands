@@ -25,6 +25,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ingestSource } from './knowledge-extraction.mjs';
@@ -128,6 +129,19 @@ export function convertFile(file, { exec = execFileSync } = {}) {
   const text = c.run(file, exec);
   if (typeof text !== 'string' || !text.trim()) throw new Error(`${c.converter} produced no text from ${path.basename(file)}${c.empty}; nothing was sent anywhere`);
   return { text, from: c.from, converter: c.converter, paged: c.paged };
+}
+
+/**
+ * #2256: the bytes of a PDF fetched from a shared link, converted here by the same path as a named file (pdftotext +
+ * rejoin), so a remote PDF keeps its page breaks and is cited by page. The bytes go to a temp file that is always removed.
+ */
+export function pdfBytesToText(bytes, { exec = execFileSync, tmpRoot = os.tmpdir() } = {}) {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, 'kx-pdf-'));
+  try {
+    const file = path.join(dir, 'source.pdf');
+    fs.writeFileSync(file, bytes);
+    return convertFile(file, { exec }).text;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 // #1894 — pageOfBlock is stated once, in core/knowledge-blocks.mjs (no imports), and re-exported here for its earlier callers

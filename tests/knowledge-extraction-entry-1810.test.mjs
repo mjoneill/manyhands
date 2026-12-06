@@ -233,3 +233,34 @@ fs.copyFileSync(${JSON.stringify(path.join(DIR, 'fake.vtt'))}, out);
   const hash = crypto.createHash('sha256').update(text).digest('hex');
   assert.equal((await q(`SELECT ?a WHERE { ?a <${RS}expressedIn> <https://scrumboard.local/source/${hash}/block/1> }`)).length, 1, 'the claim is anchored to the transcript block that starts at 00:05');
 });
+
+test('#2256 R14p — a shared link to a PDF is read: the entry converts it here and the model reads its pages, where before it was refused as "unsupported content type"', { skip: SKIP }, async (t) => {
+  try { (await import('node:child_process')).execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); } catch { t.skip('pdftotext is not installed'); return; }
+  // many short lines on a full page: pdftotext crops text that runs past the page edge
+  const page = (n, lines) => { const body = `BT /F1 10 Tf 12 TL 20 760 Td ${lines.map((l) => `(${l}) Tj T*`).join(' ')} ET`;
+    return `${n} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${n + 1} 0 R /Resources << /Font << /F1 9 0 R >> >> >> endobj\n`
+      + `${n + 1} 0 obj << /Length ${body.length} >> stream\n${body}\nendstream endobj\n`; };
+  const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj\n'
+    // each page long enough that the whole clears the 700-character floor a page needs to be read (#2256 slice 1)
+    + page(3, ['A harness is the layer between a model and the world.', ...Array.from({ length: 10 }, (_, i) => `Line ${i} of the first page goes on about tools.`)])
+    + page(5, ['The second page makes a different claim.', ...Array.from({ length: 10 }, (_, i) => `Line ${i} of the second page is about the loop.`)])
+    + '9 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n', 'latin1');
+  const pdfSite = http.createServer((req, res) => { res.setHeader('content-type', 'application/pdf'); res.end(pdf); });
+  await new Promise((r) => pdfSite.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${pdfSite.address().port}/paper.pdf`;
+    const before = provider.seen.length;
+    await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `the paper: ${url}` }) });
+    const r = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });
+    assert.equal(r.status, 0, `exit 0 (stderr: ${r.stderr.slice(0, 800)})`);
+    const summary = JSON.parse(r.stdout.trim().split('\n').pop());
+    assert.deepEqual(summary.failed.filter((f) => f.url === url), [], `not refused (${JSON.stringify(summary.failed)})`);
+    const job = summary.started.find((s) => s.url === url);
+    assert.ok(job, `the PDF became a job (${r.stdout.slice(0, 600)})`);
+    // the first new call is the reading (the fake provider's fixed "block 1" may also cost one bounded span repair after it)
+    assert.ok(provider.seen.length > before, 'the model was asked');
+    const read = provider.seen[before].body.messages[1].content;
+    assert.match(read, /A harness is the layer between a model and the world\./, 'the model read the PDF\'s text');
+    assert.match(read, /\fThe second page/, 'with its page break kept');
+  } finally { await new Promise((r) => pdfSite.close(r)); }
+});
