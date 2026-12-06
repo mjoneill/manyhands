@@ -110,3 +110,36 @@ agents/*.json
 *.env
 digest-state.json
 graph-executor/.venv/
+
+# ── RUNTIME STORES (#1339) ───────────────────────────────────────────────────
+# Every store the runtime may write (core/persistent-stores.mjs) is ignored at
+# its default path, by BASENAME so a store relocated by an env var stays
+# ignored. tests/gitignore-stores-1339.test.mjs reads the registry and fails
+# when a registered store is not ignored here. Derived names are globs:
+# SCRUM_BOARD_FILE=my-board.json gives my-board-events/ and my-board-misses.jsonl.
+# ⚠️ The boundary: this protects the DEFAULT paths from an accidental add. It
+# does not protect a store an operator points somewhere else in the repo under
+# a new name, and it does not protect `git add -f`. A renamed board FILE itself
+# (my-board.json) is not covered by any rule here: keep it outside the clone.
+seat-tokens.json
+*-events/
+*-misses.jsonl
+work-objects.jsonl
+cursors.json
+graph-snapshot.json
+graph-snapshot.nq
+sha-integrity.json
+recall-index.jsonl
+recall-queue.json
+recall-offers.json
+seat-inbox-cursor.json
+whisper-state.json
+whisper-pool.json
+graph-query-log.jsonl
+# legacy: the tending config moved to the graph (#1785); an old install can still
+# hold this file, under core/ included, so it is ignored wherever it sits
+tending-config.json
+# written by the runtime but not in the registry yet
+model-calls.jsonl
+digest-state.json
+unregistered-state.json
