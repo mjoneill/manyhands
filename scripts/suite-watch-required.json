@@ -253,5 +253,6 @@
   "tests/knowledge-extraction-windows-2256.test.mjs",
   "tests/knowledge-extraction-hollow-2256.test.mjs",
   "tests/seat-alias-2258.test.mjs",
-  "tests/knowledge-extraction-timeout-2259.test.mjs"
+  "tests/knowledge-extraction-timeout-2259.test.mjs",
+  "tests/knowledge-extraction-unicode-names-2260.test.mjs"
 ]

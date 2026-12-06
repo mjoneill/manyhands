@@ -84,8 +84,13 @@ export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
 export { blocksOf };
 export function conceptIri(name) {
   const slug = String(name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  if (!slug) throw new Error(`a concept needs a name (${JSON.stringify(name)})`);
-  return `${ENTITY}concept/${slug}`;
+  if (slug) return `${ENTITY}concept/${slug}`;
+  // #2260: a name with no ASCII letter or digit ("β", "日本語") is slugged from its letters and digits in any script,
+  // percent-encoded. The ASCII slug above is untouched, so no concept already in the graph splits ("café" is still `caf`),
+  // and an encoded slug always carries a "%", so it can never equal an ASCII one.
+  const word = String(name).normalize('NFKC').trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+  if (!word) throw new Error(`a concept needs a name (${JSON.stringify(name)})`);
+  return `${ENTITY}concept/${encodeURIComponent(word)}`;
 }
 
 /** #2256: the characters of numbered source text sent in one model call. About 3k tokens of source per call. */
@@ -122,6 +127,8 @@ export function validateItem(item, blocks, synthetic = null) {
   // the floor (PO, 51171 finding 3): a one-word span anchors anything, so a span is at least three words, or the whole block
   if (item.span.trim().split(/\s+/).length < SPAN_MIN_WORDS && item.span.trim() !== blocks[item.block].trim()) return { ok: false, reason: 'span-mismatch', detail: `the span is shorter than three words and is not the whole block: a degenerate span anchors nothing` };
   for (const f of ['subject', 'object']) if (typeof item[f] !== 'string' || !item[f].trim()) return { ok: false, reason: 'bad-shape', detail: `${f} is required` };
+  // #2260: a name with no letter or digit in any script names no concept: refuse THIS item, never the whole run
+  for (const f of ['subject', 'object']) { try { conceptIri(item[f]); } catch { return { ok: false, reason: 'bad-shape', detail: `${f} ${JSON.stringify(item[f])} has no letter or digit, so it names no concept` }; } }
   if (predicateTerm(item.predicate) === null) return { ok: false, reason: 'bad-shape', detail: `predicate must be a prefixed term, one plain word, or a phrase of 2–${PHRASE_MAX_WORDS} plain words, got ${JSON.stringify(item.predicate)}` };
   return { ok: true };
 }
