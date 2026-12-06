@@ -227,6 +227,19 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     messages: [{ role: 'system', content: SYSTEM_PROMPT(prompt, registry) }, { role: 'user', content: user }],
     response_format: { type: 'json_schema', json_schema: { name: 'extraction', strict: true, schema: ITEM_SCHEMA } },
   });
+  /** #2256: the closing request: every window's claims in text order, evenly thinned to one window's size, the last always kept. */
+  function summaryRequest(items, n) {
+    const lines = items.map((it) => `[${it.block}] ${typeof it.gist === 'string' && it.gist.trim() ? it.gist.trim() : `${it.subject} ${it.predicate} ${it.object}`}`);
+    let kept = lines;
+    const total = lines.reduce((a, l) => a + l.length + 1, 0);
+    if (total > windowChars && lines.length > 1) {
+      const room = Math.max(2, Math.floor(lines.length * windowChars / total));
+      kept = Array.from({ length: room }, (_, k) => lines[Math.round(k * (lines.length - 1) / (room - 1))]);
+    }
+    return `This source was read in ${n} windows. These are the claims found across ALL of it, in order, each with its block number. `
+      + 'Write the title and synopsis for the WHOLE source from them, its ending included. Return {"title": "...", "synopsis": "...", "items": []}.'
+      + `\n\n${kept.join('\n')}`;
+  }
   // every line keeps the block's GLOBAL index, so an item names the same block whichever window it came from
   const numberedWindow = (blocks, [from, to]) => blocks.slice(from, to).map((b, k) => `[${from + k}] ${b}`).join('\n');
 
@@ -282,12 +295,22 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     // a window that failed is a hole in the reading: the run is partial, never complete (#2256)
     const outcome = items.length === 0 ? 'failed' : (rejected.length > 0 || failedWindows > 0) ? 'partial' : 'complete';
     // the title and synopsis are strings or nothing: the schema is closed, a number or a list is not a title (R10b)
-    const title = typeof first.json?.title === 'string' && first.json.title.trim() ? first.json.title.trim() : null;
-    const synopsis = typeof first.json?.synopsis === 'string' && first.json.synopsis.trim() ? first.json.synopsis.trim() : null;
+    const named = (j) => ({ title: typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null,
+      synopsis: typeof j?.synopsis === 'string' && j.synopsis.trim() ? j.synopsis.trim() : null });
+    let { title, synopsis } = named(first.json);
+    // #2256 (review a0007e07): the first window sees only the opening, so a long source's title and synopsis are written in ONE
+    // closing call from the claims of every window, the last included. If it fails, the first window's stand: a summary that
+    // could not be rewritten is not a hole in the reading, so neither the outcome nor the R6 counters change.
+    let synopsisFrom = windows.length > 1 ? 'first-window' : 'whole';
+    if (windows.length > 1 && items.length > 0) {
+      const closing = await send(body(modelKey, prompt, summaryRequest(items, windows.length)));
+      const better = closing.ok ? named(closing.json) : {};
+      if (better.title && better.synopsis) { ({ title, synopsis } = better); synopsisFrom = 'whole'; }
+    }
     // #1870: the main call's verdict, for the report. With windows, a window that did not finish speaks for the run; else the first.
     const verdict = verdicts.find((v) => v.finished === false) ?? verdicts[0] ?? {};
     return { proposals: proposed.length, items, rejected, counters, repairs, outcome, title, synopsis, stopReason: verdict.stopReason ?? null,
-      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows } };
+      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, synopsis: synopsisFrom } };
   }
 
   /**
