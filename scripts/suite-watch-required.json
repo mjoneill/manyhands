@@ -246,5 +246,6 @@
   "tests/restart-mcp-2159.test.mjs",
   "tests/claim-wait-2160.test.mjs",
   "tests/fanout-floor-seats-731.test.mjs",
-  "tests/stale-claims-wait-2166.test.mjs"
+  "tests/stale-claims-wait-2166.test.mjs",
+  "tests/graph-executor-host-guard-2243.test.mjs"
 ]
