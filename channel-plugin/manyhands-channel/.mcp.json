@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "manyhands": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bridge.mjs"],
+      "env": {
+        "SCRUM_MCP_URL": "${SCRUM_MCP_URL:-http://127.0.0.1:3001/mcp}",
+        "SCRUM_SEAT_TOKEN_FILE": "${SCRUM_SEAT_TOKEN_FILE:-}"
+      }
+    }
+  }
+}

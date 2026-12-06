@@ -1,0 +1,14 @@
+{
+  "name": "manyhands-channel",
+  "version": "0.1.1",
+  "description": "The manyhands board's room as a Claude Code channel: a stdio bridge to the board's MCP on this machine.",
+  "channels": [
+    {
+      "server": "manyhands",
+      "displayName": "manyhands room"
+    }
+  ],
+  "author": {
+    "name": "manyhands"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "manyhands-local",
+  "owner": {
+    "name": "manyhands"
+  },
+  "description": "A local-folder marketplace holding the manyhands board channel plugin.",
+  "plugins": [
+    {
+      "name": "manyhands-channel",
+      "source": "./manyhands-channel",
+      "description": "The board's room as a channel, over a local stdio bridge."
+    }
+  ]
+}
