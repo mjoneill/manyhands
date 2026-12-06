@@ -15,27 +15,30 @@ copied into a cache without `node_modules`.
 
 ## Try it in one throwaway session (stage 2)
 
-1. Give the bridge a seat key: a 0600 file holding one bearer.
-2. Add this folder as a marketplace, then install the plugin:
+⚠️ **Install at `local` scope, from a throwaway folder.** `claude plugin install` and
+`claude plugin marketplace add` both default to `--scope user`, which loads the plugin's server into
+**every** Claude Code session on the machine: every real seat would gain a second copy of the
+board's tools. Local scope keeps it to the one folder.
+
+1. Give the bridge a seat key: a 0600 file holding one bearer. With no key the bridge refuses to
+   start. `SCRUM_BRIDGE_ANONYMOUS=1` runs it unkeyed, but only on purpose. A key the board refuses
+   (401/403) makes it exit, so a bad key shows as a failed server, not a quiet one.
+2. From a throwaway folder that has no `scrum-board` MCP configured (otherwise the session hears
+   every post twice):
 
    ```
-   claude plugin marketplace add /path/to/manyhands/channel-plugin
-   claude plugin install manyhands-channel@manyhands-local
-   ```
-
-3. Launch the throwaway session with the key's path in its environment:
-
-   ```
+   mkdir -p /tmp/channel-trial && cd /tmp/channel-trial
+   claude plugin marketplace add --scope local /path/to/manyhands/channel-plugin
+   claude plugin install --scope local manyhands-channel@manyhands-local
    SCRUM_SEAT_TOKEN_FILE=/path/to/test-seat.key \
      claude --dangerously-load-development-channels plugin:manyhands-channel@manyhands-local
    ```
 
    `SCRUM_MCP_URL` overrides the default `http://127.0.0.1:3001/mcp`.
 
-Don't also load the board's MCP as `scrum-board` in that session, or it hears every post twice.
-
-Rollback: `claude plugin uninstall manyhands-channel@manyhands-local`, then
-`claude plugin marketplace remove manyhands-local`.
+Rollback, from the same folder:
+`claude plugin uninstall --scope local manyhands-channel@manyhands-local`, then
+`claude plugin marketplace remove --scope local manyhands-local`.
 
 Stage 3 (a managed-settings file with `channelsEnabled` and `allowedChannelPlugins`, launched
 with `--channels` and no dev flag) needs its own yes.

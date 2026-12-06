@@ -11,6 +11,8 @@
  * What it adds:
  *   - the seat's key: SCRUM_SEAT_TOKEN_FILE names a file holding one bearer (the same contract as the board's posters)
  *   - the event stream: a GET held open on the session, reopened when it drops, so channel pushes keep arriving
+ *   - fail closed: a 401 or 403 from the board (an unknown, expired or revoked key) is logged once and the bridge EXITS,
+ *     so Claude Code shows the server as failed, instead of a seat that looks connected and hears nothing
  *   - recovery: when the board answers 404 for the session (an MCP restart reaped it), the bridge replays the client's
  *     own initialize and initialized ON ITS OWN, swallows that reply, and carries on. The client never sees it.
  *
@@ -18,7 +20,9 @@
  *
  * Env:
  *   SCRUM_MCP_URL             default http://127.0.0.1:3001/mcp
- *   SCRUM_SEAT_TOKEN_FILE     optional; unset = no Authorization header
+ *   SCRUM_SEAT_TOKEN_FILE     the seat's key. Unset, the bridge REFUSES TO START: an unkeyed seat would pass as an
+ *                             anonymous session today and be refused the day the board enforces keys (#310)
+ *   SCRUM_BRIDGE_ANONYMOUS=1  run with no key anyway, by name (tests, or a deliberate read-only probe)
  *   SCRUM_BRIDGE_RETRY_MAX_MS backoff ceiling for reopening the stream (default 10000)
  * stdout carries JSON-RPC only. Diagnostics go to stderr.
  */
@@ -31,7 +35,11 @@ const log = (...a) => process.stderr.write(`[manyhands-bridge] ${a.join(' ')}\n`
 
 function bearer() {
   const f = process.env.SCRUM_SEAT_TOKEN_FILE;
-  if (!f) return null;
+  if (!f) {
+    if (process.env.SCRUM_BRIDGE_ANONYMOUS === '1') { log('no key: running anonymous because SCRUM_BRIDGE_ANONYMOUS=1'); return null; }
+    log('SCRUM_SEAT_TOKEN_FILE is not set; refusing to start (set it to the seat\'s key file, or SCRUM_BRIDGE_ANONYMOUS=1 to run unkeyed on purpose)');
+    process.exit(2);
+  }
   let t;
   try { t = fs.readFileSync(f, 'utf8').trim(); } catch (e) { log(`SCRUM_SEAT_TOKEN_FILE is set but cannot be read (${e.code || 'error'}); exiting`); process.exit(2); }
   if (!t || /\s/.test(t)) { log('SCRUM_SEAT_TOKEN_FILE must hold exactly one token; exiting'); process.exit(2); }
@@ -84,9 +92,23 @@ async function readSse(body, onMessage) {
   }
 }
 
+/** The board refused our key: say so once and stop, so the failure is visible where the seat is launched. */
+function refused(status, where) {
+  log(`the board refused this key (HTTP ${status}, ${where}); exiting. Check the key in SCRUM_SEAT_TOKEN_FILE: unknown, expired or revoked.`);
+  closing = true;
+  setTimeout(() => process.exit(3), 50);   // let any error reply already written reach the client
+}
+
 /** POST one message. Messages the board returns go through `deliver`. Returns the HTTP status. */
 async function postRaw(msg, deliver) {
   const res = await fetch(URL_, { method: 'POST', headers: headers(), body: JSON.stringify(msg) });
+  if (res.status === 401 || res.status === 403) {
+    const text = await res.text().catch(() => '');
+    let j = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
+    if (msg.id !== undefined && !String(msg.id).startsWith('bridge-')) deliver(j?.error ? { ...j, id: msg.id } : { jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: `board MCP refused this key: HTTP ${res.status}` } });
+    refused(res.status, msg.method || 'reply');
+    return res.status;
+  }
   const sid = res.headers.get('mcp-session-id');
   if (sid) sessionId = sid;
   if (res.status === 202 || res.status === 204) { await res.body?.cancel(); return res.status; }
@@ -119,7 +141,8 @@ function rehandshake() {
           log(`re-handshake ok (HTTP ${status}), new session`);
           return;
         }
-        log(`re-handshake refused (HTTP ${status})`);
+        if (status === 401 || status === 403) return;   // refused() has logged and is exiting
+        log(`re-handshake not accepted (HTTP ${status}); retrying`);
       } catch (e) { log(`re-handshake failed: ${e.cause?.code || e.message}`); }
       await new Promise((r) => setTimeout(r, backoff.ms));
       backoff.ms = Math.min(backoff.ms * 2, RETRY_MAX);
@@ -156,6 +179,7 @@ function openStream() {
       const ac = new AbortController(); streamAbort = ac;
       try {
         const res = await fetch(URL_, { method: 'GET', headers: { ...headers(), Accept: 'text/event-stream' }, signal: ac.signal });
+        if (res.status === 401 || res.status === 403) { await res.body?.cancel(); refused(res.status, 'event stream'); return; }
         if (res.status === 404 || res.status === 400) { await res.body?.cancel(); log(`stream: session gone (HTTP ${res.status})`); rehandshake(); return; }
         if (res.status !== 200) { await res.body?.cancel(); log(`stream: HTTP ${res.status}`); }
         else { wait = 250; await readSse(res.body, out); log('stream ended; reopening'); }

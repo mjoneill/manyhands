@@ -11,6 +11,8 @@
  *   B3  given SCRUM_SEAT_TOKEN_FILE the session binds to that seat; without it, it does not (CONTROL)
  *   B4  after an MCP restart on the same port, a post reaches the bridge with NO call from the client (today's seats need one, #624),
  *       and a tools/call answers too
+ *   B6  FAIL CLOSED: no key file and no SCRUM_BRIDGE_ANONYMOUS → it exits non-zero at once, naming the variable
+ *   B7  a key the board refuses (401 under `required`) → it exits non-zero, it does not retry forever
  *   B5  the plugin's files agree: plugin.json channels[].server names a key in .mcp.json; marketplace.json lists the plugin by the same name
  */
 import { test, after } from 'node:test';
@@ -32,10 +34,11 @@ fs.writeFileSync(KEY_FILE, 'tok-ada\n', { mode: 0o600 });
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 /** The bridge as Claude Code runs it: a child speaking newline-delimited JSON-RPC on stdio. */
-function startBridge(mcpUrl, { keyFile } = {}) {
+function startBridge(mcpUrl, { keyFile, anonymous = false } = {}) {
   const env = { ...process.env, SCRUM_MCP_URL: mcpUrl, SCRUM_BRIDGE_RETRY_MAX_MS: '500' };
-  delete env.SCRUM_SEAT_TOKEN_FILE;
+  delete env.SCRUM_SEAT_TOKEN_FILE; delete env.SCRUM_BRIDGE_ANONYMOUS;
   if (keyFile) env.SCRUM_SEAT_TOKEN_FILE = keyFile;
+  if (anonymous) env.SCRUM_BRIDGE_ANONYMOUS = '1';
   const child = spawn(process.execPath, [BRIDGE], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const msgs = []; const waiters = []; let buf = ''; let err = '';
   child.stderr.on('data', (d) => { err += d; });
@@ -69,7 +72,8 @@ function startBridge(mcpUrl, { keyFile } = {}) {
     return r;
   };
   const channel = (re, ms) => waitFor((m) => m.method === 'notifications/claude/channel' && re.test(String(m.params?.content ?? '')), ms, `channel post ${re}`);
-  return { child, msgs, send, request, init, channel, stderr: () => err, stop: () => new Promise((r) => { if (child.exitCode !== null || child.signalCode !== null) return r(); child.once('exit', r); child.stdin.end(); setTimeout(() => child.kill('SIGKILL'), 2000); }) };
+  const exited = (ms) => new Promise((r) => { if (child.exitCode !== null) return r(child.exitCode); const t = setTimeout(() => r(null), ms); child.once('exit', (c) => { clearTimeout(t); r(c); }); });
+  return { child, msgs, exited, send, request, init, channel, stderr: () => err, stop: () => new Promise((r) => { if (child.exitCode !== null || child.signalCode !== null) return r(); child.once('exit', r); child.stdin.end(); setTimeout(() => child.kill('SIGKILL'), 2000); }) };
 }
 const post = (rest, body) => fetch(`${rest.baseUrl}/api/conversations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ author: 'bo', body }) });
 const seatsBound = async (mcp) => (await (await fetch(`${mcp.baseUrl}/channel/status`)).json()).seats ?? {};
@@ -93,7 +97,7 @@ test('#2253 B1–B3 the bridge carries the board\'s own MCP: its capability, its
 
   // B3 CONTROL: no key, no binding
   const pair2 = await startPair({ board: makeBoardFixture({ cards: [], conversations: [] }), mcpEnv: { SCRUM_SEAT_TOKENS: TOKENS } });
-  const bare = startBridge(pair2.mcp.mcpUrl);
+  const bare = startBridge(pair2.mcp.mcpUrl, { anonymous: true });   // anonymous only when asked for by name
   try {
     await bare.init();
     await new Promise((res) => setTimeout(res, 300));
@@ -146,4 +150,28 @@ test('#2253 B5 the plugin\'s files agree with each other', () => {
   assert.ok(market.name && market.owner?.name, 'a marketplace needs a name and an owner');
   const srv = mcpCfg.mcpServers[plugin.channels[0].server];
   assert.ok(srv.args.some((a) => a.includes('${CLAUDE_PLUGIN_ROOT}/bridge.mjs')), 'it runs the bridge from the installed plugin root');
+});
+
+test('#2253 B6 with no key and no explicit anonymous opt-in, the bridge refuses to start', async () => {
+  const b = startBridge('http://127.0.0.1:9/mcp');
+  try {
+    const code = await b.exited(5000);
+    assert.ok(code !== null && code !== 0, `it exits non-zero (got ${code})`);
+    assert.match(b.stderr(), /SCRUM_SEAT_TOKEN_FILE/, 'and names the variable');
+    assert.equal(b.msgs.length, 0, 'nothing on stdout');
+  } finally { await b.stop(); }
+});
+
+test('#2253 B7 a key the board refuses ends the bridge instead of a silent retry loop', async () => {
+  const { mcp, stop } = await startPair({ board: makeBoardFixture({ cards: [], conversations: [] }), mcpEnv: { SCRUM_SEAT_TOKENS: TOKENS, SCRUM_AUTH: 'required' } });
+  const nobody = path.join(TMP, 'nobody.key'); fs.writeFileSync(nobody, 'tok-nobody\n', { mode: 0o600 });
+  const b = startBridge(mcp.mcpUrl, { keyFile: nobody });
+  try {
+    b.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'bridge-test', version: '1' } } });
+    const code = await b.exited(8000);
+    assert.ok(code !== null && code !== 0, `it exits non-zero within 8 s (got ${code}); stderr:\n${b.stderr().slice(-800)}`);
+    assert.match(b.stderr(), /refused|401/i);
+    const err = b.msgs.find((m) => m.id === 1);
+    assert.ok(err?.error, 'the client gets an error reply for its initialize, not silence');
+  } finally { await b.stop(); await stop(); }
 });
