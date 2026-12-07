@@ -101,9 +101,21 @@ export function conceptIri(name) {
  * record a window's size, so a per-size formula would be a guess.
  */
 export const WINDOW_MAX_TOKENS = 65_536;
-/** #2264: what a failed window's ONE retry changes. The first call sends no sampling (the provider's default), so the
- *  retry differs from it by construction; a repeating loop is the failure it is meant to break. */
-export const RETRY_SAMPLING = Object.freeze({ seed: 2264, temperature: 0.7 });
+/** #2276: what a failed window's ONE retry changes: the model's REASONING is turned off. The two failures read on 12-07
+ *  spent every output token reasoning (a checklist that never closed) and wrote no answer, and both came from #2264's
+ *  retry sampling (seed 2264, temperature 0.7), which this replaces. Off is not a bound: the output cap and the deadline
+ *  stay on the retry. It costs span accuracy (about half the spans valid, against about 80% with reasoning, 4 calls), so
+ *  it is the retry's setting, not the first call's: a lost window is worth more as half-anchored claims than as none. */
+export const RETRY_REASONING = Object.freeze({ reasoning: Object.freeze({ enabled: false }) });
+/** #2276: the reasoning setting of every other call: null (send nothing, the provider's default), {enabled:false}, or
+ *  {max_tokens:n}. The budget is a HINT on this model (15,013 reasoning tokens when 8,000 were asked), not a bound. */
+export function checkReasoning(r) {
+  if (r === null || r === undefined) return null;
+  const keys = r && typeof r === 'object' && !Array.isArray(r) ? Object.keys(r) : null;
+  if (keys?.length === 1 && r.enabled === false) return { enabled: false };
+  if (keys?.length === 1 && Number.isSafeInteger(r.max_tokens) && r.max_tokens > 0) return { max_tokens: r.max_tokens };
+  throw new Error(`reasoning must be null, {enabled: false} or {max_tokens: <positive whole number>} (got ${JSON.stringify(r)})`);
+}
 
 /** #2256: the characters of numbered source text sent in one model call. About 3k tokens of source per call. */
 export const WINDOW_CHARS = 12000;
@@ -211,11 +223,12 @@ export function createLimiter(n) {
 }
 
 export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS, maxCalls = MAX_CALLS,
-  windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS } = {}) {
+  windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS, reasoning = null } = {}) {
   for (const [k, v] of Object.entries({ graphClient, runs, model, registry })) if (!v) throw new Error(`createExtractor needs ${k}`);
   if (!Number.isInteger(windowChars) || windowChars < 1) throw new Error(`createExtractor: windowChars must be a positive integer, got ${JSON.stringify(windowChars)}`);
   if (!Number.isInteger(windowConcurrency) || windowConcurrency < 1) throw new Error(`createExtractor: windowConcurrency must be a positive integer, got ${JSON.stringify(windowConcurrency)}`);
   if (!Number.isInteger(backoffMs) || backoffMs < 0) throw new Error(`createExtractor: backoffMs must be a whole number of milliseconds, got ${JSON.stringify(backoffMs)}`);
+  const reasoningSet = checkReasoning(reasoning);   // #2276: refused here, before any call
   const actorIri = `${ENTITY}person/${actor}`;
   const opId = () => `urn:ex:op/${crypto.randomUUID()}`;
 
@@ -274,9 +287,11 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       return { ok: true, json: r.json, stopReason, finished };
     } catch (e) { return { ok: false, failure: e?.message || String(e), timeout: e?.code === 'EXTRACT_TIMEOUT' }; }   // #2264: a timeout is never retried
   }
-  // #2264: every call is capped (WINDOW_MAX_TOKENS); `sampling` is set only on a failed window's retry
-  const body = (modelKey, prompt, user, sampling = null) => ({
-    model: modelKey, provider: { ...ZDR_PROVIDER }, max_tokens: WINDOW_MAX_TOKENS, ...(sampling ?? {}),
+  // #2264: every call is capped (WINDOW_MAX_TOKENS). #2276: every call carries the configured reasoning (none by default);
+  // `override` replaces it only on a failed window's retry (RETRY_REASONING)
+  const body = (modelKey, prompt, user, override = null) => ({
+    model: modelKey, provider: { ...ZDR_PROVIDER }, max_tokens: WINDOW_MAX_TOKENS, ...(reasoningSet ? { reasoning: { ...reasoningSet } } : {}),
+    ...(override ? { reasoning: { ...override.reasoning } } : {}),
     messages: [{ role: 'system', content: SYSTEM_PROMPT(prompt, registry) }, { role: 'user', content: user }],
     response_format: { type: 'json_schema', json_schema: { name: 'extraction', strict: true, schema: ITEM_SCHEMA } },
   });
@@ -326,7 +341,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       if (res === null || res.ok || res.timeout) return { res, again: undefined };
       // #2273: a 429 is the provider saying "slower": halve the bound and wait before the retry, rather than fail the share
       if (res.failure === 'http-429') { limiter.lower(); if (backoffMs > 0) await new Promise((r) => setTimeout(r, backoffMs)); }
-      return { res, again: await call(body(modelKey, prompt, user, RETRY_SAMPLING)) };
+      return { res, again: await call(body(modelKey, prompt, user, RETRY_REASONING)) };
     };
     const answers = await Promise.all(windows.map((w) => limiter.run(() => readWindow(w))));
     for (const { res: firstTry, again } of answers) {

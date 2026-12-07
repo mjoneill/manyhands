@@ -89,6 +89,17 @@ export function extractTimeoutMs(env = process.env) {
   return n;
 }
 
+/** #2276: SCRUM_EXTRACT_REASONING sets the reasoning of every extractor call but a failed window's retry (which is always
+ *  off): unset, empty or `default` = send nothing (unchanged); `off` = {enabled:false}; `budget:<n>` = {max_tokens:n}. */
+export function extractReasoning(env = process.env) {
+  const raw = env?.SCRUM_EXTRACT_REASONING;
+  if (raw === undefined || raw === '' || raw === 'default') return null;
+  if (raw === 'off') return { enabled: false };
+  const m = /^budget:([1-9][0-9]*)$/.exec(raw);
+  if (m && Number.isSafeInteger(Number(m[1]))) return { max_tokens: Number(m[1]) };
+  throw new Error(`SCRUM_EXTRACT_REASONING must be default, off or budget:<positive whole number> (got ${JSON.stringify(raw)})`);
+}
+
 /** #2273: how many windows of one source are extracted at once (default 4, the card's starting bound; 1 = one at a time). */
 export const EXTRACT_WINDOW_CONCURRENCY_DEFAULT = 4;
 export function extractWindowConcurrency(env = process.env) {
@@ -117,7 +128,7 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
     const wire = { ...body, model: id };
     const payload = JSON.stringify(wire);
     // #2264: the ledger records what this call was ALLOWED and how it sampled, so a capped or retried call is visible
-    const sampling = Object.fromEntries([['maxTokens', body?.max_tokens], ['seed', body?.seed], ['temperature', body?.temperature]]
+    const sampling = Object.fromEntries([['maxTokens', body?.max_tokens], ['seed', body?.seed], ['temperature', body?.temperature], ['reasoning', body?.reasoning]]
       .filter(([, v]) => v !== undefined && v !== null));
     const smp = Object.keys(sampling).length ? { sampling } : {};
     // #2259 — ONE deadline over the request AND the body. The signal closes a real socket; the race rejects even when a
