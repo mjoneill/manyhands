@@ -15,14 +15,29 @@
  *
  *   node scripts/deploy-yes-gate.mjs claim  --api URL --card N --sha <40 hex> --by WHO   → prints the run id
  *   node scripts/deploy-yes-gate.mjs settle --api URL --run ID --state S --by WHO [--note TEXT]
+ *   node scripts/deploy-yes-gate.mjs bootstrap-claim  --api URL --card N --sha <40 hex> --by WHO --clone DIR --serve DIR --claims-dir DIR
+ *                                                                                → prints the local claim file
+ *   node scripts/deploy-yes-gate.mjs bootstrap-settle --api URL --claim-file F --state S --by WHO [--note TEXT]
+ *
+ * BOOTSTRAP (PO ruling, 2026-12-07; the gap in the first shape was found in review): the first deploy carrying the gate
+ * runs against a board that predates it, which can neither store a digest ask nor hold a claim. `--bootstrap` is allowed
+ * only while that is DETECTED: the serve tree's DEPLOYED-SHA is not a descendant of DIGEST_ASK_COMMIT in the deploy
+ * clone. Its yes is a cleared permission whose object is the bare full sha being deployed, recorded by another seat.
+ * Before any production write it takes a LOCAL claim, a file created exclusively (O_EXCL) beside the operation lock, so a
+ * crash after the swap cannot reopen it; after the restart the board claim is created from that file.
  *   exit 0 done · 1 refused (a ⛔ line says why) · 2 bad input, nothing written
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 export const deployDigest = (sha) => `deploy:prod@${sha}`;
 export const claimKeyFor = (card, digest) => `${card}:${digest}`;
+/** The commit that taught the board digest asks (#2246 b), as it landed on main. A served tree descending from it has the gate. */
+export const DIGEST_ASK_COMMIT = 'c7b4c8fa642b919c2c1b237cd836f58eff4fd6c9';
 
 export class GateRefused extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -87,6 +102,89 @@ export async function settleRun({ api, runId, state, by, note, fetchImpl = fetch
   return r.json;
 }
 
+/** "bare sha <full> on card #N, recorded by <who> at <when>": what a bootstrap yes was, so its record stands on its own. */
+const describeBareYes = (sha, card, yes) => `bare sha ${sha} on card #${card}, recorded by ${yes.recordedBy} at ${yes.recordedAt ?? '(no time)'}`;
+
+/**
+ * The bootstrap claim. Resolves { claimFile, claimKey, digest, describe, served }; rejects with GateRefused
+ * (BAD_INPUT, CANNOT_TELL, BOOTSTRAP_CLOSED, NO_CARD, NO_YES, SELF_APPROVED, LOCAL_CLAIM_HELD) and writes nothing then.
+ */
+export async function claimBootstrap({ api, card, sha, by, clone, serve, claimsDir, fetchImpl = fetch }) {
+  if (!FULL_SHA.test(String(sha))) throw new GateRefused('BAD_INPUT', `the sha must be the full 40 lowercase hex characters (got ${JSON.stringify(sha)})`);
+  if (!/^[1-9][0-9]*$/.test(String(card))) throw new GateRefused('BAD_INPUT', `--yes takes a card number (got ${JSON.stringify(card)})`);
+  for (const [k, v] of Object.entries({ by, clone, serve, claimsDir })) if (typeof v !== 'string' || !v.trim()) throw new GateRefused('BAD_INPUT', `${k} is required for a bootstrap`);
+  let served = null;
+  try { served = fs.readFileSync(path.join(serve, 'DEPLOYED-SHA'), 'utf8').trim(); } catch { /* absent */ }
+  if (!FULL_SHA.test(String(served))) {
+    throw new GateRefused('CANNOT_TELL', `the serve tree ${serve} has no readable DEPLOYED-SHA, so whether the served board has digest asks cannot be told; a bootstrap needs that answer`);
+  }
+  const anc = spawnSync('git', ['-C', clone, 'merge-base', '--is-ancestor', DIGEST_ASK_COMMIT, served], { encoding: 'utf8' });
+  if (anc.status === 0) {
+    throw new GateRefused('BOOTSTRAP_CLOSED', `the served tree ${served} has digest asks (it descends from ${DIGEST_ASK_COMMIT}), so a bootstrap is closed: `
+      + 'deploy without --bootstrap, on a digest yes');
+  }
+  if (anc.status !== 1) {
+    throw new GateRefused('CANNOT_TELL', `git could not say whether ${served} descends from ${DIGEST_ASK_COMMIT} in ${clone} (${(anc.stderr || '').trim().slice(0, 160)})`);
+  }
+  const got = await call(api, 'GET', `/api/cards/${card}`, undefined, fetchImpl);
+  if (got.status !== 200) throw new GateRefused('NO_CARD', `card #${card} could not be read (HTTP ${got.status}), so no bootstrap yes was found for ${sha}`);
+  const blockers = Array.isArray(got.json?.blockers) ? got.json.blockers : [];
+  const yes = blockers.find((b) => b && b.kind === 'permission' && b.status === 'cleared' && String(b.object) === sha && b.recordedBy);
+  if (!yes) {
+    throw new GateRefused('NO_YES', `card #${card} holds no bootstrap yes for ${sha}. It has: ${describePermissions(blockers)}. The pre-gate board `
+      + 'stores a yes as a cleared permission whose object is exactly that bare full sha, recorded by a seat other than the one deploying.');
+  }
+  if (String(yes.recordedBy) === by) {
+    throw new GateRefused('SELF_APPROVED', `the bootstrap yes for ${sha} on card #${card} was recorded by ${by}, the seat deploying: a seat does not approve its own deploy`);
+  }
+  const digest = deployDigest(sha);
+  const claimKey = claimKeyFor(card, digest);
+  const describe = describeBareYes(sha, card, yes);
+  fs.mkdirSync(claimsDir, { recursive: true });
+  const claimFile = path.join(claimsDir, `${crypto.createHash('sha256').update(claimKey).digest('hex').slice(0, 40)}.json`);
+  const rec = { claimKey, digest, card: Number(card), sha, by, state: 'claimed', claimedAt: new Date().toISOString(), yes: describe, served };
+  try { fs.writeFileSync(claimFile, `${JSON.stringify(rec, null, 2)}\n`, { flag: 'wx' }); } catch (e) {
+    if (e?.code !== 'EEXIST') throw e;
+    let held = {}; try { held = JSON.parse(fs.readFileSync(claimFile, 'utf8')); } catch { /* unreadable is still held */ }
+    throw new GateRefused('LOCAL_CLAIM_HELD', `the bootstrap for ${digest} is held by a local claim (${claimFile}, state ${held.state ?? '?'}, by ${held.by ?? '?'} at ${held.claimedAt ?? '?'}). `
+      + 'A bootstrap is used once. An unknown is settled by hand: deploy-yes-gate.mjs bootstrap-settle --claim-file <that file> --state succeeded|failed --note <what you checked>');
+  }
+  return { claimFile, claimKey, digest, describe, served };
+}
+
+const LOCAL_MOVES = { claimed: new Set(['succeeded', 'failed', 'unknown']), unknown: new Set(['succeeded', 'failed']) };
+
+/**
+ * Settle a bootstrap: the local file first, then the board claim created from it (the board that can hold one is the
+ * one just deployed). The same state again only retries the board. Resolves { runId, state }.
+ */
+export async function settleBootstrap({ api, claimFile, state, by, note, fetchImpl = fetch }) {
+  let rec;
+  try { rec = JSON.parse(fs.readFileSync(claimFile, 'utf8')); } catch (e) { throw new GateRefused('BAD_INPUT', `the claim file ${claimFile} could not be read: ${e?.message ?? e}`); }
+  const from = rec.state;
+  if (from !== state) {
+    if (!LOCAL_MOVES[from]?.has(state)) throw new GateRefused('RUN_STATE', `the bootstrap claim is ${from}; it cannot move to ${state}`);
+    if (from === 'unknown' && !(typeof note === 'string' && note.trim())) {
+      throw new GateRefused('NOTE_REQUIRED', 'an unknown bootstrap is settled only with a note saying what you checked (for a deploy, what /api/version reported)');
+    }
+    rec = { ...rec, state, settledAt: new Date().toISOString(), settledBy: by, ...(note ? { note } : {}) };
+    const tmp = `${claimFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`); fs.renameSync(tmp, claimFile);
+  }
+  const boardNote = `bootstrap: the yes was the ${rec.yes}; local claim ${path.basename(claimFile)}${note ? `; ${note}` : ''}`;
+  const made = await call(api, 'POST', '/api/runs', { op: 'deploy', by: rec.by, claimKey: rec.claimKey }, fetchImpl);
+  let run;
+  if (made.status === 201) run = made.json;
+  else if (made.status === 409 && made.json?.run) run = made.json.run;
+  else throw new GateRefused('CLAIM_FAILED', `the local claim is ${state}, but the board claim for ${rec.claimKey} could not be made (HTTP ${made.status}: ${made.text.slice(0, 200)})`);
+  const runId = run.id;
+  if ((run.state ?? 'claimed') !== state) await settleRun({ api, runId, state, by, note: boardNote, fetchImpl });
+  rec = { ...rec, migrated: { runId, at: new Date().toISOString(), state } };
+  const tmp = `${claimFile}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`); fs.renameSync(tmp, claimFile);
+  return { runId, state };
+}
+
 function args(argv) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -113,7 +211,18 @@ async function main(argv) {
       process.stdout.write(`${r.id} ${r.state}\n`);
       return 0;
     }
-    process.stderr.write('⛔ usage: deploy-yes-gate.mjs claim|settle …\n');
+    if (verb === 'bootstrap-claim') {
+      const r = await claimBootstrap({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by'), clone: need('clone'), serve: need('serve'), claimsDir: need('claims-dir') });
+      process.stderr.write(`✋ bootstrap: the yes is the ${r.describe}; the served tree ${r.served} predates digest asks; claimed locally\n`);
+      process.stdout.write(`${r.claimFile}\n`);
+      return 0;
+    }
+    if (verb === 'bootstrap-settle') {
+      const r = await settleBootstrap({ api: need('api'), claimFile: need('claim-file'), state: need('state'), by: need('by'), note: a.note });
+      process.stdout.write(`${r.runId} ${r.state}\n`);
+      return 0;
+    }
+    process.stderr.write('⛔ usage: deploy-yes-gate.mjs claim|settle|bootstrap-claim|bootstrap-settle …\n');
     return 2;
   } catch (e) {
     process.stderr.write(`⛔ ${e.message}\n`);

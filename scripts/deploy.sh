@@ -47,6 +47,9 @@
 #   … --yes <card>                   REQUIRED on both forms above (#2246): the card holding a cleared permission for
 #                                    exactly `deploy:prod@<the sha being deployed>`. The yes is claimed before anything is
 #                                    exported and used once; the claim is settled succeeded, or unknown if the run ends early.
+#   … --bootstrap                    ONLY for the first deploy carrying the gate, or a rollback below it: allowed while the
+#                                    serve tree's DEPLOYED-SHA predates digest asks (detected); the yes is the bare sha; a
+#                                    local claim beside the operation lock is taken before the swap (#2246 bootstrap).
 #   … --as <seat>                    REQUIRED with --yes: the seat deploying. The yes must be recorded by ANOTHER seat (the
 #                                    reviewer of this sha); a yes recorded by the --as seat is refused (SELF_APPROVED).
 #   scripts/deploy.sh export         ask CI + re-export from the current clone HEAD
@@ -91,6 +94,16 @@ on_exit() {
   rc=$?
   # #2246 (c) — settle the claimed yes: succeeded on a clean exit, unknown on any other. An unknown is settled later
   # by a person who checks what is served (/api/version) and records it with a note; nothing retries on its own.
+  # #2246 bootstrap — the local claim is settled first, then the board claim is made from it (on the board just deployed)
+  if [ -n "${YES_CLAIM_FILE:-}" ]; then
+    if [ "$rc" = 0 ]; then YES_STATE=succeeded; else YES_STATE=unknown; fi
+    if node "$CLONE/scripts/deploy-yes-gate.mjs" bootstrap-settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --claim-file "$YES_CLAIM_FILE" --state "$YES_STATE" --by "$YES_AS" >/dev/null; then
+      say "✋ bootstrap claim → $YES_STATE, and recorded on the board"
+    else
+      say "⚠️ the bootstrap claim is $YES_STATE locally ($YES_CLAIM_FILE) but not yet on the board: once the board answers,"
+      say "   node $CLONE/scripts/deploy-yes-gate.mjs bootstrap-settle --api … --claim-file $YES_CLAIM_FILE --state $YES_STATE --by $YES_AS [--note '<what you checked>']"
+    fi
+  fi
   if [ -n "${YES_RUN:-}" ]; then
     if [ "$rc" = 0 ]; then YES_STATE=succeeded; else YES_STATE=unknown; fi
     if node "$CLONE/scripts/deploy-yes-gate.mjs" settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --run "$YES_RUN" --state "$YES_STATE" --by "${YES_AS:-${OP_HOLDER:-${USER:-operator}-deploy}}" >/dev/null; then
@@ -383,6 +396,7 @@ yes_needed() {
   case "$YES_AS" in *[!a-z0-9_-]*) die "--as takes a seat key (lowercase letters, digits, _ or -), got: $YES_AS" ;; esac
 }
 yes_claim() {
+  if [ "$YES_BOOT" = 1 ]; then yes_claim_bootstrap "$1"; return; fi
   YES_RUN="$(node "$CLONE/scripts/deploy-yes-gate.mjs" claim --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --card "$YES_CARD" --sha "$1" --by "$YES_AS")" \
     || { rm -rf "${staging:-}"; die "the yes gate refused (the ⛔ line above says what it expected). Nothing was exported or restarted."; }
   case "$YES_RUN" in
@@ -393,15 +407,38 @@ yes_claim() {
   trap on_exit EXIT
 }
 
+# #2246 bootstrap — the first deploy carrying the gate meets a board that cannot store a digest yes or hold a claim.
+# `--bootstrap` is allowed only while the gate DETECTS that (the serve tree's stamp predates digest asks); its yes is the
+# bare sha; its claim is a local file created exclusively beside the operation lock, BEFORE the swap, so a crash after
+# the swap cannot reopen it. The board claim is made from that file after the restart (on_exit).
+yes_claims_dir() {
+  if [ -n "${DEPLOY_LOCK:-}" ]; then printf '%s/deploy-claims' "$(dirname "$DEPLOY_LOCK")"
+  elif [ -n "${DEPLOY_SHA_STAMP:-}" ]; then printf '%s/deploy-claims' "$(dirname "$DEPLOY_SHA_STAMP")"
+  else return 1; fi
+}
+yes_claim_bootstrap() {
+  YES_CLAIMS_DIR="$(yes_claims_dir)" || { rm -rf "${staging:-}"; die "--bootstrap needs the operation lock's place (DEPLOY_LOCK or DEPLOY_SHA_STAMP) for its local claim. Nothing was exported or restarted."; }
+  YES_CLAIM_FILE="$(node "$CLONE/scripts/deploy-yes-gate.mjs" bootstrap-claim --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --card "$YES_CARD" --sha "$1" --by "$YES_AS" --clone "$CLONE" --serve "$SERVE" --claims-dir "$YES_CLAIMS_DIR")" \
+    || { rm -rf "${staging:-}"; YES_CLAIM_FILE=""; die "the bootstrap gate refused (the ⛔ line above says what it expected). Nothing was exported or restarted."; }
+  case "$YES_CLAIM_FILE" in
+    "$YES_CLAIMS_DIR"/*.json) [ -f "$YES_CLAIM_FILE" ] || { rm -rf "${staging:-}"; YES_CLAIM_FILE=""; die "the bootstrap gate named a claim file that does not exist. Nothing was exported or restarted."; } ;;
+    *) rm -rf "${staging:-}"; YES_CLAIM_FILE=""; die "the bootstrap gate answered without a claim file: an answer that is not a claim is not a yes. Nothing was exported or restarted." ;;
+  esac
+  say "✋ bootstrap: card #$YES_CARD covers $1 (bare sha, pre-gate board) — claimed locally as $YES_CLAIM_FILE"
+  trap on_exit EXIT
+}
+
 # #2246 (c) — `--yes <card>` and `--as <seat>` may sit anywhere among the arguments; one command word besides.
 YES_CARD=""
 YES_AS=""
+YES_BOOT=0
 CMD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes) [ $# -ge 2 ] || die "--yes needs a card number"; YES_CARD="$2"; shift 2 ;;
     --yes=*) YES_CARD="${1#--yes=}"; shift ;;
     --as) [ $# -ge 2 ] || die "--as needs a seat key"; YES_AS="$2"; shift 2 ;;
+    --bootstrap) YES_BOOT=1; shift ;;
     --as=*) YES_AS="${1#--as=}"; shift ;;
     *) [ -z "$CMD" ] || die "unknown command: $1"; CMD="$1"; shift ;;
   esac
