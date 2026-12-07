@@ -25,6 +25,8 @@
  * clone. Its yes is a cleared permission whose object is the bare full sha being deployed, recorded by another seat.
  * Before any production write it takes a LOCAL claim, a file created exclusively (O_EXCL) beside the operation lock, so a
  * crash after the swap cannot reopen it; after the restart the board claim is created from that file.
+ *   node scripts/deploy-yes-gate.mjs settle-checked --api URL --run ID --by WHO --serve DIR --rest-cwd DIR --mcp-cwd DIR
+ *                                    (#2271: restart-mcp.sh's --settle — unknown → succeeded only after checking)
  *   exit 0 done · 1 refused (a ⛔ line says why) · 2 bad input, nothing written
  */
 import crypto from 'node:crypto';
@@ -185,6 +187,38 @@ export async function settleBootstrap({ api, claimFile, state, by, note, fetchIm
   return { runId, state };
 }
 
+/**
+ * #2271 — settle a deploy's run that ended `unknown` at exit 4 (MCP left on the old tree), once MCP has been restarted:
+ * only after CHECKING that the board serves the claimed sha (/api/version) and that REST and MCP both run from the serve
+ * tree. `cwds` = { rest, mcp }: each process's working directory, as the caller read it ('' or missing = unread). Resolves
+ * the settled run; rejects with GateRefused LEFT_UNKNOWN, naming every check that failed, and then writes nothing.
+ */
+export async function settleCheckedRun({ api, runId, by, serve, cwds = {}, fetchImpl = fetch }) {
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+  const listed = await call(api, 'GET', '/api/runs', undefined, fetchImpl);
+  const run = Array.isArray(listed.json) ? listed.json.find((r) => r && r.id === runId) : null;
+  if (!run) throw new GateRefused('LEFT_UNKNOWN', `run ${runId} was not found on the board (HTTP ${listed.status}), so nothing was settled`);
+  if (run.state !== 'unknown') {
+    throw new GateRefused('LEFT_UNKNOWN', `run ${runId} is ${run.state ?? '(no state)'}, not unknown: only a deploy that ended unknown is settled here, and this one was left as it is`);
+  }
+  const sha = String(run.claimKey ?? '').match(/:deploy:prod@([0-9a-f]{40})$/)?.[1];
+  if (!sha) throw new GateRefused('LEFT_UNKNOWN', `run ${runId} is not a deploy claim (claimKey ${JSON.stringify(run.claimKey ?? null)}), so nothing was settled`);
+  const failed = [];
+  const version = await call(api, 'GET', '/api/version', undefined, fetchImpl).catch((e) => ({ status: 0, json: null, text: String(e?.message ?? e) }));
+  const served = version.json?.sha ?? null;
+  if (served !== sha) failed.push(`/api/version serves ${served ?? `nothing readable (HTTP ${version.status})`}, not the claimed ${sha}`);
+  const home = real(serve);
+  if (!home) failed.push(`the serve tree ${serve} could not be read`);
+  for (const [name, key] of [['REST', 'rest'], ['MCP', 'mcp']]) {
+    const at = typeof cwds[key] === 'string' && cwds[key].trim() ? cwds[key].trim() : null;
+    if (!at) { failed.push(`${name}'s working directory could not be read`); continue; }
+    if (home && real(at) !== home) failed.push(`${name} runs from ${at}, not the serve tree ${serve}`);
+  }
+  if (failed.length) throw new GateRefused('LEFT_UNKNOWN', `run ${runId} left unknown: ${failed.join('; ')}`);
+  const note = `checked after restart-mcp at ${new Date().toISOString()}: /api/version serves ${sha}; REST and MCP both run from ${serve}`;
+  return settleRun({ api, runId, state: 'succeeded', by, note, fetchImpl });
+}
+
 function args(argv) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -222,7 +256,12 @@ async function main(argv) {
       process.stdout.write(`${r.runId} ${r.state}\n`);
       return 0;
     }
-    process.stderr.write('⛔ usage: deploy-yes-gate.mjs claim|settle|bootstrap-claim|bootstrap-settle …\n');
+    if (verb === 'settle-checked') {
+      const r = await settleCheckedRun({ api: need('api'), runId: need('run'), by: need('by'), serve: need('serve'), cwds: { rest: a['rest-cwd'] ?? '', mcp: a['mcp-cwd'] ?? '' } });
+      process.stdout.write(`${r.id} ${r.state}\n`);
+      return 0;
+    }
+    process.stderr.write('⛔ usage: deploy-yes-gate.mjs claim|settle|bootstrap-claim|bootstrap-settle|settle-checked …\n');
     return 2;
   } catch (e) {
     process.stderr.write(`⛔ ${e.message}\n`);
