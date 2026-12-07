@@ -17,8 +17,9 @@
  *   S2  a batch whose call fails is retried ONCE with reasoning off (#2276); a second failure leaves that batch unselected,
  *       counted, and the other batches still count
  *   S4  an answer that parsed but did not finish (finished:false) is a failure, never used, and is retried like one
- *   D1  a cited span of < 4 words (a heading, a score, a fragment) is replaced by the longest span in the same source that
- *       contains the term as whole words, preferring a `definition` claim; none qualifies → no definition, never a non-definition
+ *   D1  `definition` = the span of a `definition` claim whose SUBJECT is the term (the cited one if it qualifies, else the
+ *       longest); `context` = the cited span if it has 4+ words, else the longest span containing the term; else null.
+ *       A blind 20 found only 9 cited spans defined their term; the rule's 5 picks there all did
  *   S3  CONTROL: code verifies anchoring only. A generic word cited with a claim that contains it passes verification, so
  *       rejecting generic words is the model's job, and the card's blind precision sample is what checks it
  */
@@ -67,7 +68,7 @@ test('#2278 V1 verifyTerm accepts whole words in the cited span or slugs, folded
   const lines = claimLines(CLAIMS);
   assert.equal(verifyTerm('Task Ledgers', 0, lines).slug, 'task-ledger');
   assert.equal(verifyTerm('least privilege', 1, lines).slug, 'least-privilege', 'inside a phrase-concept slug');
-  assert.equal(verifyTerm('least-privilege', 1, lines).definition, CLAIMS[1].span, 'the cited span is the definition');
+  assert.equal(verifyTerm('least-privilege', 1, lines).span, CLAIMS[1].span, 'the cited span comes back with the verified term');
   assert.equal(verifyTerm('orchestrator', 0, lines).slug, 'orchestrator', 'in the span, though not a slug');
 });
 
@@ -98,8 +99,10 @@ test('#2278 S1 verified terms are kept with their cited span; unverified ones ar
   assert.deepEqual([...r.selected.keys()].sort(), ['least-privilege', 'orchestrator', 'task-ledger']);
   assert.equal(r.selected.get('task-ledger').claim, 0, 'first verified citation kept');
   assert.equal(r.selected.get('orchestrator').claim, 0, 'two VERIFIED citations: the first is kept, the second never overwrites it');
-  assert.equal(r.selected.get('orchestrator').definition, CLAIMS[0].span);
-  assert.equal(r.selected.get('least-privilege').definition, CLAIMS[1].span);
+  assert.equal(r.selected.get('orchestrator').context, CLAIMS[0].span, 'cited, so it is context');
+  assert.equal(r.selected.get('orchestrator').definition, null, 'claim 0 is a definition of the TASK LEDGER, not of the orchestrator');
+  assert.equal(r.selected.get('task-ledger').definition, CLAIMS[0].span, 'a definition claim whose subject is the term');
+  assert.equal(r.selected.get('least-privilege').context, CLAIMS[1].span);
   assert.equal(r.selected.get('least-privilege').passage, CLAIMS[1].passage);
   assert.deepEqual(r.rejected.map((x) => x.term).sort(), ['magentic one', 'task-ledger'].sort());
   assert.equal(r.calls, 1);
@@ -139,21 +142,30 @@ test('#2278 S4 an answer that parsed but did not finish is a failure, never used
   assert.ok(r.selected.has('least-privilege'));
 });
 
-test('#2278 D1 a cited span that defines nothing is replaced by the best defining span in the source, or left empty', async () => {
+test('#2278 D1 a definition comes only from a `definition` claim whose SUBJECT is the term; every other span is context', async () => {
   const claims = [
     claim('reward-hacking', 'x', 'mitigating reward hacking,', 'mitigating', 'recommendation'),
     claim('agent', 'reward-hacking', 'An agent can learn reward hacking when the score is easier to game than the task is to solve.', 'g', 'empirical'),
     claim('reward-hacking', 'y', 'Reward hacking is when a policy maximises the reward signal without doing the intended task.', 'g', 'definition'),
-    claim('rewardhackingish', 'z', 'Reward-hackingish behaviour is a made-up word that only CONTAINS the term, and it is the longest definition span of all here.', 'g', 'definition'),
+    claim('reward-hacking', 'z', 'Reward hacking means gaming.', 'g', 'definition'),
+    claim('ai-agent', 'large-language-model', 'AI agents are systems that use a large language model to decide which tools to call and when to stop.', 'g', 'definition'),
     claim('gaia', 'x', '38% on GAIA', 'score', 'empirical'),
+    claim('reward-hacking', 'w', 'Reward hacking was observed in several of the longest training runs we performed across many different environments.', 'g', 'empirical'),
+    claim('gaian', 'x', 'Gaian systems are a made-up example word used in this sentence only.', 'g', 'empirical'),
   ];
   const lines = claimLines(claims);
-  assert.equal(definingSpan('reward-hacking', lines, 0).definition, claims[2].span, 'a definition claim wins over a longer empirical one');
-  assert.equal(definingSpan('reward-hacking', lines, 0).claim, 2);
-  assert.equal(definingSpan('gaia', lines, 4).definition, null, 'no span of 4+ words contains "gaia": no definition, never the score');
-  assert.equal(definingSpan('reward-hacking', lines, 1).definition, claims[1].span, 'a cited span of 4+ words is kept as cited, even when a definition claim exists');
-  const r = await selectTerms({ claims, model: fake(() => [{ term: 'reward hacking', claim: 0 }, { term: 'GAIA', claim: 4 }]), modelKey: 'k' });
+  const rh = definingSpan('reward-hacking', lines, 0);
+  assert.equal(rh.definition, claims[2].span, 'the longest DEFINITION claim about the term, not the longer empirical one about it');
+  assert.equal(rh.definitionClaim, 2);
+  assert.equal(rh.context, claims[6].span, 'the cited span is too short to be context, so the longest span containing the term');
+  assert.equal(definingSpan('reward-hacking', lines, 3).definition, claims[3].span, 'a cited definition claim about the term is kept as cited');
+  const llm = definingSpan('large-language-model', lines, 4);
+  assert.equal(llm.definition, null, 'a definition claim about ANOTHER term (agents) never defines this one');
+  assert.equal(llm.context, claims[4].span, 'it is still honest context');
+  const g = definingSpan('gaia', lines, 5);
+  assert.equal(g.definition, null); assert.equal(g.context, null, 'no span of 4+ words contains "gaia": no context either, never the score');
+  const r = await selectTerms({ claims, model: fake(() => [{ term: 'reward hacking', claim: 0 }, { term: 'GAIA', claim: 5 }, { term: 'large language model', claim: 4 }]), modelKey: 'k' });
   assert.equal(r.selected.get('reward-hacking').definition, claims[2].span);
+  assert.equal(r.selected.get('large-language-model').definition, null);
   assert.ok(r.selected.has('gaia'), 'a term is never dropped for want of a definition');
-  assert.equal(r.selected.get('gaia').definition, null);
 });

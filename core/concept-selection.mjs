@@ -1,8 +1,10 @@
 /**
  * #2278 GRAPH mode, step 1 of the consolidation pass: SELECTION. A model reads a source's extracted claims and names the
  * terms of art the source teaches, citing one claim for each; CODE then checks that the term is really in that claim (its
- * span, or its subject/object slug, as whole words). The cited span, which the extractor already verified verbatim against
- * the source, becomes the term's definition, so every definition meets the claims' integrity bar by construction.
+ * span, or its subject/object slug, as whole words). Every span written is one the extractor already verified verbatim
+ * against the source. A cited span is only CONTEXT ("mentioned here"): a blind 20 found 11 cited spans were mentions,
+ * benefits or another term's definition. A DEFINITION is written only from a `definition` claim whose subject is the term
+ * (definingSpan), and is otherwise absent.
  *
  * Why claims and not the source text: the playlist alone is 535k chars, and the claims carry verified spans. Why a model at
  * all: 801 concepts are the subject of a `definition` claim and only 25/35 taught concepts are among them, and 5 taught
@@ -79,7 +81,7 @@ export function verifyTerm(term, claim, lines) {
   if (![slugify(line.span), line.subject, line.object].some((h) => containsWords(h, slug))) {
     return { reason: `"${slug}" is not in claim ${claim}'s span or slugs` };
   }
-  return { slug, definition: line.span, passage: line.passage, claim };
+  return { slug, span: line.span, passage: line.passage, claim };
 }
 
 /** A span of at least this many words can define a term; shorter ones are headings, scores and fragments. */
@@ -87,16 +89,19 @@ export const MIN_DEFINITION_WORDS = 4;
 const wordCount = (s) => (String(s).match(/[A-Za-z]{2,}/g) ?? []).length;
 
 /**
- * The span that DEFINES `slug`: the cited one if it has MIN_DEFINITION_WORDS words; otherwise the longest span in the source
- * that contains the term as whole words, a `definition` claim first; otherwise null. A term with no defining span keeps no
- * definition, never a non-definition (12 of 903 cited spans were headings, scores or fragments: "38% on GAIA").
+ * What `slug` is written with. `definition`: the span of a `definition` claim whose SUBJECT is the term, the cited one if it
+ * qualifies, else the longest; otherwise null. `context`: the cited span if it has MIN_DEFINITION_WORDS words, else the
+ * longest span containing the term as whole words; otherwise null. Why the subject test: a blind 20 found only 9 cited spans
+ * defined their term (the rest were mentions, benefits, or ANOTHER term's definition, typed `definition` by the extractor);
+ * the 5 that were `definition` claims about the term all did.
  */
 export function definingSpan(slug, lines, cited) {
-  const at = (l) => ({ definition: l.span, passage: l.passage, claim: l.n });
-  if (lines[cited] && wordCount(lines[cited].span) >= MIN_DEFINITION_WORDS) return at(lines[cited]);
-  const pool = lines.filter((l) => wordCount(l.span) >= MIN_DEFINITION_WORDS && containsWords(slugify(l.span), slug));
-  pool.sort((a, b) => (b.type === 'definition') - (a.type === 'definition') || b.span.length - a.span.length);
-  return pool.length ? at(pool[0]) : { definition: null, passage: null, claim: null };
+  const about = (l) => l.type === 'definition' && foldSlug(l.subject) === slug && wordCount(l.span) >= MIN_DEFINITION_WORDS;
+  const longest = (xs) => [...xs].sort((a, b) => b.span.length - a.span.length)[0];
+  const d = lines[cited] && about(lines[cited]) ? lines[cited] : longest(lines.filter(about));
+  const c = lines[cited] && wordCount(lines[cited].span) >= MIN_DEFINITION_WORDS ? lines[cited]
+    : longest(lines.filter((l) => wordCount(l.span) >= MIN_DEFINITION_WORDS && containsWords(slugify(l.span), slug)));
+  return { definition: d?.span ?? null, definitionClaim: d?.n ?? null, context: c?.span ?? null, contextClaim: c?.n ?? null, passage: (d ?? c)?.passage ?? null };
 }
 
 const failed = (r) => !r || r.status !== 200 || r.finished === false || !Array.isArray(r.json?.terms);
