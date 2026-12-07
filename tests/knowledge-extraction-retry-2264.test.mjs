@@ -7,13 +7,13 @@
  *
  * ROWS
  *   K1  every request carries max_tokens = WINDOW_MAX_TOKENS, which sits above the largest output that ever finished
- *   K2  a window whose first call loops to "length" is retried once, with a seed and temperature the first call did not
- *       send; the retry's answer publishes and the run is complete
+ *   K2  a window whose first call loops to "length" is retried once, changed from the first call (#2276: reasoning off,
+ *       where #2264 sent a seed and temperature); the retry's answer publishes and the run is complete
  *   K3  a one-window source whose first call is refused 503 publishes on the retry, so the page no longer scores 0
  *   K4  a window that fails twice stays failed: exactly two calls, never a third
  *   K5  a TIMEOUT is never retried (#2259)
  *   K6  the retry counts against the call limit: with maxCalls 1, nothing is retried
- *   K7  CONTROL: a window that answers first time makes one call, with no seed or temperature
+ *   K7  CONTROL: a window that answers first time makes one call, with nothing changed (#2276: no reasoning field)
  *   K8  the OpenRouter adapter sends max_tokens, seed and temperature, and records them as the ledger row's sampling
  */
 import { test, before, after } from 'node:test';
@@ -65,7 +65,8 @@ before(async () => {
 after(async () => { await killExecutor(exec); if (storeDir) fs.rmSync(storeDir, { recursive: true, force: true }); });
 const runOn = (model, n, opts = {}) => createExtractor({ graphClient: client, runs: runs(), model, registry: REGISTRY, actor: 'extractor', windowChars: 2000, ...opts })
   .run({ source: ingestSource({ text: text(n), url: `https://example.test/k/${crypto.randomUUID()}` }), modelKey: 'fake', prompt: 'p' });
-const sampled = (b) => ('seed' in b) || ('temperature' in b);
+// #2276: the retry is the call that turns reasoning off (it used to be the call with a seed and temperature)
+const sampled = (b) => b.reasoning?.enabled === false;
 
 test('#2264 K1 every request is capped above the largest output that ever finished', { skip: SKIP }, async () => {
   assert.ok(Number.isSafeInteger(WINDOW_MAX_TOKENS) && WINDOW_MAX_TOKENS > LARGEST_FINISHED_OUTPUT && WINDOW_MAX_TOKENS < 131_072);
@@ -75,13 +76,13 @@ test('#2264 K1 every request is capped above the largest output that ever finish
   for (const b of m.calls) assert.equal(b.max_tokens, WINDOW_MAX_TOKENS);
 });
 
-test('#2264 K2 a window that loops to "length" is retried once with changed sampling, and its answer publishes', { skip: SKIP }, async () => {
+test('#2264 K2 a window that loops to "length" is retried once, changed, and its answer publishes', { skip: SKIP }, async () => {
   const m = scripted((k) => (k === 1 ? 'loop' : 'ok'));
   const r = await runOn(m, 60);
   const windows = m.calls.filter((b) => !sampled(b)).length;
   assert.equal(m.calls.length, windows + 1, 'one extra call: the retry');
   const retry = m.calls[2];
-  assert.ok(sampled(retry), 'the retry changes the sampling');
+  assert.ok(sampled(retry), 'the retry turns reasoning off');
   assert.equal(retry.messages[1].content, m.calls[1].messages[1].content, 'the retry re-reads the same window');
   assert.equal(r.outcome, 'complete', 'the retried window published, so nothing is missing');
   assert.equal(r.published.length, windows);
@@ -118,11 +119,11 @@ test('#2264 K6 the retry counts against the call limit', { skip: SKIP }, async (
   assert.equal(r.outcome, 'failed');
 });
 
-test('#2264 K7 CONTROL: a window that answers first time makes one call with no seed or temperature', { skip: SKIP }, async () => {
+test('#2264 K7 CONTROL: a window that answers first time makes one call, unchanged', { skip: SKIP }, async () => {
   const m = scripted(() => 'ok');
   const r = await runOn(m, 5);
   assert.equal(m.calls.length, 1);
-  assert.ok(!sampled(m.calls[0]));
+  assert.ok(!sampled(m.calls[0]) && !('reasoning' in m.calls[0]) && !('seed' in m.calls[0]));
   assert.equal(r.outcome, 'complete');
   assert.equal(r.windows.retried, 0);
 });
