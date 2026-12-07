@@ -17,7 +17,8 @@
  *   C5  withdraw is guarded: an assertion of ANOTHER run, or a triple it does not reify, fails the precondition and moves
  *       nothing
  *   C6  a run's assertions are listed by a query that projects the quoted triple's parts (SUBJECT/PREDICATE/OBJECT), and
- *       that list withdraws and restores the run without touching another; a literal survives the round trip
+ *       that list withdraws and restores the run without touching another; a count query agrees with the listing and
+ *       reads 0 on the side a finished move left; a literal survives the round trip
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -143,17 +144,20 @@ test('#2278 C5 withdraw is guarded: another run\'s assertion, or a triple it doe
 });
 
 test('#2278 C6 a run\'s assertions can be LISTED and withdrawn from the list (the executor cannot print a triple term, #1846)', { skip: SKIP }, async () => {
-  const { runAssertionsQuery, withdrawFromRows } = await import('../core/concept-publish.mjs');
+  const { runAssertionsQuery, runAssertionsCountQuery, withdrawFromRows } = await import('../core/concept-publish.mjs');
+  const count = async (side) => Number((await q(runAssertionsCountQuery(run, side)))[0].n.value);
   const run = `${E}run/${uuid()}`;
   const r1 = relation('list-a', 'broader', 'list-b'); const d1 = definition('list-a', 'List A is the first of two.'); const other = relation('list-c', 'broader', 'list-d');
   assert.equal((await client.update(publish(run, [r1, d1]))).outcome, 'APPLIED');
   assert.equal((await client.update(publish(`${E}run/${uuid()}`, [other]))).outcome, 'APPLIED');
   const rows = await q(runAssertionsQuery(run, 'reifies'));
   assert.equal(rows.length, 2, 'this run only');
+  assert.equal(await count('reifies'), 2, 'the count agrees with the listing');
   const w = withdrawFromRows({ run, rows, actor: ACTOR, direction: 'withdraw', at: '2026-12-07T21:30:00.000Z', opId: op() });
   assert.equal((await client.update(w)).outcome, 'APPLIED');
   assert.equal((await q(RAW('list-a', 'broader', 'list-b'))).length, 0);
   assert.equal((await q(RAW('list-c', 'broader', 'list-d'))).length, 1, 'another run untouched');
+  assert.equal(await count('reifies'), 0, 'a finished withdraw leaves nothing on reifies');
   const back = await q(runAssertionsQuery(run, 'withdrawnReifies'));
   assert.equal(back.length, 2);
   assert.equal((await client.update(withdrawFromRows({ run, rows: back, actor: ACTOR, direction: 'restore', at: '2026-12-07T21:40:00.000Z', opId: op() }))).outcome, 'APPLIED');

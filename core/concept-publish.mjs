@@ -82,10 +82,17 @@ const RS = 'https://scrumboard.local/ns#';
  * The SPARQL that lists one run's assertions on one side (`reifies`, or `withdrawnReifies` for a withdrawn run), each as its
  * quoted triple's PARTS: the executor cannot print a triple term in a SELECT (#1846), so the parts are projected instead.
  */
-export function runAssertionsQuery(run, side = 'reifies') {
+const runSide = (run, side) => {
   const p = side === 'reifies' ? RDF_REIFIES : side === 'withdrawnReifies' ? `${RS}withdrawnReifies` : null;
   if (!p) throw new Error('side must be reifies or withdrawnReifies');
-  return `SELECT ?x ?s ?p ?o WHERE { ?x <${RS}ofRun> <${run}> ; <${p}> ?t . BIND(SUBJECT(?t) AS ?s) BIND(PREDICATE(?t) AS ?p) BIND(OBJECT(?t) AS ?o) }`;
+  return `?x <${RS}ofRun> <${run}> ; <${p}> ?t .`;
+};
+export function runAssertionsQuery(run, side = 'reifies') {
+  return `SELECT ?x ?s ?p ?o WHERE { ${runSide(run, side)} BIND(SUBJECT(?t) AS ?s) BIND(PREDICATE(?t) AS ?p) BIND(OBJECT(?t) AS ?o) }`;
+}
+/** How many of the run's assertions are on that side: the check that a listing was the whole run, and that a move finished. */
+export function runAssertionsCountQuery(run, side = 'reifies') {
+  return `SELECT (COUNT(?x) AS ?n) WHERE { ${runSide(run, side)} }`;
 }
 
 /** The consolidation.withdraw intention (withdraw or restore) for rows that runAssertionsQuery returned. */

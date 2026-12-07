@@ -21,7 +21,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { claimLines, definingSpan } from '../core/concept-selection.mjs';
 import { aliasGroups, foldSlug } from '../core/concept-consolidation.mjs';
-import { consolidationAssertions, publishIntentions, runAssertionsQuery, withdrawFromRows } from '../core/concept-publish.mjs';
+import { consolidationAssertions, publishIntentions, runAssertionsQuery, runAssertionsCountQuery, withdrawFromRows } from '../core/concept-publish.mjs';
 import { canonicalize } from '../core/graph-compiler.mjs';
 
 const fail = (m) => { console.error(`concept-publish: ${m}`); process.exit(2); };
@@ -44,9 +44,18 @@ if (opt('--withdraw')) {
   const run = opt('--withdraw'); const direction = args.includes('--restore') ? 'restore' : 'withdraw';
   if (!WRITE) { console.log({ dryRun: true, run, direction, query: runAssertionsQuery(run, direction === 'withdraw' ? 'reifies' : 'withdrawnReifies') }); process.exit(0); }
   const c = await client();
-  const r = await c.query(runAssertionsQuery(run, direction === 'withdraw' ? 'reifies' : 'withdrawnReifies'));
+  const from = direction === 'withdraw' ? 'reifies' : 'withdrawnReifies';
+  // the list must be the WHOLE run: a store that capped or cut the SELECT would otherwise move part of it and report APPLIED
+  const count = async () => {
+    const q = await c.query(runAssertionsCountQuery(run, from));
+    if (!q.ok) fail(`count failed: ${q.reason}`);
+    return Number(q.rows[0].n.value);
+  };
+  const before = await count();
+  const r = await c.query(runAssertionsQuery(run, from));
   if (!r.ok) fail(`listing failed: ${r.reason}`);
   if (!r.rows.length) fail(`nothing to ${direction} for ${run}`);
+  if (r.rows.length !== before) fail(`the listing returned ${r.rows.length} rows but the run has ${before} on ${from}: nothing moved`);
   const at = new Date().toISOString();
   // one intention per 200 rows: the guard is per assertion, so a partial failure leaves whole chunks either moved or not
   for (let k = 0; k * 200 < r.rows.length; k += 1) {
@@ -54,7 +63,9 @@ if (opt('--withdraw')) {
     console.log({ chunk: k + 1, rows: Math.min(200, r.rows.length - k * 200), outcome: out.outcome, reason: out.reason ?? null });
     if (out.outcome !== 'APPLIED') process.exit(1);
   }
-  process.exit(0);
+  const left = await count();
+  console.log({ direction, moved: before - left, leftOn: from, left });
+  process.exit(left === 0 ? 0 : 1);
 }
 
 const dir = args.find((a, i) => !a.startsWith('--') && !['--run', '--actor', '--at', '--dump'].includes(args[i - 1]));
@@ -114,6 +125,8 @@ const mint = (() => { const seen = new Map(); return () => { const k = seen.size
 const { assertions: raw, refused } = consolidationAssertions({ terms, relations, aliases, mint });
 // assertion IRIs derive from run + quoted triple, so the same inputs and run always mint the same IRIs (and the same hash)
 const assertions = raw.map((a) => ({ ...a, iri: `https://scrumboard.local/assertion/${sha(`${run} ${a.triple.subject} ${a.triple.predicate} ${a.triple.object ?? JSON.stringify(a.triple.literal)}`)}` }));
+// a live write stamps dateCreated with --at, so it must be the real time the run happened: no default
+if (WRITE && !opt('--at')) fail('--write needs --at <ISO time the run happened>; a default would stamp a time nothing happened at');
 const at = opt('--at') || new Date().toISOString().replace(/T.*/, 'T00:00:00.000Z');
 const intentions = publishIntentions({ run, actor, assertions, at, opId: (k) => `urn:ex:op/consolidation-publish-${sha(`${run} ${k}`).slice(0, 32)}` });
 const canon = intentions.map((i) => canonicalize(i));   // refuses here, before anything is sent, if any intention is malformed
