@@ -45,6 +45,8 @@ function fixtureClone({ installed = '1.0.0' } = {}) {
   for (const d of ['tools', 'scripts', path.join('node_modules', 'a')]) fs.mkdirSync(path.join(clone, d), { recursive: true });
   fs.writeFileSync(path.join(clone, 'tools', 'ci-verdict.mjs'), 'process.exit(0);\n');
   for (const f of ['deploy.sh', 'deploy-yes-gate.mjs', 'deploy-deps-check.mjs']) fs.copyFileSync(HERE(`../scripts/${f}`), path.join(clone, 'scripts', f));
+  fs.mkdirSync(path.join(clone, 'core'), { recursive: true });   // #2267: the gate resolves seat names with core/identity.mjs
+  fs.copyFileSync(HERE('../core/identity.mjs'), path.join(clone, 'core', 'identity.mjs'));
   fs.writeFileSync(path.join(clone, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/a': { version: '1.0.0' } } }));
   fs.writeFileSync(path.join(clone, 'node_modules', 'a', 'package.json'), JSON.stringify({ name: 'a', version: installed }));
   fs.writeFileSync(path.join(clone, '.gitignore'), 'node_modules/\n');
