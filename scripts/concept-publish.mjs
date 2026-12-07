@@ -21,7 +21,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { claimLines, definingSpan } from '../core/concept-selection.mjs';
 import { aliasGroups, foldSlug } from '../core/concept-consolidation.mjs';
-import { consolidationAssertions, publishIntentions, runAssertionsQuery, runAssertionsCountQuery, withdrawFromRows } from '../core/concept-publish.mjs';
+import { consolidationAssertions, publishIntentions, runAssertionsQuery, runAssertionsCountQuery, withdrawFromRows, isRunIri } from '../core/concept-publish.mjs';
 import { canonicalize } from '../core/graph-compiler.mjs';
 
 const fail = (m) => { console.error(`concept-publish: ${m}`); process.exit(2); };
@@ -71,7 +71,7 @@ if (opt('--withdraw')) {
 const dir = args.find((a, i) => !a.startsWith('--') && !['--run', '--actor', '--at', '--dump'].includes(args[i - 1]));
 const run = opt('--run');
 if (!dir || !fs.existsSync(dir)) fail('usage: concept-publish.mjs <data dir> --run <run IRI> --actor <person IRI> [--write]');
-if (!run || !/^https:\/\/scrumboard\.local\/run\/[A-Za-z0-9_.-]+$/.test(run)) fail('--run <https://scrumboard.local/run/...> is required');
+if (!isRunIri(run)) fail('--run <a board run, https://scrumboard.local/activity/run-<id>, or https://scrumboard.local/run/<id>> is required');
 const read = (...p) => JSON.parse(fs.readFileSync(path.join(dir, ...p), 'utf8'));
 
 // ── the inputs, per source ───────────────────────────────────────────────────────────────────────────
