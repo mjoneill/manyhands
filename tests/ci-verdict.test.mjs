@@ -125,6 +125,8 @@ function sandbox() {
   fs.copyFileSync(path.join(ROOT, 'scripts', 'deploy-deps-check.mjs'), path.join(clone, 'scripts', 'deploy-deps-check.mjs'));
   // #2246 (c) — after CI, the deploy needs a yes for this exact sha; the gate is the clone's own.
   fs.copyFileSync(path.join(ROOT, 'scripts', 'deploy-yes-gate.mjs'), path.join(clone, 'scripts', 'deploy-yes-gate.mjs'));
+  fs.mkdirSync(path.join(clone, 'core'), { recursive: true });   // #2267: the gate resolves seat names with core/identity.mjs
+  fs.copyFileSync(path.join(ROOT, 'core', 'identity.mjs'), path.join(clone, 'core', 'identity.mjs'));
   fs.writeFileSync(path.join(clone, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'fixture' } } }));
   fs.writeFileSync(path.join(clone, 'server.js'), 'v1\n');
   g('-C', clone, 'add', '-A'); g('-C', clone, 'commit', '-qm', 'base');

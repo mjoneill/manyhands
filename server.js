@@ -10555,7 +10555,8 @@ function finishBlockerRecords(data, blockers, prev, by) {
     // #2112 (PO, c060bf4a) — the seat an anyoneBut excludes cannot clear it AT ALL, the moot clear
     // included: "it went moot" is also a judgment about her own work. Tested on the TRANSITION to
     // cleared, so her read-modify-write of an array someone else already cleared is an echo and passes.
-    if (typeof b.anyoneBut === 'string' && b.anyoneBut && b.anyoneBut === by && b.status === 'cleared'
+    // #2267: a seat under its alias is the same seat (canonicalKey, the roster's rule)
+    if (typeof b.anyoneBut === 'string' && b.anyoneBut && typeof by === 'string' && canonicalKey(b.anyoneBut, currentRoster() || {}) === canonicalKey(by, currentRoster() || {}) && b.status === 'cleared'
         && !(before && before.status === 'cleared')) {
       return `${by} is the one this blocker excludes ("anyone but ${by}"), so ${by} cannot clear it, not even `
         + 'as moot: deciding the check is no longer needed is also a judgment about her own work. Any other seat '
@@ -10592,7 +10593,7 @@ function finishBlockerRecords(data, blockers, prev, by) {
         return 'recording a clearing needs `by`: the record says who wrote it, and a record with no writer '
           + 'is the attribution gap this field exists to close.';
       }
-      if (typeof b.anyoneBut === 'string' && b.anyoneBut === by) {
+      if (typeof b.anyoneBut === 'string' && canonicalKey(b.anyoneBut, currentRoster() || {}) === canonicalKey(by, currentRoster() || {})) {   // #2267
         return `${by} is the one this blocker excludes ("anyone but ${by}"), so ${by} cannot record its clearing: `
           + 'the builder does not review her own work. Another seat or person records it.';
       }

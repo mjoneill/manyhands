@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { canonicalKey } from '../core/identity.mjs';   // #2267: the board's own rule for which seat a name belongs to
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 export const deployDigest = (sha) => `deploy:prod@${sha}`;
@@ -53,6 +54,21 @@ async function call(apiBase, method, route, body, fetchImpl) {
   const text = await res.text();
   let json = null; try { json = text ? JSON.parse(text) : null; } catch { /* not json */ }
   return { status: res.status, json, text };
+}
+
+/**
+ * #2267 — "a seat does not approve its own deploy" compares SEATS, not spellings: a seat's key and its aliases (an old key
+ * kept after a rename, #2258) are one seat. Read from the board's roster; a roster that cannot be read refuses, because
+ * comparing unresolved names is the hole this closes.
+ */
+async function sameSeat(api, a, b, fetchImpl) {
+  const r = await call(api, 'GET', '/api/roster', undefined, fetchImpl).catch((e) => ({ status: 0, json: null, text: String(e?.message ?? e) }));
+  const seats = r.json && typeof r.json.seats === 'object' && r.json.seats ? r.json.seats : null;
+  if (r.status !== 200 || !seats) {
+    throw new GateRefused('CANNOT_TELL', `the board's roster could not be read (HTTP ${r.status}), so whether ${JSON.stringify(String(a))} and ${JSON.stringify(String(b))} `
+      + 'are one seat cannot be told; nothing was claimed');
+  }
+  return canonicalKey(a, seats) === canonicalKey(b, seats);
 }
 
 /** What the card holds that looks like a permission: for a refusal to name beside what it needed. */
@@ -83,8 +99,8 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
       + `object ${JSON.stringify(digest)}), and record the answer by clearing it with that same object.`);
   }
   // PO ruling (01:17Z): whoever answers a deploy ask, it is never the seat deploying (declared on both sides, #2221)
-  if (String(yes.recordedBy) === by) {
-    throw new GateRefused('SELF_APPROVED', `the yes for ${digest} on card #${card} was recorded by ${by}, the seat deploying: `
+  if (await sameSeat(api, yes.recordedBy, by, fetchImpl)) {
+    throw new GateRefused('SELF_APPROVED', `the yes for ${digest} on card #${card} was recorded by ${yes.recordedBy}${String(yes.recordedBy) === by ? '' : ` (one seat with ${by})`}, the seat deploying as ${by}: `
       + 'a seat does not approve its own deploy. Another seat (the reviewer of this sha) answers the ask, or the deploy is run by another seat.');
   }
   const made = await call(api, 'POST', '/api/runs', { op: 'deploy', by, claimKey }, fetchImpl);
@@ -136,8 +152,8 @@ export async function claimBootstrap({ api, card, sha, by, clone, serve, claimsD
     throw new GateRefused('NO_YES', `card #${card} holds no bootstrap yes for ${sha}. It has: ${describePermissions(blockers)}. The pre-gate board `
       + 'stores a yes as a cleared permission whose object is exactly that bare full sha, recorded by a seat other than the one deploying.');
   }
-  if (String(yes.recordedBy) === by) {
-    throw new GateRefused('SELF_APPROVED', `the bootstrap yes for ${sha} on card #${card} was recorded by ${by}, the seat deploying: a seat does not approve its own deploy`);
+  if (await sameSeat(api, yes.recordedBy, by, fetchImpl)) {
+    throw new GateRefused('SELF_APPROVED', `the bootstrap yes for ${sha} on card #${card} was recorded by ${yes.recordedBy}${String(yes.recordedBy) === by ? '' : ` (one seat with ${by})`}, the seat deploying as ${by}: a seat does not approve its own deploy`);
   }
   const digest = deployDigest(sha);
   const claimKey = claimKeyFor(card, digest);
