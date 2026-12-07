@@ -102,6 +102,9 @@ const NOT_HISTORY = ['person.import', 'post.import', 'delivery.import', 'origin.
   // #1852: link.show records that a seat was SHOWN a link, as its own scrum:LinkShowing node (seat, link, card, way, time); it
   // changes no card and no link, so there is nothing for a ChangeActivity to describe
   'link.show',
+  // #2278: the concept pass's publish and withdraw are their own record, like extraction's: the Run on the board and the
+  // ConsolidationReport (or the run's withdrawnAt/By) say what happened; they change no card, column or collection
+  'consolidation.publish', 'consolidation.withdraw',
   // #1689: recall.offer / recall.open / recall.read are each their own node (offer, opening, read) with actor and time; they change
   // no card, column or collection, so there is nothing for a ChangeActivity to describe
   'recall.offer', 'recall.open', 'recall.read',

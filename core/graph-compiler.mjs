@@ -530,7 +530,7 @@ export function staticCheck(sparql, opId) {
 export const RECORD_V = 2;   // 2: memory.revise records the identity it replaces (a MemoryRevision node)
 /** #1905 — a hand link's reason is one line: the line the claim would add to the card. */
 export const ATTACH_REASON_MAX = 300;
-export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received']);
+export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw']);
 
 const RS = 'https://scrumboard.local/ns#';
 const RSC = 'https://schema.org/';
@@ -614,6 +614,10 @@ export const LOGBORN_TERMS = Object.freeze({
   receivedAt: `${RS}receivedAt`, receivedBy: `${RS}receivedBy`,
   // the run activity's input (written by the research verbs, not a record kind): recall.offer binds a claim to its source through it
   used: 'http://www.w3.org/ns/prov#used',
+  // #2278 — the concept pass (core/concept-publish.mjs). Its links, definitions and aliases are Assertions like extraction's;
+  // a WITHDRAWN one keeps its node and moves its quoted triple from rdf:reifies to withdrawnReifies, so raw SPARQL stops
+  // matching it while nothing leaves the store. Restore moves it back.
+  ConsolidationReport: `${RS}ConsolidationReport`, withdrawnReifies: `${RS}withdrawnReifies`, withdrawnAt: `${RS}withdrawnAt`, withdrawnBy: `${RS}withdrawnBy`,
 });
 const TM = LOGBORN_TERMS;
 
@@ -648,6 +652,8 @@ const RECORD_FIELDS = {
   'delivery.retrieved': ['target', 'seat', 'at'],   // #1902 — a seat's credential retrieved the post of its own delivery row: a mark ON the row, once
   'seat.latestFetched': ['node', 'seat', 'post', 'seq', 'postAt', 'at'],   // #1902 — the newest post a seat's credential has fetched: one node per seat, replaced upward only
   'delivery.received': ['target', 'seat', 'at'],   // #1902 — the row's own seat says its runtime holds the post: a mark ON the row, once
+  'consolidation.publish': ['run', 'assertions', 'report'],   // #2278 — the concept pass's links, definitions and aliases, as Assertions of one run
+  'consolidation.withdraw': ['run', 'direction', 'assertions', 'at'],   // #2278 — withdraw (or restore) a run's assertions: the quoted triple moves
 };
 
 // #1762 S1b — the record kinds whose write records ONE ChangeActivity (part 0) when the intention carries `history`. The
@@ -786,6 +792,53 @@ function canonRefusal(r, opId) {
   return { iri, route, refusedAction, status, code, rule, entityKind, entityId: shaped(r.entityId, 'entityId', RF.ENTITY_ID_RE), requestId, associatedWith };
 }
 
+// #2278 — the concept pass writes ONLY these SKOS terms, each from one assertion type: a relation is broader/narrower/
+// exactMatch to a concept IRI, an alias is exactMatch to its canonical concept, and a definition or scope note is a literal.
+const SKOS_NS = 'http://www.w3.org/2004/02/skos/core#';
+const CONSOLIDATION_PREDICATES = Object.freeze({
+  relation: [`${SKOS_NS}broader`, `${SKOS_NS}narrower`, `${SKOS_NS}exactMatch`], alias: [`${SKOS_NS}exactMatch`],
+  definition: [`${SKOS_NS}definition`], scopeNote: [`${SKOS_NS}scopeNote`],
+});
+const CONSOLIDATION_LITERAL = new Set(['definition', 'scopeNote']);
+function canonConsolidation(i) {
+  const run = checkIri(i.run, 'run');
+  const quoted = (t, type, what) => {
+    const q = obj(t, ['subject', 'predicate', 'object', 'literal'], what);
+    const predicate = checkIri(q.predicate, `${what}.predicate`);
+    if (!CONSOLIDATION_PREDICATES[type].includes(predicate)) fail(`${what}.predicate must be one of the skos terms a ${type} writes: ${CONSOLIDATION_PREDICATES[type].join(', ')}`);
+    if (CONSOLIDATION_LITERAL.has(type)) {
+      if (q.object != null || q.literal == null) fail(`${what}: a ${type} quotes a literal, never an object`);
+      return { subject: checkIri(q.subject, `${what}.subject`), predicate, object: null, literal: rStr(q.literal, `${what}.literal`) };
+    }
+    if (q.literal != null || q.object == null) fail(`${what}: a ${type} quotes an object (a concept IRI), never a literal`);
+    return { subject: checkIri(q.subject, `${what}.subject`), predicate, object: checkIri(q.object, `${what}.object`), literal: null };
+  };
+  if (i.kind === 'consolidation.withdraw') {
+    if (!['withdraw', 'restore'].includes(i.direction)) fail('direction must be withdraw or restore');
+    const assertions = rList(i.assertions, 'assertions', (a, k) => {
+      const x = obj(a, ['iri', 'triple'], k);
+      const t = obj(x.triple, ['subject', 'predicate', 'object', 'literal'], `${k}.triple`);
+      const type = Object.keys(CONSOLIDATION_PREDICATES).find((ty) => CONSOLIDATION_PREDICATES[ty].includes(t.predicate) && CONSOLIDATION_LITERAL.has(ty) === (t.literal != null));
+      if (!type) fail(`${k}.triple is not one the concept pass writes`);
+      return { iri: checkIri(x.iri, `${k}.iri`), triple: quoted(t, type, `${k}.triple`) };
+    });
+    if (!assertions.length) fail('a consolidation.withdraw names at least one assertion');
+    return { run, direction: i.direction, assertions, at: rStr(i.at, 'at') };
+  }
+  const assertions = rList(i.assertions, 'assertions', (a, k) => {
+    const x = obj(a, ['iri', 'type', 'triple', 'passage', 'span'], k);
+    const type = rStr(x.type, `${k}.type`);
+    if (!CONSOLIDATION_PREDICATES[type]) fail(`${k}.type must be one of ${Object.keys(CONSOLIDATION_PREDICATES).join(', ')}`);
+    const passage = rOptIri(x.passage, `${k}.passage`); const span = rOpt(x.span, `${k}.span`);
+    if (type !== 'alias' && (passage == null || span == null)) fail(`${k}: a ${type} carries the passage and the verbatim span it rests on`);
+    return { iri: checkIri(x.iri, `${k}.iri`), type, triple: quoted(x.triple, type, `${k}.triple`), passage, span };
+  });
+  if (!assertions.length) fail('a consolidation.publish carries at least one assertion');
+  const rp = obj(i.report, ['iri', 'published', 'at'], 'report');
+  if (rp.published !== assertions.length) fail('report.published must equal the number of assertions this write carries');
+  return { run, assertions, report: { iri: checkIri(rp.iri, 'report.iri'), published: String(rp.published), at: rStr(rp.at, 'report.at') } };
+}
+
 function canonicalizeRecord(i) {
   const allowed = ['kind', 'opId', 'actor', 'evidence', 'people', ...RECORD_FIELDS[i.kind], ...(RECORD_HISTORY[i.kind] ? ['history'] : [])];   // #1762 S1b
   for (const k of Object.keys(i)) if (!allowed.includes(k)) fail(`unknown field ${k} for kind ${i.kind}`);
@@ -859,6 +912,8 @@ function canonicalizeRecord(i) {
     if (!['complete', 'partial', 'failed'].includes(report.outcome)) fail('report.outcome must be complete, partial or failed');
     if (report.outcome === 'complete' && assertions.length === 0) fail('a run that published nothing is never complete');
     record = { run, source, assertions, rejected, report };
+  } else if (i.kind === 'consolidation.publish' || i.kind === 'consolidation.withdraw') {
+    record = canonConsolidation(i);
   } else if (i.kind === 'link.propose') {
     // #1851 — the IRI is derived from the span key (core/knowledge-linking.mjs linkIri), so a re-extracted claim names the SAME
     // node and the freshness guard refuses it: the compiler checks that derivation rather than trusting the caller's IRI.
@@ -1331,6 +1386,33 @@ function planRecord(c) {
     add(P.iri, TM.type, I(TM.ExtractionReport)); add(P.iri, TM.ofRun, I(X.run)); add(P.iri, TM.outcome, L(P.outcome));
     add(P.iri, TM.proposals, L(P.proposals)); add(P.iri, TM.spanInventions, L(P.spanInventions)); add(P.iri, TM.providerFailures, L(P.providerFailures));
     add(P.iri, TM.publishedCount, L(P.published)); add(P.iri, TM.at, L(P.at)); add(P.iri, TM.recordedBy, ref(c.opId));
+  } else if (c.kind === 'consolidation.publish') {
+    // #2278 — every assertion and the report are fresh; the quoted triple rides rdf:reifies exactly as extraction's does
+    target = null;
+    const quote = (t) => `<<( ${I(t.subject)} ${I(t.predicate)} ${t.object != null ? I(t.object) : L(t.literal)} )>>`;
+    for (const a of R.assertions) {
+      fresh.push(a.iri);
+      add(a.iri, TM.type, I(TM.Assertion)); add(a.iri, TM.reifies, quote(a.triple));
+      add(a.iri, TM.assertionType, L(a.type)); add(a.iri, TM.status, L('machine-consolidated')); add(a.iri, TM.assertedBy, I(c.actor));
+      add(a.iri, TM.expressedIn, a.passage && I(a.passage)); add(a.iri, TM.anchorText, a.span == null ? null : L(a.span));
+      add(a.iri, TM.ofRun, I(R.run)); add(a.iri, TM.dateCreated, L(R.report.at)); add(a.iri, TM.recordedBy, ref(c.opId));
+    }
+    fresh.push(R.report.iri);
+    add(R.report.iri, TM.type, I(TM.ConsolidationReport)); add(R.report.iri, TM.ofRun, I(R.run));
+    add(R.report.iri, TM.publishedCount, L(R.report.published)); add(R.report.iri, TM.at, L(R.report.at)); add(R.report.iri, TM.recordedBy, ref(c.opId));
+  } else if (c.kind === 'consolidation.withdraw') {
+    // #2278 — each named assertion must be an Assertion OF THIS RUN that currently quotes exactly this triple on the side
+    // the direction moves it FROM; one that does not fails the whole write, so nothing moves halfway
+    target = null;
+    const quote = (t) => `<<( ${I(t.subject)} ${I(t.predicate)} ${t.object != null ? I(t.object) : L(t.literal)} )>>`;
+    const [from, to] = R.direction === 'withdraw' ? [TM.reifies, TM.withdrawnReifies] : [TM.withdrawnReifies, TM.reifies];
+    for (const a of R.assertions) {
+      pre.push(`    ${I(a.iri)} ${I(TM.type)} ${I(TM.Assertion)} .`, `    ${I(a.iri)} ${I(TM.ofRun)} ${I(R.run)} .`, `    ${I(a.iri)} ${I(from)} ${quote(a.triple)} .`);
+      delAll.push({ s: a.iri, p: from }, { s: a.iri, p: TM.status });
+      add(a.iri, to, quote(a.triple)); add(a.iri, TM.status, L(R.direction === 'withdraw' ? 'withdrawn' : 'machine-consolidated'));
+    }
+    delAll.push({ s: R.run, p: TM.withdrawnAt }, { s: R.run, p: TM.withdrawnBy });
+    if (R.direction === 'withdraw') { add(R.run, TM.withdrawnAt, L(R.at)); add(R.run, TM.withdrawnBy, I(c.actor)); }
   } else if (c.kind === 'link.propose') {
     // #1851 — every link is fresh (its IRI is derived from span + card, so a re-proposal is refused here), its claim must be a
     // published scrum:Assertion and its card a scrum:Card; one failing link refuses the whole run, so a run is all or nothing.

@@ -260,5 +260,6 @@
   "tests/knowledge-extraction-arxiv-2181.test.mjs",
   "tests/run-claim-2246.test.mjs",
   "tests/knowledge-extraction-concurrency-2273.test.mjs",
-  "tests/knowledge-extraction-reasoning-2276.test.mjs"
+  "tests/knowledge-extraction-reasoning-2276.test.mjs",
+  "tests/consolidation-publish-2278.test.mjs"
 ]
