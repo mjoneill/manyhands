@@ -17,12 +17,14 @@
  *   S2  a batch whose call fails is retried ONCE with reasoning off (#2276); a second failure leaves that batch unselected,
  *       counted, and the other batches still count
  *   S4  an answer that parsed but did not finish (finished:false) is a failure, never used, and is retried like one
+ *   D1  a cited span of < 4 words (a heading, a score, a fragment) is replaced by the longest span in the same source that
+ *       contains the term as whole words, preferring a `definition` claim; none qualifies → no definition, never a non-definition
  *   S3  CONTROL: code verifies anchoring only. A generic word cited with a claim that contains it passes verification, so
  *       rejecting generic words is the model's job, and the card's blind precision sample is what checks it
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { claimLines, selectionBatches, selectionRequest, verifyTerm, selectTerms } from '../core/concept-selection.mjs';
+import { claimLines, selectionBatches, selectionRequest, verifyTerm, selectTerms, definingSpan } from '../core/concept-selection.mjs';
 import { ZDR_PROVIDER, WINDOW_MAX_TOKENS } from '../core/knowledge-extraction.mjs';
 
 const C = 'https://scrumboard.local/concept/';
@@ -135,4 +137,23 @@ test('#2278 S4 an answer that parsed but did not finish is a failure, never used
   assert.deepEqual(calls[1].reasoning, { enabled: false });
   assert.ok(!r.selected.has('task-ledger'), 'nothing from the unfinished answer was used');
   assert.ok(r.selected.has('least-privilege'));
+});
+
+test('#2278 D1 a cited span that defines nothing is replaced by the best defining span in the source, or left empty', async () => {
+  const claims = [
+    claim('reward-hacking', 'x', 'mitigating reward hacking,', 'mitigating', 'recommendation'),
+    claim('agent', 'reward-hacking', 'An agent can learn reward hacking when the score is easier to game than the task is to solve.', 'g', 'empirical'),
+    claim('reward-hacking', 'y', 'Reward hacking is when a policy maximises the reward signal without doing the intended task.', 'g', 'definition'),
+    claim('rewardhackingish', 'z', 'Reward-hackingish behaviour is a made-up word that only CONTAINS the term, and it is the longest definition span of all here.', 'g', 'definition'),
+    claim('gaia', 'x', '38% on GAIA', 'score', 'empirical'),
+  ];
+  const lines = claimLines(claims);
+  assert.equal(definingSpan('reward-hacking', lines, 0).definition, claims[2].span, 'a definition claim wins over a longer empirical one');
+  assert.equal(definingSpan('reward-hacking', lines, 0).claim, 2);
+  assert.equal(definingSpan('gaia', lines, 4).definition, null, 'no span of 4+ words contains "gaia": no definition, never the score');
+  assert.equal(definingSpan('reward-hacking', lines, 1).definition, claims[1].span, 'a cited span of 4+ words is kept as cited, even when a definition claim exists');
+  const r = await selectTerms({ claims, model: fake(() => [{ term: 'reward hacking', claim: 0 }, { term: 'GAIA', claim: 4 }]), modelKey: 'k' });
+  assert.equal(r.selected.get('reward-hacking').definition, claims[2].span);
+  assert.ok(r.selected.has('gaia'), 'a term is never dropped for want of a definition');
+  assert.equal(r.selected.get('gaia').definition, null);
 });

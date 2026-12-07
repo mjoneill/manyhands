@@ -29,7 +29,7 @@ export function claimLines(claims) {
   return claims.map((c, n) => {
     const subject = rawSlug(c.triple?.subject); const object = rawSlug(c.triple?.object);
     const gist = typeof c.gist === 'string' && c.gist.trim() ? c.gist.trim() : String(c.span ?? '');
-    return { n, subject, object, span: String(c.span ?? ''), passage: c.passage ?? null, text: `[${n}] ${subject} → ${object}: ${gist}` };
+    return { n, subject, object, type: c.type ?? null, span: String(c.span ?? ''), passage: c.passage ?? null, text: `[${n}] ${subject} → ${object}: ${gist}` };
   });
 }
 
@@ -82,6 +82,23 @@ export function verifyTerm(term, claim, lines) {
   return { slug, definition: line.span, passage: line.passage, claim };
 }
 
+/** A span of at least this many words can define a term; shorter ones are headings, scores and fragments. */
+export const MIN_DEFINITION_WORDS = 4;
+const wordCount = (s) => (String(s).match(/[A-Za-z]{2,}/g) ?? []).length;
+
+/**
+ * The span that DEFINES `slug`: the cited one if it has MIN_DEFINITION_WORDS words; otherwise the longest span in the source
+ * that contains the term as whole words, a `definition` claim first; otherwise null. A term with no defining span keeps no
+ * definition, never a non-definition (12 of 903 cited spans were headings, scores or fragments: "38% on GAIA").
+ */
+export function definingSpan(slug, lines, cited) {
+  const at = (l) => ({ definition: l.span, passage: l.passage, claim: l.n });
+  if (lines[cited] && wordCount(lines[cited].span) >= MIN_DEFINITION_WORDS) return at(lines[cited]);
+  const pool = lines.filter((l) => wordCount(l.span) >= MIN_DEFINITION_WORDS && containsWords(slugify(l.span), slug));
+  pool.sort((a, b) => (b.type === 'definition') - (a.type === 'definition') || b.span.length - a.span.length);
+  return pool.length ? at(pool[0]) : { definition: null, passage: null, claim: null };
+}
+
 const failed = (r) => !r || r.status !== 200 || r.finished === false || !Array.isArray(r.json?.terms);
 
 /** Select a source's terms of art: one call per batch, ONE retry with reasoning off on a failure (#2276). */
@@ -96,7 +113,7 @@ export async function selectTerms({ claims, model, modelKey, batchChars = SELECT
     for (const { term, claim } of res.json.terms) {
       const v = verifyTerm(term, claim, lines);
       if (!v.slug) { rejected.push({ term, claim, reason: v.reason }); continue; }
-      if (!selected.has(v.slug)) selected.set(v.slug, v);
+      if (!selected.has(v.slug)) selected.set(v.slug, { ...v, ...definingSpan(v.slug, lines, v.claim), cited: v.claim });
     }
   }
   return { selected, rejected, calls, failedBatches, batches: selectionBatches(lines, batchChars).length };
