@@ -18,6 +18,9 @@
  *   M5  REDACTION REACHES `postedText`: a graph post is redacted after a model call that quoted it was recorded: no triple in the store holds the post's text and `GET /api/model-calls` returns it nowhere;
  *       and a model call recorded AFTER the redaction, naming the same post, leaves no copy either. (CONTROL inside: before the redaction the store holds the text, so the scan can see it.)
  *   M6  BOOT REFUSAL (C7'): `SCRUM_GRAPH_UNIT_DELIVERIES=1` without `SCRUM_GRAPH_UNIT_CONVERSATIONS=1` does not start.
+ *   M7  #2287 THE READ CARRIES THE ROW'S IDENTITY: `GET /api/model-calls` returns each row's `requestId`, the one the POST sent, with the unit on (where
+ *       it is the row's identity) and off; a row posted without one reads back null. (The older-row case, an entityJson written before the
+ *       field rode it, is pinned without an executor in model-call-requestid-2287.)
  *
  * NOT COVERED, by name (each deferred by decision at 19:44Z, none silently dropped): the same requestId with a DIFFERENT payload (409 REQUEST_ID_CONFLICT), `creator` / `actorDeclared`, the server-side budget
  * clock and replaying the first `recordedAt`/price, the local-ledger fallback file's `postedText` copies, `/api/changes`, `core/ask-shape.mjs` and the export spaces, the search reader's own pricing, migration of
@@ -163,6 +166,23 @@ test('M5 REDACTION REACHES postedText: after a post is redacted no triple holds 
     assert.ok(late.status >= 200 && late.status < 500, `a late call is answered (${late.status} ${late.text.slice(0, 160)})`);
     assert.equal(await holders(exec.baseUrl, MARK), 0, 'a call recorded AFTER the redaction leaves no copy of the text');
     assert.ok(!(await listCalls(base)).text.includes(MARK), 'and the route still returns it nowhere');
+  });
+});
+
+test('M7 #2287 THE READ CARRIES THE ROW\'S IDENTITY: GET /api/model-calls returns the requestId the POST sent, unit on and off; none sent reads null', { skip: SKIP, timeout: 240000 }, async () => {
+  const rest = await startRestServer({ board: fixture(), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  try {
+    const R = RID('off');
+    assert.equal((await call(rest.baseUrl, R)).status, 201); assert.equal((await call(rest.baseUrl, undefined, { agent: 'gizmo', by: 'gizmo' })).status, 201);
+    const [row] = (await listCalls(rest.baseUrl)).body.calls; assert.equal(row.requestId, R, `unit off: the row reads back with its requestId (${JSON.stringify(row).slice(0, 200)})`);
+    const [bare] = (await listCalls(rest.baseUrl, 'gizmo')).body.calls; assert.equal(bare.requestId, null, 'a row posted without one reads null, not absent');
+  } finally { await rest.stop(); }
+  await unitOn(async ({ base }) => {
+    const R = RID('on');
+    const p = await call(base, R); assert.equal(p.status, 201, `${p.status} ${p.text.slice(0, 160)}`);
+    assert.equal(p.body.requestId, R, 'the POST answer carries it');
+    const l = await listCalls(base); assert.equal(l.body.count, 1);
+    assert.equal(l.body.calls[0].requestId, R, `unit on: the read carries the row's identity (${JSON.stringify(l.body.calls[0]).slice(0, 200)})`);
   });
 });
 

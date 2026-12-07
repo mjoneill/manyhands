@@ -5755,6 +5755,7 @@ const modelCallToWire = (e) => ({
   markerLines: e['scrum:markerLines'] ?? null,
   anomalies: e['scrum:anomaly'] ?? [],   // #1352
   at: e['scrum:calledAt'], error: e.text || null,
+  requestId: e['scrum:requestId'] ?? null,   // #2287
   sampling: e['scrum:sampling'] ?? null, samplingUnrecognized: e['scrum:samplingUnrecognized'] ?? [], wake: { kind: e['scrum:wakeKind'] ?? null, messageId: e['scrum:wakeMessage'] ?? null },
   memory: {
     handed: e['scrum:memoryHanded'] ?? null, state: e['scrum:memoryState'] ?? null,
@@ -5903,6 +5904,9 @@ function modelCallEntityFrom(body) {
   }
   const entity = {
     '@id': MODEL_CALL_ID(), '@type': 'scrum:ModelCall',
+    // #2287 — the caller's requestId rides the row, so the read can return it: with the deliveries unit on it is the row's
+    // identity (#1582), and a reader matches a ledger row to its own log by it. Shape-checked where it is required (unit on).
+    'scrum:requestId': typeof body.requestId === 'string' ? body.requestId : null,
     'scrum:sampling': sampling,
     'scrum:samplingUnrecognized': samplingUnrecognized,
     'scrum:wakeKind': typeof body.wake?.kind === 'string' ? body.wake.kind : null,

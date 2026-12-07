@@ -227,13 +227,14 @@ export const SINCE_RE = /^[0-9][0-9A-Za-z:.+-]{0,39}$/;
  * only ever passed already checked against SEAT_RE and SINCE_RE.
  */
 export function modelCallsQuery({ iri, agent, since } = {}) {
-  return `SELECT ?c ?j ?t WHERE { ${iri ? `VALUES ?c { <${iri}> } ` : ''}?c <${RDF_TYPE}> ${t('ModelCall')} ; ${t('calledAt')} ?at ; ${t('agent')} ?ag . GRAPH ${BK} { ?c ${t('entityJson')} ?j } `
-    + `OPTIONAL { ?c ${t('postedText')} ?t }${agent ? ` FILTER(?ag = ${lit(agent)})` : ''}${since ? ` FILTER(?at >= ${lit(since)})` : ''} }`;
+  // #2287: ?r is the row's own requestId triple (#1582), which a row written before the field rode entityJson has only there
+  return `SELECT ?c ?j ?t ?r WHERE { ${iri ? `VALUES ?c { <${iri}> } ` : ''}?c <${RDF_TYPE}> ${t('ModelCall')} ; ${t('calledAt')} ?at ; ${t('agent')} ?ag . GRAPH ${BK} { ?c ${t('entityJson')} ?j } `
+    + `OPTIONAL { ?c ${t('postedText')} ?t } OPTIONAL { ?c ${t('requestId')} ?r }${agent ? ` FILTER(?ag = ${lit(agent)})` : ''}${since ? ` FILTER(?at >= ${lit(since)})` : ''} }`;
 }
 
 /** One row → the document-shaped entity the existing wire builder reads (modelCallToWire). Null for a row that does not parse. */
 export function modelCallFromRow(r) {
   let e; try { e = JSON.parse(val(r.j)); } catch { return null; }
   if (!e || typeof e !== 'object') return null;
-  return { ...e, '@id': val(r.c), 'scrum:postedText': r.t ? val(r.t) : null };
+  return { ...e, '@id': val(r.c), 'scrum:postedText': r.t ? val(r.t) : null, 'scrum:requestId': e['scrum:requestId'] ?? (r.r ? val(r.r) : null) };
 }
