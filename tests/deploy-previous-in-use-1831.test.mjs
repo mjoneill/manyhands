@@ -59,7 +59,7 @@ function head(clone) { return git(clone, 'rev-parse', 'HEAD').stdout.trim(); }
 function deploy(fx, n, pathPrefix) {
   writeFileSync(join(fx.clone, 'release.txt'), `${n}\n`); commit(fx.clone, `release ${n}`);
   const PATH = pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH;
-  return spawnSync('sh', [DEPLOY, 'export', '--yes', '1'], { env: { PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve }, encoding: 'utf8', timeout: 30000 });
+  return spawnSync('sh', [DEPLOY, 'export', '--yes', '1', '--as', 'zed'], { env: { PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve }, encoding: 'utf8', timeout: 30000 });
 }
 const servedSha = (dir) => readFileSync(join(dir, 'DEPLOYED-SHA'), 'utf8').trim();
 

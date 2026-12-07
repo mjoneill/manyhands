@@ -73,7 +73,7 @@ async function captureBoard() {
 function deploy(fx, n, boardUrl, pathPrefix) {
   writeFileSync(join(fx.clone, 'release.txt'), `${n}\n`); commit(fx.clone, `release ${n}`);
   return new Promise((resolve) => {
-    const c = spawn('sh', [DEPLOY, 'export', '--yes', '1'], { env: { PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve, DEPLOY_BOARD_API: boardUrl } });
+    const c = spawn('sh', [DEPLOY, 'export', '--yes', '1', '--as', 'zed'], { env: { PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve, DEPLOY_BOARD_API: boardUrl } });
     let out = ''; let err = '';
     c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
     const t = setTimeout(() => c.kill('SIGKILL'), 60000);

@@ -135,7 +135,7 @@ function sandbox() {
 }
 
 function deploy(sb, gh, yesBoard = null) {
-  return spawnSync('sh', [path.join(sb.clone, 'scripts', 'deploy.sh'), '--no-restart', ...(yesBoard ? ['--yes', '7'] : [])], {
+  return spawnSync('sh', [path.join(sb.clone, 'scripts', 'deploy.sh'), '--no-restart', ...(yesBoard ? ['--yes', '7', '--as', 'zed'] : [])], {
     encoding: 'utf8',
     env: { ...process.env, DEPLOY_CLONE: sb.clone, DEPLOY_SERVE: sb.serve, CI_VERDICT_GH: gh, ...(yesBoard ? { DEPLOY_BOARD_API: yesBoard } : {}) },
   });

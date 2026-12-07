@@ -65,6 +65,11 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
       + 'A yes covers the act it was asked about: ask for this exact digest on the card (a permission blocker with '
       + `object ${JSON.stringify(digest)}), and record the answer by clearing it with that same object.`);
   }
+  // PO ruling (01:17Z): whoever answers a deploy ask, it is never the seat deploying (declared on both sides, #2221)
+  if (String(yes.recordedBy) === by) {
+    throw new GateRefused('SELF_APPROVED', `the yes for ${digest} on card #${card} was recorded by ${by}, the seat deploying: `
+      + 'a seat does not approve its own deploy. Another seat (the reviewer of this sha) answers the ask, or the deploy is run by another seat.');
+  }
   const made = await call(api, 'POST', '/api/runs', { op: 'deploy', by, claimKey }, fetchImpl);
   if (made.status === 201) return { runId: made.json.id, claimKey, digest, yes: { recordedBy: yes.recordedBy, recordedAt: yes.recordedAt ?? null } };
   if (made.status === 409 && made.json?.run) {

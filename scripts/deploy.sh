@@ -47,6 +47,8 @@
 #   … --yes <card>                   REQUIRED on both forms above (#2246): the card holding a cleared permission for
 #                                    exactly `deploy:prod@<the sha being deployed>`. The yes is claimed before anything is
 #                                    exported and used once; the claim is settled succeeded, or unknown if the run ends early.
+#   … --as <seat>                    REQUIRED with --yes: the seat deploying. The yes must be recorded by ANOTHER seat (the
+#                                    reviewer of this sha); a yes recorded by the --as seat is refused (SELF_APPROVED).
 #   scripts/deploy.sh export         ask CI + re-export from the current clone HEAD
 #   scripts/deploy.sh unlock         open the serve dir — the escape hatch
 #   scripts/deploy.sh status         report without changing anything (incl. who holds the operation lock)
@@ -91,7 +93,7 @@ on_exit() {
   # by a person who checks what is served (/api/version) and records it with a note; nothing retries on its own.
   if [ -n "${YES_RUN:-}" ]; then
     if [ "$rc" = 0 ]; then YES_STATE=succeeded; else YES_STATE=unknown; fi
-    if node "$CLONE/scripts/deploy-yes-gate.mjs" settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --run "$YES_RUN" --state "$YES_STATE" --by "${OP_HOLDER:-${USER:-operator}-deploy}" >/dev/null; then
+    if node "$CLONE/scripts/deploy-yes-gate.mjs" settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --run "$YES_RUN" --state "$YES_STATE" --by "${YES_AS:-${OP_HOLDER:-${USER:-operator}-deploy}}" >/dev/null; then
       say "✋ yes run $YES_RUN → $YES_STATE"
     else
       say "⚠️ the yes run $YES_RUN is still claimed: settle it by hand once you know what is served"
@@ -374,9 +376,14 @@ yes_needed() {
   [ -n "$YES_CARD" ] || die "a deploy needs --yes <card>: the card holding a cleared permission for deploy:prod@$1.
    Ask on the card with that exact digest as the blocker's object; when the yes comes, clear it with the same object.
    Nothing was exported or restarted."
+  # PO ruling (01:17Z): the seat that deploys may not be the seat that said yes, and every seat on one machine shares
+  # $USER, so the deploy must say which seat it is. Declared, not authenticated, like the yes itself.
+  [ -n "$YES_AS" ] || die "a deploy needs --as <seat>: the seat deploying, which may not be the seat whose yes it uses.
+   Nothing was exported or restarted."
+  case "$YES_AS" in *[!a-z0-9_-]*) die "--as takes a seat key (lowercase letters, digits, _ or -), got: $YES_AS" ;; esac
 }
 yes_claim() {
-  YES_RUN="$(node "$CLONE/scripts/deploy-yes-gate.mjs" claim --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --card "$YES_CARD" --sha "$1" --by "${OP_HOLDER:-${USER:-operator}-deploy}")" \
+  YES_RUN="$(node "$CLONE/scripts/deploy-yes-gate.mjs" claim --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --card "$YES_CARD" --sha "$1" --by "$YES_AS")" \
     || { rm -rf "${staging:-}"; die "the yes gate refused (the ⛔ line above says what it expected). Nothing was exported or restarted."; }
   case "$YES_RUN" in
     https://*/activity/run-*) : ;;
@@ -386,13 +393,16 @@ yes_claim() {
   trap on_exit EXIT
 }
 
-# #2246 (c) — `--yes <card>` may sit anywhere among the arguments; one command word besides.
+# #2246 (c) — `--yes <card>` and `--as <seat>` may sit anywhere among the arguments; one command word besides.
 YES_CARD=""
+YES_AS=""
 CMD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes) [ $# -ge 2 ] || die "--yes needs a card number"; YES_CARD="$2"; shift 2 ;;
     --yes=*) YES_CARD="${1#--yes=}"; shift ;;
+    --as) [ $# -ge 2 ] || die "--as needs a seat key"; YES_AS="$2"; shift 2 ;;
+    --as=*) YES_AS="${1#--as=}"; shift ;;
     *) [ -z "$CMD" ] || die "unknown command: $1"; CMD="$1"; shift ;;
   esac
 done

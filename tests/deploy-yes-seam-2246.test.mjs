@@ -17,6 +17,9 @@
  *       HEAD it needs --yes for deploy:prod@<HEAD>, exactly like a deploy
  *   S6  `export` with NO serve directory at all is a bootstrap and needs no yes (a first install has no board to hold
  *       one); a serve directory missing only its stamp is not a bootstrap and still needs the yes
+ *   S7  (PO ruling, 01:17Z) a deploy names the seat deploying, `--as <seat>`, because every seat on one machine shares
+ *       $USER. Without it, refused before anything. A yes recorded BY that seat is refused: the seat that deploys does
+ *       not approve its own deploy. Nothing is claimed or served. CONTROL: another seat deploys on the same yes.
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -88,7 +91,7 @@ test('#2246 S2 the yes for this sha deploys once and is settled; the same yes ag
     const digest = `deploy:prod@${fx.sha}`;
     assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'open', object: digest }] })).status, 200);
     assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: digest }] })).status, 200);
-    const r = deploy(fx, s.baseUrl, '--yes', '7');
+    const r = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed');
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(served(fx), fx.sha);
     const runs = (await api(s.baseUrl, 'GET', '/api/runs')).body;
@@ -97,7 +100,7 @@ test('#2246 S2 the yes for this sha deploys once and is settled; the same yes ag
     assert.equal(runs[0].state, 'succeeded', r.stdout);
     assert.match(r.stderr, /yes recorded by gizmo at \d{4}-\d\d-\d\dT/, 'the deploy log says whose yes it was, and when');
     const before = fs.statSync(path.join(fx.serve, 'DEPLOYED-SHA')).mtimeMs;
-    const again = deploy(fx, s.baseUrl, '--yes', '7');
+    const again = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed');
     assert.notEqual(again.status, 0, again.stdout + again.stderr);
     assert.match(again.stderr, /already used/);
     // the read-only checks run before the claim now (review SHOULD), so the export line appears; the served tree's
@@ -113,7 +116,7 @@ test('#2246 S3 a gate that exits 0 without a run id is refused, and nothing is s
     fs.writeFileSync(path.join(fx.clone, 'scripts', 'deploy-yes-gate.mjs'), 'process.exit(0);\n');
     const c = spawnSync('git', ['-C', fx.clone, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'a silent gate'], { encoding: 'utf8' });
     assert.equal(c.status, 0, c.stderr);
-    const r = deploy(fx, s.baseUrl, '--yes', '7');
+    const r = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed');
     assert.notEqual(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stderr, /without a run id/);
     assert.equal(served(fx), null, 'nothing was served');
@@ -125,13 +128,13 @@ test('#2246 S4 a read-only refusal does not spend the yes: a lockfile mismatch s
   try {
     const fx = fixtureClone({ installed: '0.9.0' });
     await yesFor(s.baseUrl, `deploy:prod@${fx.sha}`);
-    const r = deploy(fx, s.baseUrl, '--yes', '7');
+    const r = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed');
     assert.notEqual(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stderr, /production untouched/);
     assert.equal(served(fx), null);
     assert.deepEqual((await api(s.baseUrl, 'GET', '/api/runs')).body, [], 'no claim was made, so the yes is unspent');
     fs.writeFileSync(path.join(fx.clone, 'node_modules', 'a', 'package.json'), JSON.stringify({ name: 'a', version: '1.0.0' }));
-    const again = deploy(fx, s.baseUrl, '--yes', '7');
+    const again = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed');
     assert.equal(again.status, 0, again.stdout + again.stderr);
     assert.equal(served(fx), fx.sha, 'the same yes deploys once the tree is fixed');
   } finally { await s.stop(); }
@@ -142,7 +145,7 @@ test('#2246 S5 export of the served sha is a free refresh; export of any other H
   try {
     const fx = fixtureClone();
     await yesFor(s.baseUrl, `deploy:prod@${fx.sha}`);
-    assert.equal(deploy(fx, s.baseUrl, '--yes', '7').status, 0);
+    assert.equal(deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed').status, 0);
     const refresh = run(fx, s.baseUrl, 'export');
     assert.equal(refresh.status, 0, refresh.stdout + refresh.stderr);
     assert.equal(served(fx), fx.sha);
@@ -158,7 +161,7 @@ test('#2246 S5 export of the served sha is a free refresh; export of any other H
     const ask = await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'open', object: `deploy:prod@${sha2}` }] });
     assert.equal(ask.status, 200, ask.text);
     assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: `deploy:prod@${sha2}` }] })).status, 200);
-    const ok = run(fx, s.baseUrl, 'export', '--yes', '7');
+    const ok = run(fx, s.baseUrl, 'export', '--yes', '7', '--as', 'zed');
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
     assert.equal(served(fx), sha2);
     const runs = (await api(s.baseUrl, 'GET', '/api/runs')).body;
@@ -180,5 +183,26 @@ test('#2246 S6 a bootstrap export needs no yes; a serve tree missing only its st
     assert.notEqual(stampless.status, 0, stampless.stdout + stampless.stderr);
     assert.ok(stampless.stderr.includes(`deploy:prod@${fx.sha}`), stampless.stderr);
     assert.deepEqual((await api(s.baseUrl, 'GET', '/api/runs')).body, []);
+  } finally { await s.stop(); }
+});
+
+test('#2246 S7 a deploy names who is deploying, and a seat cannot deploy on its own yes', async () => {
+  const s = await startRestServer({ board: board(), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  try {
+    const fx = fixtureClone();
+    await yesFor(s.baseUrl, `deploy:prod@${fx.sha}`);   // recorded by gizmo
+    const noAs = deploy(fx, s.baseUrl, '--yes', '7');
+    assert.notEqual(noAs.status, 0, noAs.stdout + noAs.stderr);
+    assert.match(noAs.stderr, /--as <seat>/);
+    const self = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'gizmo');
+    assert.notEqual(self.status, 0, self.stdout + self.stderr);
+    assert.match(self.stderr, /SELF_APPROVED|its own/);
+    assert.equal((await api(s.baseUrl, 'GET', '/api/runs')).body.length, 0, 'nothing was claimed');
+    assert.equal(served(fx), null, 'nothing was served');
+    const ok = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed');
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.equal(served(fx), fx.sha);
+    const runs = (await api(s.baseUrl, 'GET', '/api/runs')).body;
+    assert.equal(runs.length, 1); assert.equal(runs[0].state, 'succeeded');
   } finally { await s.stop(); }
 });

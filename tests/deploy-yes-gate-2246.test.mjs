@@ -59,7 +59,7 @@ const refused = async (p) => { try { await p; } catch (e) { return e; } assert.f
 
 test('#2246 G1 a cleared yes for deploy:prod@SHA lets the deploy claim it', () => withServer(async (base) => {
   await askAndAnswer(base, deployDigest(SHA));
-  const r = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' });
+  const r = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' });
   assert.equal(r.claimKey, `7:deploy:prod@${SHA}`);
   assert.equal(r.yes.recordedBy, 'gizmo', 'the claim says whose yes it used');
   assert.match(r.yes.recordedAt, /^\d{4}-\d\d-\d\dT/);
@@ -70,15 +70,15 @@ test('#2246 G1 a cleared yes for deploy:prod@SHA lets the deploy claim it', () =
 
 test('#2246 G2 the same yes a second time is refused, naming the run that used it', () => withServer(async (base) => {
   await askAndAnswer(base, deployDigest(SHA));
-  const first = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' });
-  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  const first = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' });
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' }));
   assert.equal(e.code, 'YES_USED');
   assert.ok(e.message.includes(first.runId) && e.message.includes(deployDigest(SHA)) && /claimed/.test(e.message), e.message);
 }));
 
 test('#2246 G3 a deploy of a different sha under that yes is refused, naming the digest it needed and what the card holds', () => withServer(async (base) => {
   await askAndAnswer(base, deployDigest(SHA));
-  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA2, by: 'gizmo' }));
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA2, by: 'zed' }));
   assert.equal(e.code, 'NO_YES');
   assert.ok(e.message.includes(deployDigest(SHA2)), `names what it needed: ${e.message}`);
   assert.ok(e.message.includes(deployDigest(SHA)), `names what the card holds: ${e.message}`);
@@ -87,24 +87,24 @@ test('#2246 G3 a deploy of a different sha under that yes is refused, naming the
 
 test('#2246 G4 a yes to PUSH the same commit does not let it be deployed', () => withServer(async (base) => {
   await askAndAnswer(base, `push:origin/main@${SHA}`);
-  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' }));
   assert.equal(e.code, 'NO_YES');
   assert.ok(e.message.includes(`push:origin/main@${SHA}`), e.message);
 }));
 
 test('#2246 G5 an ask that is still open is not a yes', () => withServer(async (base) => {
   await askAndAnswer(base, deployDigest(SHA), null);
-  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' }));
   assert.equal(e.code, 'NO_YES');
   assert.match(e.message, /open/);
 }));
 
 test('#2246 G6 settle records the outcome, and the yes stays used', () => withServer(async (base) => {
   await askAndAnswer(base, deployDigest(SHA));
-  const { runId } = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' });
+  const { runId } = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' });
   const s = await settleRun({ api: base, runId, state: 'succeeded', by: 'gizmo' });
   assert.equal(s.state, 'succeeded');
-  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' }));
   assert.equal(e.code, 'YES_USED');
   assert.match(e.message, /succeeded/);
 }));
@@ -112,16 +112,16 @@ test('#2246 G6 settle records the outcome, and the yes stays used', () => withSe
 test('#2246 G7 the CLI: run id and exit 0; a refusal exits 1 naming the digest; bad input exits 2 before any write', () => withServer(async (base) => {
   await askAndAnswer(base, deployDigest(SHA));
   const cli = (...a) => spawnSync('node', [GATE, ...a], { encoding: 'utf8', timeout: 30000 });
-  const ok = cli('claim', '--api', base, '--card', '7', '--sha', SHA, '--by', 'gizmo');
+  const ok = cli('claim', '--api', base, '--card', '7', '--sha', SHA, '--by', 'zed');
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout.trim(), /^https:\/\/scrumboard\.local\/activity\/run-[0-9a-f]{40}$/);
-  const again = cli('claim', '--api', base, '--card', '7', '--sha', SHA, '--by', 'gizmo');
+  const again = cli('claim', '--api', base, '--card', '7', '--sha', SHA, '--by', 'zed');
   assert.equal(again.status, 1);
   assert.match(again.stderr, /⛔/);
   assert.ok(again.stderr.includes(deployDigest(SHA)), again.stderr);
   const short = cli('claim', '--api', base, '--card', '7', '--sha', SHA.slice(0, 7), '--by', 'gizmo');
   assert.equal(short.status, 2, short.stderr);
-  const noCard = cli('claim', '--api', base, '--sha', SHA, '--by', 'gizmo');
+  const noCard = cli('claim', '--api', base, '--sha', SHA, '--by', 'zed');
   assert.equal(noCard.status, 2, noCard.stderr);
   assert.equal((await api(base, 'GET', '/api/runs')).body.length, 1, 'only the first claim wrote');
   const settled = cli('settle', '--api', base, '--run', ok.stdout.trim(), '--state', 'succeeded', '--by', 'gizmo');
@@ -133,6 +133,16 @@ test('#2246 G8 a digest added only at clearing time gives the gate nothing', () 
   assert.equal(open.status, 200, open.text);
   const minted = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'gizmo', status: 'cleared', object: deployDigest(SHA) }] });
   assert.equal(minted.status, 400, minted.text);
-  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' }));
   assert.equal(e.code, 'NO_YES');
+}));
+
+test('#2246 G9 a yes recorded by the seat that is deploying is refused, naming both, and claims nothing', () => withServer(async (base) => {
+  await askAndAnswer(base, deployDigest(SHA));   // the answer is recorded by gizmo
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  assert.equal(e.code, 'SELF_APPROVED', e.message);
+  assert.ok(e.message.includes('gizmo') && e.message.includes(deployDigest(SHA)), e.message);
+  assert.equal((await api(base, 'GET', '/api/runs')).body.length, 0, 'nothing was claimed');
+  const ok = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'zed' });
+  assert.match(ok.runId, /\/activity\/run-[0-9a-f]{40}$/, 'CONTROL: another seat deploys on the same yes');
 }));
