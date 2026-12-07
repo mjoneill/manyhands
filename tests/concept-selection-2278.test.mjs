@@ -169,3 +169,28 @@ test('#2278 D1 a definition comes only from a `definition` claim whose SUBJECT i
   assert.equal(r.selected.get('large-language-model').definition, null);
   assert.ok(r.selected.has('gaia'), 'a term is never dropped for want of a definition');
 });
+
+/** A fake whose calls take longer the EARLIER their batch, so later batches finish first; it records the most in flight. */
+function slowFake(answer) {
+  let inFlight = 0; const st = { max: 0, calls: 0 };
+  return { st, async send(body) {
+    st.calls += 1; inFlight += 1; st.max = Math.max(st.max, inFlight);
+    const nums = [...body.messages[1].content.matchAll(/^\[(\d+)\]/gm)].map((m) => Number(m[1]));
+    await new Promise((r) => setTimeout(r, Math.max(1, 40 - nums[0])));
+    inFlight -= 1;
+    return { status: 200, stopReason: 'stop', finished: true, json: { terms: answer(nums) } };
+  } };
+}
+
+test('#2278 C1 selection runs batches concurrently up to the bound (default 4), and the answer does not depend on finish order', async () => {
+  const claims = Array.from({ length: 24 }, (_, i) => claim(`term-${i % 6}`, 'x', `Term ${i % 6} is defined in this sentence number ${i}.`, 'g', 'definition'));
+  const ans = (nums) => nums.map((n) => ({ term: `term ${n % 6}`, claim: n }));   // every batch names the same 6 terms
+  // 24 batches of one line each, so a bound of 4 is a real limit (with 4 batches it could never be exceeded)
+  const serial = await selectTerms({ claims, model: slowFake(ans), modelKey: 'k', batchChars: 20, concurrency: 1 });
+  const four = slowFake(ans); const par = await selectTerms({ claims, model: four, modelKey: 'k', batchChars: 20 });
+  assert.ok(four.st.max > 1 && four.st.max <= 4, `default bound 4, and calls overlap (max in flight ${four.st.max})`);
+  const two = slowFake(ans); await selectTerms({ claims, model: two, modelKey: 'k', batchChars: 20, concurrency: 2 });
+  assert.ok(two.st.max <= 2);
+  assert.deepEqual([...par.selected].map(([k, v]) => [k, v.cited]), [...serial.selected].map(([k, v]) => [k, v.cited]),
+    'first citation wins by BATCH order, not by which call finished first');
+});

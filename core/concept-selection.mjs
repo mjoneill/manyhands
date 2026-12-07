@@ -13,7 +13,7 @@
  * What code does NOT check: whether a cited term is a term of art. A generic word with a real citation passes. That is the
  * model's judgment, and the card's blind precision sample is what measures it.
  */
-import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING } from './knowledge-extraction.mjs';
+import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING, createLimiter } from './knowledge-extraction.mjs';
 import { slugOf, foldSlug } from './concept-consolidation.mjs';
 
 const CONCEPT = 'https://scrumboard.local/concept/';
@@ -107,13 +107,24 @@ export function definingSpan(slug, lines, cited) {
 const failed = (r) => !r || r.status !== 200 || r.finished === false || !Array.isArray(r.json?.terms);
 
 /** Select a source's terms of art: one call per batch, ONE retry with reasoning off on a failure (#2276). */
-export async function selectTerms({ claims, model, modelKey, batchChars = SELECTION_BATCH_CHARS }) {
+/** Batches in flight at once (#2273's limiter). A serial typing run spent ~1.7 min per call; 4-way cut the wall time ~4x. */
+export const CONSOLIDATION_CONCURRENCY = 4;
+
+export async function selectTerms({ claims, model, modelKey, batchChars = SELECTION_BATCH_CHARS, concurrency = CONSOLIDATION_CONCURRENCY }) {
   const lines = claimLines(claims);
   const selected = new Map(); const rejected = []; let calls = 0; let failedBatches = 0;
-  for (const batch of selectionBatches(lines, batchChars)) {
-    const ask = async (override) => { calls += 1; try { return await model.send(selectionRequest(batch, modelKey, override)); } catch { return null; } };
-    let res = await ask(null);
-    if (failed(res)) res = await ask(RETRY_REASONING);
+  const limiter = createLimiter(concurrency); const batches = selectionBatches(lines, batchChars);
+  const read = async (batch) => {
+    const ask = async (override) => {
+      calls += 1;
+      try { return await model.send(selectionRequest(batch, modelKey, override)); } catch { return null; }
+    };
+    const res = await ask(null);
+    return failed(res) ? ask(RETRY_REASONING) : res;
+  };
+  // answers are read back in BATCH order, so "the first verified citation wins" never depends on which call finished first
+  const answers = await Promise.all(batches.map((b) => limiter.run(() => read(b))));
+  for (const res of answers) {
     if (failed(res)) { failedBatches += 1; continue; }
     for (const { term, claim } of res.json.terms) {
       const v = verifyTerm(term, claim, lines);
@@ -121,5 +132,5 @@ export async function selectTerms({ claims, model, modelKey, batchChars = SELECT
       if (!selected.has(v.slug)) selected.set(v.slug, { ...v, ...definingSpan(v.slug, lines, v.claim), cited: v.claim });
     }
   }
-  return { selected, rejected, calls, failedBatches, batches: selectionBatches(lines, batchChars).length };
+  return { selected, rejected, calls, failedBatches, batches: batches.length };
 }

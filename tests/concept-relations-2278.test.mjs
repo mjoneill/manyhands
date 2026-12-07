@@ -120,3 +120,19 @@ test('#2278 T2 a failed batch is retried once with reasoning off; a second failu
   assert.equal(r.kept.length + r.refused.length + r.untouched + r.untyped, pairs.length);
   assert.ok(r.untyped > 0);
 });
+
+test('#2278 C2 typing runs batches concurrently up to the bound (default 4), and the result does not depend on finish order', async () => {
+  const items = Array.from({ length: 12 }, (_, i) => item(`s${i}:t${i}`, `s${i}`, `t${i}`, `Term t${i} is defined here in full.`, unit(1, i * 0.01, 0)));
+  const pairs = candidatePairs(items, { threshold: 0.5, maxPerTerm: 4 });
+  const mk = () => { let inFlight = 0; const st = { max: 0 }; return { st, async send(body) {
+    inFlight += 1; st.max = Math.max(st.max, inFlight);
+    const nums = [...body.messages[1].content.matchAll(/^\[(\d+)\]/gm)].map((m) => Number(m[1]));
+    await new Promise((r) => setTimeout(r, Math.max(1, 40 - nums[0]))); inFlight -= 1;
+    return { status: 200, stopReason: 'stop', finished: true, json: { relations: nums.map((n) => ({ pair: n, label: 'broader', evidence: pairs[n].a.definition })) } };
+  } }; };
+  const serial = await typeRelations({ pairs, model: mk(), modelKey: 'k', batchSize: 3, concurrency: 1 });
+  const m4 = mk(); const par = await typeRelations({ pairs, model: m4, modelKey: 'k', batchSize: 3 });
+  assert.ok(m4.st.max > 1 && m4.st.max <= 4, `default bound 4, and calls overlap (max ${m4.st.max})`);
+  assert.deepEqual(par.kept.map((k) => k.pair), serial.kept.map((k) => k.pair), 'kept in pair order, not finish order');
+  assert.equal(par.calls, serial.calls);
+});

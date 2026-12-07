@@ -11,7 +11,7 @@
  *
  * Embeddings are computed by the caller (local, free) and passed in as unit vectors; nothing here writes to the graph.
  */
-import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING } from './knowledge-extraction.mjs';
+import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING, createLimiter } from './knowledge-extraction.mjs';
 import { foldSlug } from './concept-consolidation.mjs';
 
 export const LABELS = Object.freeze(['exactMatch', 'broader', 'narrower', 'partOf', 'sibling', 'none']);
@@ -93,13 +93,26 @@ export function verifyRelation(rel, pairs) {
 const failed = (r) => !r || r.status !== 200 || r.finished === false || !Array.isArray(r.json?.relations);
 
 /** Type every pair, in batches; ONE retry with reasoning off on a failed batch (#2276). Every pair ends up accounted for. */
-export async function typeRelations({ pairs, model, modelKey, batchSize = TYPING_BATCH }) {
+/** Batches in flight at once (#2273's limiter): a serial run of 19 calls took 2,072 s. */
+export const TYPING_CONCURRENCY = 4;
+
+export async function typeRelations({ pairs, model, modelKey, batchSize = TYPING_BATCH, concurrency = TYPING_CONCURRENCY }) {
   const kept = []; const refused = []; let untouched = 0; let untyped = 0; let calls = 0; let failedBatches = 0;
-  for (let off = 0; off < pairs.length; off += batchSize) {
+  const limiter = createLimiter(concurrency); const offsets = [];
+  for (let off = 0; off < pairs.length; off += batchSize) offsets.push(off);
+  const read = async (off) => {
     const batch = pairs.slice(off, off + batchSize);
-    const ask = async (override) => { calls += 1; try { return await model.send(typingRequest(batch, modelKey, { offset: off, override })); } catch { return null; } };
-    let res = await ask(null);
-    if (failed(res)) res = await ask(RETRY_REASONING);
+    const ask = async (override) => {
+      calls += 1;
+      try { return await model.send(typingRequest(batch, modelKey, { offset: off, override })); } catch { return null; }
+    };
+    const res = await ask(null);
+    return failed(res) ? ask(RETRY_REASONING) : res;
+  };
+  // answers are read back in PAIR order, so what is kept, and in what order, never depends on which call finished first
+  const answers = await Promise.all(offsets.map((off) => limiter.run(() => read(off))));
+  for (const [i, res] of answers.entries()) {
+    const off = offsets[i]; const batch = pairs.slice(off, off + batchSize);
     if (failed(res)) { failedBatches += 1; untyped += batch.length; continue; }
     const seen = new Set();
     for (const rel of res.json.relations) {
