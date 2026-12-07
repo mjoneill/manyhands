@@ -15,8 +15,11 @@ import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING } from './knowledge-ex
 import { slugOf, foldSlug } from './concept-consolidation.mjs';
 
 const CONCEPT = 'https://scrumboard.local/concept/';
-/** A batch's user message stays under this many characters of claim lines. */
-export const SELECTION_BATCH_CHARS = 24_000;
+/**
+ * A batch's user message stays under this many characters of claim lines. Measured on 7 sources against 35 taught concepts:
+ * 24,000 found 25/35 among 510 selected terms, 8,000 found 29/35 among 862. A term named once deep in a long batch loses out.
+ */
+export const SELECTION_BATCH_CHARS = 8_000;
 
 const rawSlug = (v) => { const s = String(v ?? ''); return s.startsWith(CONCEPT) ? s.slice(CONCEPT.length) : s; };
 const slugify = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
