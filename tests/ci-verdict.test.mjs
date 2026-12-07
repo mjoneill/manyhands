@@ -24,6 +24,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { verdict, askGh, EXIT } from '../tools/ci-verdict.mjs';
+import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -122,6 +123,8 @@ function sandbox() {
   fs.copyFileSync(path.join(ROOT, 'scripts', 'deploy.sh'), path.join(clone, 'scripts', 'deploy.sh'));
   // #1828 — the export now checks the installed tree against the exported lockfile, with the exported checker.
   fs.copyFileSync(path.join(ROOT, 'scripts', 'deploy-deps-check.mjs'), path.join(clone, 'scripts', 'deploy-deps-check.mjs'));
+  // #2246 (c) — after CI, the deploy needs a yes for this exact sha; the gate is the clone's own.
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'deploy-yes-gate.mjs'), path.join(clone, 'scripts', 'deploy-yes-gate.mjs'));
   fs.writeFileSync(path.join(clone, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'fixture' } } }));
   fs.writeFileSync(path.join(clone, 'server.js'), 'v1\n');
   g('-C', clone, 'add', '-A'); g('-C', clone, 'commit', '-qm', 'base');
@@ -131,11 +134,26 @@ function sandbox() {
   return { clone, serve, sha };
 }
 
-function deploy(sb, gh) {
-  return spawnSync('sh', [path.join(sb.clone, 'scripts', 'deploy.sh'), '--no-restart'], {
+function deploy(sb, gh, yesBoard = null) {
+  return spawnSync('sh', [path.join(sb.clone, 'scripts', 'deploy.sh'), '--no-restart', ...(yesBoard ? ['--yes', '7'] : [])], {
     encoding: 'utf8',
-    env: { ...process.env, DEPLOY_CLONE: sb.clone, DEPLOY_SERVE: sb.serve, CI_VERDICT_GH: gh },
+    env: { ...process.env, DEPLOY_CLONE: sb.clone, DEPLOY_SERVE: sb.serve, CI_VERDICT_GH: gh, ...(yesBoard ? { DEPLOY_BOARD_API: yesBoard } : {}) },
   });
+}
+/** #2246 (c) — a board whose card #7 holds a cleared permission for deploy:prod@<sha>: a green sha with its yes deploys. */
+async function withYes(sha, fn) {
+  const roster = path.join(fs.mkdtempSync(path.join(SCRATCH, 'yes-')), 'roster.json');
+  fs.writeFileSync(roster, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0', kind: 'human' } } }));
+  const s = await startRestServer({ board: makeBoardFixture({ cards: [{ id: 'y-7', shortId: 7, title: 'ship', description: '', type: 'task', labels: [], assignees: [],
+    column: 'planned', order: 1, createdAt: '2026-12-06T00:00:00.000Z', relationships: {} }], nextShortId: 8 }), env: { SCRUM_ROSTER_FILE: roster } });
+  try {
+    for (const status of ['open', 'cleared']) {
+      const res = await fetch(`${s.baseUrl}/api/cards/7`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ by: 'ada', blockersUpsert: [{ person: 'ada', kind: 'permission', status, object: `deploy:prod@${sha}` }] }) });
+      assert.equal(res.status, 200, await res.text());
+    }
+    return await fn(s.baseUrl);
+  } finally { await s.stop(); }
 }
 
 test('#837 ⛔ RC1 — deploy.sh REFUSES to export a sha whose CI run is RED, and production is untouched', () => {
@@ -173,18 +191,18 @@ test('#1108 ⛔ deploy.sh REFUSES a CANCELLED sha and says the verdict was DESTR
   assert.equal(fs.existsSync(sb.serve), false);
 });
 
-test('#837 ⭐ NEGATIVE CONTROL — a GREEN sha still deploys: the gate discriminates, it does not just refuse', () => {
+test('#837 ⭐ NEGATIVE CONTROL — a GREEN sha still deploys: the gate discriminates, it does not just refuse', async () => {
   const sb = sandbox();
-  const r = deploy(sb, fakeGh({ stdout: JSON.stringify([run('completed', 'success')]) }));
+  const r = await withYes(sb.sha, (board) => deploy(sb, fakeGh({ stdout: JSON.stringify([run('completed', 'success')]) }), board));
   assert.equal(r.status, 0, `a green sha must deploy:\n${r.stdout}${r.stderr}`);
   assert.match(r.stdout, /GREEN/);
   assert.equal(fs.readFileSync(path.join(sb.serve, 'DEPLOYED-SHA'), 'utf8').trim(), sb.sha, 'the export carries the sha the gate approved');
 });
 
-test('#837 the gate asks about the sha the clone is AT AFTER the pull, not before', () => {
+test('#837 the gate asks about the sha the clone is AT AFTER the pull, not before', async () => {
   const sb = sandbox();
   const gh = fakeGh({ stdout: JSON.stringify([run('completed', 'success')]), record: true });
-  assert.equal(deploy(sb, gh).status, 0);
+  assert.equal((await withYes(sb.sha, (board) => deploy(sb, gh, board))).status, 0);
   assert.match(fs.readFileSync(gh + '.argv', 'utf8'), new RegExp(sb.sha), 'the full HEAD sha must be what gh is asked about');
 });
 
