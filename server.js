@@ -9685,12 +9685,35 @@ function validateBlockers(blockers, current, incoming) {
       if (!shapeOk) {
         return 'blocker object names what the clearing checked: a full 40-character commit sha or a card shortId.';
       }
-      if (b.status !== 'cleared') {
+      // #2246 (b) — the one exception: an open PERMISSION ask names the act it asks about, as its digest. Any other
+      // open blocker has checked nothing yet.
+      const askKind = b.kind ?? (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === ARRAY_UPSERT_KEY.blockers(b))?.kind;
+      if (b.status !== 'cleared' && askKind !== 'permission') {
         return 'blocker object names what a CLEARING checked, so it needs status "cleared". An open blocker has '
-          + 'checked nothing yet.';
+          + 'checked nothing yet. (An open `kind: permission` ask may carry one: the digest of the act it asks about.)';
       }
       if (!(b.card === undefined || b.card === null || b.card === '')) {
         return 'a card blocker takes no object: it clears when its card does, and that card is the record.';
+      }
+    }
+    // #2246 (b) — a permission ask names its act, and the yes covers only that act.
+    {
+      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === ARRAY_UPSERT_KEY.blockers(b));
+      const kind = b.kind ?? stored?.kind;
+      if (kind === 'permission' && b.status === 'open' && b.object === undefined) {
+        // A NEW ask of a human (or a reopen) must name it. An ask already open without one before this rule is kept.
+        const ofHuman = b.anyHuman === true || (typeof b.person === 'string' && isHumanSeat(currentRoster(), b.person));
+        const grandfathered = stored && stored.status === 'open' && stored.object === undefined;
+        if (ofHuman && !grandfathered) {
+          return 'a permission ask of a human must name the act it asks about: add `object`, its digest '
+            + '`action:destination@thing` (e.g. "deploy:prod@<full sha>", "push:origin/main@<full sha>"). The gate that '
+            + 'acts compares the whole string, so the yes covers that act and no other.';
+        }
+      }
+      if (kind === 'permission' && b.status === 'cleared' && b.object !== undefined && stored?.status === 'open'
+          && stored.object !== undefined && String(stored.object) !== String(b.object)) {
+        return `this permission was asked for ${JSON.stringify(String(stored.object))}, so its yes cannot be recorded for `
+          + `${JSON.stringify(String(b.object))}. A yes covers the act it was asked about; a different act needs its own ask.`;
       }
     }
     if (b.recordedBy !== undefined || b.recordedAt !== undefined) {
@@ -10476,7 +10499,9 @@ function finishBlockerRecords(data, blockers, prev, by) {
   const now = new Date().toISOString();
   for (const b of blockers) {
     if (!b || typeof b !== 'object') continue;
-    if (b.object !== undefined && !BLOCKER_OBJECT_SHA.test(String(b.object))) {
+    // #2246 (b) — an act's digest (`deploy:prod@<sha>`) is kept as written: it names an act, not a card. Card ids and
+    // shas never contain ':'.
+    if (b.object !== undefined && !BLOCKER_OBJECT_SHA.test(String(b.object)) && !String(b.object).includes(':')) {
       const idx = findCardIndex(data, b.object);
       if (idx < 0) {
         return `blocker object names no card: ${JSON.stringify(b.object)}. Use a full 40-character commit sha `
@@ -10534,8 +10559,8 @@ function finishBlockerRecords(data, blockers, prev, by) {
       b.recordedAt = now;
     } else {
       // ⚠️ NAMED LIMIT (PO, 94c08519): REOPENING A RECORDED BLOCKER DELETES ITS RECORD. status 'open'
-      // lands here and the entry loses recordedBy/recordedAt (an open blocker cannot carry `object`
-      // either), so the graph's clearing Action goes with it. The board's event log still holds the
+      // lands here and the entry loses recordedBy/recordedAt (only an open permission ask keeps an `object`,
+      // its digest, #2246), so the graph's clearing Action goes with it. The board's event log still holds the
       // earlier state, so the history is recoverable; the graph's "who reviewed what" is not. Keeping
       // records across a reopen (one wait, several clearings) is a later question: decided, not missed.
       delete b.recordedBy;

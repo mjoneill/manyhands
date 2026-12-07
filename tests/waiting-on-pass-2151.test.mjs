@@ -31,6 +31,8 @@ import { wholeBoardWorld } from './helpers/whole-board-1645.mjs';
 import { renderDigest } from '../core/digest.mjs';
 
 // One human (hu) and one agent seat (bo). The rule keys on the roster's `kind: "human"`, never on a name.
+// #2246 (b) — a permission ask of a human names the act it asks about, as its digest.
+const ACT = 'restart:importer@ef4e050bf2658eae00605f11761909751681f87e';
 const FIX = fs.mkdtempSync(path.join(os.tmpdir(), 'wait-open-2151-'));
 const ROSTER = path.join(FIX, 'roster.json');
 fs.writeFileSync(ROSTER, JSON.stringify({ seats: {
@@ -164,7 +166,7 @@ const quiet = async (s, cardId) => { await new Promise((r) => setTimeout(r, 600)
 test('#2151 P1 opening a blocker on a human posts once, on that card: card, title, kind, the ask and the question', async () => {
   const s = await startRestServer({ board: makeBoardFixture({ cards: [card(1, { title: 'Restart the importer' })], nextShortId: 2 }), env: ENV });
   try {
-    const r = await upsert(s, 1, { person: 'hu', status: 'open', kind: 'permission', note: 'yes/no on restarting the importer' }, 'bo');
+    const r = await upsert(s, 1, { person: 'hu', status: 'open', kind: 'permission', note: 'yes/no on restarting the importer', object: ACT }, 'bo');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const got = await settle(s, 'c1', 1);
     assert.equal(got.length, 1, 'one post');
@@ -254,7 +256,7 @@ const reply = (s, cardId, author, body = 'a reply') => fetch(`${s.baseUrl}/api/c
 test('#2151 C1 a wait on a human fails the check until someone other than its opener or the board answers on the card', async () => {
   const s = await startRestServer({ board: makeBoardFixture({ cards: [card(1)], nextShortId: 2 }), env: ENV });
   try {
-    await upsert(s, 1, { person: 'hu', status: 'open', kind: 'permission', note: 'yes/no on the restart' }, 'bo');
+    await upsert(s, 1, { person: 'hu', status: 'open', kind: 'permission', note: 'yes/no on the restart', object: ACT }, 'bo');
     await settle(s, 'c1', 1);   // the board's own on-open post is on the card now
     assert.deepEqual(await checkRows(s), ['1'], 'unanswered: the board\'s ask is not an answer');
     await reply(s, 'c1', 'bo', 'I opened it, adding context');
