@@ -31,6 +31,10 @@ test('#2278 F1 foldSlug strips one leading article and folds the last word\'s pl
     // left alone
     'class': 'class', 'status': 'status', 'analysis': 'analysis', 'the': 'the', 'gpt-4': 'gpt-4', 'react': 'react',
     'the-the-loop': 'the-loop',
+    // "A/B test": the 'a' is a letter, not an article, when the next word is a single letter too
+    'a-b-test': 'a-b-test', 'a-b-tests': 'a-b-test',
+    // ...but before a digit it is still an article
+    'the-5-step-plan': '5-step-plan',
   };
   for (const [raw, want] of Object.entries(cases)) assert.equal(foldSlug(raw), want, raw);
 });

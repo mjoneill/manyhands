@@ -28,7 +28,8 @@ export function foldSlug(slug) {
   const s = String(slug);
   if (s.includes('%')) return s;
   const words = s.split('-').filter(Boolean);
-  if (words.length > 1 && ARTICLES.has(words[0])) words.shift();
+  // "a-b-test" is A/B test: an 'a' before a single LETTER is a letter itself, not an article ("the-5-step-plan" still strips)
+  if (words.length > 1 && ARTICLES.has(words[0]) && !/^[a-z]$/.test(words[1])) words.shift();
   if (words.length) words[words.length - 1] = foldWord(words[words.length - 1]);
   return words.join('-');
 }
