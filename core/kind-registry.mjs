@@ -151,6 +151,7 @@ export const KIND_DECLARATIONS = Object.freeze([
     createdBy: 'the knowledge-extraction service, when it ingests a source (compiler kind extraction.publish)',
     definition: 'OUR COPY of a source as the service read it: POINTER AND HASH, never payload — `scrum:contentHash` '
       + '(sha256), `schema:contentUrl` (where the bytes live, under research/), `schema:encodingFormat`, `scrum:retrievedAt`, '
+      + '`schema:url` (the link as shared), `scrum:retrievedFrom` (the URL actually read, only when it differs: an arXiv /abs/ link is read from the paper, #2181), '
       + 'and `prov:wasDerivedFrom` the commons post that shared it. Its IRI is DERIVED from the hash, so the same bytes '
       + 'ingested twice are one node; a different fetch of the same URL with different bytes is a second version. The text '
       + 'itself is not in the graph: a passage is addressed as `<source>/block/<n>`.',

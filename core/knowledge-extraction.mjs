@@ -149,14 +149,14 @@ export function validateItem(item, blocks, synthetic = null) {
  * The source as a SourceVersion: pointer + hash, never payload. The IRI is DERIVED from the hash, so the same bytes
  * ingested twice are one node (R1); the compiler keeps it out of `fresh` for the same reason.
  */
-export function ingestSource({ text, url, contentUrl = url, encodingFormat = 'text/plain', retrievedAt = null, wasDerivedFrom = null, synthetic = null } = {}) {
+export function ingestSource({ text, url, contentUrl = url, encodingFormat = 'text/plain', retrievedAt = null, retrievedFrom = null, wasDerivedFrom = null, synthetic = null } = {}) {
   if (typeof text !== 'string') throw new Error('ingestSource needs the text');
   const hex = sha256(text);
   // #2256: block indices the READER added (page headers of a joined source): never anchorable, never published as source metadata
   const added = Array.isArray(synthetic) ? [...new Set(synthetic.filter((i) => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b) : [];
   return {
     iri: `${ENTITY}source/${hex}`, contentHash: `sha256:${hex}`, contentUrl: String(contentUrl), encodingFormat, ...(url ? { url: String(url) } : {}),
-    ...(retrievedAt ? { retrievedAt } : {}), ...(wasDerivedFrom ? { wasDerivedFrom } : {}),
+    ...(retrievedAt ? { retrievedAt } : {}), ...(retrievedFrom && String(retrievedFrom) !== String(url) ? { retrievedFrom: String(retrievedFrom) } : {}), ...(wasDerivedFrom ? { wasDerivedFrom } : {}),
     blocks: blocksOf(text), ...(added.length ? { synthetic: added } : {}),
   };
 }

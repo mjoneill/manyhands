@@ -357,7 +357,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         const hollow = asksRerun ? null : hollowReason(got.text, { minChars: minTextChars });
         if (hollow) { failed.push({ url, jobId, reason: hollow }); await tell({ kind: 'fail', url, reason: hollow, retry: false }); continue; }
         const contentUrl = keep(got.text);
-        const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), wasDerivedFrom: `${ENTITY}${post.id}` });
+        const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), retrievedFrom: got.finalUrl ?? null, wasDerivedFrom: `${ENTITY}${post.id}` });
         // PENDING before the run, so a death mid-run leaves a record the next tick resumes from
         pending = [...pending, { jobId, url, postId: post.id, since: now(), attempts: 1 }];
         writeState({ cursor: st.cursor, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt });
