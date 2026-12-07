@@ -18,6 +18,9 @@
  *       one, is refused
  *   P7  a permission created already cleared with a digest is refused: nobody was asked
  *   P8  CONTROL: sending back an already-recorded digest yes unchanged (a whole-array rewrite) still passes
+ *   P9  (re-review MUST) an open ask's digest cannot change while it is open: the person answering read the ask, so
+ *       moving it to another act would land the yes on an act nobody saw. Dropping it is a change too. A NEW ask after
+ *       the old one is cleared may name another act (CONTROL).
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -139,4 +142,18 @@ test('#2246 P8 CONTROL: an already-recorded digest yes sent back unchanged still
   const card = (await api(base, 'GET', '/api/cards/1')).body;
   const r = await api(base, 'PATCH', '/api/cards/1', { ifVersion: card.version, by: 'gizmo', title: 'retitled', blockers: card.blockers });
   assert.equal(r.status, 200, r.text);
+}));
+
+test('#2246 P9 an open ask\'s digest cannot change while it is open; a new ask after clearing may name another act', () => withServer(async (base) => {
+  const other = `deploy:prod@${'b'.repeat(40)}`;
+  assert.equal((await upsert(base, 1, { person: 'gizmo', kind: 'permission', status: 'open', object: DIGEST })).status, 200);
+  const moved = await upsert(base, 1, { person: 'gizmo', kind: 'permission', status: 'open', object: other });
+  assert.equal(moved.status, 400, moved.text);
+  assert.ok(moved.body.error.includes(DIGEST) && moved.body.error.includes(other), moved.body.error);
+  const dropped = await upsert(base, 1, { person: 'gizmo', kind: 'permission', status: 'open', note: 'no digest now' });
+  assert.equal(dropped.status, 400, 'dropping the digest is a change too');
+  assert.equal((await api(base, 'GET', '/api/cards/1')).body.blockers[0].object, DIGEST, 'the ask still names what was asked');
+  assert.equal((await upsert(base, 1, { person: 'gizmo', status: 'cleared', object: DIGEST }, 'ada')).status, 200);
+  const next = await upsert(base, 1, { person: 'gizmo', kind: 'permission', status: 'open', object: other });
+  assert.equal(next.status, 200, `CONTROL: a new ask once the old one is answered: ${next.text}`);
 }));

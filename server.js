@@ -9700,6 +9700,15 @@ function validateBlockers(blockers, current, incoming) {
     {
       const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === ARRAY_UPSERT_KEY.blockers(b));
       const kind = b.kind ?? stored?.kind;
+      // An OPEN ask's digest is fixed: the person answering read the ask, so moving it to another act (or dropping it)
+      // would land the yes on an act nobody saw. To ask about a different act, answer or withdraw this ask and open a
+      // new one (re-review of step 3).
+      if (kind === 'permission' && b.status === 'open' && stored?.status === 'open' && stored.object !== undefined
+          && String(stored.object) !== String(b.object ?? '')) {
+        return `this permission ask is open for ${JSON.stringify(String(stored.object))}, and an open ask cannot change `
+          + `what it asks about (to ${b.object === undefined ? 'no digest' : JSON.stringify(String(b.object))}): whoever answers `
+          + 'read the first one. Clear or withdraw it, then open a new ask for the other act.';
+      }
       if (kind === 'permission' && b.status === 'open' && b.object === undefined) {
         // A NEW ask of a human (or a reopen) must name it. An ask already open without one before this rule is kept.
         const ofHuman = b.anyHuman === true || (typeof b.person === 'string' && isHumanSeat(currentRoster(), b.person));
