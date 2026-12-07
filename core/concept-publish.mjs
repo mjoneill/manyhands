@@ -4,7 +4,8 @@
  * this module only decides what is written about each node and drops what would be written twice.
  *
  *   definition  skos:definition, from a `definition` claim about the term (the 82.5% rule, 45d46cee); else skos:scopeNote
- *   relation    skos:broader / exactMatch between concept IRIs (narrower is written as the inverse broader), resting on
+ *   relation    skos:broader / exactMatch between concept IRIs, in SKOS's direction (X skos:broader Y: Y is the more
+ *               general; the prompt's broader(A,B) is written B skos:broader A, narrower(A,B) as A skos:broader B), resting on
  *               evidence quoted verbatim from one side's text, whose passage it carries
  *   alias       a variant concept IRI skos:exactMatch its folded canonical one (foldSlug), with no passage: deterministic
  *
@@ -43,11 +44,14 @@ export function consolidationAssertions({ terms = [], relations = [], aliases = 
     const holder = [r.a, r.b].find((s) => ev && squash(s.text).includes(ev));
     if (!holder) { refused.push({ reason: 'evidence in neither text', relation: r }); continue; }
     if (!holder.passage) { refused.push({ reason: 'no passage for the evidence', relation: r }); continue; }
-    // one written form per link: narrower(a, b) is broader(b, a); exactMatch is symmetric, so its ends are put in order
+    // one written form per link, in SKOS's direction: `X skos:broader Y` means Y is the MORE GENERAL concept. The typing
+    // prompt's labels run the other way ("broader": A is a more general idea that includes B), so broader(a, b) is written
+    // b skos:broader a, and narrower(a, b) (a is the more specific) is written a skos:broader b. exactMatch is symmetric, so
+    // its ends are put in order. (run-150dd392 had these two branches swapped: all 70 links backwards, withdrawn.)
     let s; let p; let o;
-    if (r.label === 'narrower') [s, p, o] = [b, 'broader', a];
+    if (r.label === 'narrower') [s, p, o] = [a, 'broader', b];
     else if (r.label === 'exactMatch') { const [x, y] = [a, b].sort(); [s, p, o] = [x, 'exactMatch', y]; }
-    else if (r.label === 'broader') [s, p, o] = [a, 'broader', b];
+    else if (r.label === 'broader') [s, p, o] = [b, 'broader', a];
     else { refused.push({ reason: `label ${r.label} is not written`, relation: r }); continue; }
     links.push({ s, p, o, relation: r, span: r.evidence, passage: holder.passage });
   }

@@ -13,6 +13,8 @@
  *   W4  an alias writes variant exactMatch canonical with no passage; a variant equal to its canonical writes nothing
  *   W5  publishIntentions splits the assertions into consolidation.publish intentions of at most `chunk`, each with its own
  *       report under the run and a published count equal to what it carries; together they carry every assertion once
+ *   W7  direction: the OBJECT of skos:broader is the more general concept (W3C SKOS); the prompt's broader(A,B) is
+ *       written B skos:broader A, narrower(A,B) as A skos:broader B. Pinned on named pairs, not on the module's mapping
  *   W6  a run IRI is a board run (activity/run-<id>) or a run/<id>; anything else is refused
  */
 import { test } from 'node:test';
@@ -54,9 +56,9 @@ test('#2278 W2 relations are normalized and written once', () => {
     { a: side('llm-judge', 'An LLM judge scores answers.', 3), b: side('llm-as-judge', 'LLM as judge scores answers.', 4), label: 'exactMatch', evidence: 'scores answers' },
     { a: side('llm-as-judge', 'LLM as judge scores answers.', 4), b: side('llm-judge', 'An LLM judge scores answers.', 3), label: 'exactMatch', evidence: 'scores answers' },
   ] });
-  assert.deepEqual(assertions.map(key).sort(), ['llm-as-judge exactMatch llm-judge', 'tree-search broader beam-search']);
+  assert.deepEqual(assertions.map(key).sort(), ['beam-search broader tree-search', 'llm-as-judge exactMatch llm-judge']);
   const r = assertions.find((a) => a.triple.predicate === `${SKOS}broader`);
-  assert.equal(r.type, 'relation'); assert.equal(r.triple.object, C('beam-search'));
+  assert.equal(r.type, 'relation'); assert.equal(r.triple.subject, C('beam-search')); assert.equal(r.triple.object, C('tree-search'));
   assert.equal(r.span, 'a kind of tree search'); assert.equal(r.passage, P(1), 'the first occurrence wins, with its own evidence and passage');
 });
 
@@ -70,7 +72,7 @@ test('#2278 W3 a relation rests on verbatim evidence; self-links and two-way bro
     { a: side('wheel', 'A wheel is part of a car.', 1), b: side('car', 'A car has wheels.', 2), label: 'partOf', evidence: 'part of a car' },
     { a: { slug: 'r', text: 'R is a kind of S.', passage: null }, b: side('s', 'S text.', 2), label: 'broader', evidence: 'a kind of S' },
   ] });
-  assert.deepEqual(assertions.map(key), ['x broader y']);
+  assert.deepEqual(assertions.map(key), ['y broader x'], 'broader(x, y): x is the more general, so y skos:broader x');
   assert.equal(assertions[0].passage, P(2), 'whitespace-squashed match on the side that holds it');
   assert.deepEqual(refused.map((r) => r.reason).sort(), ['broader both ways', 'broader both ways', 'evidence in neither text', 'label partOf is not written', 'no passage for the evidence', 'self-link after folding']);
 });
@@ -100,4 +102,23 @@ test('#2278 W6 a run IRI is a board run (activity/run-<id>, what run_create and 
   assert.equal(isRunIri('https://scrumboard.local/activity/run-c4433d94b7a132775f44ef3a445f12f67afd1dbc'), true, 'a claim run\'s form');
   assert.equal(isRunIri('https://scrumboard.local/run/dry-2278'), true);
   for (const bad of ['https://scrumboard.local/activity/op-abc-1', 'https://scrumboard.local/activity/run-', 'https://example.com/run/x', 'https://scrumboard.local/run/a b', 'x https://scrumboard.local/run/a', null]) assert.equal(isRunIri(bad), false, String(bad));
+});
+
+// W7 pins the DIRECTION against SKOS itself, not against this module's own mapping (the W2 expectation once encoded the
+// same inversion as the code: run-150dd392 wrote all 70 broader links backwards and was withdrawn). W3C SKOS Reference §8:
+// `A skos:broader B` means B is the MORE GENERAL concept ("A has broader concept B"). The typing prompt's labels run the
+// other way: "broader" (A is a more general idea that includes B), "narrower" (A is a more specific idea within B).
+test('#2278 W7 a typed label is written with SKOS\'s direction: the OBJECT of skos:broader is the more general concept', () => {
+  const general = (label, a, b) => consolidationAssertions({ mint, terms: [], aliases: [], relations: [
+    { a: side(a, `${a} text`, 1), b: side(b, `${b} text`, 2), label, evidence: `${a} text` }] }).assertions[0].triple;
+  // the read-back's own pair: the model said broader(ai-agent, generalist-ai-agent), i.e. ai-agent is the more general idea
+  const t1 = general('broader', 'ai-agent', 'generalist-ai-agent');
+  assert.deepEqual([t1.subject, t1.predicate, t1.object], [C('generalist-ai-agent'), `${SKOS}broader`, C('ai-agent')]);
+  // narrower(beam-search, tree-search): beam search is the more specific idea, so its broader concept is tree search
+  const t2 = general('narrower', 'beam-search', 'tree-search');
+  assert.deepEqual([t2.subject, t2.predicate, t2.object], [C('beam-search'), `${SKOS}broader`, C('tree-search')]);
+  for (const [label, a, b] of [['broader', 'routing', 'model-routing'], ['broader', 'workflow', 'workflow-graph']]) {
+    const t = general(label, a, b);
+    assert.equal(t.object, C(a), `${label}(${a}, ${b}) means ${a} is more general, so ${a} is the OBJECT of skos:broader`);
+  }
 });
