@@ -53,6 +53,7 @@ import { createFetcher } from '../core/knowledge-extraction-fetch.mjs';
 import { withArxiv } from '../core/knowledge-extraction-arxiv.mjs';
 import { createGitHubFetcher, withGitHub } from '../core/knowledge-extraction-github.mjs';
 import { createCourseFetcher, withCourse } from '../core/knowledge-extraction-course.mjs';
+import { withKaggleWhitepaper } from '../core/knowledge-extraction-kaggle.mjs';   // #2268
 import { pdfBytesToText } from '../core/knowledge-extraction-file.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
@@ -115,7 +116,7 @@ async function main() {
   const ytBin = process.env.SCRUM_EXTRACT_YTDLP || 'yt-dlp';
   const readVideo = createYouTubeFetcher({ bin: ytBin });
   // #2186 — a playlist link is read as its videos (outermost: a page fetch of a playlist fails on its ~18 KB of headers)
-  const fetchSource = withYouTubePlaylist(withYouTube(withGitHub(withCourse(withArxiv(pageFetcher), createCourseFetcher({ fetchSource: pageFetcher })), createGitHubFetcher({ fetchSource: pageFetcher })), readVideo),
+  const fetchSource = withYouTubePlaylist(withYouTube(withGitHub(withCourse(withArxiv(withKaggleWhitepaper(pageFetcher)), createCourseFetcher({ fetchSource: pageFetcher })), createGitHubFetcher({ fetchSource: pageFetcher })), readVideo),
     createYouTubePlaylistFetcher({ bin: ytBin, readVideo }));
   // #1862 — each run reports itself in the room: one post when it starts, one when it ends or fails. Never a stream, and
   // a refused post never fails a job (createAnnouncer returns the error; the tick counts it in reportErrors).
