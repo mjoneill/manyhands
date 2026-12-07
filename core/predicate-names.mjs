@@ -56,6 +56,7 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:ofProcedure': 'scrum:ofProcedure', // version → procedure (the of<Thing> house shape)
   'scrum:body': 'scrum:body',               // a procedure version's text
   'scrum:performedUsing': 'scrum:performedUsing', // run → the VERSION it followed
+  'scrum:claimKey': 'scrum:claimKey',       // #2246 — a run that is a CLAIM: its key, the digest string (a literal)
   'scrum:contentHash': 'scrum:contentHash', // artifact integrity; pointer + hash, never payload
   'schema:contentUrl': 'schema:contentUrl', // where the artifact bytes live
   'schema:encodingFormat': 'schema:encodingFormat',

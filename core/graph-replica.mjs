@@ -2162,6 +2162,9 @@ export function projectEntity(store, e) {
       if (e['scrum:op']) add(s_, nn(S + 'op'), lit(e['scrum:op']));
       if (e['prov:startedAtTime']) add(s_, nn(PR + 'startedAtTime'), lit(e['prov:startedAtTime']));
       if (e['prov:endedAtTime']) add(s_, nn(PR + 'endedAtTime'), lit(e['prov:endedAtTime']));
+      // #2246 (a) — a CLAIM: its key (the digest string, a literal, never an IRI) and its state
+      if (e['scrum:claimKey']) add(s_, nn(S + 'claimKey'), lit(e['scrum:claimKey']));
+      if (e['scrum:state']) add(s_, nn(S + 'state'), lit(e['scrum:state']));
       for (const who of [].concat(e['prov:wasAssociatedWith'] ?? [])) {
         add(s_, nn(PR + 'wasAssociatedWith'), nn(String(who).startsWith('http') ? who : P + who));
       }

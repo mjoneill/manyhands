@@ -4478,6 +4478,15 @@ async function graphMemoryIds() {
 const PROCEDURE_ID = () => `https://scrumboard.local/procedure/${crypto.randomUUID()}`;
 const PROCEDURE_VERSION_ID = () => `https://scrumboard.local/procedure-version/${crypto.randomUUID()}`;
 const RUN_ID = () => `https://scrumboard.local/activity/run-${crypto.randomUUID()}`;
+// #2246 (a) — a CLAIM's id is derived from its key, so only one run can exist per key: within this process the write lock
+// and the check below serialise it, and across processes the collections unit's fresh-subject guard refuses the twin
+// (PRECONDITION_FAILED → the closure reruns on a reloaded cache and finds the holder).
+const RUN_ID_FOR_CLAIM = (claimKey) => `https://scrumboard.local/activity/run-${crypto.createHash('sha256').update(claimKey).digest('hex').slice(0, 40)}`;
+const CLAIM_KEY_MAX = 512;
+const RUN_NOTE_MAX = 2000;
+/** #2246 (a) — the states a claim moves through, and the only moves allowed. `unknown` is settled only with a person's note. */
+const RUN_STATES = new Set(['claimed', 'succeeded', 'failed', 'unknown']);
+const RUN_MOVES = { claimed: new Set(['succeeded', 'failed', 'unknown']), unknown: new Set(['succeeded', 'failed']) };
 const ARTIFACT_ID = () => `https://scrumboard.local/artifact/${crypto.randomUUID()}`;
 
 // ⛔ A POINTER, NEVER A PAYLOAD. Board state is snapshotted on EVERY write
@@ -4511,6 +4520,11 @@ const runToWire = (e) => ({
   performedUsing: e['scrum:performedUsing'] ?? null,
   used: e['prov:used'] ?? [], generated: e['prov:generated'] ?? [],
   participants: e['prov:wasAssociatedWith'] ?? [],
+  // #2246 (a) — present only on a claim; a run created without a claimKey has none of these
+  ...(e['scrum:claimKey'] ? { claimKey: e['scrum:claimKey'], state: e['scrum:state'] ?? null } : {}),
+  ...(e['prov:endedAtTime'] ? { endedAt: e['prov:endedAtTime'] } : {}),
+  ...(e['scrum:settledBy'] ? { settledBy: e['scrum:settledBy'] } : {}),
+  ...(e['scrum:note'] ? { note: e['scrum:note'] } : {}),
 });
 const artifactToWire = (e) => ({
   id: e['@id'], name: e.name, contentUrl: e['schema:contentUrl'],
@@ -4618,11 +4632,30 @@ async function handleCreateRun(req, res) {
         + 'carrying it would be indistinguishable from the board\'s own writes in every query that '
         + 'asks "what runs have happened". Choose a domain verb like "research".' });
     }
+    // #2246 (a) — a claimKey makes this run a CLAIM: its id comes from the key, so a second create is refused, naming
+    // the run that holds it. The deploy gate claims `<card>:<action>:<destination>@<thing>` BEFORE it acts.
+    let claimKey = null;
+    if (body.claimKey !== undefined && body.claimKey !== null) {
+      if (typeof body.claimKey !== 'string' || !body.claimKey.trim() || body.claimKey.length > CLAIM_KEY_MAX) {
+        return sendJSON(res, 400, { error: `claimKey must be a non-empty string of at most ${CLAIM_KEY_MAX} characters, e.g. "2246:deploy:prod@<sha>"` });
+      }
+      claimKey = body.claimKey;
+    }
     let graphIds = new Set();   // #971 — memories (and decisions) live in the graph, not the document
     try { graphIds = await graphMemoryIds(); for (const d of await liveDecisions()) graphIds.add(d['@id']); }
     catch (e) { if (e?.code === 'GRAPH_DEPS_MISSING') return sendJSON(res, 503, { error: e.message, code: e.code }); throw e; }
     const result = await withWriteLock(async () => {
       const data = readBoard();
+      const id = claimKey ? RUN_ID_FOR_CLAIM(claimKey) : RUN_ID();
+      if (claimKey) {
+        const held = runsOf(data).find((r) => r['@id'] === id);
+        if (held) {
+          const w = runToWire(held);
+          return { status: 409, wire: { code: 'CLAIM_HELD', run: w, error: `the claim ${JSON.stringify(claimKey)} is already held by run ${w.id} `
+            + `(state ${w.state ?? 'none'}, by ${(w.participants ?? [])[0] ?? 'unknown'}, at ${w.startedAt}). One run per claim: `
+            + 'if that run ended, the act it claimed has happened (or is unknown) and doing it again needs a new yes.' } };
+        }
+      }
       let performedUsing = null;
       if (body.performedUsing) {
         const v = proceduresOf(data).find(
@@ -4644,8 +4677,9 @@ async function handleCreateRun(req, res) {
         used.push(id ?? String(ref));
       }
       const entity = {
-        '@id': RUN_ID(), '@type': 'prov:Activity',
+        '@id': id, '@type': 'prov:Activity',
         'scrum:op': op,
+        ...(claimKey ? { 'scrum:claimKey': claimKey, 'scrum:state': 'claimed' } : {}),
         'prov:startedAtTime': new Date().toISOString(),
         'prov:wasAssociatedWith': [...new Set([by, ...[].concat(body.participants ?? [])])],
         ...(used.length ? { 'prov:used': used } : {}),
@@ -4658,6 +4692,54 @@ async function handleCreateRun(req, res) {
     sendJSON(res, result.status, result.wire);
   } catch (e) {
     console.error('POST /api/runs:', e.message);
+    sendJSON(res, 500, { error: e.message });
+  }
+}
+
+/**
+ * #2246 (a) — PATCH /api/runs/:id moves a CLAIM forward: claimed → succeeded | failed | unknown, and unknown → succeeded |
+ * failed only with a `note` saying what the person checked. Nothing moves backward, and a settled run moves no more. A run
+ * created without a claimKey has no states, so it cannot be moved (400).
+ */
+async function handlePatchRun(req, res, id) {
+  try {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    const by = requireBy(body);
+    if (!by) return sendJSON(res, 400, { error: 'by is required — who moved this run. Declared, not authenticated.' });
+    const state = body.state;
+    if (!RUN_STATES.has(state)) return sendJSON(res, 400, { error: `state must be one of ${[...RUN_STATES].join(', ')} (got ${JSON.stringify(state ?? null)})` });
+    const note = body.note === undefined || body.note === null ? null : body.note;
+    if (note !== null && (typeof note !== 'string' || !note.trim() || note.length > RUN_NOTE_MAX)) {
+      return sendJSON(res, 400, { error: `note must be a non-empty string of at most ${RUN_NOTE_MAX} characters` });
+    }
+    const result = await withWriteLock(async () => {
+      const data = readBoard();
+      const idx = runsOf(data).findIndex((r) => r['@id'] === id);
+      if (idx < 0) return { status: 404, wire: { error: `no such run ${JSON.stringify(id)}` } };
+      const run = data.runs[idx];
+      if (!run['scrum:claimKey']) {
+        return { status: 400, wire: { error: `run ${id} was created without a claimKey, so it has no states to move through` } };
+      }
+      const from = run['scrum:state'];
+      if (!RUN_MOVES[from]?.has(state)) {
+        return { status: 409, wire: { code: 'RUN_STATE', run: runToWire(run), error: `run ${id} (claim ${JSON.stringify(run['scrum:claimKey'])}) is ${from}; `
+          + `it cannot move to ${state}. Allowed: claimed → succeeded, failed or unknown; unknown → succeeded or failed, with a note. `
+          + 'A settled run moves no more: doing the act again needs a new yes.' } };
+      }
+      if (from === 'unknown' && !note) {
+        return { status: 400, wire: { error: `run ${id} (claim ${JSON.stringify(run['scrum:claimKey'])}) has an unknown outcome: settling it needs a `
+          + 'note saying what you checked (for a deploy, what /api/version reported). Nothing settles an unknown on its own.' } };
+      }
+      const next = { ...run, 'scrum:state': state,
+        ...(state === 'unknown' ? {} : { 'prov:endedAtTime': new Date().toISOString(), 'scrum:settledBy': by }),
+        ...(note ? { 'scrum:note': note } : {}) };
+      data.runs = data.runs.map((r, i) => (i === idx ? next : r));
+      writeBoard(data, [runEvent('update', next, by)]);
+      return { status: 200, wire: runToWire(next) };
+    });
+    sendJSON(res, result.status, result.wire);
+  } catch (e) {
+    console.error('PATCH /api/runs/:id:', e.message);
     sendJSON(res, 500, { error: e.message });
   }
 }
@@ -15814,6 +15896,7 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/runs$/,                 fn: (req, res) => handleListRuns(req, res) },
   { method: 'POST',   re: /^\/api\/runs$/,                 fn: (req, res) => handleCreateRun(req, res) },
   { method: 'POST',   re: /^\/api\/runs\/generated$/,      fn: (req, res) => handleRunGenerated(req, res) },
+  { method: 'PATCH',  re: /^\/api\/runs\/([^\/]+)$/,         fn: (req, res, m) => handlePatchRun(req, res, decodeURIComponent(m[1])) },   // #2246 (a)
   { method: 'POST',   re: /^\/api\/artifacts$/,            fn: (req, res) => handleAddArtifact(req, res) },
   { method: 'GET',    re: /^\/api\/obligations$/,          fn: (req, res) => handleListObligations(req, res) },
   { method: 'POST',   re: /^\/api\/obligations$/,          fn: (req, res) => handleCreateObligation(req, res) },
