@@ -65,6 +65,10 @@ export function consolidationAssertions({ terms = [], relations = [], aliases = 
   return { assertions, refused };
 }
 
+/** A run this pass may write under: a board run (activity/run-<id>, as run_create and extraction mint them) or a run/<id>. */
+export const isRunIri = (iri) => typeof iri === 'string'
+  && /^https:\/\/scrumboard\.local\/(activity\/run-[0-9a-f-]+|run\/[A-Za-z0-9_.-]+)$/.test(iri);
+
 /** The consolidation.publish intentions that carry `assertions`, at most `chunk` each, every one with its own report. */
 export function publishIntentions({ run, actor, assertions, at, chunk = 200, opId }) {
   const out = [];

@@ -13,6 +13,7 @@
  *   W4  an alias writes variant exactMatch canonical with no passage; a variant equal to its canonical writes nothing
  *   W5  publishIntentions splits the assertions into consolidation.publish intentions of at most `chunk`, each with its own
  *       report under the run and a published count equal to what it carries; together they carry every assertion once
+ *   W6  a run IRI is a board run (activity/run-<id>) or a run/<id>; anything else is refused
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -91,4 +92,12 @@ test('#2278 W5 publishIntentions chunks, each one a valid consolidation.publish,
   assert.deepEqual(ints.map((i) => i.report.iri), [`${run}/consolidation/1`, `${run}/consolidation/2`, `${run}/consolidation/3`]);
   assert.deepEqual(ints.flatMap((i) => i.assertions.map((a) => a.iri)).sort(), assertions.map((a) => a.iri).sort());
   for (const i of ints) { assert.equal(i.report.published, i.assertions.length); assert.doesNotThrow(() => canonicalize(i)); }
+});
+
+test('#2278 W6 a run IRI is a board run (activity/run-<id>, what run_create and extraction use) or a run/<id>; anything else is refused', async () => {
+  const { isRunIri } = await import('../core/concept-publish.mjs');
+  assert.equal(isRunIri('https://scrumboard.local/activity/run-8a2f1c3e-4b5d-4e6f-9a0b-1c2d3e4f5a6b'), true, 'run_create\'s form');
+  assert.equal(isRunIri('https://scrumboard.local/activity/run-c4433d94b7a132775f44ef3a445f12f67afd1dbc'), true, 'a claim run\'s form');
+  assert.equal(isRunIri('https://scrumboard.local/run/dry-2278'), true);
+  for (const bad of ['https://scrumboard.local/activity/op-abc-1', 'https://scrumboard.local/activity/run-', 'https://example.com/run/x', 'https://scrumboard.local/run/a b', 'x https://scrumboard.local/run/a', null]) assert.equal(isRunIri(bad), false, String(bad));
 });
