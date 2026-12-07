@@ -137,8 +137,10 @@ test('#1202 a row keeps its SAMPLING (seed, temperature) on the wire AND in the 
     assert.equal(rows.length, 1, 'the seed is a graph fact'); assert.equal(rows[0].seed, '42'); assert.equal(rows[0].t, '0'); assert.equal(rows[0].k, 'mention'); assert.equal(rows[0].h, '1');
     const dropped = await api(srv.baseUrl, 'POST', '/api/model-calls', { by: 'gizmo', model: 'm', seed: 42 });
     assert.equal(dropped.status, 400, 'a top-level seed is the shape that was silently dropped'); assert.match(dropped.body.error, /"seed"/);
+    // #2284 — a mistyped knob used to be REFUSED here, and refusing dropped a paid call from the ledger. It is now recorded and
+    // NAMED as unrecognized, which still tells the caller about the typo without losing the row.
     const knob = await api(srv.baseUrl, 'POST', '/api/model-calls', { by: 'gizmo', model: 'm', sampling: { temp: 0 } });
-    assert.equal(knob.status, 400); assert.match(knob.body.error, /temp/);
+    assert.equal(knob.status, 201); assert.deepEqual(knob.body.samplingUnrecognized, ['temp']);
     const plain = await api(srv.baseUrl, 'POST', '/api/model-calls', { by: 'gizmo', model: 'm' });
     assert.equal(plain.status, 201, 'slice-1 rows still land'); assert.equal(plain.body.sampling, null);
   } finally { await srv.stop(); }
