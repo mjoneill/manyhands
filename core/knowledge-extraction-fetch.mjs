@@ -175,7 +175,9 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
       const body = String(res.text ?? '');
       if (Buffer.byteLength(body, 'utf8') > maxBytes) throw new Error(`fetch: body exceeds the ${maxBytes}-byte cap`);
       const html = /html/i.test(type) || /^\s*<(!doctype|html)/i.test(body);
-      return { text: html ? htmlToText(body) : body, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href };
+      // #2266: an HTML page also returns its raw body: a reader that needs what the text drops (a course's index lives in
+      // an attribute) takes it from here; everything else reads `text`, which is unchanged
+      return { text: html ? htmlToText(body) : body, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href, ...(html ? { raw: body } : {}) };
     }
     throw new Error(`fetch: more than ${maxHops} redirects (hops)`);
   };
