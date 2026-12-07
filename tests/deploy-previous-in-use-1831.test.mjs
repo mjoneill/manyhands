@@ -44,6 +44,9 @@ function fixtureClone() {
   writeFileSync(join(clone, '.gitignore'), 'node_modules/\n');
   mkdirSync(join(clone, 'node_modules', 'a'), { recursive: true });
   writeFileSync(join(clone, 'node_modules', 'a', 'package.json'), JSON.stringify({ name: 'a', version: '1.0.0' }));
+  // #2246 (c) — a STAND-IN for the yes gate: this file tests the export, not the yes (deploy-yes-*-2246 test that), so the
+  // fixture's gate answers a claim for any second export with a new HEAD, and the export passes --yes.
+  writeFileSync(join(clone, 'scripts', 'deploy-yes-gate.mjs'), "if (process.argv[2] === 'claim') process.stdout.write('https://scrumboard.local/activity/run-' + '0'.repeat(40) + '\\n');\n");
   writeFileSync(join(clone, 'release.txt'), '0\n');
   git(clone, 'init', '-q'); git(clone, 'add', '-A'); commit(clone, 'fixture');
   return { clone, serve, previous: `${serve}.previous`, dir };
@@ -56,7 +59,7 @@ function head(clone) { return git(clone, 'rev-parse', 'HEAD').stdout.trim(); }
 function deploy(fx, n, pathPrefix) {
   writeFileSync(join(fx.clone, 'release.txt'), `${n}\n`); commit(fx.clone, `release ${n}`);
   const PATH = pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH;
-  return spawnSync('sh', [DEPLOY, 'export'], { env: { PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve }, encoding: 'utf8', timeout: 30000 });
+  return spawnSync('sh', [DEPLOY, 'export', '--yes', '1', '--as', 'zed'], { env: { PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve }, encoding: 'utf8', timeout: 30000 });
 }
 const servedSha = (dir) => readFileSync(join(dir, 'DEPLOYED-SHA'), 'utf8').trim();
 

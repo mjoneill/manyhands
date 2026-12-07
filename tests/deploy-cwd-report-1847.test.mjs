@@ -48,6 +48,9 @@ function fixtureClone(check) {
   writeFileSync(join(clone, '.gitignore'), 'node_modules/\n');
   mkdirSync(join(clone, 'node_modules', 'a'), { recursive: true });
   writeFileSync(join(clone, 'node_modules', 'a', 'package.json'), JSON.stringify({ name: 'a', version: '1.0.0' }));
+  // #2246 (c) — a STAND-IN for the yes gate: this file tests the export, not the yes (deploy-yes-*-2246 test that), so the
+  // fixture's gate answers a claim for any second export with a new HEAD, and the export passes --yes.
+  writeFileSync(join(clone, 'scripts', 'deploy-yes-gate.mjs'), "if (process.argv[2] === 'claim') process.stdout.write('https://scrumboard.local/activity/run-' + '0'.repeat(40) + '\\n');\n");
   writeFileSync(join(clone, 'release.txt'), '0\n');
   git(clone, 'init', '-q'); git(clone, 'add', '-A'); commit(clone, 'fixture');
   return { clone, serve, argvFile };
@@ -70,7 +73,7 @@ async function captureBoard() {
 function deploy(fx, n, boardUrl, pathPrefix) {
   writeFileSync(join(fx.clone, 'release.txt'), `${n}\n`); commit(fx.clone, `release ${n}`);
   return new Promise((resolve) => {
-    const c = spawn('sh', [DEPLOY, 'export'], { env: { PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve, DEPLOY_BOARD_API: boardUrl } });
+    const c = spawn('sh', [DEPLOY, 'export', '--yes', '1', '--as', 'zed'], { env: { PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve, DEPLOY_BOARD_API: boardUrl } });
     let out = ''; let err = '';
     c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
     const t = setTimeout(() => c.kill('SIGKILL'), 60000);

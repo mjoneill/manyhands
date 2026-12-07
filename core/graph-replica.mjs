@@ -1855,7 +1855,10 @@ export function projectEntity(store, e) {
           add(act, nn(SC + 'agent'), personRef(agentKey));
           add(act, nn(S + 'recordedBy'), personRef(b.recordedBy));
           const o = String(b.object);
-          add(act, nn(SC + 'object'), nn(/^[0-9a-f]{40}$/.test(o) ? IRI.commit + o : E + o));
+          // #2246 (b) — a full sha is a commit and a resolved card is an entity, but an act's digest
+          // (`deploy:prod@<sha>`, `q:sha256:<hex>`) is a LITERAL: the gate compares the whole string, and an IRI minted
+          // from it would be a node nothing else names. Card ids and shas never contain ':'.
+          add(act, nn(SC + 'object'), /^[0-9a-f]{40}$/.test(o) ? nn(IRI.commit + o) : o.includes(':') ? lit(o) : nn(E + o));
           if (b.recordedAt) add(act, nn(SC + 'endTime'), lit(b.recordedAt));
           add(act, nn(SC + 'actionStatus'), nn(SC + 'CompletedActionStatus'));
           add(bn, nn(S + 'clearing'), act);
@@ -1865,6 +1868,8 @@ export function projectEntity(store, e) {
         const emitOpened = (bn, b) => {
           if (b.openedBy) add(bn, nn(S + 'openedBy'), personRef(b.openedBy));
           if (b.openedAt) add(bn, nn(S + 'openedAt'), lit(b.openedAt));
+          // #2246 (b) — an OPEN permission ask names the act it asks about: its digest, a literal, on the blocker itself.
+          if (b.status === 'open' && b.kind === 'permission' && b.object !== undefined) add(bn, nn(SC + 'object'), lit(String(b.object)));
         };
         for (const [bi, b] of (e['scrum:blockers'] || []).entries()) {
           if (!b) continue;
@@ -2162,6 +2167,9 @@ export function projectEntity(store, e) {
       if (e['scrum:op']) add(s_, nn(S + 'op'), lit(e['scrum:op']));
       if (e['prov:startedAtTime']) add(s_, nn(PR + 'startedAtTime'), lit(e['prov:startedAtTime']));
       if (e['prov:endedAtTime']) add(s_, nn(PR + 'endedAtTime'), lit(e['prov:endedAtTime']));
+      // #2246 (a) — a CLAIM: its key (the digest string, a literal, never an IRI) and its state
+      if (e['scrum:claimKey']) add(s_, nn(S + 'claimKey'), lit(e['scrum:claimKey']));
+      if (e['scrum:state']) add(s_, nn(S + 'state'), lit(e['scrum:state']));
       for (const who of [].concat(e['prov:wasAssociatedWith'] ?? [])) {
         add(s_, nn(PR + 'wasAssociatedWith'), nn(String(who).startsWith('http') ? who : P + who));
       }

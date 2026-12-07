@@ -4478,6 +4478,15 @@ async function graphMemoryIds() {
 const PROCEDURE_ID = () => `https://scrumboard.local/procedure/${crypto.randomUUID()}`;
 const PROCEDURE_VERSION_ID = () => `https://scrumboard.local/procedure-version/${crypto.randomUUID()}`;
 const RUN_ID = () => `https://scrumboard.local/activity/run-${crypto.randomUUID()}`;
+// #2246 (a) — a CLAIM's id is derived from its key, so only one run can exist per key: within this process the write lock
+// and the check below serialise it, and across processes the collections unit's fresh-subject guard refuses the twin
+// (PRECONDITION_FAILED → the closure reruns on a reloaded cache and finds the holder).
+const RUN_ID_FOR_CLAIM = (claimKey) => `https://scrumboard.local/activity/run-${crypto.createHash('sha256').update(claimKey).digest('hex').slice(0, 40)}`;
+const CLAIM_KEY_MAX = 512;
+const RUN_NOTE_MAX = 2000;
+/** #2246 (a) — the states a claim moves through, and the only moves allowed. `unknown` is settled only with a person's note. */
+const RUN_STATES = new Set(['claimed', 'succeeded', 'failed', 'unknown']);
+const RUN_MOVES = { claimed: new Set(['succeeded', 'failed', 'unknown']), unknown: new Set(['succeeded', 'failed']) };
 const ARTIFACT_ID = () => `https://scrumboard.local/artifact/${crypto.randomUUID()}`;
 
 // ⛔ A POINTER, NEVER A PAYLOAD. Board state is snapshotted on EVERY write
@@ -4511,6 +4520,11 @@ const runToWire = (e) => ({
   performedUsing: e['scrum:performedUsing'] ?? null,
   used: e['prov:used'] ?? [], generated: e['prov:generated'] ?? [],
   participants: e['prov:wasAssociatedWith'] ?? [],
+  // #2246 (a) — present only on a claim; a run created without a claimKey has none of these
+  ...(e['scrum:claimKey'] ? { claimKey: e['scrum:claimKey'], state: e['scrum:state'] ?? null } : {}),
+  ...(e['prov:endedAtTime'] ? { endedAt: e['prov:endedAtTime'] } : {}),
+  ...(e['scrum:settledBy'] ? { settledBy: e['scrum:settledBy'] } : {}),
+  ...(e['scrum:note'] ? { note: e['scrum:note'] } : {}),
 });
 const artifactToWire = (e) => ({
   id: e['@id'], name: e.name, contentUrl: e['schema:contentUrl'],
@@ -4618,11 +4632,30 @@ async function handleCreateRun(req, res) {
         + 'carrying it would be indistinguishable from the board\'s own writes in every query that '
         + 'asks "what runs have happened". Choose a domain verb like "research".' });
     }
+    // #2246 (a) — a claimKey makes this run a CLAIM: its id comes from the key, so a second create is refused, naming
+    // the run that holds it. The deploy gate claims `<card>:<action>:<destination>@<thing>` BEFORE it acts.
+    let claimKey = null;
+    if (body.claimKey !== undefined && body.claimKey !== null) {
+      if (typeof body.claimKey !== 'string' || !body.claimKey.trim() || body.claimKey.length > CLAIM_KEY_MAX) {
+        return sendJSON(res, 400, { error: `claimKey must be a non-empty string of at most ${CLAIM_KEY_MAX} characters, e.g. "2246:deploy:prod@<sha>"` });
+      }
+      claimKey = body.claimKey;
+    }
     let graphIds = new Set();   // #971 — memories (and decisions) live in the graph, not the document
     try { graphIds = await graphMemoryIds(); for (const d of await liveDecisions()) graphIds.add(d['@id']); }
     catch (e) { if (e?.code === 'GRAPH_DEPS_MISSING') return sendJSON(res, 503, { error: e.message, code: e.code }); throw e; }
     const result = await withWriteLock(async () => {
       const data = readBoard();
+      const id = claimKey ? RUN_ID_FOR_CLAIM(claimKey) : RUN_ID();
+      if (claimKey) {
+        const held = runsOf(data).find((r) => r['@id'] === id);
+        if (held) {
+          const w = runToWire(held);
+          return { status: 409, wire: { code: 'CLAIM_HELD', run: w, error: `the claim ${JSON.stringify(claimKey)} is already held by run ${w.id} `
+            + `(state ${w.state ?? 'none'}, by ${(w.participants ?? [])[0] ?? 'unknown'}, at ${w.startedAt}). One run per claim: `
+            + 'if that run ended, the act it claimed has happened (or is unknown) and doing it again needs a new yes.' } };
+        }
+      }
       let performedUsing = null;
       if (body.performedUsing) {
         const v = proceduresOf(data).find(
@@ -4644,8 +4677,9 @@ async function handleCreateRun(req, res) {
         used.push(id ?? String(ref));
       }
       const entity = {
-        '@id': RUN_ID(), '@type': 'prov:Activity',
+        '@id': id, '@type': 'prov:Activity',
         'scrum:op': op,
+        ...(claimKey ? { 'scrum:claimKey': claimKey, 'scrum:state': 'claimed' } : {}),
         'prov:startedAtTime': new Date().toISOString(),
         'prov:wasAssociatedWith': [...new Set([by, ...[].concat(body.participants ?? [])])],
         ...(used.length ? { 'prov:used': used } : {}),
@@ -4658,6 +4692,54 @@ async function handleCreateRun(req, res) {
     sendJSON(res, result.status, result.wire);
   } catch (e) {
     console.error('POST /api/runs:', e.message);
+    sendJSON(res, 500, { error: e.message });
+  }
+}
+
+/**
+ * #2246 (a) — PATCH /api/runs/:id moves a CLAIM forward: claimed → succeeded | failed | unknown, and unknown → succeeded |
+ * failed only with a `note` saying what the person checked. Nothing moves backward, and a settled run moves no more. A run
+ * created without a claimKey has no states, so it cannot be moved (400).
+ */
+async function handlePatchRun(req, res, id) {
+  try {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    const by = requireBy(body);
+    if (!by) return sendJSON(res, 400, { error: 'by is required — who moved this run. Declared, not authenticated.' });
+    const state = body.state;
+    if (!RUN_STATES.has(state)) return sendJSON(res, 400, { error: `state must be one of ${[...RUN_STATES].join(', ')} (got ${JSON.stringify(state ?? null)})` });
+    const note = body.note === undefined || body.note === null ? null : body.note;
+    if (note !== null && (typeof note !== 'string' || !note.trim() || note.length > RUN_NOTE_MAX)) {
+      return sendJSON(res, 400, { error: `note must be a non-empty string of at most ${RUN_NOTE_MAX} characters` });
+    }
+    const result = await withWriteLock(async () => {
+      const data = readBoard();
+      const idx = runsOf(data).findIndex((r) => r['@id'] === id);
+      if (idx < 0) return { status: 404, wire: { error: `no such run ${JSON.stringify(id)}` } };
+      const run = data.runs[idx];
+      if (!run['scrum:claimKey']) {
+        return { status: 400, wire: { error: `run ${id} was created without a claimKey, so it has no states to move through` } };
+      }
+      const from = run['scrum:state'];
+      if (!RUN_MOVES[from]?.has(state)) {
+        return { status: 409, wire: { code: 'RUN_STATE', run: runToWire(run), error: `run ${id} (claim ${JSON.stringify(run['scrum:claimKey'])}) is ${from}; `
+          + `it cannot move to ${state}. Allowed: claimed → succeeded, failed or unknown; unknown → succeeded or failed, with a note. `
+          + 'A settled run moves no more: doing the act again needs a new yes.' } };
+      }
+      if (from === 'unknown' && !note) {
+        return { status: 400, wire: { error: `run ${id} (claim ${JSON.stringify(run['scrum:claimKey'])}) has an unknown outcome: settling it needs a `
+          + 'note saying what you checked (for a deploy, what /api/version reported). Nothing settles an unknown on its own.' } };
+      }
+      const next = { ...run, 'scrum:state': state,
+        ...(state === 'unknown' ? {} : { 'prov:endedAtTime': new Date().toISOString(), 'scrum:settledBy': by }),
+        ...(note ? { 'scrum:note': note } : {}) };
+      data.runs = data.runs.map((r, i) => (i === idx ? next : r));
+      writeBoard(data, [runEvent('update', next, by)]);
+      return { status: 200, wire: runToWire(next) };
+    });
+    sendJSON(res, result.status, result.wire);
+  } catch (e) {
+    console.error('PATCH /api/runs/:id:', e.message);
     sendJSON(res, 500, { error: e.message });
   }
 }
@@ -9603,12 +9685,54 @@ function validateBlockers(blockers, current, incoming) {
       if (!shapeOk) {
         return 'blocker object names what the clearing checked: a full 40-character commit sha or a card shortId.';
       }
-      if (b.status !== 'cleared') {
+      // #2246 (b) — the one exception: an open PERMISSION ask names the act it asks about, as its digest. Any other
+      // open blocker has checked nothing yet.
+      const askKind = b.kind ?? (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === ARRAY_UPSERT_KEY.blockers(b))?.kind;
+      if (b.status !== 'cleared' && askKind !== 'permission') {
         return 'blocker object names what a CLEARING checked, so it needs status "cleared". An open blocker has '
-          + 'checked nothing yet.';
+          + 'checked nothing yet. (An open `kind: permission` ask may carry one: the digest of the act it asks about.)';
       }
       if (!(b.card === undefined || b.card === null || b.card === '')) {
         return 'a card blocker takes no object: it clears when its card does, and that card is the record.';
+      }
+    }
+    // #2246 (b) — a permission ask names its act, and the yes covers only that act.
+    {
+      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === ARRAY_UPSERT_KEY.blockers(b));
+      const kind = b.kind ?? stored?.kind;
+      // An OPEN ask's digest is fixed: the person answering read the ask, so moving it to another act (or dropping it)
+      // would land the yes on an act nobody saw. To ask about a different act, answer or withdraw this ask and open a
+      // new one (re-review of step 3).
+      if (kind === 'permission' && b.status === 'open' && stored?.status === 'open' && stored.object !== undefined
+          && String(stored.object) !== String(b.object ?? '')) {
+        return `this permission ask is open for ${JSON.stringify(String(stored.object))}, and an open ask cannot change `
+          + `what it asks about (to ${b.object === undefined ? 'no digest' : JSON.stringify(String(b.object))}): whoever answers `
+          + 'read the first one. Clear or withdraw it, then open a new ask for the other act.';
+      }
+      if (kind === 'permission' && b.status === 'open' && b.object === undefined) {
+        // A NEW ask of a human (or a reopen) must name it. An ask already open without one before this rule is kept.
+        const ofHuman = b.anyHuman === true || (typeof b.person === 'string' && isHumanSeat(currentRoster(), b.person));
+        const grandfathered = stored && stored.status === 'open' && stored.object === undefined;
+        if (ofHuman && !grandfathered) {
+          return 'a permission ask of a human must name the act it asks about: add `object`, its digest '
+            + '`action:destination@thing` (e.g. "deploy:prod@<full sha>", "push:origin/main@<full sha>"). The gate that '
+            + 'acts compares the whole string, so the yes covers that act and no other.';
+        }
+      }
+      // A DIGEST on a clearing (an object with ':', e.g. `deploy:prod@<sha>`) is a yes to that act, and a yes exists
+      // only for an act someone was ASKED about: the blocker must have been open with exactly that digest, or already be
+      // cleared with it (a rewrite sending the record back). A digest minted at clearing time, on an ask that named
+      // none or on a blocker created already cleared, is refused (review of step 3). Shas and card ids are unchanged.
+      if (b.status === 'cleared' && b.object !== undefined && String(b.object).includes(':')) {
+        const asked = stored && stored.object !== undefined && String(stored.object) === String(b.object)
+          && (stored.status === 'open' || stored.status === 'cleared');
+        if (!asked) {
+          return stored?.object !== undefined
+            ? `this permission was asked for ${JSON.stringify(String(stored.object))}, so its yes cannot be recorded for `
+              + `${JSON.stringify(String(b.object))}. A yes covers the act it was asked about; a different act needs its own ask.`
+            : `a yes for ${JSON.stringify(String(b.object))} can only be recorded on an ask that named it: open the blocker `
+              + 'with that digest as its object first, so the act is asked about before it is answered.';
+        }
       }
     }
     if (b.recordedBy !== undefined || b.recordedAt !== undefined) {
@@ -10394,7 +10518,9 @@ function finishBlockerRecords(data, blockers, prev, by) {
   const now = new Date().toISOString();
   for (const b of blockers) {
     if (!b || typeof b !== 'object') continue;
-    if (b.object !== undefined && !BLOCKER_OBJECT_SHA.test(String(b.object))) {
+    // #2246 (b) — an act's digest (`deploy:prod@<sha>`) is kept as written: it names an act, not a card. Card ids and
+    // shas never contain ':'.
+    if (b.object !== undefined && !BLOCKER_OBJECT_SHA.test(String(b.object)) && !String(b.object).includes(':')) {
       const idx = findCardIndex(data, b.object);
       if (idx < 0) {
         return `blocker object names no card: ${JSON.stringify(b.object)}. Use a full 40-character commit sha `
@@ -10452,8 +10578,8 @@ function finishBlockerRecords(data, blockers, prev, by) {
       b.recordedAt = now;
     } else {
       // ⚠️ NAMED LIMIT (PO, 94c08519): REOPENING A RECORDED BLOCKER DELETES ITS RECORD. status 'open'
-      // lands here and the entry loses recordedBy/recordedAt (an open blocker cannot carry `object`
-      // either), so the graph's clearing Action goes with it. The board's event log still holds the
+      // lands here and the entry loses recordedBy/recordedAt (only an open permission ask keeps an `object`,
+      // its digest, #2246), so the graph's clearing Action goes with it. The board's event log still holds the
       // earlier state, so the history is recoverable; the graph's "who reviewed what" is not. Keeping
       // records across a reopen (one wait, several clearings) is a later question: decided, not missed.
       delete b.recordedBy;
@@ -15814,6 +15940,7 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/runs$/,                 fn: (req, res) => handleListRuns(req, res) },
   { method: 'POST',   re: /^\/api\/runs$/,                 fn: (req, res) => handleCreateRun(req, res) },
   { method: 'POST',   re: /^\/api\/runs\/generated$/,      fn: (req, res) => handleRunGenerated(req, res) },
+  { method: 'PATCH',  re: /^\/api\/runs\/([^\/]+)$/,         fn: (req, res, m) => handlePatchRun(req, res, decodeURIComponent(m[1])) },   // #2246 (a)
   { method: 'POST',   re: /^\/api\/artifacts$/,            fn: (req, res) => handleAddArtifact(req, res) },
   { method: 'GET',    re: /^\/api\/obligations$/,          fn: (req, res) => handleListObligations(req, res) },
   { method: 'POST',   re: /^\/api\/obligations$/,          fn: (req, res) => handleCreateObligation(req, res) },
