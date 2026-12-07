@@ -80,11 +80,15 @@ shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 restart_mcp_hint() {
   if [ -n "${DEPLOY_SHA_STAMP:-}" ]; then
     printf 'DEPLOY_SHA_STAMP=%s sh scripts/restart-mcp.sh %s' "$(shq "$DEPLOY_SHA_STAMP")" "$(shq 'MCP off .previous')"
+    # #2271 — a gated deploy's run is settled by the restart, after it checks what is served
+    [ -n "${YES_RUN:-}" ] && [ -n "${YES_AS:-}" ] && printf ' --settle %s --as %s' "$(shq "$YES_RUN")" "$(shq "$YES_AS")"
   elif [ -n "${DEPLOY_LOCK:-}" ]; then
     printf 'DEPLOY_LOCK=%s sh scripts/restart-mcp.sh %s' "$(shq "$DEPLOY_LOCK")" "$(shq 'MCP off .previous')"
+    [ -n "${YES_RUN:-}" ] && [ -n "${YES_AS:-}" ] && printf ' --settle %s --as %s' "$(shq "$YES_RUN")" "$(shq "$YES_AS")"
   else
     printf 'scripts/restart-mcp.sh, after setting DEPLOY_SHA_STAMP to the board'"'"'s sha-integrity.json (it refuses to restart without a lock location)'
   fi
+  return 0
 }
 # #2157 — one exit path: post a deferred seat report if the run ends before its
 # re-check, THEN release the operation lock if this run holds it.

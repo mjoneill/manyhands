@@ -28,6 +28,13 @@
 #   RESTART_MCP_RECHECK      [300]  seconds after the restart before a missing seat is named
 #   RESTART_MCP_INTERVAL     [10]   seconds between re-check polls
 #   RESTART_MCP_HOLDER       [$USER-restart-mcp]
+#   RESTART_MCP_BOARD_API    [http://127.0.0.1:3141]  where --settle reads /api/version and the run
+#   RESTART_MCP_SERVE        [the tree this script lives in]  the serve tree REST and MCP must run from
+#   RESTART_MCP_CWD_CMD      [launchctl + lsof]  a command printing the working directory of "$1" (rest|mcp)
+#
+# #2271 — `--settle <run id> --as <seat>` (deploy.sh prints both at exit 4): after the restart, the deploy's run, left
+# `unknown` because MCP was still on the old tree, is moved to succeeded ONLY if the board serves the run's sha and both
+# REST and MCP run from the serve tree. Any failed check leaves it unknown and says which. --settle needs --as.
 #
 # Exit: 0 checked (whatever the check found — it reports, it does not block);
 #       1 the lock is held by someone else, or the restart itself failed;
@@ -44,7 +51,21 @@ SETTLE="${RESTART_MCP_SETTLE:-30}"
 RECHECK="${RESTART_MCP_RECHECK:-300}"
 INTERVAL="${RESTART_MCP_INTERVAL:-10}"
 HOLDER="${RESTART_MCP_HOLDER:-${USER:-operator}-restart-mcp}"
-WHY="${1:-hand restart}"
+# the reason is the one argument that is not --settle/--as (it may sit anywhere among them)
+SETTLE_RUN=""; SETTLE_AS=""; WHY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --settle) [ $# -ge 2 ] || { printf '%s\n' "⛔ --settle needs the deploy's run id. Nothing was restarted."; exit 2; }; SETTLE_RUN="$2"; shift 2 ;;
+    --as) [ $# -ge 2 ] || { printf '%s\n' "⛔ --as needs a seat key. Nothing was restarted."; exit 2; }; SETTLE_AS="$2"; shift 2 ;;
+    *) WHY="$1"; shift ;;
+  esac
+done
+WHY="${WHY:-hand restart}"
+if [ -n "$SETTLE_RUN" ] && [ -z "$SETTLE_AS" ]; then
+  printf '%s\n' "⛔ --settle needs --as <seat>: the run's outcome is recorded under the seat that checked it. Nothing was restarted."
+  exit 2
+fi
+RESTARTED=""
 
 say() { printf '%s\n' "$*"; }
 LOCK_HELD=""
@@ -54,7 +75,25 @@ release_lock() {
   sh "$OP_LOCK" release mcp-restart "$HOLDER" >/dev/null 2>&1 || true
   LOCK_HELD=""
 }
+# #2271 — the working directory of com.scrumboard.<label>, or nothing if it cannot be read
+cwd_of() {
+  if [ -n "${RESTART_MCP_CWD_CMD:-}" ]; then sh -c "$RESTART_MCP_CWD_CMD" cwd "$1" 2>/dev/null; return 0; fi
+  _pid="$(launchctl list 2>/dev/null | awk -v l="com.scrumboard.$1" '$3 == l { print $1 }')"
+  case "$_pid" in ''|-) return 0 ;; esac
+  lsof -a -p "$_pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+}
+settle_run() {
+  [ -n "$SETTLE_RUN" ] && [ -n "$RESTARTED" ] || return 0
+  _serve="${RESTART_MCP_SERVE:-$(cd "$HERE/.." && pwd)}"
+  if node "$HERE/deploy-yes-gate.mjs" settle-checked --api "${RESTART_MCP_BOARD_API:-http://127.0.0.1:3141}" --run "$SETTLE_RUN" --by "$SETTLE_AS" \
+       --serve "$_serve" --rest-cwd "$(cwd_of rest)" --mcp-cwd "$(cwd_of mcp)" >/dev/null; then
+    say "✋ deploy run $SETTLE_RUN → succeeded: the board serves its sha and REST and MCP run from $_serve (#2271)"
+  else
+    say "⚠️ deploy run $SETTLE_RUN left unknown (the ⛔ line above says which check failed); settle it by hand once you know what is served"
+  fi
+}
 on_exit() {
+  settle_run
   seat_defer_flush
   release_lock
   [ -n "$BEFORE" ] && rm -f "$BEFORE"
@@ -101,6 +140,7 @@ if ! sh -c "$KICK"; then
   say "⛔ the restart command failed: $KICK"
   exit 1
 fi
+RESTARTED=1
 say "↻ MCP restarted at $RESTART_AT"
 
 [ -s "$BEFORE" ] || unmeasured "there was no before-snapshot ($STATUS_URL could not be read before the restart)"
