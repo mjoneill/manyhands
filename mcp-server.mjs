@@ -1369,6 +1369,7 @@ function buildMcpServer() {
       participants: z.array(z.string()).optional().describe('Other seats involved → prov:wasAssociatedWith'),
       performedUsing: z.string().optional().describe('The procedure VERSION id followed (not the procedure)'),
       used: z.array(z.string()).optional().describe('Sources consumed. A card/node ref resolves; an outside URL is kept as a literal.'),
+      claimKey: z.string().optional().describe('#2246 — makes this run a CLAIM: its id is derived from the key, so a second create with the same key is refused 409 (CLAIM_HELD), naming the run that holds it. The deploy gate claims "<card>:deploy:prod@<sha>" before it acts. A claim starts in state "claimed" and moves forward over REST PATCH /api/runs/:id.'),
     },
   }, async (a) => jsonResult(await apiCall('POST', '/api/runs', a)));
 
