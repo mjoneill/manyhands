@@ -3683,6 +3683,12 @@ const DECISION_ID = (id) => `https://scrumboard.local/decision/${id}`;
 // a PredicateDefinition is an entity with events, not a side-file.
 const PREDICATE_ID = (name) => `https://scrumboard.local/predicate/${encodeURIComponent(name)}`;
 const PREDICATE_NAME_RE = /^(schema|scrum|prov|rdf):[A-Za-z][A-Za-z0-9]*$/;
+// #2278 — what may be REGISTERED: the assertable prefixes plus skos, for the consolidation pass's terms. Kept apart from
+// PREDICATE_NAME_RE on purpose: /api/assert still refuses skos, because those links are written as Assertion nodes by
+// consolidation.publish, never as bare triples.
+const PREDICATE_REGISTER_NAME_RE = /^(schema|scrum|prov|rdf|skos):[A-Za-z][A-Za-z0-9]*$/;
+// #2278 — a SCOPED predicate is registered and readable but never reaches the extractor's prompt (extractorRegistry).
+const PREDICATE_SCOPES = new Set(['consolidation']);
 
 function predicatesOf(data) {
   return Array.isArray(data.predicates) ? data.predicates : [];
@@ -3700,15 +3706,19 @@ function predicateToWire(e) {
     registeredAt: e.dateCreated,
     revisedBy: e['scrum:revisedBy'] ?? null,   // #1477
     revisedAt: e.dateModified ?? null,
+    ...(e['scrum:scope'] ? { scope: e['scrum:scope'] } : {}),   // #2278
   };
 }
 
 /** @returns {string|null} an error message, or null if sound. */
 function validatePredicate(b) {
-  if (typeof b.name !== 'string' || !PREDICATE_NAME_RE.test(b.name)) {
+  if (typeof b.name !== 'string' || !PREDICATE_REGISTER_NAME_RE.test(b.name)) {
     return 'name must be a prefixed term like "scrum:relatedTo" or "schema:isPartOf" '
-      + '(prefixes: schema, scrum, prov, rdf) — an unprefixed name cannot be matched '
+      + '(prefixes: schema, scrum, prov, rdf, skos) — an unprefixed name cannot be matched '
       + 'against what the graph actually emits';
+  }
+  if (b.scope !== undefined && !PREDICATE_SCOPES.has(b.scope)) {
+    return `scope must be one of ${[...PREDICATE_SCOPES].join(', ')}, or absent (an unscoped predicate reaches the extractor's prompt)`;
   }
   if (typeof b.definition !== 'string' || !b.definition.trim()) {
     return 'definition is required and must say what asserting this predicate MEANS — '
@@ -3731,6 +3741,12 @@ async function handleRegisterPredicate(req, res) {
       const data = readBoard();
       const now = new Date().toISOString();
       const existing = predicatesOf(data).find((e) => e.name === body.name);
+      // #2278 — a skos term must be scoped: unscoped, it would join the extractor's prompt. A revision that omits scope
+      // keeps the stored one, so editing a definition can never unscope a term.
+      const scope = body.scope ?? existing?.['scrum:scope'];
+      if (body.name.startsWith('skos:') && !scope) {
+        return { status: 400, wire: { error: 'a skos: predicate needs a scope ("consolidation"): unscoped, it would reach the extractor\'s prompt' } };
+      }
       if (existing) {
         // ONE entity per name: a re-register is a REVISION. The event log keeps
         // every prior definition; the entity carries the current one.
@@ -3744,6 +3760,7 @@ async function handleRegisterPredicate(req, res) {
           'scrum:definition': String(body.definition),
           'scrum:revisedBy': who,
           dateModified: now,
+          ...(scope ? { 'scrum:scope': scope } : {}),
         };
         data.predicates = predicatesOf(data).map((e) => (e.name === body.name ? revised : e));
         writeBoard(data, [predicateEvent('update', revised, who)]);
@@ -3755,6 +3772,7 @@ async function handleRegisterPredicate(req, res) {
         'scrum:definition': String(body.definition),
         'scrum:registeredBy': who,
         dateCreated: now,
+        ...(scope ? { 'scrum:scope': scope } : {}),
       };
       data.predicates = [...predicatesOf(data), entity];
       writeBoard(data, [predicateEvent('create', entity, who)]);

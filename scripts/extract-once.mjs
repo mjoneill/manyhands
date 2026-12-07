@@ -48,7 +48,7 @@
  */
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
-import { createExtractor } from '../core/knowledge-extraction.mjs';
+import { createExtractor, extractorRegistry } from '../core/knowledge-extraction.mjs';
 import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
 import { createYouTubeFetcher, withYouTube, createYouTubePlaylistFetcher, withYouTubePlaylist } from '../core/knowledge-extraction-youtube.mjs';
@@ -105,7 +105,7 @@ async function main() {
   if (!entry.model || !entry.baseUrl) { console.error(`extract-once: registry entry ${MODEL_KEY} lacks model or baseUrl`); process.exit(2); }
   // the writer's allow-list: the registered predicates, by name
   const predicates = await getJson('/api/predicates');
-  const registry = new Set((Array.isArray(predicates) ? predicates : predicates?.predicates ?? []).map((p) => p.name).filter(Boolean));
+  const registry = extractorRegistry(predicates);   // #2278: unscoped predicates only; the consolidation pass's SKOS terms never reach the prompt
   if (!registry.has('scrum:relatedTo')) { console.error('extract-once: the registry does not hold scrum:relatedTo, the generic relation the writer publishes under; refusing to run'); process.exit(2); }
 
   const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'extractor' });
