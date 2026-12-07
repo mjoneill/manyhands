@@ -48,7 +48,7 @@ import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor } from '../core/knowledge-extraction.mjs';
 import { createRestBoard, createOpenRouterModel, extractTimeoutMs } from '../core/knowledge-extraction-adapters.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
-import { createYouTubeFetcher, withYouTube } from '../core/knowledge-extraction-youtube.mjs';
+import { createYouTubeFetcher, withYouTube, createYouTubePlaylistFetcher, withYouTubePlaylist } from '../core/knowledge-extraction-youtube.mjs';
 import { createFetcher } from '../core/knowledge-extraction-fetch.mjs';
 import { withArxiv } from '../core/knowledge-extraction-arxiv.mjs';
 import { createGitHubFetcher, withGitHub } from '../core/knowledge-extraction-github.mjs';
@@ -111,7 +111,11 @@ async function main() {
   // from its page, as before. A video page fetched as a page is its title and footer, nothing a claim can rest on.
   const pageFetcher = createFetcher({ allowHttp: ALLOW_HTTP, allowPrivate: ALLOW_PRIVATE, convertPdf: (bytes) => pdfBytesToText(bytes) });
   // #2256 slice 3: a repo root is read by its structure (README + numbered lesson READMEs, one commit), through the same pinned fetcher
-  const fetchSource = withYouTube(withGitHub(withArxiv(pageFetcher), createGitHubFetcher({ fetchSource: pageFetcher })), createYouTubeFetcher({ bin: process.env.SCRUM_EXTRACT_YTDLP || 'yt-dlp' }));
+  const ytBin = process.env.SCRUM_EXTRACT_YTDLP || 'yt-dlp';
+  const readVideo = createYouTubeFetcher({ bin: ytBin });
+  // #2186 — a playlist link is read as its videos (outermost: a page fetch of a playlist fails on its ~18 KB of headers)
+  const fetchSource = withYouTubePlaylist(withYouTube(withGitHub(withArxiv(pageFetcher), createGitHubFetcher({ fetchSource: pageFetcher })), readVideo),
+    createYouTubePlaylistFetcher({ bin: ytBin, readVideo }));
   // #1862 — each run reports itself in the room: one post when it starts, one when it ends or fails. Never a stream, and
   // a refused post never fails a job (createAnnouncer returns the error; the tick counts it in reportErrors).
   // SCRUM_EXTRACT_REPORTS=0 turns the posts off.

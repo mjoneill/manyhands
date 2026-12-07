@@ -128,3 +128,82 @@ export function createYouTubeFetcher({ bin = 'yt-dlp', run = defaultRun({ bin })
 export function withYouTube(page, youtube) {
   return async (url) => (youTubeVideoId(url) ? youtube(url) : page(url));
 }
+
+// ── #2186 — a PLAYLIST is read as its videos ─────────────────────────────────────────────────────────────────────────────
+// A page fetch of a playlist fails (YouTube's response headers are ~18 KB, over Node's 16 KB parser limit) and holds no
+// lecture anyway. yt-dlp lists the playlist's ids without fetching the page through Node; each video is read by the
+// single-video reader above, and the videos are joined as the GitHub and course readers join pages: a title line, then each
+// video under a header naming its watch URL, a form feed before every video after the first (so a claim cites a video
+// NUMBER), the added lines reported as `synthetic` so no claim can anchor on them.
+
+const PLAYLIST_ID = /^[A-Za-z0-9_-]{2,64}$/;
+
+/** The playlist id a shared /playlist?list= link names, or null. A watch link that also names a list is one video. */
+export function youTubePlaylistId(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (u.protocol !== 'https:' || !VIDEO_HOSTS.has(u.hostname) || u.pathname.replace(/\/$/, '') !== '/playlist') return null;
+  const id = u.searchParams.get('list');
+  return id && PLAYLIST_ID.test(id) ? id : null;
+}
+
+/** Why a video had nothing to read, in a few words, from the single-video reader's error. */
+const missingReason = (msg) => (/no English captions declared/.test(msg) ? 'no English captions declared'
+  : /withheld/.test(msg) ? 'captions withheld' : /could not read the video's details/.test(msg) ? 'details unreadable'
+    : String(msg).replace(/^youtube:\s*/, '').slice(0, 80));
+
+/**
+ * A fetcher for playlist links: { text, encodingFormat, synthetic }. `readVideo` is the single-video reader. Stops at a
+ * video boundary at `maxVideos` or `maxChars` (transcript characters), and the title says which. A video with no
+ * transcript is named as missing; a 429 on any video refuses the whole share ("re-run later"), never "missing".
+ */
+export function createYouTubePlaylistFetcher({ bin = 'yt-dlp', run = defaultRun({ bin }), readVideo, maxVideos = 30, maxChars = 1_000_000, pauseMs = 1000 } = {}) {
+  if (typeof readVideo !== 'function') throw new Error('createYouTubePlaylistFetcher needs readVideo, the single-video reader');
+  return async function fetchPlaylist(url) {
+    const list = youTubePlaylistId(url);
+    if (!list) throw new Error(`youtube: not a playlist link: ${url}`);
+    const canon = `https://www.youtube.com/playlist?list=${list}`;
+    const got = await run(['--ignore-config', '--no-update', '--no-warnings', '--flat-playlist', '-J', '--', canon]);
+    let info;
+    try { info = JSON.parse(got.stdout); } catch { throw new Error(`youtube: could not list the playlist ${canon} (yt-dlp exit ${got.code}: ${got.stderr.trim().slice(0, 200)})`); }
+    const ids = (Array.isArray(info?.entries) ? info.entries : []).map((e) => e?.id).filter((id) => typeof id === 'string' && VIDEO_ID.test(id));
+    if (!ids.length) throw new Error(`youtube: the playlist ${canon} lists no videos that can be read`);
+    const name = typeof info.title === 'string' && info.title.trim() ? info.title.trim() : canon;
+
+    const videos = []; const missing = []; let chars = 0; let stop = null;
+    const take = ids.slice(0, maxVideos);
+    for (let k = 0; k < take.length; k++) {
+      const watchUrl = `https://www.youtube.com/watch?v=${take[k]}`;
+      if (k && pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
+      let one;
+      try { one = await readVideo(watchUrl); } catch (e) {
+        const msg = String(e?.message ?? e);
+        if (/HTTP 429|too many requests/i.test(msg)) {
+          throw new Error(`youtube: the playlist ${canon} was refused part way, at video ${k + 1} of ${ids.length}: ${msg} This is a refusal, not an absence: post the link again later with "re-run"`);
+        }
+        missing.push(`${take[k]} (${missingReason(msg)})`); continue;
+      }
+      const [first, ...rest] = String(one.text).split('\n');
+      const body = rest.join('\n');
+      if (chars + body.length > maxChars) { stop = `stopped at ${videos.length} of ${ids.length} videos: character cap ${maxChars}`; break; }
+      chars += body.length;
+      videos.push({ header: `# ${first?.trim() || watchUrl} (${watchUrl})`, body });
+    }
+    if (!stop && ids.length > take.length) stop = `stopped at ${take.length} of ${ids.length} videos: video cap ${maxVideos}`;
+    if (!videos.length) {
+      throw new Error(`youtube: no video of the playlist ${canon} could be read${missing.length ? ` (missing: ${missing.join(', ')})` : ''}${stop ? ` (${stop})` : ''}`);
+    }
+    const notes = [];
+    if (missing.length) notes.push(`${missing.length} missing: ${missing.join(', ')}`);
+    if (stop) notes.push(stop);
+    const title = `${name}: ${videos.length} video${videos.length === 1 ? '' : 's'} of the playlist${notes.length ? ` (${notes.join('; ')})` : ''}`;
+    const lines = [title]; const synthetic = [0];
+    videos.forEach((v, k) => { lines.push(''); synthetic.push(lines.length); lines.push(`${k ? '\f' : ''}${v.header}`, ''); lines.push(...v.body.split('\n')); });
+    return { text: lines.join('\n'), encodingFormat: 'text/plain', synthetic };
+  };
+}
+
+/** Route a link: a playlist goes to `playlist`, everything else to `page`, unchanged. */
+export function withYouTubePlaylist(page, playlist) {
+  return async (url) => (youTubePlaylistId(url) ? playlist(url) : page(url));
+}
