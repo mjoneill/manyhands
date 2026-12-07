@@ -9,7 +9,8 @@
  *
  *   P1  candidatePairs: cosine >= threshold, only ACROSS sources (or concept–keyword), never the same folded slug, at most
  *       maxPerTerm partners per term, strongest first
- *   P2  CONTROL: two terms from the same source never pair; nothing under the threshold pairs
+ *   P2  CONTROL: two terms from the same source never pair; nothing under the threshold pairs; two partner-only items
+ *       (concepts already in the graph) never pair with each other
  *   R1  the typing request: the extractor's provider settings and cap; each pair numbered with both terms and their
  *       definitions (a keyword with its card's title and text); a strict schema of {pair, label, evidence}
  *   V1  verifyRelation keeps exactMatch/broader/narrower only with evidence quoted word for word from one of the two
@@ -49,6 +50,12 @@ test('#2278 P2 CONTROL: same-source terms never pair, and nothing under the thre
   assert.equal(candidatePairs([A, K], { threshold: 0.8 }).length, 0);
   const kwPlural = item('kw:task-ledgers', 'keyword', 'task-ledgers', 'Card #9 "Task ledgers".', unit(1, 0, 0), { kind: 'keyword' });
   assert.equal(candidatePairs([A, kwPlural], { threshold: 0.1 }).length, 0, 'a keyword that FOLDS to the concept\'s slug is an alias, not a candidate');
+  // concepts already in the graph are partners only: two of them never pair (and never use each other's cap)
+  const G1 = item('g:routing', 'g-src-1', 'routing', 'Routing sends a request to one of several handlers.', unit(0.97, 0.24, 0), { partnerOnly: true });
+  const G2 = item('g:request-routing', 'g-src-2', 'request-routing', 'Request routing picks a handler.', unit(0.96, 0.27, 0), { partnerOnly: true });
+  const gp = candidatePairs([A, G1, G2], { threshold: 0.1 }).map((p) => [p.a.key, p.b.key].sort().join(' ~ '));
+  assert.ok(!gp.includes('g:request-routing ~ g:routing'), 'two existing graph concepts never pair');
+  assert.equal(gp.length, 2, 'the new term pairs with each');
 });
 
 test('#2278 R1 the typing request carries both terms, their definitions, and a strict schema', () => {

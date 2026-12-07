@@ -36,7 +36,8 @@ export function candidatePairs(items, { threshold = CANDIDATE_THRESHOLD, maxPerT
   for (let i = 0; i < items.length; i += 1) {
     for (let j = i + 1; j < items.length; j += 1) {
       const a = items[i]; const b = items[j];
-      if (a.source === b.source || foldSlug(a.slug) === foldSlug(b.slug) || (a.kind === 'keyword' && b.kind === 'keyword')) continue;
+      if (a.source === b.source || foldSlug(a.slug) === foldSlug(b.slug) || (a.kind === 'keyword' && b.kind === 'keyword')
+        || (a.partnerOnly && b.partnerOnly)) continue;   // concepts already in the graph: this pass links TO them, never between them
       const cosine = dot(a.vec, b.vec);
       if (cosine >= threshold) all.push({ a, b, cosine });
     }
