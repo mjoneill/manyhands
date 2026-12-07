@@ -14,6 +14,10 @@
  *       object is refused, naming both
  *   P5  CONTROLS: a review blocker with an object while open is still refused; a permission ask of a seat that is not
  *       human needs no object; a clearing that records a full sha still projects as a commit IRI
+ *   P6  (review MUST) a digest cannot be minted at clearing time: an ask that was open WITHOUT a digest, cleared with
+ *       one, is refused
+ *   P7  a permission created already cleared with a digest is refused: nobody was asked
+ *   P8  CONTROL: sending back an already-recorded digest yes unchanged (a whole-array rewrite) still passes
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -113,4 +117,26 @@ test('#2246 P5 CONTROLS: an open review blocker still takes no object; an ask of
   const c = objs.find((x) => x.where === 'clearing');
   assert.equal(c?.lit, false, JSON.stringify(objs));
   assert.match(c.o, new RegExp(`${SHA}$`), 'a sha is a commit node, as #2112 built it');
+}));
+
+test('#2246 P6 a digest cannot be minted at clearing time on an ask that never named one', () => withServer(async (base) => {
+  const r = await upsert(base, 2, { person: 'ada', status: 'cleared', object: DIGEST });
+  assert.equal(r.status, 400, r.text);
+  assert.match(r.body.error, /asked/);
+  const [b] = (await api(base, 'GET', '/api/cards/2')).body.blockers;
+  assert.equal(b.status, 'open', 'the old ask is untouched');
+}));
+
+test('#2246 P7 a permission created already cleared with a digest is refused', () => withServer(async (base) => {
+  const r = await upsert(base, 1, { person: 'ada', kind: 'permission', status: 'cleared', object: DIGEST });
+  assert.equal(r.status, 400, r.text);
+  assert.equal((await api(base, 'GET', '/api/cards/1')).body.blockers?.length ?? 0, 0);
+}));
+
+test('#2246 P8 CONTROL: an already-recorded digest yes sent back unchanged still passes', () => withServer(async (base) => {
+  assert.equal((await upsert(base, 1, { person: 'ada', kind: 'permission', status: 'open', object: DIGEST })).status, 200);
+  assert.equal((await upsert(base, 1, { person: 'ada', status: 'cleared', object: DIGEST })).status, 200);
+  const card = (await api(base, 'GET', '/api/cards/1')).body;
+  const r = await api(base, 'PATCH', '/api/cards/1', { ifVersion: card.version, by: 'gizmo', title: 'retitled', blockers: card.blockers });
+  assert.equal(r.status, 200, r.text);
 }));

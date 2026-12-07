@@ -9710,10 +9710,20 @@ function validateBlockers(blockers, current, incoming) {
             + 'acts compares the whole string, so the yes covers that act and no other.';
         }
       }
-      if (kind === 'permission' && b.status === 'cleared' && b.object !== undefined && stored?.status === 'open'
-          && stored.object !== undefined && String(stored.object) !== String(b.object)) {
-        return `this permission was asked for ${JSON.stringify(String(stored.object))}, so its yes cannot be recorded for `
-          + `${JSON.stringify(String(b.object))}. A yes covers the act it was asked about; a different act needs its own ask.`;
+      // A DIGEST on a clearing (an object with ':', e.g. `deploy:prod@<sha>`) is a yes to that act, and a yes exists
+      // only for an act someone was ASKED about: the blocker must have been open with exactly that digest, or already be
+      // cleared with it (a rewrite sending the record back). A digest minted at clearing time, on an ask that named
+      // none or on a blocker created already cleared, is refused (review of step 3). Shas and card ids are unchanged.
+      if (b.status === 'cleared' && b.object !== undefined && String(b.object).includes(':')) {
+        const asked = stored && stored.object !== undefined && String(stored.object) === String(b.object)
+          && (stored.status === 'open' || stored.status === 'cleared');
+        if (!asked) {
+          return stored?.object !== undefined
+            ? `this permission was asked for ${JSON.stringify(String(stored.object))}, so its yes cannot be recorded for `
+              + `${JSON.stringify(String(b.object))}. A yes covers the act it was asked about; a different act needs its own ask.`
+            : `a yes for ${JSON.stringify(String(b.object))} can only be recorded on an ask that named it: open the blocker `
+              + 'with that digest as its object first, so the act is asked about before it is answered.';
+        }
       }
     }
     if (b.recordedBy !== undefined || b.recordedAt !== undefined) {

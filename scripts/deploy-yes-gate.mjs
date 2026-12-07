@@ -66,7 +66,7 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
       + `object ${JSON.stringify(digest)}), and record the answer by clearing it with that same object.`);
   }
   const made = await call(api, 'POST', '/api/runs', { op: 'deploy', by, claimKey }, fetchImpl);
-  if (made.status === 201) return { runId: made.json.id, claimKey, digest };
+  if (made.status === 201) return { runId: made.json.id, claimKey, digest, yes: { recordedBy: yes.recordedBy, recordedAt: yes.recordedAt ?? null } };
   if (made.status === 409 && made.json?.run) {
     const r = made.json.run;
     throw new GateRefused('YES_USED', `the yes on card #${card} for ${digest} was already used: run ${r.id} claimed it `
@@ -98,6 +98,8 @@ async function main(argv) {
   try {
     if (verb === 'claim') {
       const r = await claimDeploy({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by') });
+      // stdout is the run id ALONE (deploy.sh captures it); whose yes it was goes to the log on stderr
+      process.stderr.write(`✋ yes recorded by ${r.yes.recordedBy} at ${r.yes.recordedAt ?? '(no time)'} for ${r.digest}\n`);
       process.stdout.write(`${r.runId}\n`);
       return 0;
     }

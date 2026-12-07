@@ -14,7 +14,8 @@
  *   G5  an ask that is still open (the right digest, no yes yet) → refused: an ask is not a yes
  *   G6  settle: succeeded is recorded; the yes stays used
  *   G7  the CLI: claim prints the run id and exits 0; a refusal exits 1 with a ⛔ line naming the digest; a short sha or
- *       a missing card exits 2 before any board write
+ *       a missing card exits 2 before any board write *   G8  (review MUST) an ask opened WITHOUT a digest and then cleared with one is not a yes: the clearing is refused, so
+ *       the gate finds nothing
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,6 +61,8 @@ test('#2246 G1 a cleared yes for deploy:prod@SHA lets the deploy claim it', () =
   await askAndAnswer(base, deployDigest(SHA));
   const r = await claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' });
   assert.equal(r.claimKey, `7:deploy:prod@${SHA}`);
+  assert.equal(r.yes.recordedBy, 'gizmo', 'the claim says whose yes it used');
+  assert.match(r.yes.recordedAt, /^\d{4}-\d\d-\d\dT/);
   const run = (await api(base, 'GET', '/api/runs')).body.find((x) => x.id === r.runId);
   assert.equal(run?.state, 'claimed');
   assert.equal(run?.claimKey, r.claimKey);
@@ -123,4 +126,13 @@ test('#2246 G7 the CLI: run id and exit 0; a refusal exits 1 naming the digest; 
   assert.equal((await api(base, 'GET', '/api/runs')).body.length, 1, 'only the first claim wrote');
   const settled = cli('settle', '--api', base, '--run', ok.stdout.trim(), '--state', 'succeeded', '--by', 'gizmo');
   assert.equal(settled.status, 0, settled.stderr);
+}));
+
+test('#2246 G8 a digest added only at clearing time gives the gate nothing', () => withServer(async (base) => {
+  const open = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'gizmo', kind: 'permission', status: 'open', note: 'a seat ask, no digest' }] });
+  assert.equal(open.status, 200, open.text);
+  const minted = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'gizmo', status: 'cleared', object: deployDigest(SHA) }] });
+  assert.equal(minted.status, 400, minted.text);
+  const e = await refused(claimDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  assert.equal(e.code, 'NO_YES');
 }));

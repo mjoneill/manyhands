@@ -91,7 +91,7 @@ on_exit() {
   # by a person who checks what is served (/api/version) and records it with a note; nothing retries on its own.
   if [ -n "${YES_RUN:-}" ]; then
     if [ "$rc" = 0 ]; then YES_STATE=succeeded; else YES_STATE=unknown; fi
-    if node "$CLONE/scripts/deploy-yes-gate.mjs" settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --run "$YES_RUN" --state "$YES_STATE" --by "$OP_HOLDER" >/dev/null; then
+    if node "$CLONE/scripts/deploy-yes-gate.mjs" settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --run "$YES_RUN" --state "$YES_STATE" --by "${OP_HOLDER:-${USER:-operator}-deploy}" >/dev/null; then
       say "✋ yes run $YES_RUN → $YES_STATE"
     else
       say "⚠️ the yes run $YES_RUN is still claimed: settle it by hand once you know what is served"
@@ -115,7 +115,9 @@ unlock() { [ -d "$SERVE" ] && chmod -R u+w "$SERVE" 2>/dev/null || true; }
 # directory means a failed export leaves production half-updated — the exact
 # incoherent state that refuted the read-only approach. Build beside it, then
 # swap in one syscall.
-export_tree() {
+export_tree() { export_prepare; export_swap; }
+
+export_prepare() {
   sha="$(git -C "$CLONE" rev-parse HEAD)"
   staging="${SERVE}.staging.$$"
   previous="${SERVE}.previous"
@@ -225,6 +227,11 @@ $holders
     fi
   fi
 
+}
+
+# #2246 (c), review — THE FIRST WRITE TO PRODUCTION. Everything in export_prepare above is read-only for production (it
+# builds a staging copy and checks it), so a refusal there leaves the yes unspent: the claim is made between the two.
+export_swap() {
   if [ -d "$SERVE" ]; then
     chmod -R u+w "$SERVE" 2>/dev/null || true
     rm -rf "$previous"
@@ -357,6 +364,28 @@ report_serve_cwd() {
   return 0
 }
 
+# #2246 (c) — THE YES, BOUND TO THIS ACT AND USED ONCE. A person's yes to deploy is a cleared permission on a card whose
+# object is the digest of exactly this act, `deploy:prod@<sha>`, copied from the ask, never typed. Claimed AFTER the
+# read-only checks (export_prepare) and BEFORE the first write (export_swap), so a refusal that changes nothing never
+# spends the yes. Claimed as a run keyed `<card>:deploy:prod@<sha>`, so the same yes cannot deploy twice. The helper is
+# the clone's own, at the sha being deployed. ⚠️ Not authentication (#2221): it makes a wrong or reused yes visible and
+# refused, by honest tools.
+yes_needed() {
+  [ -n "$YES_CARD" ] || die "a deploy needs --yes <card>: the card holding a cleared permission for deploy:prod@$1.
+   Ask on the card with that exact digest as the blocker's object; when the yes comes, clear it with the same object.
+   Nothing was exported or restarted."
+}
+yes_claim() {
+  YES_RUN="$(node "$CLONE/scripts/deploy-yes-gate.mjs" claim --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --card "$YES_CARD" --sha "$1" --by "${OP_HOLDER:-${USER:-operator}-deploy}")" \
+    || { rm -rf "${staging:-}"; die "the yes gate refused (the ⛔ line above says what it expected). Nothing was exported or restarted."; }
+  case "$YES_RUN" in
+    https://*/activity/run-*) : ;;
+    *) rm -rf "${staging:-}"; YES_RUN=""; die "the yes gate answered without a run id: an answer that is not a claim is not a yes. Nothing was exported or restarted." ;;
+  esac
+  say "✋ yes: card #$YES_CARD covers deploy:prod@$1 — claimed as $YES_RUN"
+  trap on_exit EXIT
+}
+
 # #2246 (c) — `--yes <card>` may sit anywhere among the arguments; one command word besides.
 YES_CARD=""
 CMD=""
@@ -382,7 +411,22 @@ case "${CMD:-deploy}" in
   unlock)
     unlock; say "🔓 UNLOCKED $SERVE"; say "   re-lock with: scripts/deploy.sh export"; exit 0 ;;
   export)
-    ci_gate; export_tree; stamp_shas; report_serve_cwd; exit 0 ;;
+    ci_gate
+    # #2246 (c), PO ruling — a REFRESH of the sha already served needs no yes (it cannot change what runs, and it is the
+    # ladder when the serve tree is damaged). Any other HEAD changes what runs, a rollback included: the yes, as deploy.
+    # A BOOTSTRAP — no serve directory at all — needs none either: nothing runs to protect, and a first install has no
+    # board yet to hold a yes (cutover-586 runs `export` first). Only a missing DIRECTORY counts, not a missing stamp.
+    EXPORT_SHA="$(git -C "$CLONE" rev-parse HEAD)"
+    if [ ! -e "$SERVE" ]; then
+      say "↺ bootstrap: nothing is served yet — no yes needed"
+      export_tree
+    elif [ "$EXPORT_SHA" = "$(cat "$SERVE/DEPLOYED-SHA" 2>/dev/null || echo -)" ]; then
+      say "↺ refresh: HEAD is the sha already served — no yes needed"
+      export_tree
+    else
+      yes_needed "$EXPORT_SHA"; export_prepare; yes_claim "$EXPORT_SHA"; export_swap
+    fi
+    stamp_shas; report_serve_cwd; exit 0 ;;
   --no-restart) RESTART=0 ;;
   deploy) : ;;
   *) die "unknown command: $CMD" ;;
@@ -451,26 +495,15 @@ if [ "$this_sum" != "$clone_sum" ]; then
    Nothing was exported or restarted."
 fi
 
-# #2246 (c) — THE YES, BOUND TO THIS ACT AND USED ONCE. A person's yes to deploy is a cleared permission on a card whose
-# object is the digest of exactly this act, `deploy:prod@<sha>`, copied from the ask, never typed. Checked HERE: after
-# the pull and CI have settled which sha this is, before anything is exported. Claimed as a run keyed
-# `<card>:deploy:prod@<sha>`, so the same yes cannot deploy twice. The helper is the clone's own, at the sha being
-# deployed. ⚠️ Not authentication (#2221): it makes a wrong or reused yes visible and refused, by honest tools.
+# #2246 (c) — the yes (see yes_claim): asked for before anything is staged, claimed between the read-only checks and the
+# first write.
 YES_SHA="$(git -C "$CLONE" rev-parse HEAD)"
-[ -n "$YES_CARD" ] || die "a deploy needs --yes <card>: the card holding a cleared permission for deploy:prod@$YES_SHA.
-   Ask on the card with that exact digest as the blocker's object; when the yes comes, clear it with the same object.
-   Nothing was exported or restarted."
-YES_RUN="$(node "$CLONE/scripts/deploy-yes-gate.mjs" claim --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --card "$YES_CARD" --sha "$YES_SHA" --by "$OP_HOLDER")" \
-  || die "the yes gate refused (the ⛔ line above says what it expected). Nothing was exported or restarted."
-case "$YES_RUN" in
-  https://*/activity/run-*) : ;;
-  *) die "the yes gate answered without a run id (got '$YES_RUN'): an answer that is not a claim is not a yes. Nothing was exported or restarted." ;;
-esac
-say "✋ yes: card #$YES_CARD covers deploy:prod@$YES_SHA — claimed as $YES_RUN"
-trap on_exit EXIT
+yes_needed "$YES_SHA"
 
 say "⇢ exporting to the serve directory"
-export_tree
+export_prepare
+yes_claim "$YES_SHA"
+export_swap
 
 stamp_shas
 
