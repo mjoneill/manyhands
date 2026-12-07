@@ -47,6 +47,8 @@ test('#2278 P2 CONTROL: same-source terms never pair, and nothing under the thre
   const pairs = candidatePairs([A, Cs], { threshold: 0.1 });
   assert.equal(pairs.length, 0, 'task-ledger and ledger are both from s1');
   assert.equal(candidatePairs([A, K], { threshold: 0.8 }).length, 0);
+  const kwPlural = item('kw:task-ledgers', 'keyword', 'task-ledgers', 'Card #9 "Task ledgers".', unit(1, 0, 0), { kind: 'keyword' });
+  assert.equal(candidatePairs([A, kwPlural], { threshold: 0.1 }).length, 0, 'a keyword that FOLDS to the concept\'s slug is an alias, not a candidate');
 });
 
 test('#2278 R1 the typing request carries both terms, their definitions, and a strict schema', () => {

@@ -12,6 +12,7 @@
  * Embeddings are computed by the caller (local, free) and passed in as unit vectors; nothing here writes to the graph.
  */
 import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING } from './knowledge-extraction.mjs';
+import { foldSlug } from './concept-consolidation.mjs';
 
 export const LABELS = Object.freeze(['exactMatch', 'broader', 'narrower', 'partOf', 'sibling', 'none']);
 export const WRITTEN_LABELS = Object.freeze(new Set(['exactMatch', 'broader', 'narrower', 'partOf']));
@@ -31,7 +32,7 @@ export function candidatePairs(items, { threshold = CANDIDATE_THRESHOLD, maxPerT
   for (let i = 0; i < items.length; i += 1) {
     for (let j = i + 1; j < items.length; j += 1) {
       const a = items[i]; const b = items[j];
-      if (a.source === b.source || a.slug === b.slug || (a.kind === 'keyword' && b.kind === 'keyword')) continue;
+      if (a.source === b.source || foldSlug(a.slug) === foldSlug(b.slug) || (a.kind === 'keyword' && b.kind === 'keyword')) continue;
       const cosine = dot(a.vec, b.vec);
       if (cosine >= threshold) all.push({ a, b, cosine });
     }
