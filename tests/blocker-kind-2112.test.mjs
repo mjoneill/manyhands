@@ -291,7 +291,10 @@ test('#2112 clearing a blocker by upsert without restating the kind keeps the ki
   } finally { await s.stop(); }
 });
 
-test('#2112 an upsert that states a different kind replaces it (CONTROL)', async () => {
+// #2270 (PO ruling, 2026-12-07): a blocker is identified by who AND kind, so an upsert naming a different kind for the
+// same person is a SECOND blocker beside the first, never a rewrite of it (a deploy's permission ask beside the review
+// of its sha). Changing a stored blocker's kind is a full-array write with ifVersion, as removing one always was.
+test('#2112 an upsert that states a different kind adds a second blocker beside the first (CONTROL, #2270)', async () => {
   const s = await startRestServer({ board: board() });
   try {
     await api(s.baseUrl, 'PATCH', '/api/cards/1', {
@@ -300,7 +303,7 @@ test('#2112 an upsert that states a different kind replaces it (CONTROL)', async
     await api(s.baseUrl, 'PATCH', '/api/cards/1', {
       blockersUpsert: [{ person: 'ada', kind: 'decision', status: 'open' }], by: 'ada',
     });
-    assert.deepEqual(await kindsInGraph(s.baseUrl), ['decision']);
+    assert.deepEqual([...await kindsInGraph(s.baseUrl)].sort(), ['decision', 'review']);
   } finally { await s.stop(); }
 });
 

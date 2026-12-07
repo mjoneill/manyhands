@@ -9687,7 +9687,7 @@ function validateBlockers(blockers, current, incoming) {
       }
       // #2246 (b) — the one exception: an open PERMISSION ask names the act it asks about, as its digest. Any other
       // open blocker has checked nothing yet.
-      const askKind = b.kind ?? (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === ARRAY_UPSERT_KEY.blockers(b))?.kind;
+      const askKind = b.kind ?? blockerMatch(current?.blockers, b).entry?.kind;   // #2270
       if (b.status !== 'cleared' && askKind !== 'permission') {
         return 'blocker object names what a CLEARING checked, so it needs status "cleared". An open blocker has '
           + 'checked nothing yet. (An open `kind: permission` ask may carry one: the digest of the act it asks about.)';
@@ -9698,7 +9698,7 @@ function validateBlockers(blockers, current, incoming) {
     }
     // #2246 (b) — a permission ask names its act, and the yes covers only that act.
     {
-      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === ARRAY_UPSERT_KEY.blockers(b));
+      const stored = blockerMatch(current?.blockers, b).entry;   // #2270: the ask of THIS kind, not the first for this person
       const kind = b.kind ?? stored?.kind;
       // An OPEN ask's digest is fixed: the person answering read the ask, so moving it to another act (or dropping it)
       // would land the yes on an act nobody saw. To ask about a different act, answer or withdraw this ask and open a
@@ -9736,8 +9736,7 @@ function validateBlockers(blockers, current, incoming) {
       }
     }
     if (b.recordedBy !== undefined || b.recordedAt !== undefined) {
-      const key = ARRAY_UPSERT_KEY.blockers(b);
-      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === key);
+      const stored = blockerMatch(current?.blockers, b).entry;   // #2270
       if (!stored || stored.recordedBy !== b.recordedBy || stored.recordedAt !== b.recordedAt
           || stored.object !== b.object) {
         return 'recordedBy and recordedAt are stamped by the server from the write\'s `by` and its clock, on the '
@@ -9748,8 +9747,7 @@ function validateBlockers(blockers, current, incoming) {
     // #2151 — the wait's age is the server's too: `openedBy` / `openedAt` are stamped when a blocker opens. A caller
     // may send back exactly what it read (a read-modify-write echo); any other value would let it set the age.
     if (b.openedBy !== undefined || b.openedAt !== undefined) {
-      const key = ARRAY_UPSERT_KEY.blockers(b);
-      const stored = (current?.blockers || []).find((s) => s && ARRAY_UPSERT_KEY.blockers(s) === key);
+      const stored = blockerMatch(current?.blockers, b).entry;   // #2270
       if (!stored || stored.openedBy !== b.openedBy || stored.openedAt !== b.openedAt) {
         return 'openedBy and openedAt are stamped by the server from the write\'s `by` and its clock, on the write '
           + 'that opens the blocker, and kept until it is cleared. Leave them out; sending back the values you read '
@@ -10270,9 +10268,10 @@ function validateCardFields(body, { checkId = true, surface = 'patch', current =
         for (const entry of body[verb]) {
           if (field === 'acceptance' && entry.replaces !== undefined) continue; // targets old TEXT, not the key
           const k = keyOf(entry);
-          const hits = existingEntries.filter((e) => keyOf(e) === k);
+          // #2270: a blocker is matched by who AND kind, so its candidates come from blockerMatch
+          const hits = field === 'blockers' ? blockerMatch(existingEntries, entry).hits : existingEntries.filter((e) => keyOf(e) === k);
           if (hits.length > 1) {
-            const shown = hits.map((h, n) => `  [${n}] status=${h.status} owner=${h.owner ?? '(none)'} note=${JSON.stringify((h.note ?? '').slice(0, 90))}`).join('\n');
+            const shown = hits.map((h, n) => `  [${n}] ${field === 'blockers' ? `kind=${h.kind ?? '(none)'} ` : ''}status=${h.status} owner=${h.owner ?? '(none)'} note=${JSON.stringify((h.note ?? '').slice(0, 90))}`).join('\n');
             return `${verb}: ${hits.length} existing ${field} entries share the key ${JSON.stringify(k)}, so this upsert cannot know which one you mean:\n${shown}\n`
               + `Refused rather than guessing — resolving to the first would rewrite that entry whole and leave the other untouched, `
               + `with a 200. Send the full \`${field}\` array with \`ifVersion\` to say exactly which entry changes.`;
@@ -10483,6 +10482,30 @@ const ARRAY_UPSERT_KEY = {
   checks: (c) => `claim:${c.claim}`,
 };
 /**
+ * #2270 — which stored blocker a written one means. ARRAY_UPSERT_KEY.blockers names WHO a blocker waits on; a card may
+ * wait on the same person for two kinds of thing (a review of the sha, then the permission to deploy it), so a written
+ * blocker is matched by who AND kind:
+ *   - it names its kind → the stored entry of that kind; failing that, a stored entry with NO kind for the same person (a
+ *     blocker from before kinds, upgraded in place as it always was); failing that, none (a new entry);
+ *   - it leaves kind out (the everyday clear, `{person, status: "cleared"}`) → the one stored entry for that person,
+ *     whatever its kind; with two or more there is no telling which, so `ambiguous` is set and `entry` is undefined.
+ * Returns { index, entry, hits, ambiguous }: `hits` are every stored entry the write could mean.
+ */
+function blockerMatch(list, b) {
+  const all = Array.isArray(list) ? list : [];
+  const base = ARRAY_UPSERT_KEY.blockers(b);
+  const same = [];
+  all.forEach((s, i) => { if (s && ARRAY_UPSERT_KEY.blockers(s) === base) same.push(i); });
+  const pick = (idx) => ({ index: idx.length ? idx[0] : -1, entry: idx.length ? all[idx[0]] : undefined, hits: idx.map((i) => all[i]), ambiguous: idx.length > 1 });
+  if (b && b.kind !== undefined && b.kind !== null) {
+    const exact = same.filter((i) => all[i].kind === b.kind);
+    if (exact.length) return pick(exact);
+    return pick(same.filter((i) => all[i].kind === undefined));
+  }
+  if (same.length > 1) return { index: -1, entry: undefined, hits: same.map((i) => all[i]), ambiguous: true };
+  return pick(same);
+}
+/**
  * #2112 slice 3 — finish a card's blockers under the write lock, after they are composed: resolve a
  * shortId `object` to its card id, and stamp or keep the clearing record. `prev` is the array as it
  * was before this write. Returns an error string, or null. Runs before anything is written, so a
@@ -10528,8 +10551,7 @@ function finishBlockerRecords(data, blockers, prev, by) {
       }
       b.object = data.cards[idx].id;
     }
-    const key = ARRAY_UPSERT_KEY.blockers(b);
-    const before = (prev || []).find((p) => p && ARRAY_UPSERT_KEY.blockers(p) === key);
+    const before = blockerMatch(prev, b).entry;   // #2270
     // #2112 (PO, c060bf4a) — the seat an anyoneBut excludes cannot clear it AT ALL, the moot clear
     // included: "it went moot" is also a judgment about her own work. Tested on the TRANSITION to
     // cleared, so her read-modify-write of an array someone else already cleared is an echo and passes.
@@ -10605,7 +10627,7 @@ function humanWaitsOpened(blockers, prev, roster) {
   return (Array.isArray(blockers) ? blockers : []).filter((b) => {
     if (!b || typeof b !== 'object' || b.status === 'cleared' || typeof b.person !== 'string' || !b.person) return false;
     if (seats[b.person]?.kind !== 'human') return false;
-    const before = (prev || []).find((p) => p && ARRAY_UPSERT_KEY.blockers(p) === ARRAY_UPSERT_KEY.blockers(b));
+    const before = blockerMatch(prev, b).entry;   // #2270: a new ask of another kind is a new wait
     return !before || before.status === 'cleared';
   });
 }
@@ -10657,7 +10679,7 @@ function upsertArrayEntries(field, existing, entries) {
       continue;
     }
     const k = keyOf(entry);
-    const i = next.findIndex((e) => keyOf(e) === k);
+    const i = field === 'blockers' ? blockerMatch(next, entry).index : next.findIndex((e) => keyOf(e) === k);   // #2270
     // #2112 — a matched blocker keeps its stored `kind` when the entry leaves it out. The
     // habit for clearing is `{person, status: "cleared"}`, and replacing whole would erase
     // which kind of wait just ended. Kind and the clearing record carry; owner and note keep
