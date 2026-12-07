@@ -320,7 +320,8 @@ test('#1810 R6 — two counters kept apart: a span mismatch is a SPAN invention;
   // a thrown transport on the FIRST ask: provider failure, zero inventions, the run is failed
   const { extractor: e2 } = extractorWith({ model: fakeModel([new Error('ECONNRESET')]) });
   const r2 = await e2.run({ source: src, modelKey: 'fake-a', prompt: 'p' });
-  assert.deepEqual(r2.counters, { spanInventions: 0, providerFailures: 1 });
+  // #2264: the failed window gets ONE retry, which fails the same way: two provider failures, still zero inventions
+  assert.deepEqual(r2.counters, { spanInventions: 0, providerFailures: 2 });
   assert.equal(r2.outcome, 'failed');
   const g = (await q(`SELECT ?i ?f WHERE { <${r.runId}/extraction> <${RS}spanInventions> ?i ; <${RS}providerFailures> ?f }`))[0];
   assert.equal(Number(g.i.value), 1); assert.equal(Number(g.f.value), 1);
@@ -333,7 +334,8 @@ test('#1867 R6b — the FIRST ask ends "length": a provider failure, its items a
   const src = ingestSource({ text: FIXTURE, url: FIXTURE_URL });
   const { extractor } = extractorWith({ model: fakeModel([{ status: 200, json: reply(...goodItems()), stopReason: 'length' }]) });
   const r = await extractor.run({ source: src, modelKey: 'fake-a', prompt: 'p' });
-  assert.equal(r.counters.providerFailures, 1, `a length finish is a provider failure (${JSON.stringify(r.counters)})`);
+  // #2264: the window is retried once, and the fake answers "length" again, so both calls are provider failures
+  assert.equal(r.counters.providerFailures, 2, `a length finish is a provider failure, the retry's too (${JSON.stringify(r.counters)})`);
   assert.equal(r.published.length, 0, 'the cut-off answer\'s items are not published, however valid they look');
   assert.equal(r.outcome, 'failed', 'never complete, never "the document had nothing more to say"');
   assert.equal(r.stopReason, 'length', 'the run result names the main call\'s finish reason');
@@ -371,7 +373,8 @@ test('#1870 R6e — an adapter that says finished:false (the OpenRouter flag on 
   const src = ingestSource({ text: FIXTURE, url: FIXTURE_URL });
   const { extractor } = extractorWith({ model: fakeModel([{ status: 200, json: reply(...goodItems()), stopReason: null, finished: false }]) });
   const r = await extractor.run({ source: src, modelKey: 'fake-a', prompt: 'p' });
-  assert.equal(r.counters.providerFailures, 1, `finished:false is a provider failure (${JSON.stringify(r.counters)})`);
+  // #2264: the window is retried once, and the fake answers finished:false again, so both calls are provider failures
+  assert.equal(r.counters.providerFailures, 2, `finished:false is a provider failure, the retry's too (${JSON.stringify(r.counters)})`);
   assert.equal(r.published.length, 0, 'an unproven completion is not published');
   assert.equal(r.outcome, 'failed');
   assert.equal(r.finished, false, 'the run result carries the verdict, so the report can say why');

@@ -93,6 +93,18 @@ export function conceptIri(name) {
   return `${ENTITY}concept/${encodeURIComponent(word)}`;
 }
 
+/**
+ * #2264: the most output tokens one call may produce. Measured on the model-call ledger (agent=extractor, 2026-12-06
+ * 18:39Z–23:07Z, 600 calls): the 590 that finished on "stop" wrote p50 1,641 / p90 20,189 / p99 38,259 / max 55,599
+ * tokens, and 7 looped to the provider's 131,072 ceiling (233–362 s each). So the cap sits above the largest output that
+ * ever finished, with about 18% to spare, and halves a loop. It is flat, not scaled to the window: the ledger does not
+ * record a window's size, so a per-size formula would be a guess.
+ */
+export const WINDOW_MAX_TOKENS = 65_536;
+/** #2264: what a failed window's ONE retry changes. The first call sends no sampling (the provider's default), so the
+ *  retry differs from it by construction; a repeating loop is the failure it is meant to break. */
+export const RETRY_SAMPLING = Object.freeze({ seed: 2264, temperature: 0.7 });
+
 /** #2256: the characters of numbered source text sent in one model call. About 3k tokens of source per call. */
 export const WINDOW_CHARS = 12000;
 
@@ -234,10 +246,11 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       const finished = typeof r.finished === 'boolean' ? r.finished : (stopReason === null || stopReason === 'stop');
       if (!finished) return { ok: false, failure: `finish-${stopReason ?? 'none'}`, stopReason, finished };
       return { ok: true, json: r.json, stopReason, finished };
-    } catch (e) { return { ok: false, failure: e?.message || String(e) }; }
+    } catch (e) { return { ok: false, failure: e?.message || String(e), timeout: e?.code === 'EXTRACT_TIMEOUT' }; }   // #2264: a timeout is never retried
   }
-  const body = (modelKey, prompt, user) => ({
-    model: modelKey, provider: { ...ZDR_PROVIDER },
+  // #2264: every call is capped (WINDOW_MAX_TOKENS); `sampling` is set only on a failed window's retry
+  const body = (modelKey, prompt, user, sampling = null) => ({
+    model: modelKey, provider: { ...ZDR_PROVIDER }, max_tokens: WINDOW_MAX_TOKENS, ...(sampling ?? {}),
     messages: [{ role: 'system', content: SYSTEM_PROMPT(prompt, registry) }, { role: 'user', content: user }],
     response_format: { type: 'json_schema', json_schema: { name: 'extraction', strict: true, schema: ITEM_SCHEMA } },
   });
@@ -277,10 +290,17 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const windows = windowsOf(source.blocks, windowChars);
     const verdicts = []; const proposed = [];
     let failedWindows = 0; let first = null;   // `first` = the first window that answered: its title and synopsis name the source
-    let unreadWindows = 0;
+    let unreadWindows = 0; let retriedWindows = 0;
     for (const w of windows) {
-      const res = await call(body(modelKey, prompt, numberedWindow(source.blocks, w)));
+      const user = numberedWindow(source.blocks, w);
+      let res = await call(body(modelKey, prompt, user));
       if (res === null) { unreadWindows += 1; continue; }
+      // #2264: a failed window gets ONE retry with changed sampling, inside the call limit. Never a timeout (#2259), never
+      // twice. The failed first call stays counted as a provider failure: the retry repairs the window, not the record.
+      if (!res.ok && !res.timeout) {
+        const again = await call(body(modelKey, prompt, user, RETRY_SAMPLING));
+        if (again) { counters.providerFailures += 1; retriedWindows += 1; res = again; }
+      }
       verdicts.push(res);
       if (!res.ok) { counters.providerFailures += 1; failedWindows += 1; continue; }
       if (!first) first = res;
@@ -330,7 +350,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     // #1870: the main call's verdict, for the report. With windows, a window that did not finish speaks for the run; else the first.
     const verdict = verdicts.find((v) => v.finished === false) ?? verdicts[0] ?? {};
     return { proposals: proposed.length, items, rejected, counters, repairs, outcome, title, synopsis, stopReason: verdict.stopReason ?? null,
-      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, synopsis: synopsisFrom },
+      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, retried: retriedWindows, synopsis: synopsisFrom },
       calls: { made, limit: maxCalls, unreadWindows, stopped: stopped ? `stopped at the call limit (${maxCalls})` : null } };
   }
 
