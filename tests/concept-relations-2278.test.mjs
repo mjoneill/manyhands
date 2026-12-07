@@ -4,7 +4,7 @@
  * Measured before building (a hand check of 40 prototype pairs at cosine >= 0.85): about 31 real and 9 wrong, and only about
  * 10 of the 31 were same-as; the rest were broader/narrower or part-of. Wrong ones were siblings (gpt-4o vs gpt-4) and card
  * keywords that mean something else on the board (`test`, `trip`). So embeddings only PROPOSE; a model labels each pair, and
- * only four labels are ever written: exactMatch, broader, narrower, partOf. `sibling` and `none` are written nowhere, and
+ * only three labels are ever written: exactMatch, broader, narrower. `partOf`, `sibling` and `none` are written nowhere, and
  * anything unparseable or unverified is `none`. A card keyword is shown with its card's own title and opening text.
  *
  *   P1  candidatePairs: cosine >= threshold, only ACROSS sources (or concept–keyword), never the same folded slug, at most
@@ -12,8 +12,8 @@
  *   P2  CONTROL: two terms from the same source never pair; nothing under the threshold pairs
  *   R1  the typing request: the extractor's provider settings and cap; each pair numbered with both terms and their
  *       definitions (a keyword with its card's title and text); a strict schema of {pair, label, evidence}
- *   V1  verifyRelation keeps exactMatch/broader/narrower/partOf only with evidence quoted word for word from one of the two
- *       definitions; sibling and none are never kept; an unknown label or pair number is refused
+ *   V1  verifyRelation keeps exactMatch/broader/narrower only with evidence quoted word for word from one of the two
+ *       definitions; partOf, sibling and none are never kept; an unknown label or pair number is refused
  *   T1  typeRelations: kept relations carry the pair, the label and the evidence; refusals are kept with a reason; a pair the
  *       model skipped is `none`
  *   T2  a failed batch is retried once with reasoning off; a second failure leaves its pairs untyped and counted
@@ -65,9 +65,11 @@ test('#2278 R1 the typing request carries both terms, their definitions, and a s
     ['exactMatch', 'broader', 'narrower', 'partOf', 'sibling', 'none']);
 });
 
-test('#2278 V1 only four labels are kept, each with evidence quoted word for word from a definition', () => {
+test('#2278 V1 only three labels are kept, each with evidence quoted word for word from a definition', () => {
   const pairs = candidatePairs([A, B], { threshold: -1 });
-  assert.deepEqual([...WRITTEN_LABELS], ['exactMatch', 'broader', 'narrower', 'partOf']);
+  assert.deepEqual([...WRITTEN_LABELS], ['exactMatch', 'broader', 'narrower']);
+  assert.match(verifyRelation({ pair: 0, label: 'partOf', evidence: 'records what each agent has done' }, pairs).reason, /not written/,
+    'partOf is still a label the model may answer, but it is not written: a blind 40 judged 3 of 7 real (most were siblings)');
   const ok = verifyRelation({ pair: 0, label: 'broader', evidence: 'records what each agent has done' }, pairs);
   assert.equal(ok.label, 'broader');
   assert.equal(ok.a.key, pairs[0].a.key);

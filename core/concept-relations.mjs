@@ -1,7 +1,7 @@
 /**
  * #2278 GRAPH mode, steps 3–4 of the consolidation pass: embeddings PROPOSE pairs of selected terms (across sources, or a
  * term and a card keyword), and a model TYPES each pair with a veto. Only four labels are ever written: exactMatch,
- * broader, narrower, partOf. `sibling` and `none` are written nowhere, and anything unparseable or unverified counts as
+ * broader, narrower. `partOf`, `sibling` and `none` are written nowhere, and anything unparseable or unverified counts as
  * `none`, because a wrong link is worse than a missing one (the card's precision bar is 80%).
  *
  * Why the veto and the typing (a hand check of 40 prototype pairs at cosine >= 0.85): about 9 were wrong, mostly siblings
@@ -15,7 +15,11 @@ import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING } from './knowledge-ex
 import { foldSlug } from './concept-consolidation.mjs';
 
 export const LABELS = Object.freeze(['exactMatch', 'broader', 'narrower', 'partOf', 'sibling', 'none']);
-export const WRITTEN_LABELS = Object.freeze(new Set(['exactMatch', 'broader', 'narrower', 'partOf']));
+/**
+ * partOf stays a label the model may answer but is not written: a blind 40 judged 3 of 7 kept partOf relations real, and
+ * the other 4 were siblings ("tool" part of "tool-centric-agent"). A link the model reads as "related through a part".
+ */
+export const WRITTEN_LABELS = Object.freeze(new Set(['exactMatch', 'broader', 'narrower']));
 export const CANDIDATE_THRESHOLD = 0.80;
 export const MAX_PAIRS_PER_TERM = 5;
 export const TYPING_BATCH = 40;
@@ -51,7 +55,9 @@ const SYSTEM = 'Each numbered line pairs two terms, A and B, each with the text 
   + '"exactMatch" (the same idea under two names), "broader" (A is a more general idea that includes B), "narrower" (A is a '
   + 'specific kind of B), "partOf" (A is a component of B), "sibling" (related but distinct, e.g. two different products or '
   + 'two kinds of the same thing), or "none". When unsure, answer "none": a wrong link is worse than a missing one. A term '
-  + 'that is a board keyword is shown with its card: judge what the CARD means by it. For every label except none, quote '
+  + 'that is a board keyword is shown with its cards: it means what THOSE CARDS mean by it, which is often not the word\'s '
+  + 'general sense: a board names its own incidents, features and labels with ordinary words. If the cards use it in another '
+  + 'sense, answer none. For every label except none, quote '
   + 'the evidence word for word from one of the two texts. Return {"relations": [{"pair": n, "label": "...", "evidence": "..."}]}.';
 const SCHEMA = { type: 'object', additionalProperties: false, required: ['relations'], properties: { relations: { type: 'array', items: {
   type: 'object', additionalProperties: false, required: ['pair', 'label', 'evidence'],
