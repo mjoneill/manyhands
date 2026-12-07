@@ -57,6 +57,7 @@ test('F1 with links the post gains three link lines, the total and the page line
   const body = finishBody({ url: URL1, result, links: made(SEVEN) });
   assert.equal(body, [
     `✅ extraction finished (partial): ${URL1}`,
+    '3 claims (characters read: not recorded)',   // #2265: no count was given to this post
     'wrote 3 assertions about 4 concepts · by type: definition 1, empirical 1, recommendation 1 · by predicate: scrum:relatedTo 2, schema:about 1',
     '  harness —scrum:relatedTo→ model (definition, block 1)',
     '  harness —scrum:relatedTo→ tools (empirical, block 2)',

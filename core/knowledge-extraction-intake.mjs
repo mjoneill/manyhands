@@ -82,7 +82,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
   // #1852 — an optional linker (core/knowledge-linking-supply.mjs createRunLinker). Absent: no run is linked, as before.
   // Present: a run that published is linked to our cards BEFORE its finish report, so the report can show the links. A run
   // is never failed by its linking: linkPublished returns the reason instead, and the job's entry in the summary carries it.
-  async function finished(url, r) {
+  async function finished(url, r, chars = null) {
     let links = await linkPublished(link, r);
     if (links) {
       // #1852: a refusal that trying again could cure is OWED. It goes on the queue before the finish report, and the report
@@ -95,7 +95,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       if (had || entry) saveLinkQueue(had ? linkQueue.flatMap((e) => (e.runId === r.runId ? (entry ? [entry] : []) : [e])) : [...linkQueue, entry]);
       if (entry) links = { ...links, retry: { max: MAX_LINK_TRIES } };
     }
-    await tell({ kind: 'finish', url, result: r, ...(links ? { links } : {}) });
+    await tell({ kind: 'finish', url, result: r, ...(Number.isInteger(chars) ? { chars } : {}), ...(links ? { links } : {}) });   // #2265
     return links ? { links: linkSummary(links) } : {};
   }
 
@@ -286,7 +286,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       try {
         await tell({ kind: 'start', url: p.url, modelKey, jobId: p.jobId, resumed: true });
         const r = await extractor.resume({ jobId: p.jobId });
-        const linked = await finished(p.url, r);
+        const linked = await finished(p.url, r, p.chars);
         resumed.push({ url: p.url, jobId: p.jobId, runId: r.runId, outcome: r.outcome, published: r.published.length, rejected: r.rejected.length, ...linked });
         pending = pending.filter((x) => x.jobId !== p.jobId);
       } catch (e) {
@@ -359,7 +359,8 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         const contentUrl = keep(got.text);
         const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), retrievedFrom: got.finalUrl ?? null, wasDerivedFrom: `${ENTITY}${post.id}` });
         // PENDING before the run, so a death mid-run leaves a record the next tick resumes from
-        pending = [...pending, { jobId, url, postId: post.id, since: now(), attempts: 1 }];
+        // #2265: the length read goes in the record too, so a resumed run's finish post can still say it
+        pending = [...pending, { jobId, url, postId: post.id, since: now(), attempts: 1, chars: got.text.length }];
         writeState({ cursor: st.cursor, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt });
         await tell({ kind: 'start', url, modelKey, jobId });
         try {
@@ -367,7 +368,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           const entry = { url, jobId, runId: r.runId, ...(rerunOf ? { rerunOf } : {}), outcome: r.outcome, published: r.published.length, rejected: r.rejected.length };
           started.push(entry);
           pending = pending.filter((x) => x.jobId !== jobId);
-          Object.assign(entry, await finished(url, r));
+          Object.assign(entry, await finished(url, r, got.text.length));
         } catch (e) { failed.push({ url, jobId, reason: `run: ${e?.message ?? e} (pending: the next tick resumes it)` }); await tell({ kind: 'fail', url, reason: failed.at(-1).reason, retry: true }); }
       }
     }
