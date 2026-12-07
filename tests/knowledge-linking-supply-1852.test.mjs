@@ -247,7 +247,7 @@ test('W6 a run that published nothing is not linked, and its post is the one #18
   assert.deepEqual(w.asked, []);
   const fin = t.events.find((e) => e.kind === 'finish');
   assert.equal('links' in fin, false);
-  assert.equal(finishBody(fin), finishBody({ url: fin.url, result: fin.result }));
+  assert.equal(finishBody(fin), finishBody({ url: fin.url, result: fin.result, chars: fin.chars }));   // #2265: the same post, its read line included
   assert.doesNotMatch(finishBody(fin), /links|reading\.html/);
 });
 

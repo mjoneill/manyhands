@@ -134,12 +134,22 @@ export function linksGaveUpBody({ url, runId, reason, tries, minScore, unfinishe
   return `⚠️ links not made after ${tries} tries: ${url} (${cut(reason, REASON_MAX) || 'no reason given'}); make them by hand: ${byHand(runId, minScore)} (#1852)`;
 }
 
-export function finishBody({ url, result, links = null }) {
+/**
+ * #2265 — how much was read beside how much was written, so a thin read shows: "read 148,815 characters, 212 claims".
+ * A count that was not recorded (a run resumed from a record written before #2265) is said so, never shown as 0.
+ */
+export function readLine(chars, claims) {
+  const k = plural(claims, 'claim');
+  return Number.isInteger(chars) && chars >= 0 ? `read ${plural(chars, 'character').replace(/^\d+/, (n) => Number(n).toLocaleString('en-US'))}, ${k}` : `${k} (characters read: not recorded)`;
+}
+
+export function finishBody({ url, result, links = null, chars = null }) {
   const published = Array.isArray(result?.published) ? result.published : [];
   const rejected = Array.isArray(result?.rejected) ? result.rejected : [];
   const outcome = result?.outcome ?? 'unknown';
   const lines = [];
   lines.push(`${published.length ? '✅' : '⚠️'} extraction finished (${outcome}): ${url}`);
+  lines.push(readLine(chars, published.length));
   if (published.length) {
     const withEdges = published.filter((a) => a.subject && a.object);
     lines.push(`wrote ${plural(published.length, 'assertion')} about ${plural(conceptCount(published), 'concept')}`
