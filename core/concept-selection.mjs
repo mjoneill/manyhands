@@ -1,0 +1,100 @@
+/**
+ * #2278 GRAPH mode, step 1 of the consolidation pass: SELECTION. A model reads a source's extracted claims and names the
+ * terms of art the source teaches, citing one claim for each; CODE then checks that the term is really in that claim (its
+ * span, or its subject/object slug, as whole words). The cited span, which the extractor already verified verbatim against
+ * the source, becomes the term's definition, so every definition meets the claims' integrity bar by construction.
+ *
+ * Why claims and not the source text: the playlist alone is 535k chars, and the claims carry verified spans. Why a model at
+ * all: 801 concepts are the subject of a `definition` claim and only 25/35 taught concepts are among them, and 5 taught
+ * concepts exist only inside phrase-concepts (`a-strict-principle-of-least-privilege-…`), which only a reader can cut out.
+ *
+ * What code does NOT check: whether a cited term is a term of art. A generic word with a real citation passes. That is the
+ * model's judgment, and the card's blind precision sample is what measures it.
+ */
+import { ZDR_PROVIDER, WINDOW_MAX_TOKENS, RETRY_REASONING } from './knowledge-extraction.mjs';
+import { slugOf, foldSlug } from './concept-consolidation.mjs';
+
+const CONCEPT = 'https://scrumboard.local/concept/';
+/** A batch's user message stays under this many characters of claim lines. */
+export const SELECTION_BATCH_CHARS = 24_000;
+
+const rawSlug = (v) => { const s = String(v ?? ''); return s.startsWith(CONCEPT) ? s.slice(CONCEPT.length) : s; };
+const slugify = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+/** A source's claims as numbered lines: "[n] subject → object: gist". */
+export function claimLines(claims) {
+  return claims.map((c, n) => {
+    const subject = rawSlug(c.triple?.subject); const object = rawSlug(c.triple?.object);
+    const gist = typeof c.gist === 'string' && c.gist.trim() ? c.gist.trim() : String(c.span ?? '');
+    return { n, subject, object, span: String(c.span ?? ''), passage: c.passage ?? null, text: `[${n}] ${subject} → ${object}: ${gist}` };
+  });
+}
+
+/** Lines split under a character budget, in order, never splitting a line (a line longer than the budget goes alone). */
+export function selectionBatches(lines, maxChars = SELECTION_BATCH_CHARS) {
+  const out = []; let cur = []; let size = 0;
+  for (const l of lines) {
+    const len = l.text.length + 1;
+    if (cur.length && size + len > maxChars) { out.push(cur); cur = []; size = 0; }
+    cur.push(l); size += len;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+const SYSTEM = 'You read the claims extracted from ONE source and pick out its TERMS OF ART: the named ideas, methods, '
+  + 'components and techniques the source teaches or relies on, that a reader of this field would look up by name. '
+  + 'Not generic words (we, user, model, system, task, data), not people or products unless the source teaches them as a '
+  + 'concept, not whole sentences. A term may be a phrase INSIDE a longer subject or object. For each term, cite the ONE '
+  + 'claim number whose text shows what the term means; the term must appear in that claim word for word. '
+  + 'Return {"terms": [{"term": "...", "claim": n}]}. Fewer, real terms beat many.';
+const SCHEMA = { type: 'object', additionalProperties: false, required: ['terms'], properties: { terms: { type: 'array', items: {
+  type: 'object', additionalProperties: false, required: ['term', 'claim'], properties: { term: { type: 'string' }, claim: { type: 'integer' } } } } } };
+
+/** The request for one batch: the extractor's provider settings and output cap, plus `override` (a retry's reasoning). */
+export function selectionRequest(lines, modelKey, override = null) {
+  return {
+    model: modelKey, provider: { ...ZDR_PROVIDER }, max_tokens: WINDOW_MAX_TOKENS, ...(override ?? {}),
+    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: lines.map((l) => l.text).join('\n') }],
+    response_format: { type: 'json_schema', json_schema: { name: 'terms', strict: true, schema: SCHEMA } },
+  };
+}
+
+/** Does `slug` occur as whole words in `hay` (a slug), each window folded the same way? */
+function containsWords(hay, slug) {
+  const words = hay.split('-').filter(Boolean); const k = slug.split('-').length;
+  for (let i = 0; i + k <= words.length; i += 1) if (foldSlug(words.slice(i, i + k).join('-')) === slug) return true;
+  return false;
+}
+
+/** Check one citation: the term, folded, is in claim `claim`'s span or its subject/object slug as whole words. */
+export function verifyTerm(term, claim, lines) {
+  const slug = slugOf(String(term ?? ''));
+  if (!slug) return { reason: 'empty term' };
+  const line = Number.isInteger(claim) ? lines[claim] : undefined;
+  if (!line) return { reason: `no claim ${JSON.stringify(claim)} in this source` };
+  if (![slugify(line.span), line.subject, line.object].some((h) => containsWords(h, slug))) {
+    return { reason: `"${slug}" is not in claim ${claim}'s span or slugs` };
+  }
+  return { slug, definition: line.span, passage: line.passage, claim };
+}
+
+const failed = (r) => !r || r.status !== 200 || r.finished === false || !Array.isArray(r.json?.terms);
+
+/** Select a source's terms of art: one call per batch, ONE retry with reasoning off on a failure (#2276). */
+export async function selectTerms({ claims, model, modelKey, batchChars = SELECTION_BATCH_CHARS }) {
+  const lines = claimLines(claims);
+  const selected = new Map(); const rejected = []; let calls = 0; let failedBatches = 0;
+  for (const batch of selectionBatches(lines, batchChars)) {
+    const ask = async (override) => { calls += 1; try { return await model.send(selectionRequest(batch, modelKey, override)); } catch { return null; } };
+    let res = await ask(null);
+    if (failed(res)) res = await ask(RETRY_REASONING);
+    if (failed(res)) { failedBatches += 1; continue; }
+    for (const { term, claim } of res.json.terms) {
+      const v = verifyTerm(term, claim, lines);
+      if (!v.slug) { rejected.push({ term, claim, reason: v.reason }); continue; }
+      if (!selected.has(v.slug)) selected.set(v.slug, v);
+    }
+  }
+  return { selected, rejected, calls, failedBatches, batches: selectionBatches(lines, batchChars).length };
+}
