@@ -1311,14 +1311,17 @@ function buildMcpServer() {
       + '(#945, Decision aad42bf5). Observation only in this slice: the registry gates nothing yet; '
       + 'it exists so the vocabulary can be read, argued with, and governed. One definition per name; '
       + 're-registering revises it and the event log keeps every prior version. Name shape: '
-      + '"scrum:relatedTo", "schema:isPartOf" (prefixes: schema, scrum, prov, rdf).',
+      + '"scrum:relatedTo", "schema:isPartOf" (prefixes: schema, scrum, prov, rdf, skos). '
+      + '#2278 — `scope: "consolidation"` registers a term the extractor never sees (the registry is in its prompt); a skos: '
+      + 'term must carry it, and a revision that omits scope keeps the stored one.',
     inputSchema: {
       name: z.string().min(1).describe('The prefixed term, e.g. "scrum:relatedTo"'),
       definition: z.string().min(1).describe('What asserting this predicate MEANS — a real definition, not a restatement of the name'),
       by: z.string().min(1).describe('Who stands behind this definition. Declared, not authenticated.'),
+      scope: z.enum(['consolidation']).optional().describe('#2278: keep this term out of the extractor\'s prompt. Required for skos: terms.'),
     },
-  }, async ({ name, definition, by }) => {
-    return jsonResult(await apiCall('POST', '/api/predicates', { name, definition, by }));
+  }, async ({ name, definition, by, scope }) => {
+    return jsonResult(await apiCall('POST', '/api/predicates', { name, definition, by, ...(scope ? { scope } : {}) }));
   });
 
   mcp.registerTool('predicate_list', {

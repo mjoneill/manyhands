@@ -23,7 +23,7 @@
  */
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
-import { createExtractor } from '../core/knowledge-extraction.mjs';
+import { createExtractor, extractorRegistry } from '../core/knowledge-extraction.mjs';
 import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
 import { extractFile, convertFile } from '../core/knowledge-extraction-file.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
@@ -74,7 +74,7 @@ async function main() {
   const entry = (Array.isArray(models) ? models : []).find((m) => m.key === MODEL_KEY);
   if (!entry?.model || !entry?.baseUrl) fail(`no usable registered model with key ${JSON.stringify(MODEL_KEY)}`);
   const predicates = await getJson('/api/predicates');
-  const registry = new Set((Array.isArray(predicates) ? predicates : predicates?.predicates ?? []).map((p) => p.name).filter(Boolean));
+  const registry = extractorRegistry(predicates);   // #2278: unscoped predicates only; the consolidation pass's SKOS terms never reach the prompt
   if (!registry.has('scrum:relatedTo')) fail('the registry does not hold scrum:relatedTo; refusing to run');
 
   const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'extractor' });
