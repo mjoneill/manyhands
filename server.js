@@ -5755,7 +5755,7 @@ const modelCallToWire = (e) => ({
   markerLines: e['scrum:markerLines'] ?? null,
   anomalies: e['scrum:anomaly'] ?? [],   // #1352
   at: e['scrum:calledAt'], error: e.text || null,
-  sampling: e['scrum:sampling'] ?? null, wake: { kind: e['scrum:wakeKind'] ?? null, messageId: e['scrum:wakeMessage'] ?? null },
+  sampling: e['scrum:sampling'] ?? null, samplingUnrecognized: e['scrum:samplingUnrecognized'] ?? [], wake: { kind: e['scrum:wakeKind'] ?? null, messageId: e['scrum:wakeMessage'] ?? null },
   memory: {
     handed: e['scrum:memoryHanded'] ?? null, state: e['scrum:memoryState'] ?? null,
     refusalsHanded: e['scrum:memoryRefusalsHanded'] ?? null,
@@ -5850,6 +5850,11 @@ const WITHHELD_STATE_OUTCOME_VALUES = new Set([
   'preserve-failed',
 ]);
 const MODEL_CALL_SAMPLING = new Set(['temperature', 'topP', 'topK', 'repetitionPenalty', 'seed', 'stop', 'maxTokens', 'keepAlive']);
+// #2284 — the knobs the LEDGER knows. A SEPARATE set on purpose: MODEL_CALL_SAMPLING above is also what a seat's own
+// sampling is checked against (samplingError, PATCH /api/agents/:seat), where an unknown knob is config the loop would
+// carry unread, so it is refused there. Adding `reasoning` to that set would make it settable on a seat that never reads
+// it. The ledger is the opposite case: the call already happened and was paid for, so its row is recorded whatever it carries.
+const LEDGER_SAMPLING_KNOWN = new Set([...MODEL_CALL_SAMPLING, 'reasoning']);   // reasoning: the extractor's (#2276)
 // #1086 slice 2 — the row builder, shared by POST /api/model-calls and the
 // search reader, so a reader verdict is ledgered EXACTLY as a hand-posted row
 // would be (same refusals, same shape). Returns {error} or {entity, by}.
@@ -5887,15 +5892,19 @@ function modelCallEntityFrom(body) {
   const unknown = Object.keys(body).filter((k) => !MODEL_CALL_FIELDS.has(k) && k !== 'requestId');
   if (unknown.length) return { error: `unknown field${unknown.length === 1 ? '' : 's'} ${unknown.map((k) => JSON.stringify(k)).join(', ')} — a model-call row is a RECORD; a field it silently dropped would read as "not recorded" forever. Known: ${[...MODEL_CALL_FIELDS].join(', ')}` };
   let sampling = null;
+  let samplingUnrecognized = [];
   if (body.sampling != null) {
-    if (typeof body.sampling !== 'object' || Array.isArray(body.sampling)) return { error: 'sampling must be an object of the adapter\'s knobs: temperature, topP, topK, repetitionPenalty, seed, stop, maxTokens, keepAlive' };
-    const bad = Object.keys(body.sampling).filter((k) => !MODEL_CALL_SAMPLING.has(k));
-    if (bad.length) return { error: `unknown sampling knob${bad.length === 1 ? '' : 's'} ${bad.join(', ')} — known: ${[...MODEL_CALL_SAMPLING].join(', ')}` };
+    if (typeof body.sampling !== 'object' || Array.isArray(body.sampling)) return { error: `sampling must be an object of the call's knobs (known: ${[...LEDGER_SAMPLING_KNOWN].join(', ')})` };
     sampling = Object.fromEntries(Object.entries(body.sampling).filter(([, v]) => v !== undefined));
+    // #2284 — an unknown knob is RECORDED, never refused: refusing dropped a paid call from the ledger and the budget cap
+    // (the third silent drop at this edge: #1291, #1843, then every extractor retry since #2276). It stays on the row with
+    // its value, and is NAMED here, so a reader sees which knobs the ledger did not know without re-deriving it.
+    samplingUnrecognized = Object.keys(sampling).filter((k) => !LEDGER_SAMPLING_KNOWN.has(k));
   }
   const entity = {
     '@id': MODEL_CALL_ID(), '@type': 'scrum:ModelCall',
     'scrum:sampling': sampling,
+    'scrum:samplingUnrecognized': samplingUnrecognized,
     'scrum:wakeKind': typeof body.wake?.kind === 'string' ? body.wake.kind : null,
     'scrum:wakeMessage': typeof body.wake?.messageId === 'string' ? body.wake.messageId : null,
     'scrum:memoryHanded': n(body.memory?.handed), 'scrum:memoryState': typeof body.memory?.state === 'string' ? body.memory.state : null,

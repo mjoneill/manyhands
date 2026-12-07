@@ -125,6 +125,7 @@ async function agentsScript(base, tag) {
   rec('patch bad state', await patch({ state: 'asleep' }));
   rec('patch unknown grant', await patch({ toolGrants: ['no_such_tool'] }));
   rec('patch unknown sampling knob', await patch({ sampling: { banana: 1 } }));
+  rec('patch ledger-only sampling knob', await patch({ sampling: { reasoning: { enabled: false } } }));   // #2284: the ledger knows reasoning; a seat does not
   rec('patch negative memoryBudgetBytes', await patch({ memoryBudgetBytes: -1 }));
   rec('patch unregistered modelKey', await patch({ modelKey: 'no-such-model' }));
   rec('patch unknown seat', await api(base, 'PATCH', '/api/agents/no-such-seat', { by: 'ada', name: 'x' }));
@@ -138,7 +139,7 @@ test('A0 CONTROL: with the unit OFF every step of the script answers as listed i
   const rest = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
   try {
     const tag = ALNUM(); const s = Object.fromEntries((await agentsScript(rest.baseUrl, tag)).map(([l, c]) => [l, c]));
-    const want = { 'model create': 201, create: 201, 'create twin': 409, 'create bad seat key': 400, 'create no prompt': 400, 'create no model': 400, 'create model spec with a secret': 400, 'create bad contextPolicy': 400, 'create bad residency': 400, 'create bad deliveryMode': 400, 'create negative budget': 400, 'create unregistered modelKey': 400, 'create inline model': 201, 'prompt version': 201, 'prompt version unknown seat': 404, 'prompt version no body': 400, 'prompt version no by': 400, 'patch unknown field': 400, 'patch prompt': 400, 'patch thinking not boolean': 400, 'patch maxHops 0': 400, 'patch bad state': 400, 'patch unknown grant': 400, 'patch unknown sampling knob': 400, 'patch negative memoryBudgetBytes': 400, 'patch unregistered modelKey': 400, 'patch unknown seat': 404, 'patch legal': 200, list: 200, 'list seat': 200 };
+    const want = { 'model create': 201, create: 201, 'create twin': 409, 'create bad seat key': 400, 'create no prompt': 400, 'create no model': 400, 'create model spec with a secret': 400, 'create bad contextPolicy': 400, 'create bad residency': 400, 'create bad deliveryMode': 400, 'create negative budget': 400, 'create unregistered modelKey': 400, 'create inline model': 201, 'prompt version': 201, 'prompt version unknown seat': 404, 'prompt version no body': 400, 'prompt version no by': 400, 'patch unknown field': 400, 'patch prompt': 400, 'patch thinking not boolean': 400, 'patch maxHops 0': 400, 'patch bad state': 400, 'patch unknown grant': 400, 'patch unknown sampling knob': 400, 'patch ledger-only sampling knob': 400, 'patch negative memoryBudgetBytes': 400, 'patch unregistered modelKey': 400, 'patch unknown seat': 404, 'patch legal': 200, list: 200, 'list seat': 200 };
     assert.deepEqual(s, want);
   } finally { await rest.stop(); }
 });
