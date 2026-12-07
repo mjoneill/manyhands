@@ -89,6 +89,16 @@ export function extractTimeoutMs(env = process.env) {
   return n;
 }
 
+/** #2273: how many windows of one source are extracted at once (default 4, the card's starting bound; 1 = one at a time). */
+export const EXTRACT_WINDOW_CONCURRENCY_DEFAULT = 4;
+export function extractWindowConcurrency(env = process.env) {
+  const raw = env?.SCRUM_EXTRACT_WINDOW_CONCURRENCY;
+  if (raw === undefined || raw === '') return EXTRACT_WINDOW_CONCURRENCY_DEFAULT;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(`SCRUM_EXTRACT_WINDOW_CONCURRENCY must be a positive whole number (got ${JSON.stringify(raw)})`);
+  return n;
+}
+
 export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai/api/v1', modelId, fetchImpl = fetch, ledger = null, by = 'extractor', now = () => new Date().toISOString(), timeoutMs = EXTRACT_TIMEOUT_DEFAULT_MS } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error(`timeoutMs must be a positive whole number of milliseconds (got ${JSON.stringify(timeoutMs)})`);
   const key = need(apiKey, 'apiKey: set OPENROUTER_API_KEY in the service\'s environment (never in a file)');
