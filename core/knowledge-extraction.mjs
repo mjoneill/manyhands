@@ -116,6 +116,9 @@ export const WINDOW_CHARS = 12000;
 /** #2256: the most model calls one run may make, windows, span repairs and the closing call together. The bound on spend. */
 export const MAX_CALLS = 100;
 
+/** #2273: how long a window waits, after the provider refuses it 429, before its one retry. */
+export const RATE_LIMIT_BACKOFF_MS = 5000;
+
 export function windowsOf(blocks, maxChars) {
   const out = []; let from = 0; let size = 0;
   for (let i = 0; i < blocks.length; i += 1) {
@@ -187,9 +190,32 @@ const JobState = Annotation.Root({
   result: Annotation(),
 });
 
-export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS, maxCalls = MAX_CALLS } = {}) {
+/**
+ * #2273: at most `n` tasks at once, in the order they were queued. `lower()` halves the bound (never below 1); tasks already
+ * running finish, and no new one starts until fewer than the new bound are running. Profiled first: 98.4% of a serial run's
+ * wall time was inside model calls (176 calls, 0.08 s between one's end and the next's start), so overlap is the lever.
+ */
+export function createLimiter(n) {
+  let limit = n; let active = 0; const queue = [];
+  const pump = () => {
+    while (active < limit && queue.length > 0) {
+      const { fn, resolve, reject } = queue.shift(); active += 1;
+      Promise.resolve().then(fn).then(resolve, reject).finally(() => { active -= 1; pump(); });
+    }
+  };
+  return {
+    run: (fn) => new Promise((resolve, reject) => { queue.push({ fn, resolve, reject }); pump(); }),
+    lower: () => { limit = Math.max(1, Math.floor(limit / 2)); },
+    get limit() { return limit; },
+  };
+}
+
+export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS, maxCalls = MAX_CALLS,
+  windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS } = {}) {
   for (const [k, v] of Object.entries({ graphClient, runs, model, registry })) if (!v) throw new Error(`createExtractor needs ${k}`);
   if (!Number.isInteger(windowChars) || windowChars < 1) throw new Error(`createExtractor: windowChars must be a positive integer, got ${JSON.stringify(windowChars)}`);
+  if (!Number.isInteger(windowConcurrency) || windowConcurrency < 1) throw new Error(`createExtractor: windowConcurrency must be a positive integer, got ${JSON.stringify(windowConcurrency)}`);
+  if (!Number.isInteger(backoffMs) || backoffMs < 0) throw new Error(`createExtractor: backoffMs must be a whole number of milliseconds, got ${JSON.stringify(backoffMs)}`);
   const actorIri = `${ENTITY}person/${actor}`;
   const opId = () => `urn:ex:op/${crypto.randomUUID()}`;
 
@@ -291,30 +317,44 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const verdicts = []; const proposed = [];
     let failedWindows = 0; let first = null;   // `first` = the first window that answered: its title and synopsis name the source
     let unreadWindows = 0; let retriedWindows = 0;
-    for (const w of windows) {
+    // #2273: windows are independent extractions, so up to `windowConcurrency` run at once. Their answers are read back in
+    // WINDOW order below, so what is published, and in what order, does not depend on which call finished first.
+    const limiter = createLimiter(windowConcurrency);
+    const readWindow = async (w) => {
       const user = numberedWindow(source.blocks, w);
-      let res = await call(body(modelKey, prompt, user));
+      const res = await call(body(modelKey, prompt, user));
+      if (res === null || res.ok || res.timeout) return { res, again: undefined };
+      // #2273: a 429 is the provider saying "slower": halve the bound and wait before the retry, rather than fail the share
+      if (res.failure === 'http-429') { limiter.lower(); if (backoffMs > 0) await new Promise((r) => setTimeout(r, backoffMs)); }
+      return { res, again: await call(body(modelKey, prompt, user, RETRY_SAMPLING)) };
+    };
+    const answers = await Promise.all(windows.map((w) => limiter.run(() => readWindow(w))));
+    for (const { res: firstTry, again } of answers) {
+      let res = firstTry;
       if (res === null) { unreadWindows += 1; continue; }
       // #2264: a failed window gets ONE retry with changed sampling, inside the call limit. Never a timeout (#2259), never
       // twice. The failed first call stays counted as a provider failure: the retry repairs the window, not the record.
-      if (!res.ok && !res.timeout) {
-        const again = await call(body(modelKey, prompt, user, RETRY_SAMPLING));
-        if (again) { counters.providerFailures += 1; retriedWindows += 1; res = again; }
-      }
+      if (again) { counters.providerFailures += 1; retriedWindows += 1; res = again; }
       verdicts.push(res);
       if (!res.ok) { counters.providerFailures += 1; failedWindows += 1; continue; }
       if (!first) first = res;
       if (Array.isArray(res.json?.items)) proposed.push(...res.json.items);
     }
     first ??= verdicts[0] ?? { ok: false };
-    for (const it of proposed) {
-      let v = validateItem(it, source.blocks, source.synthetic);
+    // #2273: the span repairs are independent calls too, so they run under the same bound; each result is read back
+    // against its OWN item below, in item order
+    const repairAsk = (it) => call(body(modelKey, prompt, `Block [${it.block}]:\n${source.blocks[it.block] ?? ''}\n\nYour item's span was not a `
+      + `verbatim substring of that block. Return the SAME item (same subject, predicate, object, type) with a span copied `
+      + `exactly from the block, as {"items":[item]}.\n\nItem: ${JSON.stringify(it)}`));
+    const checked = proposed.map((it) => validateItem(it, source.blocks, source.synthetic));
+    const repaired = await Promise.all(proposed.map((it, k) => (!checked[k].ok && checked[k].reason === 'span-mismatch'
+      ? limiter.run(() => repairAsk(it)) : undefined)));
+    for (const [k, it] of proposed.entries()) {
+      let v = checked[k];
       let final = it;
       if (!v.ok && v.reason === 'span-mismatch') {
         // ONE bounded repair: re-ask for a verbatim span of the named block. Never a loop. Past the call limit, none.
-        const again = await call(body(modelKey, prompt, `Block [${it.block}]:\n${source.blocks[it.block] ?? ''}\n\nYour item's span was not a `
-          + `verbatim substring of that block. Return the SAME item (same subject, predicate, object, type) with a span copied `
-          + `exactly from the block, as {"items":[item]}.\n\nItem: ${JSON.stringify(it)}`));
+        const again = repaired[k];
         if (again) repairs += 1;
         if (again && !again.ok) counters.providerFailures += 1;
         const fixed = again?.ok && Array.isArray(again.json?.items) ? again.json.items[0] : null;
