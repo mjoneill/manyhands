@@ -9,10 +9,13 @@
  * line, then each page BYTE FOR BYTE under a header naming the URL read; each page after the first begins with a form
  * feed, so a claim is cited by page number; the title and headers are returned as `synthetic`, and no claim can anchor on
  * them. Only a course ROOT expands; a link to one page of a course is read as that page. Only pages under
- * /learn/<course>/ on the same host are followed. Caps (PO, 08:43Z, "a joined repo or course"): pages and characters,
+ * /learn/<course>/ on the same host are followed. Caps: pages (100, see MAX_PAGES) and characters (1,000,000, PO 08:43Z),
  * stopping at a page boundary, with the title saying so.
  */
-export const MAX_PAGES = 30;
+// PO ruling (2026-12-07): 100 for a course, not the 30 of a joined repo. The owner asked for sources read in full, and
+// stopping at page 30 of 74 is a known partial read; the measured course (74 pages, 437,414 characters, about 37 windows)
+// stays under the 1,000,000-character cap and the 100-call run limit, which remain the real bounds on spend.
+export const MAX_PAGES = 100;
 export const MAX_CHARS = 1_000_000;
 // the host refused unpaced page reads (429 around page 60, 2026-12-07); 74 pages at a 0.4 s gap all answered 200
 export const PAUSE_MS = 400;
