@@ -17,7 +17,7 @@
  * NOT COVERED, by name: assignment and schedule wakes (the same hold path, not exercised here); `--once-id` (a hand run); a
  * streak spanning a deploy; and the wording of the notice beyond its first words.
  */
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,6 +29,7 @@ import { makeBoardFixture, startRestServer, PROJECT_DIR } from './helpers/harnes
 const MIN = 60000;
 const EPOCH_DOC = '11111111-2222-4333-8444-555555555555';
 const ROSTER_FILE = path.join(os.tmpdir(), `h2288-roster-${process.pid}.json`);
+after(() => fs.rmSync(ROSTER_FILE, { force: true }));   // the suite's temp-folder check fails a new leak
 fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, board: { name: 'Board', glyph: 'o', color: '#8899aa', kind: 'system' } } }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -110,7 +111,7 @@ async function stack(docPosts, body, { channel = false, state = null, policy = '
       replies: async () => { const r = await api(rest.baseUrl, 'GET', '/api/conversations?attachedTo=null&limit=200'); return (Array.isArray(r.body) ? r.body : r.body.conversations).filter((m) => m.author === 'gizmo'); },
     };
     return await body(s);
-  } finally { for (const c of children) { try { c.kill('SIGKILL'); } catch { /* gone */ } } await proxy.stop(); await rest.stop(); await ollama.stop(); }
+  } finally { for (const c of children) { try { c.kill('SIGKILL'); } catch { /* gone */ } } await proxy.stop(); await rest.stop(); await ollama.stop(); fs.rmSync(path.dirname(stateFile), { recursive: true, force: true }); }
 }
 const rowsOf = (reqs) => reqs.reduce((a, q) => a + (q.rows ?? 0), 0);
 const sinceOf = (q) => new URL(q.url, 'http://x').searchParams.get('since');
