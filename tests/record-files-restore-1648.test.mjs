@@ -163,20 +163,32 @@ test('#1648 (R2) the restore-and-write probe: an executor on the restored copy t
     const b = backup(w, ex); assert.equal(b.status, 0, 'PRECONDITION: set 2');
     const before = new Map(allSetFiles(w.dest).map((p) => [p, sha(p)]));
     assert.ok(before.size > 0, 'PRECONDITION: the retained sets hold files');
-    const to = mk('rfr1648-to-');
-    const port = await freePort();
-    const r = restore('--set', b.rep.setDir, '--to', to, '--python', PY, '--port', String(port)); assert.equal(r.status, 0, `PRECONDITION: the restore (${(r.stdout + r.stderr).slice(0, 200)})`);
-    assert.ok(!/PORT|DATASET_ID/.test(String(r.rep.next)), `with --port, next has no placeholder left (got ${JSON.stringify(r.rep.next)})`);
-    // the executor is started by running `next` EXACTLY as the restore printed it (the reviewer's P2, 43265: a `next` that cannot run is no
-    // recovery line). Through `sh -c 'exec …'` so the executor replaces the shell and the pid is the executor's.
-    assert.ok(typeof r.rep.next === 'string' && r.rep.next.length > 0, 'PRECONDITION: the restore printed a `next` line');
-    ex2 = await new Promise((resolve, reject) => {
-      const p = spawn('/bin/sh', ['-c', `exec ${r.rep.next}`], { stdio: ['ignore', 'pipe', 'pipe'] });
-      let out = ''; let err = ''; const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(`\`next\` printed no ready line within 20 s: ${err.slice(0, 300)}`)); }, 20000);
-      p.stdout.on('data', (d) => { out += d; if (out.includes('\n')) { clearTimeout(t); try { const j = JSON.parse(out.split('\n')[0]); if (j.port !== port) throw new Error(`the executor came up on ${j.port}, not the --port ${port} the restore was given`); resolve({ proc: p, baseUrl: `http://127.0.0.1:${j.port}` }); } catch (e) { p.kill('SIGKILL'); reject(e); } } });
-      p.stderr.on('data', (d) => { err += d; });
-      p.on('exit', (code) => { clearTimeout(t); reject(new Error(`running \`next\` exactly as printed exited ${code} before a ready line: ${err.slice(0, 300)}`)); });
-    });
+    // #2295 — this row needs a CHOSEN port: the restore's contract is a `next` line runnable verbatim with the --port it was given
+    // (1024-65535, port 0 refused), and the row asserts the executor came up on exactly that port. So the port is picked by
+    // freePort() and released before `next` binds it, and under suite concurrency something can take it in between. On
+    // EADDRINUSE (and only that) the whole restore is retried with a fresh port and a fresh target, at most 3 times.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const to = mk('rfr1648-to-');
+        const port = await freePort();
+        const r = restore('--set', b.rep.setDir, '--to', to, '--python', PY, '--port', String(port)); assert.equal(r.status, 0, `PRECONDITION: the restore (${(r.stdout + r.stderr).slice(0, 200)})`);
+        assert.ok(!/PORT|DATASET_ID/.test(String(r.rep.next)), `with --port, next has no placeholder left (got ${JSON.stringify(r.rep.next)})`);
+        // the executor is started by running `next` EXACTLY as the restore printed it (the reviewer's P2, 43265: a `next` that cannot run is no
+        // recovery line). Through `sh -c 'exec …'` so the executor replaces the shell and the pid is the executor's.
+        assert.ok(typeof r.rep.next === 'string' && r.rep.next.length > 0, 'PRECONDITION: the restore printed a `next` line');
+        ex2 = await new Promise((resolve, reject) => {
+          const p = spawn('/bin/sh', ['-c', `exec ${r.rep.next}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+          let out = ''; let err = ''; const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(`\`next\` printed no ready line within 20 s: ${err.slice(0, 300)}`)); }, 20000);
+          p.stdout.on('data', (d) => { out += d; if (out.includes('\n')) { clearTimeout(t); try { const j = JSON.parse(out.split('\n')[0]); if (j.port !== port) throw new Error(`the executor came up on ${j.port}, not the --port ${port} the restore was given`); resolve({ proc: p, baseUrl: `http://127.0.0.1:${j.port}` }); } catch (e) { p.kill('SIGKILL'); reject(e); } } });
+          p.stderr.on('data', (d) => { err += d; });
+          // the error carries the WHOLE stderr: a bind failure's `Address already in use` is the traceback's LAST line, past any slice of its head
+          p.on('exit', (code) => { clearTimeout(t); reject(Object.assign(new Error(`running \`next\` exactly as printed exited ${code} before a ready line: ${err.slice(0, 300)}`), { stderr: err })); });
+        });
+        break;
+      } catch (e) {
+        if (attempt >= 3 || !/Address already in use|Errno 98|EADDRINUSE/.test(`${e?.message ?? e}\n${e?.stderr ?? ''}`)) throw e;
+      }
+    }
     // and it serves the RESTORED data: the seeded attachment reference is there
     const has = await fetch(`${ex2.baseUrl}/query`, { method: 'POST', body: `ASK { ?a <https://schema.org/identifier> "${ID}" }` });
     assert.ok(/"boolean"\s*:\s*true/.test(await has.text()), 'the executor started from `next` serves the restored dataset (the seeded reference is present)');

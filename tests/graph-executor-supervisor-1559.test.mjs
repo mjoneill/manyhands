@@ -99,16 +99,35 @@ const health = async (base) => (await fetch(`${base}/health`)).json();
 const rule = (n) => ({ kind: 'rule', opId: `urn:ex:op/sup-${n}`, actor: 'urn:ex:admin', rule: { iri: `urn:ex:R/sup-${n}` } });
 const runHc = (args) => new Promise((res) => execFile(process.execPath, [HC, ...args], (err, stdout, stderr) => res({ code: err ? err.code : 0, out: stdout.trim(), err: stderr })));
 
-/** A stand-in for launchd KeepAlive: when the executor exits, start it again on the same store and port. */
-function keepAlive(store, port, create) {
-  const ka = { launches: 0, pid: null, stopping: false, child: null };
+/** A stand-in for launchd KeepAlive: when the executor exits, start it again on the same store and port.
+ *  #2295 — the FIRST launch binds port 0 and the port is read from its ready line (`ka.ready` resolves to it): a port
+ *  picked by freePort() and handed over later can be taken in between (EADDRINUSE). Relaunches then reuse that port ON
+ *  PURPOSE: a fixed address across restarts is what launchd gives the real executor, and it is what this test checks. */
+function keepAlive(store, create) {
+  const ka = { launches: 0, pid: null, stopping: false, child: null, port: null };
+  let ready; ka.ready = new Promise((res, rej) => { ready = { res, rej }; });
   const launch = (first) => {
     if (ka.stopping) return;   // a relaunch scheduled before stop() must not outlive the test
     // #1671 — deliberately inline: this IS the restart loop under test (relaunch on exit until stop()), not a startup; stop() kills the live child
-    const c = spawn(PY, [EXEC, '--store', store, '--port', String(port), '--dataset-id', 'sup', ...(first && create ? ['--create'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const c = spawn(PY, [EXEC, '--store', store, '--port', first ? '0' : String(ka.port), '--dataset-id', 'sup', ...(first && create ? ['--create'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
     ka.launches++; ka.pid = c.pid; ka.child = c;
-    c.stdout.resume(); c.stderr.resume();
-    c.on('exit', () => { if (!ka.stopping) setTimeout(() => launch(false), 50); });
+    if (first) {
+      let out = '';
+      const onData = (d) => {
+        out += d;
+        if (!out.includes('\n')) return;
+        c.stdout.off('data', onData); c.stdout.resume();
+        try { const j = JSON.parse(out.split('\n')[0]); if (!Number.isInteger(j?.port) || j.port <= 0) throw new Error(`no port in ${out.split('\n')[0].slice(0, 200)}`); ka.port = j.port; ready.res(j.port); }
+        catch (e) { ready.rej(e); }
+      };
+      c.stdout.on('data', onData);
+    } else c.stdout.resume();
+    c.stderr.resume();
+    c.on('exit', (code) => {
+      // a first launch that never named its port has no address to relaunch on: fail the test, start nothing more
+      if (first && ka.port === null) { ready.rej(new Error(`the first launch exited ${code} before its ready line`)); return; }
+      if (!ka.stopping) setTimeout(() => launch(false), 50);
+    });
   };
   launch(true);
   ka.stop = async () => {
@@ -131,9 +150,9 @@ test('#1559 END TO END: a real storage fault latches the executor; the healthche
   const store = fs.mkdtempSync(path.join(os.tmpdir(), 'sup-'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sup-hc-'));
   const logFile = path.join(dir, 'health.log'), stateFile = path.join(dir, 'health.state.json');
-  const port = await freePort();
+  const ka = keepAlive(store, true);
+  const port = await ka.ready;   // #2295 — the port the first launch bound and named, never one picked and released first
   const base = `http://127.0.0.1:${port}`;
-  const ka = keepAlive(store, port, true);
   const hcArgs = () => ['--url', base, '--log', logFile, '--state', stateFile, '--min-interval-sec', '600', '--restart-cmd', `kill ${ka.pid}`];
   try {
     await waitHealth(base, (h) => h.status === 'OK');

@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { compile, staticCheck, ValidationError, digestOf, canonicalize, PERSON_PAYLOAD_FIELDS } from '../core/graph-compiler.mjs';
 import { PERSON_NODE_FIELDS } from '../core/graph-people.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
-import { PROJECT_DIR, freePort } from './helpers/harness.mjs';
+import { PROJECT_DIR } from './helpers/harness.mjs';
 import { spawnExecutor } from './helpers/graph-executor-proc.mjs';
 
 const M = 'https://scrumboard.local/memory/m1';
@@ -165,9 +165,10 @@ let proc, client, base;
 before(async () => {
   if (SKIP) return;
   const store = fs.mkdtempSync(path.join(os.tmpdir(), 'lb-exec-'));
-  const port = await freePort();
   // #1671 — through the shared helper: a failed startup never leaves the executor running; stdin stays open for --exit-on-stdin-eof
-  ({ proc } = await spawnExecutor(['--store', store, '--port', String(port), '--dataset-id', 'lb-1561', '--create', '--exit-on-stdin-eof'], { stdin: 'pipe' }));
+  // #2295 — port 0: the executor binds an ephemeral port and names it in its ready line, so nothing can take it first
+  let port;
+  ({ proc, port } = await spawnExecutor(['--store', store, '--port', '0', '--dataset-id', 'lb-1561', '--create', '--exit-on-stdin-eof'], { stdin: 'pipe' }));
   base = `http://127.0.0.1:${port}`;
   client = createGraphClient({ baseUrl: base, expectedDatasetId: 'lb-1561' });
 });

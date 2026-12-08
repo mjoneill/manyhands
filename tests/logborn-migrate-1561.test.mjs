@@ -40,9 +40,9 @@ const LEGACY_FIXTURE = () => makeBoardFixture({
 });
 
 async function startExecutor(dsid, store = fs.mkdtempSync(path.join(os.tmpdir(), 'lbm-store-')), create = true) {
-  const port = await freePort();
   // #1671 — through the shared helper: a failed startup never leaves the executor running; stdin stays open for --exit-on-stdin-eof
-  const { proc } = await spawnExecutor(['--store', store, '--port', String(port), '--dataset-id', dsid, ...(create ? ['--create'] : []), '--exit-on-stdin-eof'], { stdin: 'pipe' });
+  // #2295 — port 0: the executor binds an ephemeral port and names it in its ready line, so nothing can take it first
+  const { proc, port } = await spawnExecutor(['--store', store, '--port', '0', '--dataset-id', dsid, ...(create ? ['--create'] : []), '--exit-on-stdin-eof'], { stdin: 'pipe' });
   const url = `http://127.0.0.1:${port}`;
   return { proc, store, url, client: createGraphClient({ baseUrl: url, expectedDatasetId: dsid }), stop: () => new Promise((r) => { proc.once('exit', r); proc.kill('SIGKILL'); }) };
 }
