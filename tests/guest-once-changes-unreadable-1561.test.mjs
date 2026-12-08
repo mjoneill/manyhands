@@ -6,6 +6,9 @@
  * `node --check` passed, and only the full suite's seam tests saw it. The
  * guestOnce-level test could not, because it never runs the script.
  * A proxy in front of a real board 503s /api/changes; the twin passes it through.
+ * #2288: an unreadable feed now HOLDS the wake for up to CONTEXT_HOLD_MAX ticks before answering, so this seam starts
+ * the seat at that bound: the answer it then gives must still say the changes could not be read. The hold itself is
+ * pinned in guest-context-hold-2288.test.mjs.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,6 +18,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
+import { CONTEXT_HOLD_MAX } from '../core/guest-loop.mjs';
 
 async function api(base, method, p, body) {
   const r = await fetch(`${base}${p}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -72,6 +76,7 @@ test('#1561 SEAM: the real runner says an unreadable change list could not be re
     const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.base };
     assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model, residency: 'resident', by: 'ada' })).status, 201);
     const env = { SCRUM_BOARD_URL: px.base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    fs.writeFileSync(env.SCRUM_GUEST_STATE_FILE, JSON.stringify({ contextHolds: CONTEXT_HOLD_MAX }));   // #2288 — at the bound, so it answers
 
     await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip what changed?' });
     let r = await runOnce(env, 'pip'); assert.equal(r.code, 0, r.err + r.out);

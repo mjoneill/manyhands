@@ -896,6 +896,22 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError })
  *   post       ({author, body}) => Promise<{id?}>
  *   ledgerFile where the pre-ledger row goes
  */
+/**
+ * #2288 — a wake whose board context can't be read HOLDS for the next tick instead of answering blind, up to
+ * CONTEXT_HOLD_MAX ticks in a row. Past the bound it answers, and the reply's first line is CONTEXT_UNREADABLE_NOTICE, so
+ * the room can tell a blind reply from an informed one (before this, neither the room nor the seat could).
+ * `holds` is the count of consecutive ticks already held. Returns whether to hold now and the count to store.
+ */
+export const CONTEXT_HOLD_MAX = 5;
+export const CONTEXT_UNREADABLE_NOTICE = "I couldn't read the board's recent context, so this answers from your message alone.";
+export const usesBoardContext = (agent) => (agent?.contextPolicy || 'thread') !== 'artifact-only';   // artifact-only is handed no feed, so has nothing to be blind to
+export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_MAX }) {
+  const n = Number.isInteger(holds) && holds > 0 ? holds : 0;
+  if (!unreadable) return { hold: false, holds: 0 };
+  if (n < max) return { hold: true, holds: n + 1 };
+  return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
+}
+
 export async function guestOnce({ agent, wake, changes = () => [], memories = null, rulings = null, reactions = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
@@ -1167,7 +1183,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // regenerating a different reply under the same key. If preparing fails, nothing is posted (post-failed, still owed).
   try {
     if (publishBody) {
-      let payload = { author: agent.seatKey, body: publishBody, ...(typeof wake?.attachedTo === 'string' && wake.attachedTo ? { attachedTo: wake.attachedTo } : {}), ...(replyTalkFor(wake, agent.seatKey) ? { conversation: replyTalkFor(wake, agent.seatKey) } : {}) };   // #1446 — only into the seat's OWN talk
+      // #2288 — a reply made without the board's context says so on its first line
+      let payload = { author: agent.seatKey, body: (changesUnreadable && (agent.contextPolicy || 'thread') !== 'artifact-only') ? `${CONTEXT_UNREADABLE_NOTICE}\n\n${publishBody}` : publishBody, ...(typeof wake?.attachedTo === 'string' && wake.attachedTo ? { attachedTo: wake.attachedTo } : {}), ...(replyTalkFor(wake, agent.seatKey) ? { conversation: replyTalkFor(wake, agent.seatKey) } : {}) };   // #1446 — only into the seat's OWN talk
       if (typeof preparePost === 'function') payload = await preparePost(payload);
       posted = await post(payload);
     }
