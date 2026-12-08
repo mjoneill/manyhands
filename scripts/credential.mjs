@@ -12,7 +12,10 @@
  *            with --write-runner-file it prints NOTHING and writes the value 0600 to that path
  *            (the residents' mechanism: SCRUM_SEAT_TOKEN_FILE on the runner's plist).
  *   list     seats, scopes, expiry, state — never a value, never a hash
- *   revoke   --seat <seat> --by <who>      sets revokedAt on the seat's live credentials (an event, not a deletion)
+ *   revoke   --seat <seat> --by <who>      sets revokedAt on EVERY live credential of the seat (an event, not a deletion)
+ *            … --note <text> | --hash <prefix>   #2301: exactly ONE live key of the seat — its mint note (whole), or
+ *            at least 8 hex of its stored tokenHash. Two matches are refused, naming both; never "the first match".
+ *            After a mint, revoke the OLD key this way: `--seat` alone would revoke the new one too.
  *   migrate  --by <who> [--days 90]        rewrites #703 plaintext rows as hashes, in place; idempotent
  *
  * The file: --file <path>, else $SCRUM_SEAT_TOKENS. No default — a default
@@ -31,6 +34,18 @@ const die = (msg) => { process.stderr.write(`credential: ${msg}\n`); process.exi
 
 const file = opt('--file') || process.env.SCRUM_SEAT_TOKENS;
 if (!cmd || !['mint', 'list', 'revoke', 'migrate'].includes(cmd)) die('usage: credential.mjs mint|list|revoke|migrate … (see the header of this script)');
+if (cmd === 'revoke' && has('--help')) {
+  process.stdout.write([
+    'credential.mjs revoke — revocation is an event (revokedAt), never a deletion.',
+    '  revoke --seat <seat> --by <who>                     revokes EVERY live key the seat holds',
+    '  revoke --seat <seat> --note <text> --by <who>       revokes the ONE live key minted with that note (matched whole)',
+    '  revoke --seat <seat> --hash <prefix> --by <who>     revokes the ONE live key whose tokenHash starts with <prefix> (8+ hex)',
+    'A by-key selector that matches two live keys, or none, is refused and writes nothing.',
+    'After minting a successor, revoke the old key by --note or --hash: --seat alone revokes the new key too.',
+    '',
+  ].join('\n'));
+  process.exit(0);
+}
 if (!file) die('UNAVAILABLE: pass --file <seat-tokens.json> or set SCRUM_SEAT_TOKENS');
 
 function readDoc() {
@@ -98,11 +113,22 @@ if (cmd === 'mint') {
   const doc = readDoc();
   const entry = doc.seats?.[seat];
   if (!entry) die(`no seat ${seat} in ${file}`);
-  let n = 0;
-  for (const c of Array.isArray(entry.credentials) ? entry.credentials : []) {
-    if (!c.revokedAt) { c.revokedAt = now; c.revokedBy = by; n++; }
-  }
   if (typeof entry.token === 'string') die(`${seat} holds a #703 PLAINTEXT row — run migrate first, then revoke`);
+  const note = opt('--note'), prefix = opt('--hash');
+  if (note !== undefined && prefix !== undefined) die('pass one of --note or --hash, not both');
+  const live = (Array.isArray(entry.credentials) ? entry.credentials : []).filter((c) => !c.revokedAt);
+  let targets = live;
+  if (note !== undefined || prefix !== undefined) {
+    // #2301 — exactly one key. The selector is checked BEFORE anything is written, so a refusal leaves the file as it was.
+    if (prefix !== undefined && !/^[0-9a-f]{8,64}$/.test(prefix)) die('--hash takes at least 8 lowercase hex characters of the stored tokenHash');
+    const what = note !== undefined ? `--note ${JSON.stringify(note)}` : `--hash ${prefix}`;
+    targets = live.filter((c) => (note !== undefined ? c.note === note : String(c.tokenHash ?? '').startsWith(prefix)));
+    const name = (c) => `  ${c.scope ?? 'act'}  issued ${(c.issuedAt ?? '').slice(0, 10) || '?'}  expires ${(c.expiresAt ?? '').slice(0, 10) || '?'}  note ${JSON.stringify(c.note ?? null)}`;
+    if (targets.length === 0) die(`no live key of ${seat} matches ${what}; nothing revoked (\`list\` shows each key's note)`);
+    if (targets.length > 1) die(`${targets.length} live keys of ${seat} match ${what}; refused, nothing revoked. Narrow it (a longer --hash prefix):\n${targets.map(name).join('\n')}`);
+  }
+  let n = 0;
+  for (const c of targets) { c.revokedAt = now; c.revokedBy = by; n++; }
   writeDoc(doc);
   process.stderr.write(`credential: revoked ${n} credential(s) for ${seat} at ${now} (kept in the file as events)\n`);
 } else if (cmd === 'migrate') {
