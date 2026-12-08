@@ -91,6 +91,56 @@ export function htmlToText(html) {
     .split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
 }
 
+// #2290 — A PAGE IS READ AS ITS ARTICLE. The rule, read from the real pages it was built for (landmark tags only):
+//   1. exactly one <main> → keep it;  2. else exactly one <article> → keep it;  3. else the page without <header>/<footer>;
+//   4. inside what is kept, drop <nav> and role="navigation";  5. KEEP <aside> (a blog's note and key-point callouts are
+//   asides inside its article);  6. keep the <title>.  No word is a trigger. String-level, no parser: an element is found
+//   by counting opens and closes of ITS OWN name only, so other unclosed tags (<p>, <li>) cannot confuse it, and an
+//   element that never closes loses only its opening tag, never the rest of the page.
+const openTag = (name) => new RegExp(`<${name}(?=[\\s>/])[^>]*>`, 'gi');
+function elementSpan(html, start, name) {
+  const re = new RegExp(`<(\\/?)${name}(?=[\\s>/])[^>]*>`, 'gi');
+  re.lastIndex = start;
+  let depth = 0; let innerStart = -1; let m;
+  while ((m = re.exec(html))) {
+    if (!m[1]) { if (depth === 0) innerStart = re.lastIndex; depth++; }
+    else if (--depth === 0) return { start, end: re.lastIndex, innerStart, innerEnd: m.index };
+  }
+  return null;   // never closed
+}
+/** Remove every element whose opening tag matches `open` (a global regex capturing the tag name in group 1, or a fixed name). */
+function removeElements(html, open, fixedName = null) {
+  let out = html; let from = 0;
+  for (;;) {
+    open.lastIndex = from;
+    const m = open.exec(out);
+    if (!m) return out;
+    const name = (fixedName ?? m[1]).toLowerCase();
+    const span = elementSpan(out, m.index, name);
+    const end = span ? span.end : m.index + m[0].length;   // unclosed: the opening tag only
+    out = out.slice(0, m.index) + ' ' + out.slice(end);
+    from = m.index;
+  }
+}
+/** The inner HTML of the ONE element with this name, or null when there are none, several, or it never closes. */
+function onlyInner(html, name) {
+  const opens = [...html.matchAll(openTag(name))];
+  if (opens.length !== 1) return null;
+  const span = elementSpan(html, opens[0].index, name);
+  return span ? html.slice(span.innerStart, span.innerEnd) : null;
+}
+export function mainContentHtml(html) {
+  const s = String(html).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+  const title = (s.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
+  let kept = onlyInner(s, 'main') ?? onlyInner(s, 'article');
+  if (kept == null) kept = removeElements(removeElements(onlyInner(s, 'body') ?? s, openTag('header'), 'header'), openTag('footer'), 'footer');
+  kept = removeElements(kept, openTag('nav'), 'nav');
+  kept = removeElements(kept, /<([a-zA-Z][\w-]*)\b[^>]*\brole\s*=\s*["']?navigation\b[^>]*>/gi);
+  return (title && !/<title[\s>]/i.test(kept) ? `<title>${title}</title>` : '') + kept;
+}
+/** What the extractor and the scorer read from an HTML page: its article, as text (#2290). */
+export const articleText = (html) => htmlToText(mainContentHtml(html));
+
 const defaultResolve = (host) => dns.lookup(host, { all: true, verbatim: true });
 
 /**
@@ -177,7 +227,7 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
       const html = /html/i.test(type) || /^\s*<(!doctype|html)/i.test(body);
       // #2266: an HTML page also returns its raw body: a reader that needs what the text drops (a course's index lives in
       // an attribute) takes it from here; everything else reads `text`, which is unchanged
-      return { text: html ? htmlToText(body) : body, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href, ...(html ? { raw: body } : {}) };
+      return { text: html ? articleText(body) : body, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href, ...(html ? { raw: body } : {}) };
     }
     throw new Error(`fetch: more than ${maxHops} redirects (hops)`);
   };
