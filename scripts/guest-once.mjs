@@ -26,7 +26,7 @@ import { deliveryStaleMs, isStaleDelivery } from '../core/delivery.mjs';   // #1
 import { rowToBoard, refusalsSince } from '../core/model-call-row.mjs';
 import { handBackFromState, defaultWithheldStatePath } from '../core/withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { defaultWithheldLogPath } from '../core/withheld-log.mjs';   // #1952 — bounded local record of every withheld reply
-import { annotateTalks } from '../core/guest-loop.mjs';   // #1446
+import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
 import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
 import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
@@ -350,6 +350,27 @@ async function deliverySteps(entries) {
   }
   return out;
 }
+// #2288 — the board's recent context is read BEFORE anything is claimed, and when it can't be read the wake HOLDS for
+// the next tick (up to CONTEXT_HOLD_MAX in a row) instead of answering blind. A held mention is not settled, so it is still
+// owed; a held channel wake never claimed, so no delivery attempt is spent. Past the bound it answers, and the reply says so.
+const getRaw = async (p) => { const r = await fetch(`${BOARD}${p}`); let body = null; try { body = await r.json(); } catch { /* none */ } return { status: r.status, body }; };
+async function readContext(since) {
+  try { return { rows: await fetchBoundedChanges(getRaw, since), error: null }; }
+  catch (e) { return { rows: [], error: e }; }
+}
+function holdOrGo(ctx) {
+  if (!usesBoardContext(agent)) return;
+  const prior = state.contextHolds ?? 0;
+  const d = contextHoldDecision({ unreadable: !!ctx.error, holds: prior });
+  if (d.hold) {
+    if (!dry) writeStateAtomic(stateFile, { ...state, contextHolds: d.holds });
+    console.error(`[#2288] ${agent.seatKey}: board context unreadable (${ctx.error.message}) — holding this wake for the next tick (${d.holds} in a row); nothing claimed, nothing answered`);
+    process.exit(0);
+  }
+  if (ctx.error) console.error(`[#2288] ${agent.seatKey}: board context unreadable ${prior} ticks in a row — answering now, and the reply says so`);
+  if (prior !== d.holds) { state = { ...state, contextHolds: d.holds }; if (!dry) writeStateAtomic(stateFile, state); }
+}
+let earlyContext = null;
 const channelMode = agent.deliveryMode === 'channel' && !opt('--once-id');
 let claimed = [];
 if (channelMode && !wakes.length) {
@@ -376,6 +397,8 @@ if (channelMode && !wakes.length) {
       console.log(`[#1346] ${agent.seatKey}: ${openList.length} deliver${openList.length === 1 ? 'y' : 'ies'} open, left unclaimed — ${budget.reason}${budget.spent != null ? ` (spent ${budget.spent} of ${budget.budget})` : ''}`);
       process.exit(0);
     }
+    earlyContext = await readContext(new Date(Date.now() - 60 * 60 * 1000).toISOString());   // #2288 — before the claim
+    holdOrGo(earlyContext);
     const claims = await deliverySteps(openList.map((d) => ({ id: d.id, state: 'runner-claimed' })));
     for (const [i, d] of openList.entries()) {
       const r = claims[i] || { status: 0 };
@@ -428,11 +451,11 @@ if ((typeof wake.conversation === 'string' && wake.conversation) || (Array.isArr
   }
 }
 const sinceIso = new Date(Date.parse(wake.createdAt || Date.now()) - 60 * 60 * 1000).toISOString();
-const getRaw = async (p) => { const r = await fetch(`${BOARD}${p}`); let body = null; try { body = await r.json(); } catch { /* none */ } return { status: r.status, body }; };
 // #1561 — an unreadable list is rethrown through changes() so the wake says "could not be read", never shows it empty
-let rows = []; let changesError = null;
-try { rows = await fetchBoundedChanges(getRaw, sinceIso); }
-catch (e) { changesError = e; console.error(`[#1201] changes unreadable — answering from the mention alone: ${e.message}`); }
+const ctx = earlyContext ?? await readContext(sinceIso);
+if (!earlyContext) holdOrGo(ctx);   // #2288 — a channel wake already decided before its claim
+const rows = ctx.rows; const changesError = ctx.error;
+if (changesError) console.error(`[#1201] changes unreadable — answering without the board's recent context: ${changesError.message}`);
 // #1202 — the ledger row goes to the board as a scrum:ModelCall node; the JSONL
 // file is the fallback if the board refuses, and the row says which happened.
 // #1441 — the builder lives in core/model-call-row.mjs so tests exercise the real one.
