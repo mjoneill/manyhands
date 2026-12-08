@@ -179,12 +179,40 @@ function onlyInner(html, name) {
 // picked the wrong element (an app shell's <main> holding only "Log in Sign up", with the post OUTSIDE it, measured on
 // the live rescore), so the next candidate is tried; when none reaches it, the page is returned unstripped.
 export const ARTICLE_MIN_CHARS = 700;
+// #2302 — a <section> that is mostly link text is a list of OTHER pages ("Related articles" cards inside a news post's
+// <article>), not the article. Measured on the stored pages: that list is 0.90 link text, every body section 0.03–0.08.
+// Under 3 links is a "read the paper" line, kept. <aside> is not judged: #2290 keeps asides (a blog's callouts; a
+// table-of-contents rail measured 0.70). Characters are counted without whitespace, so layout does not move the ratio.
+export const LINK_LIST_SHARE = 0.5;
+export const LINK_LIST_MIN_LINKS = 3;
+const visible = (h) => htmlToText(h).replace(/\s+/g, '').length;
+function isLinkList(sectionHtml) {
+  const links = [...sectionHtml.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi)];
+  if (links.length < LINK_LIST_MIN_LINKS) return false;
+  const all = visible(sectionHtml);
+  return all > 0 && links.reduce((n, m) => n + visible(m[1]), 0) / all >= LINK_LIST_SHARE;
+}
+function dropLinkLists(html) {
+  const open = openTag('section');
+  let out = html; let from = 0; let m;
+  for (;;) {
+    open.lastIndex = from;
+    if (!(m = open.exec(out))) return out;
+    const span = elementSpan(out, m.index, 'section');
+    if (span && isLinkList(out.slice(span.start, span.end))) { out = out.slice(0, m.index) + ' ' + out.slice(span.end); from = m.index; }
+    else from = m.index + m[0].length;   // kept: the sections nested inside it are judged on their own
+  }
+}
 export function mainContentHtml(html) {
   const s = String(html).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
   const title = (s.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
-  const tidy = (k) => removeElements(removeElements(k, openTag('nav'), 'nav'), /<([a-zA-Z][\w-]*)\b[^>]*\brole\s*=\s*["']?navigation\b[^>]*>/gi);
+  const tidy = (k) => dropLinkLists(removeElements(removeElements(k, openTag('nav'), 'nav'), /<([a-zA-Z][\w-]*)\b[^>]*\brole\s*=\s*["']?navigation\b[^>]*>/gi));
   const body = onlyInner(s, 'body') ?? s;
-  const candidates = [onlyInner(s, 'main'), onlyInner(s, 'article'), removeElements(removeElements(body, openTag('header'), 'header'), openTag('footer'), 'footer')];
+  const main = onlyInner(s, 'main');
+  // #2302 — the one <article> INSIDE the one <main> comes first: what sits beside it in main (a pricing call to action, a
+  // newsletter form) is page furniture. An <article> outside main is not preferred, and the floor still decides.
+  const articleInMain = main == null ? null : onlyInner(main, 'article');
+  const candidates = [articleInMain, main, onlyInner(s, 'article'), removeElements(removeElements(body, openTag('header'), 'header'), openTag('footer'), 'footer')];
   for (const c of candidates) {
     if (c == null) continue;
     const kept = tidy(c);
