@@ -9,13 +9,18 @@
  *   </main>
  *   <footer> …
  *
- * #2290's rule keeps the one <main>, so both blocks survive. Two additions, still structural, still no word triggers:
- *   (a) when the one <main> holds exactly one <article> that clears the floor, the article is kept, not the whole main
- *       (what sits beside the article inside main is page furniture: the CTA and the newsletter here)
- *   (b) inside what is kept, a <section> whose text is mostly link text (at least half, from at least 3 links) is a
- *       list of other pages, and is dropped. Measured on the stored pages: the related list is 0.90 link text;
- *       every body section on both stored pages is 0.03–0.08. <aside> is NOT judged this way: #2290 keeps asides on
- *       purpose (a blog's callouts), and the other stored page's table-of-contents rail is an aside at 0.70.
+ * #2290's rule keeps the one <main>, so both blocks survive. Two additions, still structural, still no word triggers,
+ * and both about what TRAILS the article (furniture follows a post; a byline or a release header precedes its body):
+ *   (a) when the one <main> holds exactly one <article> that clears the floor, main is kept only up to the END of that
+ *       article: what follows it in main (the CTA and the newsletter here) goes; what precedes it (a byline) stays
+ *   (b) inside what is kept, a <section> whose text is mostly link text (at least half, from at least 3 links) AND that
+ *       has no visible text after it is a list of other pages, and is dropped. Measured on the stored pages: the
+ *       related list is 0.90 link text; every body section on both stored pages is 0.03–0.08. <aside> is NOT judged
+ *       this way: #2290 keeps asides on purpose (a blog's callouts), and a table-of-contents rail is an aside at 0.70.
+ *
+ * The first review (on 43 bench links, live) found the first cut of this rule dropping EVERY link-dense section and
+ * keeping only the article: a releases page lost each release's version, date and commit line, and a cookbook page its
+ * date, author and "archived" warning, which sit in <main> ahead of its <article>. L7 and L8 copy those structures.
  *
  *   L1 NEWS POST  the stored page's structure, short invented text → the article only; the related list, the pricing
  *                 call to action and the newsletter are gone
@@ -26,9 +31,16 @@
  *                 is not a list of other pages
  *   L5 ARTICLE BESIDE MAIN  an <article> OUTSIDE the one <main> is not preferred: main is kept as before
  *   L6 HOLLOW ARTICLE  the one <article> inside main is under the floor → main is kept as before (the floor still decides)
+ *   L7 BYLINE     a cookbook page: date, author, an archived warning and "View on GitHub" links in <main> AHEAD of the one
+ *                 <article> → kept
+ *   L8 RELEASES   a releases page (no <article>): a stable release is ONE <section> that is link-dense as a whole (its
+ *                 contributor list outweighs its prose), and more releases follow it → every version line kept
+ *   L9 TWO TRAILING LISTS  a related list followed only by a share/tags list → both go (once the last is dropped, the
+ *                 one before it trails)
  *
- * NOT COVERED, by name: a related list that is NOT in a <section> (a bare <div> or <ul> of links); a body section that
- * genuinely is a reading list of three or more links (it is dropped: accepted, it is links to other pages).
+ * NOT COVERED, by name: a related list that is NOT in a <section> (a bare <div> or <ul> of links); a trailing body
+ * section that genuinely is a reading list of three or more links (it is dropped: accepted, it is links to other
+ * pages); the LAST release on a releases page, if its whole section is link-dense and nothing follows it.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -109,4 +121,41 @@ test('#2302 L5 an <article> outside the one <main> is not preferred: main is kep
 test('#2302 L6 an <article> inside main that is under the floor does not win: main is kept as before', () => {
   const t = articleText(HOLLOW);
   assert.ok(has(t, 'The real body sits beside it in main') && has(t, 'Only a short teaser'), JSON.stringify(t));
+});
+
+const COOKBOOK_BYLINE = `<html><head><title>Orchestrating agents</title></head><body><header><nav><a href="/">Cookbook</a></nav></header>
+<main><div class="byline"><span>Oct 10, 2024</span><p>This recipe is archived and may reference outdated models or APIs.</p>
+  <a href="/authors/a">An Author</a> <a href="https://github.com/x/y/blob/main/nb.ipynb">View on GitHub</a> <a href="/raw/nb.ipynb">Download raw</a></div>
+  <article><h1>Orchestrating agents</h1>${FILL}<p>Routines and handoffs are the two ideas this recipe builds on.</p></article>
+  <div class="feedback"><a href="/a">Yes</a> <a href="/b">No</a></div>
+</main></body></html>`;
+
+// a stable release, as served: ONE <section> whose contributor list outweighs its prose (measured 0.55 and 0.65 link
+// text, from 106 and 203 links), followed by more releases, so it never trails
+const people = Array.from({ length: 40 }, (_, i) => `<a href="/u/person${i}">@person${i}</a>`).join(' ');
+const release = (v, n, contributors) => `<section id="release-${v}"><h2><a href="/releases/tag/${v}">acme ${v}</a></h2>
+  <a href="/commit/abc${n}">abc${n}</a> <a href="/compare/${v}">${n}84 commits</a> <a href="https://registry.example/acme/${v}">npm package</a>
+  <p>Notes for ${v}: the gateway restarts cleanly after an update.</p>${contributors ? `<div class="contributors">${people}</div>` : FILL}</section>`;
+const RELEASES = `<html><head><title>Releases</title></head><body><main>${release('2026.12.3', 1, true)}${release('2026.12.1', 2, true)}${release('2026.11.9', 3, false)}</main></body></html>`;
+
+const TWO_TRAILING = `<html><head><title>Two lists</title></head><body><main><article><h1>A post</h1>${FILL}<p>The last body line.</p>
+  <section class="related"><h2>Related articles</h2>${[1, 2, 3].map(card).join('')}</section>
+  <section class="share"><a href="/s/1">Share on one</a> <a href="/s/2">Share on two</a> <a href="/t/x">Tag x</a></section>
+</article></main></body></html>`;
+
+test('#2302 L7 BYLINE: a date, author and archived warning in <main> AHEAD of the article are kept', () => {
+  const t = articleText(COOKBOOK_BYLINE);
+  for (const kept of ['Oct 10, 2024', 'This recipe is archived', 'An Author', 'View on GitHub', 'Routines and handoffs']) assert.ok(has(t, kept), `${kept} is kept: ${JSON.stringify(t)}`);
+  assert.ok(!has(t, 'Cookbook'), 'the site nav is still dropped');
+});
+
+test('#2302 L8 RELEASES: a release section that is link-dense as a whole, with more releases after it, is kept: every version line survives', () => {
+  const t = articleText(RELEASES);
+  for (const kept of ['acme 2026.12.3', '184 commits', 'Notes for 2026.12.3', 'acme 2026.12.1', '284 commits', 'Notes for 2026.12.1', 'acme 2026.11.9']) assert.ok(has(t, kept), `${kept} is kept: ${JSON.stringify(t)}`);
+});
+
+test('#2302 L9 a related list followed only by a share/tags list: both trailing lists go, the body stays', () => {
+  const t = articleText(TWO_TRAILING);
+  assert.ok(has(t, 'The last body line'), 'the body is kept');
+  for (const gone of ['Related articles', 'Another product post number', 'Share on one', 'Tag x']) assert.ok(!has(t, gone), `${gone} is dropped: ${JSON.stringify(t)}`);
 });

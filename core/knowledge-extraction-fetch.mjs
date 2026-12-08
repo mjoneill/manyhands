@@ -179,10 +179,14 @@ function onlyInner(html, name) {
 // picked the wrong element (an app shell's <main> holding only "Log in Sign up", with the post OUTSIDE it, measured on
 // the live rescore), so the next candidate is tried; when none reaches it, the page is returned unstripped.
 export const ARTICLE_MIN_CHARS = 700;
-// #2302 — a <section> that is mostly link text is a list of OTHER pages ("Related articles" cards inside a news post's
-// <article>), not the article. Measured on the stored pages: that list is 0.90 link text, every body section 0.03–0.08.
-// Under 3 links is a "read the paper" line, kept. <aside> is not judged: #2290 keeps asides (a blog's callouts; a
-// table-of-contents rail measured 0.70). Characters are counted without whitespace, so layout does not move the ratio.
+// #2302 — a <section> that is mostly link text AND TRAILS what is kept (no visible text after it) is a list of OTHER
+// pages: "Related articles" cards at the end of a news post's <article>, 0.90 link text, where every body section on the
+// stored pages is 0.03–0.08. Only a TRAILING one goes: a byline or a release header is just as link-dense (author,
+// "View on GitHub", contributor lists, npm and CI links) but sits BEFORE its body, and its date, author and version are
+// claims (a releases page lost each release's version line, a cookbook page its date, author and archived warning,
+// when every link-dense section was dropped: the first review of this card, on 43 bench links). Under 3 links is a
+// "read the paper" line, kept. <aside> is not judged: #2290 keeps asides (callouts; a table-of-contents rail is 0.70).
+// Characters are counted without whitespace, so layout does not move the ratio.
 export const LINK_LIST_SHARE = 0.5;
 export const LINK_LIST_MIN_LINKS = 3;
 const visible = (h) => htmlToText(h).replace(/\s+/g, '').length;
@@ -192,15 +196,19 @@ function isLinkList(sectionHtml) {
   const all = visible(sectionHtml);
   return all > 0 && links.reduce((n, m) => n + visible(m[1]), 0) / all >= LINK_LIST_SHARE;
 }
+/** Drop trailing link-list sections, one at a time from the end: a related list followed only by a share/tags list goes
+ *  too, because once the last one is gone the one before it trails. */
 function dropLinkLists(html) {
-  const open = openTag('section');
-  let out = html; let from = 0; let m;
+  let out = html;
   for (;;) {
-    open.lastIndex = from;
-    if (!(m = open.exec(out))) return out;
-    const span = elementSpan(out, m.index, 'section');
-    if (span && isLinkList(out.slice(span.start, span.end))) { out = out.slice(0, m.index) + ' ' + out.slice(span.end); from = m.index; }
-    else from = m.index + m[0].length;   // kept: the sections nested inside it are judged on their own
+    const open = openTag('section');
+    let drop = null; let m;
+    while ((m = open.exec(out))) {
+      const span = elementSpan(out, m.index, 'section');
+      if (span && isLinkList(out.slice(span.start, span.end)) && visible(out.slice(span.end)) === 0) { drop = span; break; }   // the outermost trailing one
+    }
+    if (!drop) return out;
+    out = out.slice(0, drop.start) + ' ' + out.slice(drop.end);
   }
 }
 export function mainContentHtml(html) {
@@ -209,10 +217,18 @@ export function mainContentHtml(html) {
   const tidy = (k) => dropLinkLists(removeElements(removeElements(k, openTag('nav'), 'nav'), /<([a-zA-Z][\w-]*)\b[^>]*\brole\s*=\s*["']?navigation\b[^>]*>/gi));
   const body = onlyInner(s, 'body') ?? s;
   const main = onlyInner(s, 'main');
-  // #2302 — the one <article> INSIDE the one <main> comes first: what sits beside it in main (a pricing call to action, a
-  // newsletter form) is page furniture. An <article> outside main is not preferred, and the floor still decides.
-  const articleInMain = main == null ? null : onlyInner(main, 'article');
-  const candidates = [articleInMain, main, onlyInner(s, 'article'), removeElements(removeElements(body, openTag('header'), 'header'), openTag('footer'), 'footer')];
+  // #2302 — when the one <main> holds exactly one <article>, main is kept only UP TO THE END of that article: what FOLLOWS
+  // it in main (a pricing call to action, a newsletter form) is page furniture. What PRECEDES it stays, because a byline
+  // can sit there (a cookbook page's date, author and archived warning are in main, ahead of its article). An <article>
+  // outside main is not preferred, and the floor still decides.
+  const mainToArticleEnd = (() => {
+    if (main == null) return null;
+    const opens = [...main.matchAll(openTag('article'))];
+    if (opens.length !== 1) return null;
+    const span = elementSpan(main, opens[0].index, 'article');
+    return span ? main.slice(0, span.end) : null;
+  })();
+  const candidates = [mainToArticleEnd, main, onlyInner(s, 'article'), removeElements(removeElements(body, openTag('header'), 'header'), openTag('footer'), 'footer')];
   for (const c of candidates) {
     if (c == null) continue;
     const kept = tidy(c);
