@@ -196,23 +196,65 @@ export function assertActor(body, seat) {
  * `lapsedWindowMs` and was NOT revoked is `expired` (a seat about to go silent,
  * or already gone, that nobody retired on purpose). Revoked = retired: no row.
  * Rows name the seat + note, never the hash.
+ *
+ * #2294 — a key is not judged alone. A LIVE SUCCESSOR (same seat, same scope, unrevoked, outlasting the old key and
+ * still unexpired now) means the key was renewed: an `expiring` key with one is not a row. An `expired` key with one is
+ * cleared only by a post from the seat AFTER the lapse (`conversations`, {author, createdAt}): the store keeps no
+ * last-use field, so "a successor exists" cannot tell a key MINTED from one INSTALLED, and a write since the lapse is the
+ * evidence the board holds. Without that write it stays a row, `expired-successor-unconfirmed`, naming the successor.
  */
-export function credentialExpiryRows({ credentials, now, soonMs = 72 * H, lapsedWindowMs = 7 * 24 * H }) {
+function liveSuccessor(c, all, t) {
+  const exp = Date.parse(c.expiresAt);
+  let best = null;
+  for (const o of all) {
+    if (o === c || o.revokedAt || o.seat !== c.seat || o.scope !== c.scope) continue;
+    const oe = o.expiresAt ? Date.parse(o.expiresAt) : Infinity;   // a key with no expiry outlasts every key
+    if (!(oe > exp) || !(oe > t)) continue;
+    if (!best || oe > (best.expiresAt ? Date.parse(best.expiresAt) : Infinity)) best = o;
+  }
+  return best;
+}
+const expiryOf = (c) => (c.expiresAt ? Date.parse(c.expiresAt) : NaN);
+export function credentialExpiryRows({ credentials, now, conversations = [], soonMs = 72 * H, lapsedWindowMs = 7 * 24 * H }) {
   const t = Date.parse(now);
   if (!Number.isFinite(t)) throw new Error('credential-expiry: now is not a date');
   const rows = [];
   if (!credentials || credentials.dormant) return rows;
-  for (const c of credentials.byHash.values()) {
+  const all = [...credentials.byHash.values()];
+  for (const c of all) {
     if (c.revokedAt || !c.expiresAt) continue;
-    const exp = Date.parse(c.expiresAt);
+    const exp = expiryOf(c);
     if (!Number.isFinite(exp)) continue;
     if (exp > t) {
-      if (exp - t <= soonMs) rows.push({ seat: c.seat, scope: c.scope, note: c.note, state: 'expiring', expiresAt: c.expiresAt, inHours: Math.round((exp - t) / H) });
+      if (exp - t <= soonMs && !liveSuccessor(c, all, t)) rows.push({ seat: c.seat, scope: c.scope, note: c.note, state: 'expiring', expiresAt: c.expiresAt, inHours: Math.round((exp - t) / H) });
       continue;
     }
-    if (t - exp <= lapsedWindowMs) rows.push({ seat: c.seat, scope: c.scope, note: c.note, state: 'expired', expiresAt: c.expiresAt, lapsedHours: Math.round((t - exp) / H) });
+    if (t - exp > lapsedWindowMs) continue;
+    const next = liveSuccessor(c, all, t);
+    if (!next) { rows.push({ seat: c.seat, scope: c.scope, note: c.note, state: 'expired', expiresAt: c.expiresAt, lapsedHours: Math.round((t - exp) / H) }); continue; }
+    // the posts are compared as INSTANTS: a stored createdAt may not be in the same string form as the lapse
+    const wroteSince = (conversations || []).some((p) => p && p.author === c.seat && Date.parse(p.createdAt) > exp);
+    if (wroteSince) continue;
+    rows.push({ seat: c.seat, scope: c.scope, note: c.note, state: 'expired-successor-unconfirmed', expiresAt: c.expiresAt, lapsedHours: Math.round((t - exp) / H),
+      successorExpiresAt: next.expiresAt ?? null, why: `no write by ${c.seat} since the lapse; the successor may not be installed` });
   }
   return rows;
+}
+
+/** #2294 — the lapsed keys that HAVE a live successor, as {seat, since: the lapse in UTC}: the seats whose posts since the
+ * lapse the check must read (check-posts-graph's postsSinceQuery takes exactly this shape). Pure. */
+export function lapsedCredentialSeats(credentials, now, lapsedWindowMs = 7 * 24 * H) {
+  const t = Date.parse(now);
+  if (!Number.isFinite(t) || !credentials || credentials.dormant) return [];
+  const all = [...credentials.byHash.values()];
+  const out = [];
+  for (const c of all) {
+    if (c.revokedAt || !c.expiresAt) continue;
+    const exp = expiryOf(c);
+    if (!Number.isFinite(exp) || exp > t || t - exp > lapsedWindowMs) continue;
+    if (liveSuccessor(c, all, t)) out.push({ seat: c.seat, since: new Date(exp).toISOString() });
+  }
+  return out;
 }
 
 export const README = [

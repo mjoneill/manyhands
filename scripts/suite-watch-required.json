@@ -263,5 +263,6 @@
   "tests/knowledge-extraction-reasoning-2276.test.mjs",
   "tests/consolidation-publish-2278.test.mjs",
   "tests/knowledge-extraction-raw-2290.test.mjs",
-  "tests/knowledge-extraction-gaps-2291.test.mjs"
+  "tests/knowledge-extraction-gaps-2291.test.mjs",
+  "tests/credential-successor-2294.test.mjs"
 ]

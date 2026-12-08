@@ -132,7 +132,7 @@ import { writeSnapshot, readSnapshot, sweepSnapshotTemps, snapshotPaths } from '
 import { staleClaims, STALE_CLAIM_HOURS } from './core/stale-claims.mjs';   // #455
 import { readStoreMeter, meterLine, meterCeilings } from './core/store-meter.mjs';   // #1386
 import { roleShortening, roleExpiryRows } from './core/role-expiry.mjs';   // #1400
-import { loadCredentials, resolveBearer, authDecision, needFor, assertActor, credentialExpiryRows, readAuthMode } from './core/credentials.mjs';   // #1343
+import { loadCredentials, resolveBearer, authDecision, needFor, assertActor, credentialExpiryRows, lapsedCredentialSeats, readAuthMode } from './core/credentials.mjs';   // #1343
 import { createWouldRefuseLog } from './core/would-refuse.mjs';   // #310
 import { isLogbornWriteRoute } from './core/graph-auth.mjs';   // #1561 launch — the unit's write routes need a key in observe too
 // #683 — the deafness cure's server half. REST owns the event log, so it owns
@@ -8561,8 +8561,12 @@ const STANDING_CHECKS = [
     // is a seat that went silent by accident (`expired`). Revoked = retired,
     // no row. Rows name seat + note, never a hash.
     id: 'credential-expiry',
+    // #2294 — a renewed key (a live successor, same seat + scope) is not a failure; a lapsed one is cleared only by the
+    // seat's posts since the lapse, read from the graph under the unit (ctx.graphPosts) like role-expiry's
+    postsFromGraph: 'credentials',
     claim: 'no seat credential is within 72 h of expiry unannounced, and none lapsed in the last 7 days without being revoked on purpose (#1343)',
-    run: () => credentialExpiryRows({ credentials: seatCredentials(), now: new Date().toISOString() }),
+    run: (data, ctx = {}) => credentialExpiryRows({ credentials: seatCredentials(), now: new Date().toISOString(),
+      conversations: ctx.graphPosts ?? data.conversations ?? [] }),
   },
   {
     // #1386 — the store meter: rows are CROSSED ceilings only, so the daily
@@ -13198,7 +13202,9 @@ async function checkPostsFromGraph(kind, { cards, decls }) {
   const reader = POSTS_BULK_READER || ANNOUNCE_EXECUTOR;
   const sparql = kind === 'holders'
     ? CPG.holderCardPostsQuery(CPG.heldPairs(cards))
-    : CPG.postsSinceQuery(CPG.lapsedSeats(decls, new Date().toISOString()));
+    : kind === 'credentials'   // #2294 — the seats whose renewed key needs a post since the old one lapsed
+      ? CPG.postsSinceQuery(lapsedCredentialSeats(seatCredentials(), new Date().toISOString()))
+      : CPG.postsSinceQuery(CPG.lapsedSeats(decls, new Date().toISOString()));
   if (sparql == null) return [];   // no held card / no lapsed role: nothing to ask
   const q = await reader.query(sparql);
   if (!q.ok) throw new Error(`the graph's posts could not be read for this check (${q.reason || 'unreadable'})`);
