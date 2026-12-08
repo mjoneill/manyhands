@@ -266,5 +266,6 @@
   "tests/knowledge-extraction-gaps-2291.test.mjs",
   "tests/credential-successor-2294.test.mjs",
   "tests/knowledge-extraction-bench-2256.test.mjs",
-  "tests/knowledge-extraction-bench-sha-2293.test.mjs"
+  "tests/knowledge-extraction-bench-sha-2293.test.mjs",
+  "tests/knowledge-extraction-withheld-2292.test.mjs"
 ]

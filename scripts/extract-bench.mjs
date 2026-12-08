@@ -23,6 +23,10 @@
  *   --log       the service's stdout log (default ~/.claude/extractor.out.log)
  *   --pages     the benchmark file: {url: {total, note}} for multi-page sources (its "read" is ignored: read is measured)
  *   --only      bench just these links (repeatable); they need not be in the log
+ *   --rescore   #2292: rescore a STORED --out file under the withheld rule and print old rule vs new. No model call, no
+ *               executor, no board, no key. --pages may mark a url {readable: true} (a withheld result there stays a miss).
+ *   --pages     entries may also carry {file: PATH}: the file is read in place of the link (a withheld link's supplied file),
+ *               and {readable: true}: withholding that link is wrong, so it scores 0 (#2292)
  * Environment (names, never values): OPENROUTER_API_KEY, SCRUM_BOARD_URL, SCRUM_EXTRACT_MODEL_KEY, SCRUM_EXTRACT_PROMPT,
  * SCRUM_EXTRACT_YTDLP, SCRUM_SEAT_TOKEN_FILE, GRAPH_EXECUTOR_PYTHON. Exits 2 naming what is missing, before any network call.
  */
@@ -33,7 +37,7 @@ import { createGraphClient } from '../core/graph-client.mjs';
 import { DEFAULT_PROMPT, extractorRegistry } from '../core/knowledge-extraction.mjs';
 import { createOpenRouterModel, createRestBoard, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
 import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
-import { acceptedJobs, createBench, codeVersion } from '../core/knowledge-extraction-bench.mjs';
+import { acceptedJobs, createBench, codeVersion, rescore, benchSummary } from '../core/knowledge-extraction-bench.mjs';
 // the executor's startup contract (ready line, kill on a failed start, lock released on exit) lives with the tests that pin it
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from '../tests/helpers/graph-executor-proc.mjs';
 
@@ -50,6 +54,21 @@ const OUT = opt('--out');
 const ONLY = many('--only');
 const MAX = Number(opt('--max-calls', '400'));
 if (!Number.isInteger(MAX) || MAX < 1) die(`--max-calls must be a positive integer, got ${opt('--max-calls')}`);
+// #2292 — rescore a stored result and stop: nothing below this (key, python, board, model) is needed or touched
+const RESCORE = opt('--rescore');
+if (RESCORE) {
+  let stored, pg = {};
+  try { stored = JSON.parse(fs.readFileSync(RESCORE, 'utf8')); } catch (e) { die(`--rescore ${RESCORE} unreadable or not JSON (${e.code || e.message})`); }
+  if (PAGES) { try { pg = JSON.parse(fs.readFileSync(PAGES, 'utf8')); } catch (e) { die(`--pages ${PAGES} unreadable or not JSON (${e.code || e.message})`); } }
+  const r = rescore(stored, pg);
+  const h = (t) => (t.H !== null ? `H = ${t.H.toFixed(3)}` : `Hpartial = ${t.Hpartial?.toFixed(3)} (incomplete)`);
+  console.log(`${RESCORE}${stored.sha ? ` (code ${String(stored.sha).slice(0, 8)}${stored.dirty ? ' dirty' : ''})` : ' (code not recorded)'}`);
+  console.log(`old rule: ${h(r.old)} over ${r.old.n}`);
+  console.log(`new rule: ${h(r.new)} over ${r.new.n}; ${r.new.withheld.length} withheld, honestly reported`);
+  for (const w of r.new.withheld) console.log(`  ${w.url}  ${w.reason}`);
+  if (r.new.wronglyWithheld.length) console.log(`wrongly withheld (marked readable, still a miss): ${r.new.wronglyWithheld.join(' ')}`);
+  process.exit(0);
+}
 const apiKey = DRY ? null : (process.env.OPENROUTER_API_KEY ?? '').trim();
 if (!DRY && !apiKey) die('OPENROUTER_API_KEY is not set (or pass --dry-run to check the plumbing without a model)');
 if (!HAVE_PY) die(`no python with pyoxigraph at ${PY}: set GRAPH_EXECUTOR_PYTHON`);
@@ -121,9 +140,8 @@ async function main() {
       tokens: { in: ledgerRows.reduce((a, r) => a + (r.tokensIn ?? 0), 0), out: ledgerRows.reduce((a, r) => a + (r.tokensOut ?? 0), 0) }, ledger: ledgerRows };
     if (OUT) fs.writeFileSync(OUT, `${JSON.stringify(result, null, 1)}\n`);
     for (const s of [...out.sources].sort((a, b) => (a.score ?? -1) - (b.score ?? -1))) console.log(`${s.score === null ? ' -  ' : s.score.toFixed(2)}  ${s.url.slice(0, 80).padEnd(80)}  ${s.why}`);
-    console.log(out.complete
-      ? `\nH = ${out.H.toFixed(3)} over ${out.n} links, ${out.calls} model calls, ${codeTag}${DRY ? '   (DRY RUN: a stand-in model, not a score)' : ''}`
-      : `\nINCOMPLETE: ${out.ran} of ${out.n} links ran before the ${MAX}-call limit; their mean is ${out.Hpartial?.toFixed(3)} (Hpartial, not H), ${codeTag}`);
+    console.log(`\n${benchSummary(out, { suffix: `, ${codeTag}${DRY ? '   (DRY RUN: a stand-in model, not a score)' : ''}` })}`);
+    for (const w of out.withheld ?? []) console.log(`withheld: ${w.url.slice(0, 80)}  ${w.reason}`);
   } finally { await stop(); }
 }
 

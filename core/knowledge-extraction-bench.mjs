@@ -16,6 +16,49 @@ import crypto from 'node:crypto';
 import { createExtractor, ingestSource, MAX_CALLS, checkReasoning } from './knowledge-extraction.mjs';
 import { hollowReason } from './knowledge-blocks.mjs';
 import { spawnSync } from 'node:child_process';
+import { convertFile } from './knowledge-extraction-file.mjs';
+import { withheldReason } from './knowledge-extraction-withheld.mjs';
+
+export { withheldReason };
+
+/**
+ * #2292 — the bench's one-line verdict. `out` is createBench().run's result. A withheld link is named in the count and
+ * left out of every denominator; the clause is absent when nothing was withheld.
+ */
+export function benchSummary(out, { suffix = '' } = {}) {
+  const w = Array.isArray(out?.withheld) ? out.withheld.length : 0;
+  const wh = w ? ` (${w} withheld, honestly reported)` : '';
+  return out?.complete
+    ? `H = ${out.H.toFixed(3)} over ${out.ran} links${wh}, ${out.calls} model calls${suffix}`
+    : `INCOMPLETE: ${out.ran} of ${out.n - w} links ran before the ${out.limit}-call limit${wh}; their mean is ${out.Hpartial?.toFixed(3)} (Hpartial, not H)${suffix}`;
+}
+
+/** #2292 — H and its bookkeeping over rows: withheld rows (score null, `withheld` set) and not-run rows are left out. */
+function tally(sources, complete) {
+  const ran = sources.filter((s) => s.score !== null && s.score !== undefined);
+  const mean = ran.length ? round3(ran.reduce((a, s) => a + s.score, 0) / ran.length) : null;
+  return { H: complete ? mean : null, Hpartial: complete ? null : mean, n: ran.length };
+}
+
+/**
+ * #2292 — rescore a STORED bench result under the withheld rule, with no model calls: each failed row's recorded `why`
+ * is classified again. `pages` may mark a url `readable: true`, which keeps its withheld failure a miss.
+ * Returns { old: {H, Hpartial, n}, new: {H, Hpartial, n, withheld: [{url, reason}], wronglyWithheld: [url]} }.
+ */
+export function rescore(result, pages = {}) {
+  const complete = result?.complete !== false;
+  const rows = Array.isArray(result?.sources) ? result.sources : [];
+  const withheld = []; const wrongly = [];
+  const now = rows.map((s) => {
+    if (s.score !== 0) return s;
+    const w = withheldReason(s.why);
+    if (!w) return s;
+    if (pages[s.url]?.readable === true) { wrongly.push(s.url); return s; }
+    withheld.push({ url: s.url, reason: w });
+    return { ...s, score: null };
+  });
+  return { old: tally(rows, complete), new: { ...tally(now, complete), withheld, wronglyWithheld: wrongly } };
+}
 
 /**
  * #2293 — which code a bench result measured: the HEAD of the checkout at `dir`, and whether it differs: any TRACKED
@@ -98,7 +141,7 @@ export function scoreText({ text, spans = [], pages = null }) {
  * further link starts. A link that starts with fewer calls left than one run may make is given only what is left.
  * `pages` maps a url to {total, note} (the benchmark file; its `read` is ignored).
  */
-export function createBench({ graphClient, model, registry, fetchSource, modelKey, prompt, pages = {}, maxCallsTotal = 400, windowConcurrency = 1, reasoning = null, now = () => new Date().toISOString(), log = () => {} }) {
+export function createBench({ graphClient, model, registry, fetchSource, readFile = convertFile, modelKey, prompt, pages = {}, maxCallsTotal = 400, windowConcurrency = 1, reasoning = null, now = () => new Date().toISOString(), log = () => {} }) {
   // refused HERE, before any link is fetched or any call spent, exactly as the service's createExtractor refuses them
   if (!Number.isInteger(windowConcurrency) || windowConcurrency < 1) throw new Error(`createBench: windowConcurrency must be a positive integer, got ${JSON.stringify(windowConcurrency)}`);
   checkReasoning(reasoning);
@@ -121,11 +164,25 @@ export function createBench({ graphClient, model, registry, fetchSource, modelKe
   };
 
   async function one(url) {
-    const multi = pages[url] ? { total: pages[url].total, note: pages[url].note } : null;
+    // #2292: an entry may carry only `file` or `readable`; it is a multi-page source only when it states a total
+    const multi = Number.isInteger(pages[url]?.total) ? { total: pages[url].total, note: pages[url].note } : null;
+    // #2292 — a failure that is an honest "I can't get this" leaves H, unless the benchmark says the page IS readable
+    const failed = (why, extra = {}) => {
+      const w = withheldReason(why);
+      if (!w) return { url, score: 0, why, outcome: 'failed', calls: 0, ...extra };
+      if (pages[url]?.readable === true) return { url, score: 0, why: `failed: wrongly withheld (the benchmark marks this page readable): ${why.replace(/^failed: /, '')}`, outcome: 'failed', calls: 0, ...extra };
+      return { url, score: null, why, withheld: w, outcome: 'withheld', calls: 0, ...extra };
+    };
+    // #2292 — a file the sharer supplied stands in for its link: it is read in place of the link, which is never fetched
+    const file = typeof pages[url]?.file === 'string' ? pages[url].file : null;
     let got;
-    try { got = await fetchSource(url); } catch (e) { return { url, score: 0, why: `failed: fetch: ${e?.message ?? e}`, outcome: 'failed', calls: 0 }; }
+    if (file) {
+      try { const c = readFile(file); got = { text: c.text, encodingFormat: c.from ?? 'text/plain' }; } catch (e) { return { url, score: 0, why: `failed: file ${file}: ${e?.message ?? e}`, outcome: 'failed', calls: 0, readFrom: file }; }
+    } else {
+      try { got = await fetchSource(url); } catch (e) { return failed(`failed: fetch: ${e?.message ?? e}`); }
+    }
     const hollow = hollowReason(got.text);
-    if (hollow) return { url, score: 0, why: `failed: ${hollow}`, outcome: 'failed', calls: 0, chars: got.text.length };
+    if (hollow) return failed(`failed: ${hollow}`, { chars: got.text.length, ...(file ? { readFrom: file } : {}) });
     const left = maxCallsTotal - calls;
     // #2256: the service's extractor settings (#2273 window concurrency, #2276 reasoning), so the bench measures what runs
     const extractor = createExtractor({ graphClient: graph, runs, model: counted, registry, actor: 'extractor', maxCalls: Math.min(MAX_CALLS, left), windowConcurrency, reasoning });
@@ -136,7 +193,7 @@ export function createBench({ graphClient, model, registry, fetchSource, modelKe
     const read = pagesRead(got.text);
     const s = scoreText({ text: got.text, spans: spansByRun.get(r.runId) ?? [], pages: multi ? { read, total: multi.total, note: multi.note } : null });
     const cut = r.calls?.stopped && left < MAX_CALLS;
-    return { url, score: s.score, why: s.why + (cut ? ' (cut short: the whole-run limit)' : ''), outcome: r.outcome, calls: calls - before,
+    return { url, score: s.score, why: s.why + (cut ? ' (cut short: the whole-run limit)' : ''), outcome: r.outcome, calls: calls - before, ...(file ? { readFrom: file } : {}),
       windows: r.windows ?? null, published: r.published?.length ?? 0, pagesRead: read, chars: got.text.length, cutByRunLimit: Boolean(cut) };
   }
 
@@ -154,9 +211,10 @@ export function createBench({ graphClient, model, registry, fetchSource, modelKe
       sources.push(row);
       log(row);
     }
-    const ran = sources.filter((s) => s.score !== null);
-    const mean = ran.length ? round3(ran.reduce((a, s) => a + s.score, 0) / ran.length) : null;
-    return { H: complete ? mean : null, Hpartial: complete ? null : mean, complete, n: sources.length, ran: ran.length, calls, limit: maxCallsTotal, sources };
+    const t = tally(sources, complete);
+    // #2292 — withheld rows are listed, not averaged: `ran` counts the rows H is over
+    const withheld = sources.filter((s) => s.outcome === 'withheld').map((s) => ({ url: s.url, reason: s.withheld }));
+    return { H: t.H, Hpartial: t.Hpartial, complete, n: sources.length, ran: t.n, withheld, calls, limit: maxCallsTotal, sources };
   }
 
   return { run, get calls() { return calls; } };

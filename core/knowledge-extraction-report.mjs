@@ -13,6 +13,7 @@
  * post is where a person first sees that. It shows the few strongest proposed links, counts the rest, and points at the
  * run's readable page. A run whose links could not be made says so, with the reason.
  */
+import { withheldReason } from './knowledge-extraction-withheld.mjs';
 import { conceptIri } from './knowledge-extraction.mjs';
 
 const SHOWN = 5;
@@ -200,6 +201,10 @@ export function finishBody({ url, result, links = null, chars = null }) {
 
 /** `retryHow` says how a retry happens when it is not the tick (a file is resumed only by running it again, #1854). */
 export function failBody({ url, reason, retry = false, retryHow = null }) {
+  // #2292 — an honest "I can't get this" is not a failure, and sharing it again cannot help: say so, in the owner's own
+  // phrasing (12-07), and name the one route that exists today. #2296 rewrites the last sentence when attachments land.
+  const withheld = retry ? null : withheldReason(reason);
+  if (withheld) return `🚫 ${url}\nI'm sorry, I can't get this resource with my tools (${withheld}). Sharing it again won't help. If you have the file, the owner can run it through extract-file.\n(detail: ${String(reason).trim()}) (#1862, #2292)`;
   const pending = `still pending: ${retryHow || 'the next tick resumes it from its checkpoint'}.`;
   return `❌ extraction failed: ${url}\n${reason}\n${retry ? pending : 'not retried until someone shares it again.'} (#1862)`;
 }

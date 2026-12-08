@@ -105,7 +105,7 @@ function fakeModel() {
   return m;
 }
 
-test('#2256 B3 one link end to end on a throwaway graph: the published spans are scored; fetch failures and hollow pages are 0 and cost nothing', { skip: SKIP }, async () => {
+test('#2256 B3 one link end to end on a throwaway graph: the published spans are scored; a fetch failure is 0, a hollow page is withheld (#2292), and neither costs a call', { skip: SKIP }, async () => {
   const model = fakeModel();
   const pages = { 'https://example.test/course': { read: 1, total: 2, note: 'two lessons' } };
   const texts = {
@@ -125,10 +125,12 @@ test('#2256 B3 one link end to end on a throwaway graph: the published spans are
   assert.equal(by['https://example.test/course'].score, 0.5, '1/1 windows × 1/2 pages');
   assert.equal(by['https://example.test/gone'].score, 0);
   assert.match(by['https://example.test/gone'].why, /^failed: fetch: HTTP 404/);
-  assert.equal(by['https://example.test/hollow'].score, 0);
+  // #2292: a near-empty page is an honest "I can't get this" (a bot wall): listed as withheld, left out of H
+  assert.equal(by['https://example.test/hollow'].score, null);
+  assert.equal(by['https://example.test/hollow'].outcome, 'withheld');
   assert.match(by['https://example.test/hollow'].why, /^failed: too short to read/);
   assert.equal(out.complete, true);
-  assert.equal(out.H, Math.round(((1 + 0.5 + 0 + 0) / 4) * 1000) / 1000);
+  assert.equal(out.H, Math.round(((1 + 0.5 + 0) / 3) * 1000) / 1000);
   assert.equal(out.calls, model.calls, 'every model call is counted');
   assert.equal(model.calls, 2, 'one window each for the two real texts; nothing for the failed fetch or the hollow page');
 });
