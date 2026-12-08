@@ -36,10 +36,12 @@ fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: {
   board: { name: 'Board', glyph: 'o', color: '#8899aa', kind: 'system' } } }));
 
 let exec = null;
+let store = null;
 let rest = null;
 before(async () => {
   if (!HAVE_PY) return;
-  exec = await startExecutor({ store: tmpStore('chg-floor-store-'), datasetId: DSID, create: true });
+  store = tmpStore('chg-floor-store-');
+  exec = await startExecutor({ store, datasetId: DSID, create: true });
   rest = await startRestServer({
     board: makeBoardFixture({ conversations: [], postSeqEpoch: '11111111-2222-4333-8444-555555555555', nextPostSeq: 1 }),
     env: {
@@ -51,6 +53,7 @@ before(async () => {
 after(async () => {
   if (rest) await rest.stop();
   if (exec) await killExecutor(exec);
+  if (store) fs.rmSync(store, { recursive: true, force: true });   // the suite's tmp-leak check fails a run that leaves it
   try { fs.unlinkSync(ROSTER_FILE); } catch { /* gone */ }
 });
 
