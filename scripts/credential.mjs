@@ -40,7 +40,8 @@ if (cmd === 'revoke' && has('--help')) {
     '  revoke --seat <seat> --by <who>                     revokes EVERY live key the seat holds',
     '  revoke --seat <seat> --note <text> --by <who>       revokes the ONE live key minted with that note (matched whole)',
     '  revoke --seat <seat> --hash <prefix> --by <who>     revokes the ONE live key whose tokenHash starts with <prefix> (8+ hex)',
-    'A by-key selector that matches two live keys, or none, is refused and writes nothing.',
+    '--note is the normal path: `list` shows each key\'s note and never a hash. --hash is for reading the file itself.',
+    'A by-key selector that matches two live keys, or none, or that has no value, is refused and writes nothing.',
     'After minting a successor, revoke the old key by --note or --hash: --seat alone revokes the new key too.',
     '',
   ].join('\n'));
@@ -114,7 +115,15 @@ if (cmd === 'mint') {
   const entry = doc.seats?.[seat];
   if (!entry) die(`no seat ${seat} in ${file}`);
   if (typeof entry.token === 'string') die(`${seat} holds a #703 PLAINTEXT row — run migrate first, then revoke`);
-  const note = opt('--note'), prefix = opt('--hash');
+  // A selector is decided by the FLAG's presence, never by its value: a bare `--note` (a truncated paste) read as
+  // "no selector" would fall through to revoke-every-key, the outcome #2301 exists to stop (found in review).
+  const selector = (name) => {
+    if (!has(name)) return undefined;
+    const v = opt(name);
+    if (v === undefined || v === '' || v.startsWith('--')) die(`${name} needs a value; nothing revoked (\`revoke --help\`)`);
+    return v;
+  };
+  const note = selector('--note'), prefix = selector('--hash');
   if (note !== undefined && prefix !== undefined) die('pass one of --note or --hash, not both');
   const live = (Array.isArray(entry.credentials) ? entry.credentials : []).filter((c) => !c.revokedAt);
   let targets = live;

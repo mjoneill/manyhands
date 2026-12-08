@@ -102,6 +102,28 @@ test('K5 revoke --help names both forms and what --seat alone does, without a fi
   assert.match(r.stdout, /--seat <seat> --by <who>\s.*EVERY live key/s);
 });
 
+test('K7 a selector flag with no value is refused, never read as "no selector" (which would revoke EVERY key)', () => {
+  const file = newFile();
+  const a = mint(file, 'key-a');
+  const b = mint(file, 'key-b');
+  const before = fs.readFileSync(file, 'utf8');
+  const shapes = [
+    ['--by', 'test', '--note'],              // bare, last argument
+    ['--by', 'test', '--hash'],
+    ['--note', '--by', 'test'],              // the next token is another flag, not a value
+    ['--hash', '--by', 'test'],
+    ['--by', 'test', '--note', ''],          // present and empty
+  ];
+  for (const tail of shapes) {
+    const r = script(['revoke', '--seat', 'ada', '--file', file, ...tail]);
+    assert.notEqual(r.status, 0, `${tail.join(' ')} must be refused`);
+    assert.match(r.stderr, /needs a value/, `${tail.join(' ')}: ${r.stderr}`);
+    assert.equal(fs.readFileSync(file, 'utf8'), before, `${tail.join(' ')} wrote nothing`);
+  }
+  assert.equal(whoIs(file, a).seat, 'ada');
+  assert.equal(whoIs(file, b).seat, 'ada');
+});
+
 test('K6 --note and --hash together are refused', () => {
   const file = newFile();
   const a = mint(file, 'x');
