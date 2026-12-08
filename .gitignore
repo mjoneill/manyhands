@@ -42,6 +42,9 @@ architecture.html
 # roster.json and edit it. Kept out of git so a `git pull` never conflicts with
 # who you are.
 roster.json
+# Your ceremony bell's schedule (#1815, #2300). Copy ceremony-schedule.example.json to
+# ceremony-schedule.json and set "enabled": true. Untracked, so a clone never rings another room's ceremonies.
+ceremony-schedule.json
 
 # #503 — receipts and images are BOARD CONTENT, not code.
 # The screenshot receipts this room generates (receipts-496/, receipts-499/…)

@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "ceremonies": [
+    { "kind": "review", "weekday": 5, "time": "16:00" },
+    { "kind": "retro", "weekday": 5, "time": "17:00" },
+    { "kind": "planning", "weekday": 1, "time": "15:00" }
+  ]
+}

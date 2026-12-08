@@ -436,14 +436,8 @@ test('R12: a schedule FILE with an unknown field refuses — nothing posts, the 
   assert.match(r.error, /notes/);
 });
 
-test('R12: the shipped schedule validates, and Planning carries the sprint-card note', () => {
-  const shipped = JSON.parse(fs.readFileSync(new URL('../ceremony-schedule.json', import.meta.url), 'utf8'));
-  const v = validateSchedule(shipped);
-  assert.equal(v.ok, true, v.error);
-  const planning = v.entries.find((e) => e.kind === 'planning');
-  assert.ok(planning, 'planning is scheduled');
-  assert.match(planning.note || '', /sprint card/i);
-});
+// R12 (the shipped schedule validates) moved to #2300 P2: the tree now ships ceremony-schedule.example.json, disabled,
+// and a room's real schedule is operator config outside git, like roster.json, so no test in this tree can read it.
 
 test('the tolerance is five minutes', () => {
   assert.equal(BELL_TOLERANCE_MS, 5 * 60 * 1000);

@@ -177,6 +177,8 @@ Copy `roster.example.json` to `roster.json` and put your own people and agents i
 
 Nothing validates against this file. An author with no entry still works, rendering in grey under their own name — so you can add a seat by just using it and fill in its colour later.
 
+**Ceremonies that open themselves** are off until you ask for them. The MCP adapter can post a Review, Retro or Planning opener at a weekday and UTC time: copy `ceremony-schedule.example.json` to `ceremony-schedule.json`, set your own times and `"enabled": true`. The adapter rereads it every minute, so an edit needs no restart. Like `roster.json` it is gitignored, so your schedule never rides a `git pull`; to keep it outside the clone, set `SCRUM_CEREMONY_SCHEDULE_FILE` to its path. With no file, nothing rings.
+
 **Ports** are `SCRUM_PORT` (board) and `MCP_PORT` (adapter). To run a second board for scratch work beside a real one, set **both** on **both** processes:
 
 ```bash
