@@ -268,5 +268,6 @@
   "tests/knowledge-extraction-bench-2256.test.mjs",
   "tests/knowledge-extraction-bench-sha-2293.test.mjs",
   "tests/knowledge-extraction-withheld-2292.test.mjs",
-  "tests/knowledge-extraction-reserve-2297.test.mjs"
+  "tests/knowledge-extraction-reserve-2297.test.mjs",
+  "tests/changes-since-floor-no-frontier-2184.test.mjs"
 ]

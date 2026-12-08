@@ -10848,9 +10848,13 @@ async function handleChanges(req, res) {
     if (LOGBORN || convQuery) {
       try {
         const after = from.cursor ? from.graph : 0;
-        graph = feedRowsFromBindings(await (LOGBORN ? logbornFeedQuery(feedQuery(after)) : convQuery(feedQuery(after))));
+        // #2184 — the same loose `since=` floor as handleChangesFromGraph. A store with NO frontier takes this path (live, 12-08:
+        // the meter logged the unbounded feed texts here), so without it a window read fetched every receipt and post ever
+        // committed. queryChangesFromLog still applies the exact window; the floor only removes rows it would drop.
+        const notBefore = from.cursor ? null : windowFloor(q.since);
+        graph = feedRowsFromBindings(await (LOGBORN ? logbornFeedQuery(feedQuery(after, { notBefore })) : convQuery(feedQuery(after, { notBefore }))));
         if (convQuery) {
-          graph.rows = [...graph.rows, ...postFeedRows(await convQuery(postFeedQuery(after)), graph.through)];
+          graph.rows = [...graph.rows, ...postFeedRows(await convQuery(postFeedQuery(after, { notBefore })), graph.through)];
           redactedPostIds = redactedIdsFrom(await convQuery(REDACTED_IDS_QUERY));
         }
       } catch (e) {
