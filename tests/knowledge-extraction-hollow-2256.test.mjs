@@ -101,7 +101,11 @@ test('#2256 H2 CONTROL: a real-sized page on the same path is extracted as befor
   assert.deepEqual(tick.failed, []);
   assert.equal(tick.started.length, 1);
   assert.equal(tick.started[0].outcome, 'complete');
-  assert.equal(model.bodies.length, 1);
+  // #2291: the reading is one call, as before. The page's ~3,600 characters below its one claim are an unclaimed stretch,
+  // so ONE second-look call follows, and only one: it is the targeted pass, not a second reading
+  assert.equal(model.bodies.length, 2);
+  assert.doesNotMatch(model.bodies[0].messages[1].content, /^This passage comes from inside a longer source/);
+  assert.match(model.bodies[1].messages[1].content, /^This passage comes from inside a longer source/);
 });
 
 test('#2256 H3 the rule: characters after collapsing whitespace; 699 is hollow, 700 is not', () => {

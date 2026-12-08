@@ -128,6 +128,49 @@ export const WINDOW_CHARS = 12000;
 /** #2256: the most model calls one run may make, windows, span repairs and the closing call together. The bound on spend. */
 export const MAX_CALLS = 100;
 
+/**
+ * #2291: a STRETCH of the source with no anchored claim gets one targeted call. Measured on the live runs (12-08): dense
+ * middles of long sources (a results section, interview answers) were read inside a window whose claims all came from its
+ * opening, so whole pages went unclaimed. A stretch counts when its blocks, read in an answered window, total at least
+ * GAP_MIN_CHARS (about a page) with no claim anchored in any of them. At most GAP_MAX_CALLS such calls per run, and never
+ * the last call of the run's limit (the closing synopsis keeps it). A stretch still empty after its call is RECORDED as
+ * empty-by-judgment, so a page the model read and judged claim-free is visible, never silent.
+ */
+export const GAP_MIN_CHARS = 3000;
+export const GAP_MAX_CALLS = 20;
+/** #2291: the stretches of answered blocks, in order, with no anchored claim and at least `minChars` of text. Pure. */
+export function claimGaps(blocks, { anchored, answered, synthetic = null, minChars = GAP_MIN_CHARS, maxChars = WINDOW_CHARS }) {
+  const skip = new Set(synthetic ?? []); const out = [];
+  let from = -1; let chars = 0;
+  const close = (to) => {
+    if (from >= 0 && chars >= minChars) {
+      // a stretch longer than one window is asked in k EVEN pieces, cut at block boundaries where the running count passes
+      // each k-th of the text, so no piece is a short tail under the floor (review 8620eb9c: 12,100 → 11,300 + 800)
+      const k = Math.ceil(chars / maxChars);
+      let start = from; let piece = 0; let run = 0; let cut = 1;
+      for (let i = from; i < to; i += 1) {
+        const len = skip.has(i) ? 0 : blocks[i].length;
+        piece += len; run += len;
+        if (cut < k && run >= (chars * cut) / k) { out.push({ from: start, to: i + 1, chars: piece }); start = i + 1; piece = 0; cut += 1; }
+      }
+      if (start < to) out.push({ from: start, to, chars: piece });
+    }
+    from = -1; chars = 0;
+  };
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (!answered(i) || anchored.has(i)) { close(i); continue; }
+    if (skip.has(i)) continue;   // a reader-added header neither breaks a stretch nor counts toward it
+    if (from < 0) from = i;
+    chars += blocks[i].length;
+  }
+  close(blocks.length);
+  return out;
+}
+/** #2291: the request for one unclaimed stretch. Same system prompt and schema; the user message says why it is asked. */
+export const GAP_PREFACE = 'This passage comes from inside a longer source. A first reading recorded no claims from it. '
+  + 'Read it on its own and return every claim it makes, each anchored to its block with a verbatim span. '
+  + 'If it holds no claim (navigation, boilerplate, a list of links), return "items": []. Title and synopsis may be empty strings.\n\n';
+
 /** #2273: how long a window waits, after the provider refuses it 429, before its one retry. */
 export const RATE_LIMIT_BACKOFF_MS = 5000;
 
@@ -208,7 +251,7 @@ const JobState = Annotation.Root({
   source: Annotation(), modelKey: Annotation(), prompt: Annotation(),
   runId: Annotation(), performedUsing: Annotation(),
   proposals: Annotation(), items: Annotation(), rejected: Annotation(), counters: Annotation(), repairs: Annotation(), outcome: Annotation(),
-  title: Annotation(), synopsis: Annotation(), stopReason: Annotation(), finished: Annotation(), windows: Annotation(), calls: Annotation(),
+  title: Annotation(), synopsis: Annotation(), stopReason: Annotation(), finished: Annotation(), windows: Annotation(), gaps: Annotation(), calls: Annotation(),
   result: Annotation(),
 });
 
@@ -236,11 +279,13 @@ export function createLimiter(n) {
 export const systemPrompt = (prompt, registry) => SYSTEM_PROMPT(prompt, registry);
 
 export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS, maxCalls = MAX_CALLS,
-  windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS, reasoning = null } = {}) {
+  windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS, reasoning = null, gapMaxCalls = GAP_MAX_CALLS, gapMinChars = GAP_MIN_CHARS } = {}) {
   for (const [k, v] of Object.entries({ graphClient, runs, model, registry })) if (!v) throw new Error(`createExtractor needs ${k}`);
   if (!Number.isInteger(windowChars) || windowChars < 1) throw new Error(`createExtractor: windowChars must be a positive integer, got ${JSON.stringify(windowChars)}`);
   if (!Number.isInteger(windowConcurrency) || windowConcurrency < 1) throw new Error(`createExtractor: windowConcurrency must be a positive integer, got ${JSON.stringify(windowConcurrency)}`);
   if (!Number.isInteger(backoffMs) || backoffMs < 0) throw new Error(`createExtractor: backoffMs must be a whole number of milliseconds, got ${JSON.stringify(backoffMs)}`);
+  if (!Number.isInteger(gapMaxCalls) || gapMaxCalls < 0) throw new Error(`createExtractor: gapMaxCalls must be a whole number, got ${JSON.stringify(gapMaxCalls)}`);
+  if (!Number.isInteger(gapMinChars) || gapMinChars < 1) throw new Error(`createExtractor: gapMinChars must be a positive integer, got ${JSON.stringify(gapMinChars)}`);
   const reasoningSet = checkReasoning(reasoning);   // #2276: refused here, before any call
   const actorIri = `${ENTITY}person/${actor}`;
   const opId = () => `urn:ex:op/${crypto.randomUUID()}`;
@@ -357,7 +402,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       return { res, again: await call(body(modelKey, prompt, user, RETRY_REASONING)) };
     };
     const answers = await Promise.all(windows.map((w) => limiter.run(() => readWindow(w))));
-    for (const { res: firstTry, again } of answers) {
+    const answeredBlock = new Uint8Array(source.blocks.length);   // #2291: blocks of a window that answered
+    for (const [wk, { res: firstTry, again }] of answers.entries()) {
       let res = firstTry;
       if (res === null) { unreadWindows += 1; continue; }
       // #2264: a failed window gets ONE retry with changed sampling, inside the call limit. Never a timeout (#2259), never
@@ -366,6 +412,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       verdicts.push(res);
       if (!res.ok) { counters.providerFailures += 1; failedWindows += 1; continue; }
       if (!first) first = res;
+      answeredBlock.fill(1, windows[wk][0], windows[wk][1]);
       if (Array.isArray(res.json?.items)) proposed.push(...res.json.items);
     }
     first ??= verdicts[0] ?? { ok: false };
@@ -399,9 +446,45 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       // death past the write checks exactly these: no matching, no guessing (51179)
       items.push({ ...final, predicate, ...(proposedPredicate ? { proposedPredicate } : {}), iri: `${ENTITY}assertion/${crypto.randomUUID()}` });
     }
+    // #2291: the outcome describes the main reading. The targeted pass is a second look: its rejections are recorded and
+    // published like any other, and never turn a complete reading partial (complete and partial decide whether a sharer's
+    // re-run is allowed, #1900, so they describe the reading the sharer asked for)
+    const mainRejected = rejected.length;
+    // #2291: the targeted pass. One call per unclaimed stretch, run under the same limiter, read back in stretch order. Its
+    // items are validated like any other, with NO span repair: the bound is one call per stretch, and it is a hard bound.
+    // a second look is for a WHOLE reading that kept claims: a reading that kept none stays failed (complete would close its
+    // re-run, #1900), and a reading with a hole (a failed or unread window) is partial already (review 8620eb9c)
+    const lookAgain = items.length > 0 && failedWindows === 0 && unreadWindows === 0;
+    const found = !lookAgain ? [] : claimGaps(source.blocks, { anchored: new Set(items.map((it) => it.block)), answered: (i) => answeredBlock[i] === 1,
+      synthetic: source.synthetic, minChars: gapMinChars, maxChars: windowChars });
+    const room = Math.max(0, Math.min(gapMaxCalls, maxCalls - made - 1));
+    const asked = found.slice(0, room);
+    const gapAnswers = await Promise.all(asked.map((g) => limiter.run(() => call(body(modelKey, prompt, GAP_PREFACE + numberedWindow(source.blocks, [g.from, g.to]))))));
+    const emptyByJudgment = []; let gapFilled = 0; let gapFailed = 0;
+    for (const [k, g] of asked.entries()) {
+      const res = gapAnswers[k];
+      if (!res || !res.ok) { gapFailed += 1; if (res) counters.providerFailures += 1; continue; }
+      let kept = 0;
+      for (const it of Array.isArray(res.json?.items) ? res.json.items : []) {
+        proposed.push(it);
+        // an item outside its stretch is held to the stretch: the pass was asked about these blocks only
+        const v = Number.isInteger(it?.block) && (it.block < g.from || it.block >= g.to)
+          ? { ok: false, reason: 'bad-block', detail: `block ${it.block} is outside the stretch ${g.from}..${g.to - 1} the pass was asked about` }
+          : validateItem(it, source.blocks, source.synthetic);
+        if (!v.ok) { if (v.reason === 'span-mismatch') counters.spanInventions += 1; rejected.push({ reason: v.reason, detail: v.detail, item: it }); continue; }
+        const { predicate, proposedPredicate } = tripleOf(it);
+        items.push({ ...it, predicate, ...(proposedPredicate ? { proposedPredicate } : {}), iri: `${ENTITY}assertion/${crypto.randomUUID()}` });
+        kept += 1;
+      }
+      if (kept > 0) gapFilled += 1; else emptyByJudgment.push({ from: g.from, to: g.to, chars: g.chars, verdict: 'empty-by-judgment' });
+    }
+    // the targeted pass's claims follow the window pass's, so the window pass publishes exactly what it published before
+    const capped = found.length > asked.length ? `${found.length - asked.length} of ${found.length} unclaimed stretches not asked (cap: `
+      + `${room < gapMaxCalls ? `the call limit of ${maxCalls}, one call kept for the synopsis` : `${gapMaxCalls} per run`})` : null;
+    const gaps = { ...(lookAgain ? {} : { skipped: items.length === 0 ? 'the reading kept no claims' : 'the reading has a hole (a failed or unread window)' }), found: found.length, asked: asked.length, filled: gapFilled, failed: gapFailed, emptyByJudgment, capped };
     // a window that failed is a hole in the reading: the run is partial, never complete (#2256)
     // a window never sent because of the call limit is a hole too
-    const outcome = items.length === 0 ? 'failed' : (rejected.length > 0 || failedWindows > 0 || unreadWindows > 0) ? 'partial' : 'complete';
+    const outcome = items.length === 0 ? 'failed' : (mainRejected > 0 || failedWindows > 0 || unreadWindows > 0) ? 'partial' : 'complete';
     // the title and synopsis are strings or nothing: the schema is closed, a number or a list is not a title (R10b)
     const named = (j) => ({ title: typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null,
       synopsis: typeof j?.synopsis === 'string' && j.synopsis.trim() ? j.synopsis.trim() : null });
@@ -418,7 +501,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     // #1870: the main call's verdict, for the report. With windows, a window that did not finish speaks for the run; else the first.
     const verdict = verdicts.find((v) => v.finished === false) ?? verdicts[0] ?? {};
     return { proposals: proposed.length, items, rejected, counters, repairs, outcome, title, synopsis, stopReason: verdict.stopReason ?? null,
-      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, retried: retriedWindows, synopsis: synopsisFrom },
+      finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, retried: retriedWindows, synopsis: synopsisFrom }, gaps,
       calls: { made, limit: maxCalls, unreadWindows, stopped: stopped ? `stopped at the call limit (${maxCalls})` : null } };
   }
 
@@ -446,7 +529,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const prior = await alreadyPublished(st);
     if (prior) {
       await runs.generated({ run: st.runId, iris: prior.map((p) => p.iri) });
-      return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null, calls: st.calls ?? null,
+      return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null, gaps: st.gaps ?? null, calls: st.calls ?? null,
         rejected: st.rejected.map((r, k) => ({ iri: `${st.runId}/rejected/${k + 1}`, reason: r.reason, item: r.item, detail: r.detail })) } };
     }
     const intention = await intentionFor({
@@ -465,6 +548,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       finished: st.finished ?? null,       // #1870: the verdict the failure count used (a missing reason can be false)
       // #2256: how many windows the source was read in, and how many calls failed
       windows: st.windows ?? null,
+      // #2291: the unclaimed stretches found, asked, filled, and those the model read and judged empty
+      gaps: st.gaps ?? null,
       // #2256: how many model calls the run made against its limit, and whether the limit stopped it
       calls: st.calls ?? null,
       rejected: intention.rejected.map((r, k) => ({ iri: r.iri, reason: r.reason, item: st.rejected[k].item, detail: st.rejected[k].detail })),

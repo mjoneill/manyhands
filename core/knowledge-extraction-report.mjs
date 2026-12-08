@@ -171,6 +171,16 @@ export function finishBody({ url, result, links = null, chars = null }) {
     const finish = typeof result?.stopReason === 'string' ? ` · model finished: ${result.stopReason}` : '';
     lines.push(`${proposals}span repairs ${repairs} · span inventions ${c.spanInventions ?? 0} · provider failures ${c.providerFailures ?? 0}${finish}`);
   }
+  // #2291: the pages the first reading left unclaimed, what a second look found, and what it judged empty. Shown only when
+  // there was something to look at, so a short source's post is unchanged.
+  const g = result?.gaps;
+  if (g && typeof g === 'object' && Number.isInteger(g.found) && g.found > 0) {
+    const empty = Array.isArray(g.emptyByJudgment) ? g.emptyByJudgment.length : 0;
+    // the ranges, so a reader can open the blocks and tell "rightly empty" from "missed" (review 8620eb9c)
+    const ranges = empty ? ` (blocks ${g.emptyByJudgment.slice(0, 6).map((e) => `${e.from}–${e.to - 1}`).join(', ')}${empty > 6 ? `, …${empty - 6} more` : ''})` : '';
+    lines.push(`second look at ${plural(g.found, 'unclaimed stretch', 'unclaimed stretches')}: ${g.filled ?? 0} gave claims · ${empty} read and judged empty${ranges}`
+      + `${g.failed ? ` · ${g.failed} failed` : ''}${g.capped ? ` · ⚠️ ${g.capped}` : ''}`);
+  }
   // #1870: the warning keys on the same verdict the failure count used, so a MISSING finish reason (finished:false) is
   // called out too, not left as an unexplained "provider failures 1".
   const unfinished = result?.finished === false || (typeof result?.stopReason === 'string' && result.stopReason !== 'stop');
