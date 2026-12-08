@@ -203,4 +203,9 @@ test('#2291 P1 claimGaps: the threshold, reader-added headers on the boundary, a
   const pieces = claimGaps(long, { anchored: new Set(), answered: all, minChars: 3000, maxChars: 12000 });
   assert.deepEqual(pieces.map((p) => [p.from, p.to, p.chars]), [[0, 61, 6100], [61, 121, 6000]]);
   for (const q of pieces) assert.ok(q.chars >= 3000);
+  // the reviewer's probe (4c8931c7): a joined source whose page 1 ends in a long block, then the reader's page header, then
+  // page 2's anchored first block. The header is never a piece of its own: no call on a lone header, no 0-character record
+  const joined = [...Array.from({ length: 6 }, () => 'y'.repeat(1000)), 'z'.repeat(7000), '== page 2 ==', 'page two opens here'];
+  assert.deepEqual(claimGaps(joined, { anchored: new Set([8]), answered: all, synthetic: [7], minChars: 3000, maxChars: 12000 }),
+    [{ from: 0, to: 8, chars: 13000 }]);
 });

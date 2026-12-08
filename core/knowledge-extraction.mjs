@@ -153,7 +153,8 @@ export function claimGaps(blocks, { anchored, answered, synthetic = null, minCha
         piece += len; run += len;
         if (cut < k && run >= (chars * cut) / k) { out.push({ from: start, to: i + 1, chars: piece }); start = i + 1; piece = 0; cut += 1; }
       }
-      if (start < to) out.push({ from: start, to, chars: piece });
+      // a tail of only reader-added headers holds no text to ask about: it joins the piece before it (review 4c8931c7)
+      if (start < to) { if (piece === 0 && out.length && out.at(-1).to === start) out.at(-1).to = to; else out.push({ from: start, to, chars: piece }); }
     }
     from = -1; chars = 0;
   };
