@@ -167,7 +167,10 @@ export function finishBody({ url, result, links = null, chars = null }) {
   const c = result?.counters;
   if (c && typeof c === 'object') {
     const proposals = Number.isInteger(result?.proposals) ? `${result.proposals} proposed · ` : '';
-    const repairs = Number.isInteger(result?.repairs) ? result.repairs : 'not counted';
+    // #2297: { asked, fixed, notAsked }; a checkpoint from before it carries the plain count of calls
+    const rp = result?.repairs;
+    const repairs = Number.isInteger(rp) ? rp
+      : rp && Number.isInteger(rp.asked) ? `${rp.asked} asked, ${rp.fixed ?? 0} fixed${rp.notAsked ? `, ${rp.notAsked} not asked` : ''}` : 'not counted';
     // #1867: the main call's finish reason, when the provider gave one ("stop" = the model finished on its own)
     const finish = typeof result?.stopReason === 'string' ? ` · model finished: ${result.stopReason}` : '';
     lines.push(`${proposals}span repairs ${repairs} · span inventions ${c.spanInventions ?? 0} · provider failures ${c.providerFailures ?? 0}${finish}`);

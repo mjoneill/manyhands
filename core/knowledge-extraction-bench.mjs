@@ -194,7 +194,9 @@ export function createBench({ graphClient, model, registry, fetchSource, readFil
     const s = scoreText({ text: got.text, spans: spansByRun.get(r.runId) ?? [], pages: multi ? { read, total: multi.total, note: multi.note } : null });
     const cut = r.calls?.stopped && left < MAX_CALLS;
     return { url, score: s.score, why: s.why + (cut ? ' (cut short: the whole-run limit)' : ''), outcome: r.outcome, calls: calls - before, ...(file ? { readFrom: file } : {}),
-      windows: r.windows ?? null, published: r.published?.length ?? 0, pagesRead: read, chars: got.text.length, cutByRunLimit: Boolean(cut) };
+      windows: r.windows ?? null, published: r.published?.length ?? 0,
+      // #2297: the run's own counters, so a re-bench reads repairs and the second look exactly, not from token sizes
+      repairs: r.repairs ?? null, gaps: r.gaps ? { found: r.gaps.found, asked: r.gaps.asked, filled: r.gaps.filled, failed: r.gaps.failed, empty: r.gaps.emptyByJudgment?.length ?? 0, ...(r.gaps.skipped ? { skipped: r.gaps.skipped } : {}), ...(r.gaps.capped ? { capped: r.gaps.capped } : {}) } : null, pagesRead: read, chars: got.text.length, cutByRunLimit: Boolean(cut) };
   }
 
   async function run(urls) {

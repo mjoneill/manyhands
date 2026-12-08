@@ -118,7 +118,8 @@ test('#2273 C5 span repairs run under the same bound and land on the right items
   // a repaired span is validated against ITS item's block, so a repair landing on the wrong item would be rejected
   assert.equal(r.outcome, 'complete', 'every repair landed on its own item');
   assert.equal(r.published.length, repairs.length, 'one published claim per repaired window');
-  assert.equal(r.repairs, repairs.length);
+  assert.equal(r.repairs.asked, repairs.length);   // #2297: { asked, fixed, notAsked }
+  assert.equal(r.repairs.fixed, repairs.length);
   assert.deepEqual(blocksOf(r), [...blocksOf(r)].sort((x, y) => x - y), 'still in block order');
 });
 

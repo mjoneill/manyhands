@@ -250,7 +250,7 @@ test('I3: a span the model got wrong costs ONE repair call, and the run says how
   const source = ingestSource({ text: ARTICLE, url, contentUrl: url });
   const r = await extractor.run({ source, modelKey: 'fake-a', prompt: 'p' });
   assert.equal(calls, 2, 'one first pass + one repair');
-  assert.equal(r.repairs, 1);
+  assert.deepEqual(r.repairs, { asked: 1, fixed: 1, notAsked: 0 });   // #2297: asked, fixed, notAsked
   assert.equal(r.published.length, 2, 'the repaired item published');
-  assert.match(finishBody({ url, result: r }), /span repairs 1 · span inventions 0/);
+  assert.match(finishBody({ url, result: r }), /span repairs 1 asked, 1 fixed · span inventions 0/);
 });

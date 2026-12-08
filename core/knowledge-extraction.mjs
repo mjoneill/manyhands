@@ -383,7 +383,9 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
   async function extract(st) {
     const { source, modelKey, prompt } = st;
     const counters = { spanInventions: 0, providerFailures: 0 };
-    let repairs = 0;   // #1862: model calls spent re-asking for a verbatim span (kept OUT of the R6 counters: a cost, not a score)
+    // #1862: model calls spent re-asking for a verbatim span (kept OUT of the R6 counters: a cost, not a score). #2297: counted as
+    // asked (calls made), fixed (the repaired span then validated) and notAsked (a mismatch the limit left no call for)
+    const repairs = { asked: 0, fixed: 0, notAsked: 0 };
     // #2256: every call goes through `call`, which refuses past maxCalls. A refused call is not a provider failure: nothing was sent.
     let made = 0; let stopped = false;
     const call = async (b) => { if (made >= maxCalls) { stopped = true; return null; } made += 1; return send(b); };
@@ -426,19 +428,38 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       + `verbatim substring of that block. Return the SAME item (same subject, predicate, object, type) with a span copied `
       + `exactly from the block, as {"items":[item]}.\n\nItem: ${JSON.stringify(it)}`));
     const checked = proposed.map((it) => validateItem(it, source.blocks, source.synthetic));
-    const repaired = await Promise.all(proposed.map((it, k) => (!checked[k].ok && checked[k].reason === 'span-mismatch'
-      ? limiter.run(() => repairAsk(it)) : undefined)));
+    // #2297: reserve first. On a long source with many mismatches, repairs spent the whole limit and the second look (#2291)
+    // and the closing synopsis got nothing. So before any repair, hold back the closing call (more than one window) plus one
+    // call per stretch a second look would ask, up to gapMaxCalls. The stretches are estimated from the claims valid BEFORE
+    // repair (a repair changes only a span, never its block), so it is an estimate: a repaired claim can split a stretch, and
+    // the second look's own cap still applies. With nothing valid before repair, nothing is reserved: repairs are then the
+    // only way to any claim, and a closing call or a second look would have nothing to work from.
+    const validBefore = new Set(proposed.filter((_, k) => checked[k].ok).map((it) => it.block));
+    const couldLookAgain = validBefore.size > 0 && failedWindows === 0 && unreadWindows === 0;
+    const stretches = couldLookAgain ? claimGaps(source.blocks, { anchored: validBefore, answered: (i) => answeredBlock[i] === 1,
+      synthetic: source.synthetic, minChars: gapMinChars, maxChars: windowChars }).length : 0;
+    const reserve = validBefore.size === 0 ? 0 : (windows.length > 1 ? 1 : 0) + Math.min(gapMaxCalls, stretches);
+    let repairBudget = Math.max(0, maxCalls - made - reserve);
+    // the first mismatches IN ITEM ORDER get the budget, so which items are repaired does not depend on timing
+    const toRepair = proposed.map((it, k) => {
+      if (checked[k].ok || checked[k].reason !== 'span-mismatch') return false;
+      if (repairBudget === 0) { repairs.notAsked += 1; return false; }
+      repairBudget -= 1; return true;
+    });
+    const repaired = await Promise.all(proposed.map((it, k) => (toRepair[k] ? limiter.run(() => repairAsk(it)) : undefined)));
+    // a mismatch left without a call is the limit stopping the run, as a refused call is: the run says so
+    if (repairs.notAsked > 0) stopped = true;
     for (const [k, it] of proposed.entries()) {
       let v = checked[k];
       let final = it;
       if (!v.ok && v.reason === 'span-mismatch') {
         // ONE bounded repair: re-ask for a verbatim span of the named block. Never a loop. Past the call limit, none.
         const again = repaired[k];
-        if (again) repairs += 1;
+        if (again) repairs.asked += 1;
         if (again && !again.ok) counters.providerFailures += 1;
         const fixed = again?.ok && Array.isArray(again.json?.items) ? again.json.items[0] : null;
         // the repair may change ONLY the span (51171 finding 2): subject, predicate, object and type stay the item's own
-        if (fixed && typeof fixed.span === 'string') { const cand = { ...it, span: fixed.span }; const v2 = validateItem(cand, source.blocks, source.synthetic); if (v2.ok) { final = cand; v = v2; } }
+        if (fixed && typeof fixed.span === 'string') { const cand = { ...it, span: fixed.span }; const v2 = validateItem(cand, source.blocks, source.synthetic); if (v2.ok) { final = cand; v = v2; repairs.fixed += 1; } }
       }
       if (!v.ok) {
         if (v.reason === 'span-mismatch') counters.spanInventions += 1;
