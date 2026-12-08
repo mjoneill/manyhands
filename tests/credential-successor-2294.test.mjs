@@ -42,6 +42,8 @@ const NOW = '2026-12-08T12:00:00.000Z';
 const at = (h) => new Date(Date.parse(NOW) + h * H).toISOString();
 const inH = (h) => new Date(Date.now() + h * H).toISOString();
 const cred = (over = {}) => ({ tokenHash: hashToken(mintToken()), scope: 'act', issuedAt: at(-24 * 30), expiresAt: at(24 * 30), issuedBy: 'test', revokedAt: null, note: null, ...over });
+// the SERVED rows (E1, E2) run against a real-clock server: every date in them is relative to the real clock, never to NOW (#1696)
+const credLive = (over = {}) => ({ tokenHash: hashToken(mintToken()), scope: 'act', issuedAt: inH(-24 * 30), expiresAt: inH(24 * 30), issuedBy: 'test', revokedAt: null, note: null, ...over });
 
 const dirs = [];
 after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -118,9 +120,9 @@ test('#2294 L1 lapsedCredentialSeats names exactly the lapsed keys with a live s
 
 test('#2294 E1 SERVED: /api/checks reads the seat\'s posts — renewed and posting is not a row; renewed and silent is', async () => {
   const file = tokens({
-    posting: { credentials: [cred({ expiresAt: inH(-2) }), cred({ expiresAt: inH(24 * 27) })] },
-    silent: { credentials: [cred({ expiresAt: inH(-2) }), cred({ expiresAt: inH(24 * 27) })] },
-    soon: { credentials: [cred({ expiresAt: inH(10) }), cred({ expiresAt: inH(24 * 27) })] },
+    posting: { credentials: [credLive({ expiresAt: inH(-2) }), credLive({ expiresAt: inH(24 * 27) })] },
+    silent: { credentials: [credLive({ expiresAt: inH(-2) }), credLive({ expiresAt: inH(24 * 27) })] },
+    soon: { credentials: [credLive({ expiresAt: inH(10) }), credLive({ expiresAt: inH(24 * 27) })] },
   });
   const srv = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_SEAT_TOKENS: file } });
   try {
@@ -136,8 +138,8 @@ test('#2294 E1 SERVED: /api/checks reads the seat\'s posts — renewed and posti
 
 test('#2294 E2 SERVED, unit ON: a post that lives only in the graph clears the renewed seat\'s lapsed key', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)' }, async () => {
   const file = tokens({
-    posting: { credentials: [cred({ expiresAt: inH(-2) }), cred({ expiresAt: inH(24 * 27) })] },
-    silent: { credentials: [cred({ expiresAt: inH(-2) }), cred({ expiresAt: inH(24 * 27) })] },
+    posting: { credentials: [credLive({ expiresAt: inH(-2) }), credLive({ expiresAt: inH(24 * 27) })] },
+    silent: { credentials: [credLive({ expiresAt: inH(-2) }), credLive({ expiresAt: inH(24 * 27) })] },
   });
   const DSID = 'c2294-test';
   const store = tmpStore('c2294-store-');
