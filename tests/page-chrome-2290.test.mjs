@@ -24,6 +24,11 @@
  *   C7 role="navigation" on a <div> inside <main> is dropped like a <nav>
  *   C8 THE SEAM     the real fetcher (createFetcher, with its request injected) serves C1's page as article text
  *   C9 NOT HTML     a text/plain body is returned exactly as served
+ *   C10 APP SHELL   a page whose one <main> holds only a login shell, with the post OUTSIDE it (a social post served
+ *                   without script, measured on the live rescore): a kept part under the hollow floor means the rule
+ *                   picked the wrong element, so it falls through; the post is kept
+ *   C11 NOTHING QUALIFIES  every candidate is hollow: the page's full text is returned, unstripped (the intake's own
+ *                   hollow check then decides), never an empty string
  *
  * NOT COVERED, by name: a cookie banner INSIDE <main> with no landmark tag (unreachable by this rule); lists inside the
  * article body (a separate decision on the card); nested <main>; malformed markup beyond an unclosed tag.
@@ -32,12 +37,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { articleText, createFetcher } from '../core/knowledge-extraction-fetch.mjs';
 
+// a real article is longer than the intake's hollow floor (700 characters); every kept part below carries one paragraph of it
+const FILL = `<p>${Array.from({ length: 16 }, (_, i) => `Body sentence ${i} adds one more ordinary line of the article itself.`).join(' ')}</p>`;
+
 const BLOG = `<!doctype html><html><head><title>Clearer results for long questions</title></head><body>
 <header class="site"><a href="/">Search Central</a><nav><a href="/docs">Docs</a><a href="/blog">Blog</a></nav></header>
 <div class="cookie-consent">This site uses cookies. <a href="/privacy">Learn more</a> <button>OK</button></div>
 <main>
   <article>
-    <h1>Clearer results for long questions</h1>
+    <h1>Clearer results for long questions</h1>${FILL}
     <p>Starting this month, long questions are matched against whole passages instead of single terms.</p>
     <aside class="note"><p>Note: pages that already answer the question in one paragraph benefit most.</p></aside>
     <p>Site owners do not need to change anything.</p>
@@ -52,7 +60,7 @@ const COOKBOOK = `<html><head><title>Orchestrating two agents</title></head><bod
 <header><nav><a href="/">Cookbook</a><a href="/topics">Topics</a></nav></header>
 <main>
   <nav class="toc"><a href="#setup">Setup</a><a href="#handoff">Handoff</a><a href="#wrap">Wrap-up</a></nav>
-  <article><h1>Orchestrating two agents</h1>
+  <article><h1>Orchestrating two agents</h1>${FILL}
     <h2 id="setup">Setup</h2><p>Give each agent one job and one tool.</p>
     <h2 id="handoff">Handoff</h2><p>The first agent passes a short summary, never its whole transcript.</p>
   </article>
@@ -62,25 +70,25 @@ const PAPER = `<html><head><title>A study of agent conversations</title></head><
 <div class="dialog" role="dialog">Report an issue. Description: <button>Submit</button></div>
 <nav class="ltx_TOC"><a href="#S1">1 Introduction</a><a href="#S2">2 Method</a></nav>
 <div class="header-bar"><a href="/">Back to the archive</a> <a href="/pdf">Download PDF</a></div>
-<article class="ltx_document"><h1>A study of agent conversations</h1>
+<article class="ltx_document"><h1>A study of agent conversations</h1>${FILL}
   <section id="S1"><h2>1 Introduction</h2><p>Agents that converse can divide a task without a central planner.</p></section>
   <section id="S2"><h2>2 Method</h2><p>We ran forty paired sessions and coded every handoff.</p></section>
 </article></body></html>`;
 
 const CONTROL = `<html><head><title>Writing a privacy policy</title></head><body><nav><a href="/">Home</a></nav>
-<main><article><p>Every app that asks users to log in needs a privacy policy that says what is kept.</p></article></main>
+<main><article><p>Every app that asks users to log in needs a privacy policy that says what is kept.</p>${FILL}</article></main>
 <footer>Privacy policy · Log in</footer></body></html>`;
 
 const BARE = `<html><head><title>Plain page</title></head><body>
 <header><a href="/">Home</a></header><nav><a href="/a">A</a></nav>
-<p>The only paragraph that matters.</p><aside><p>A related remark worth keeping.</p></aside>
+<p>The only paragraph that matters.</p>${FILL}<aside><p>A related remark worth keeping.</p></aside>
 <footer>Contact · Log in</footer></body></html>`;
 
 const TWO_MAINS = `<html><head><title>Two mains</title></head><body>
-<main><p>First body paragraph.</p></main><main><p>Second body paragraph.</p></main><footer>Footer text</footer></body></html>`;
+<main><p>First body paragraph.</p>${FILL}</main><main><p>Second body paragraph.</p></main><footer>Footer text</footer></body></html>`;
 
 const ROLE_NAV = `<html><head><title>Role nav</title></head><body><main>
-<div role="navigation"><a href="#a">Jump A</a><a href="#b">Jump B</a></div><p>Body text stays.</p></main></body></html>`;
+<div role="navigation"><a href="#a">Jump A</a><a href="#b">Jump B</a></div><p>Body text stays.</p>${FILL}</main></body></html>`;
 
 const has = (t, s) => t.includes(s);
 
@@ -145,4 +153,20 @@ test('#2290 C9 NOT HTML: a text/plain body is returned exactly as served', async
   const body = 'Blog archive\nfirst line\n<nav>not markup here</nav>';
   const got = await fetcherFor(body, 'text/plain')('https://example.com/a.txt');
   assert.equal(got.text, body);
+});
+
+const POST = Array.from({ length: 12 }, (_, i) => `Sentence ${i} of the post says one more thing about how the team runs its learning loop.`).join(' ');
+const SHELL = `<html><head><title>Someone on Site: "A post"</title></head><body>
+<main><div>Article</div><div>Log in Sign up</div><div>Conversation</div></main>
+<div class="timeline"><div data-testid="post"><p>${POST}</p></div></div></body></html>`;
+
+test('#2290 C10 APP SHELL: a <main> that holds only a login shell is hollow, so the rule falls through and the post outside it is kept', () => {
+  const t = articleText(SHELL);
+  assert.ok(has(t, 'Sentence 0 of the post') && has(t, 'Sentence 11 of the post'), `the post is kept: ${JSON.stringify(t.slice(0, 200))}`);
+});
+
+test('#2290 C11 NOTHING QUALIFIES: when every candidate is hollow, the whole page text is returned unstripped, never empty', () => {
+  const tiny = '<html><head><title>Tiny</title></head><body><header>Site</header><main><p>One short line.</p></main><footer>Foot</footer></body></html>';
+  const t = articleText(tiny);
+  assert.ok(has(t, 'One short line.') && has(t, 'Site') && has(t, 'Foot'), `unstripped: ${JSON.stringify(t)}`);
 });

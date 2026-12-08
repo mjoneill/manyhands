@@ -129,14 +129,22 @@ function onlyInner(html, name) {
   const span = elementSpan(html, opens[0].index, name);
   return span ? html.slice(span.innerStart, span.innerEnd) : null;
 }
+// The intake's hollow floor (#2256 B2): a text under it is "often page chrome". A kept part this short means the rule
+// picked the wrong element (an app shell's <main> holding only "Log in Sign up", with the post OUTSIDE it, measured on
+// the live rescore), so the next candidate is tried; when none reaches it, the page is returned unstripped.
+export const ARTICLE_MIN_CHARS = 700;
 export function mainContentHtml(html) {
   const s = String(html).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
   const title = (s.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
-  let kept = onlyInner(s, 'main') ?? onlyInner(s, 'article');
-  if (kept == null) kept = removeElements(removeElements(onlyInner(s, 'body') ?? s, openTag('header'), 'header'), openTag('footer'), 'footer');
-  kept = removeElements(kept, openTag('nav'), 'nav');
-  kept = removeElements(kept, /<([a-zA-Z][\w-]*)\b[^>]*\brole\s*=\s*["']?navigation\b[^>]*>/gi);
-  return (title && !/<title[\s>]/i.test(kept) ? `<title>${title}</title>` : '') + kept;
+  const tidy = (k) => removeElements(removeElements(k, openTag('nav'), 'nav'), /<([a-zA-Z][\w-]*)\b[^>]*\brole\s*=\s*["']?navigation\b[^>]*>/gi);
+  const body = onlyInner(s, 'body') ?? s;
+  const candidates = [onlyInner(s, 'main'), onlyInner(s, 'article'), removeElements(removeElements(body, openTag('header'), 'header'), openTag('footer'), 'footer')];
+  for (const c of candidates) {
+    if (c == null) continue;
+    const kept = tidy(c);
+    if (htmlToText(kept).length >= ARTICLE_MIN_CHARS) return (title && !/<title[\s>]/i.test(kept) ? `<title>${title}</title>` : '') + kept;
+  }
+  return s;   // nothing reaches the floor: the whole page, unstripped; the intake's own hollow check decides
 }
 /** What the extractor and the scorer read from an HTML page: its article, as text (#2290). */
 export const articleText = (html) => htmlToText(mainContentHtml(html));
