@@ -65,6 +65,23 @@ export const MAX_RERUNS = 3;
 export const MAX_LINK_TRIES = 3;
 export const MAX_LINK_RETRIES_PER_TICK = 2;
 
+/**
+ * Keep a fetched source on disk: its text as <hash>.txt (what the Source points at) and, for an HTML page, the raw page
+ * as <hash>.html under the SAME hash (#2290), so a later change to how a page becomes text can be measured on exactly
+ * what was fetched. The first fetch is the record: neither file is ever rewritten, but a missing .html is added.
+ */
+export function keepSource({ sourcesDir, text, raw = null }) {
+  fs.mkdirSync(sourcesDir, { recursive: true });
+  const h = sha256(text);
+  const file = path.join(sourcesDir, `${h}.txt`);
+  if (!fs.existsSync(file)) fs.writeFileSync(file, text);
+  if (typeof raw === 'string') {
+    const page = path.join(sourcesDir, `${h}.html`);
+    if (!fs.existsSync(page)) fs.writeFileSync(page, raw);
+  }
+  return `file://${path.resolve(file)}`;
+}
+
 export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fetchSource, extractor, modelKey, prompt, sharers, limit = 200, allowHttp = false, fetchImpl = fetch, now = () => new Date().toISOString(), actor = 'extractor', log = (line) => process.stderr.write(`${line}\n`), report = null, link = null, minTextChars = HOLLOW_MIN_CHARS } = {}) {
   for (const [k, v] of Object.entries({ boardUrl, stateFile, sourcesDir, fetchSource, extractor, modelKey })) if (!v) throw new Error(`createIntake needs ${k}`);
   if (typeof prompt !== 'string') throw new Error('createIntake needs the prompt text');
@@ -248,12 +265,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
   }
 
   /** Keep the fetched bytes on disk; the Source points at them and carries their hash. */
-  function keep(text) {
-    fs.mkdirSync(sourcesDir, { recursive: true });
-    const file = path.join(sourcesDir, `${sha256(text)}.txt`);
-    if (!fs.existsSync(file)) fs.writeFileSync(file, text);
-    return `file://${path.resolve(file)}`;
-  }
+  const keep = (text, raw) => keepSource({ sourcesDir, text, raw });
 
   async function tick() {
     let st = readState();
@@ -356,7 +368,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         // a sharer's "re-run" is the way past it: they have looked, and the short text IS the source (review 5d5b255a)
         const hollow = asksRerun ? null : hollowReason(got.text, { minChars: minTextChars });
         if (hollow) { failed.push({ url, jobId, reason: hollow }); await tell({ kind: 'fail', url, reason: hollow, retry: false }); continue; }
-        const contentUrl = keep(got.text);
+        const contentUrl = keep(got.text, got.raw);
         const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), retrievedFrom: got.finalUrl ?? null, wasDerivedFrom: `${ENTITY}${post.id}` });
         // PENDING before the run, so a death mid-run leaves a record the next tick resumes from
         // #2265: the length read goes in the record too, so a resumed run's finish post can still say it
