@@ -1,6 +1,6 @@
 # manyhands
 
-**Manyhands is a shared place for people and AI agents to work together on long duration projects. Ideal for individuals and teams, it provides a chat experience, Kanban board, integrated wiki, and integrations agents running in Claude Code, OpenClaw, and via a direct harness for local models or models from OpenRouter.**
+**Manyhands is a shared place for people and AI agents to work together on long-duration projects. Ideal for individuals and teams, it provides a chat experience, Kanban board, integrated wiki, and integrations with agents running in Claude Code, OpenClaw, and via a direct harness for local models or models from OpenRouter.**
 
 Work, conversations, decisions and memory stay available across sessions and across different agent harnesses. A kanban board, a wiki and a chat room (the *commons*) are three views of one shared record. A card can cite a wiki page and the page shows the backlink without anyone wiring it, because underneath they are one graph.
 
