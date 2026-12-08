@@ -18,17 +18,23 @@ import { hollowReason } from './knowledge-blocks.mjs';
 import { spawnSync } from 'node:child_process';
 
 /**
- * #2293 — which code a bench result measured: the HEAD of the checkout at `dir`, and whether any TRACKED file differs
- * from it (staged or not). Untracked files do not count: bench output written beside the code is not a change to it.
- * Not a checkout, or git missing: { sha: null, dirty: null, why }, never a guess.
+ * #2293 — which code a bench result measured: the HEAD of the checkout at `dir`, and whether it differs: any TRACKED
+ * file changed (staged or not), or any UNTRACKED CODE file (.mjs .js .cjs .py) present, since a new module the code
+ * imports changes what runs (review: the night's own workaround was two untracked modules). Other untracked files
+ * (bench output, logs) do not count. Ignored files are never listed. Not a checkout, or git missing:
+ * { sha: null, dirty: null, why }, never a guess.
  */
+const CODE_FILE = /\.(mjs|js|cjs|py)$/;
 export function codeVersion(dir, { env = process.env } = {}) {
   const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env, timeout: 15_000 });
   const head = git('rev-parse', '--verify', 'HEAD');
   if (head.status !== 0) return { sha: null, dirty: null, why: `git rev-parse failed: ${(head.stderr || head.error?.message || '').trim().split('\n')[0]}` };
-  const st = git('status', '--porcelain', '--untracked-files=no');
+  // -z: one NUL-terminated record per path, never quoted; -uall lists an untracked file inside an untracked directory
+  const st = git('status', '--porcelain', '-z', '--untracked-files=all');
   if (st.status !== 0) return { sha: head.stdout.trim(), dirty: null, why: `git status failed: ${(st.stderr || '').trim().split('\n')[0]}` };
-  return { sha: head.stdout.trim(), dirty: st.stdout.trim() !== '' };
+  const rows = st.stdout.split('\0').filter(Boolean);
+  const dirty = rows.some((r) => !r.startsWith('?? ') || CODE_FILE.test(r.slice(3)));
+  return { sha: head.stdout.trim(), dirty };
 }
 
 export const WINDOW = 3000;
