@@ -33,7 +33,7 @@ import { createGraphClient } from '../core/graph-client.mjs';
 import { DEFAULT_PROMPT, extractorRegistry } from '../core/knowledge-extraction.mjs';
 import { createOpenRouterModel, createRestBoard, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
 import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
-import { acceptedJobs, createBench } from '../core/knowledge-extraction-bench.mjs';
+import { acceptedJobs, createBench, codeVersion } from '../core/knowledge-extraction-bench.mjs';
 // the executor's startup contract (ready line, kill on a failed start, lock released on exit) lives with the tests that pin it
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from '../tests/helpers/graph-executor-proc.mjs';
 
@@ -87,6 +87,9 @@ const standIn = { async send(body) {
 } };
 
 async function main() {
+  // #2293 — read BEFORE the run: the result names the code that was loaded, not whatever the tree holds when it ends
+  const CODE = codeVersion(path.join(path.dirname(new URL(import.meta.url).pathname), '..'));
+  const codeTag = CODE.sha ? `code ${CODE.sha.slice(0, 8)} ${CODE.dirty === null ? 'dirty?' : CODE.dirty ? 'dirty' : 'clean'}` : `code unknown (${CODE.why})`;
   const predicates = await getJson('/api/predicates');
   const registry = extractorRegistry(predicates);   // the service's registry: unscoped predicates only (#2278), so the bench's prompt is the service's
   if (!registry.has('scrum:relatedTo')) die('the registry does not hold scrum:relatedTo');
@@ -114,13 +117,13 @@ async function main() {
       log: (r) => console.error(`  ${r.score === null ? ' -  ' : r.score.toFixed(2)}  ${String(r.calls).padStart(3)} calls  ${r.url.slice(0, 70)}  ${r.why.slice(0, 90)}`) });
     console.error(`extract-bench: ${urls.length} links, model ${DRY ? 'DRY RUN (stand-in)' : modelId}, at most ${MAX} calls`);
     const out = await bench.run(urls);
-    const result = { at: new Date().toISOString(), dryRun: DRY, modelKey: MODEL_KEY, model: modelId, ...out,
+    const result = { at: new Date().toISOString(), sha: CODE.sha, dirty: CODE.dirty, ...(CODE.why ? { codeWhy: CODE.why } : {}), dryRun: DRY, modelKey: MODEL_KEY, model: modelId, ...out,
       tokens: { in: ledgerRows.reduce((a, r) => a + (r.tokensIn ?? 0), 0), out: ledgerRows.reduce((a, r) => a + (r.tokensOut ?? 0), 0) }, ledger: ledgerRows };
     if (OUT) fs.writeFileSync(OUT, `${JSON.stringify(result, null, 1)}\n`);
     for (const s of [...out.sources].sort((a, b) => (a.score ?? -1) - (b.score ?? -1))) console.log(`${s.score === null ? ' -  ' : s.score.toFixed(2)}  ${s.url.slice(0, 80).padEnd(80)}  ${s.why}`);
     console.log(out.complete
-      ? `\nH = ${out.H.toFixed(3)} over ${out.n} links, ${out.calls} model calls${DRY ? '   (DRY RUN: a stand-in model, not a score)' : ''}`
-      : `\nINCOMPLETE: ${out.ran} of ${out.n} links ran before the ${MAX}-call limit; their mean is ${out.Hpartial?.toFixed(3)} (Hpartial, not H)`);
+      ? `\nH = ${out.H.toFixed(3)} over ${out.n} links, ${out.calls} model calls, ${codeTag}${DRY ? '   (DRY RUN: a stand-in model, not a score)' : ''}`
+      : `\nINCOMPLETE: ${out.ran} of ${out.n} links ran before the ${MAX}-call limit; their mean is ${out.Hpartial?.toFixed(3)} (Hpartial, not H), ${codeTag}`);
   } finally { await stop(); }
 }
 

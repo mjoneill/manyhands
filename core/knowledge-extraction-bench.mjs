@@ -15,6 +15,21 @@
 import crypto from 'node:crypto';
 import { createExtractor, ingestSource, MAX_CALLS, checkReasoning } from './knowledge-extraction.mjs';
 import { hollowReason } from './knowledge-blocks.mjs';
+import { spawnSync } from 'node:child_process';
+
+/**
+ * #2293 — which code a bench result measured: the HEAD of the checkout at `dir`, and whether any TRACKED file differs
+ * from it (staged or not). Untracked files do not count: bench output written beside the code is not a change to it.
+ * Not a checkout, or git missing: { sha: null, dirty: null, why }, never a guess.
+ */
+export function codeVersion(dir, { env = process.env } = {}) {
+  const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env, timeout: 15_000 });
+  const head = git('rev-parse', '--verify', 'HEAD');
+  if (head.status !== 0) return { sha: null, dirty: null, why: `git rev-parse failed: ${(head.stderr || head.error?.message || '').trim().split('\n')[0]}` };
+  const st = git('status', '--porcelain', '--untracked-files=no');
+  if (st.status !== 0) return { sha: head.stdout.trim(), dirty: null, why: `git status failed: ${(st.stderr || '').trim().split('\n')[0]}` };
+  return { sha: head.stdout.trim(), dirty: st.stdout.trim() !== '' };
+}
 
 export const WINDOW = 3000;
 export const MIN_CHARS = 700;
