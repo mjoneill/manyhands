@@ -38,6 +38,7 @@ import { runToolLoop } from './tool-loop.mjs';
 import { readWithheldState, writePending, clearPending, preservePending, handBackFromState, defaultWithheldStatePath, isBareDecline } from './withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded per-seat local record of every withheld reply
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
+import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -400,20 +401,9 @@ export function deliveryOutcome(r, deliveries) {
   return { state: 'failed', note: r?.reason ?? 'halted', ...modelCall };
 }
 
-/**
- * #1346 — which wake rules are IN FORCE for this agent. In channel mode every
- * post reaches the seat through its delivery record, so a mention wake would
- * answer the same message twice and a schedule wake has no job — the room is
- * the clock. Assignment stays: a card assigned to a resident is an obligation,
- * never enters the fanout, and would otherwise wait for the next unrelated
- * post to drain the inbox. Wake mode is untouched.
- */
-export function effectiveWakeOn(agent) {
-  // #1363 — an explicit empty list is an explicit choice: not woken. Only a
-  // record that carries no list at all gets the default. Decision fc4cfeef.
-  const on = Array.isArray(agent?.wakeOn) ? agent.wakeOn : ['mention'];
-  return agent?.deliveryMode === 'channel' ? on.filter((k) => k === 'assignment') : on;
-}
+// #1346 — effectiveWakeOn lives in ./wake-rules.mjs (#2308: the board's wake nudge reads the same rule) and is
+// re-exported here, so every existing importer of guest-loop keeps working.
+export { effectiveWakeOn };
 
 /** How a wake introduces itself to the model, by kind. */
 /**

@@ -12,13 +12,15 @@
  * which #1954's stripCode removes before mentions are read. The words stay readable; nobody is addressed.
  */
 import { mentionTokens } from './people.mjs';
+import { effectiveWakeOn } from './wake-rules.mjs';
 
 // Only a RETIRED seat is never woken: scripts/guest-once.mjs refuses to wake one and leaves it out of its residents.
 // Nothing on the wake path reads `resting`, so a resting seat counts as woken: the nudge over-warns rather than under.
 const NOT_WOKEN_STATES = new Set(['retired']);
 
 /**
- * The seats that a mention wakes: agents whose `wakeOn` includes `mention` and who are not retired.
+ * The seats that a mention wakes: agents whose effective wake rules (effectiveWakeOn) include `mention` and who are
+ * not retired.
  * `agents` is the wire shape ({ seatKey, wakeOn, state }) or the stored one (`scrum:` keys).
  */
 export function wokenByMention(agents) {
@@ -26,10 +28,10 @@ export function wokenByMention(agents) {
   for (const a of Array.isArray(agents) ? agents : []) {
     if (!a || typeof a !== 'object') continue;
     const seat = a.seatKey ?? a['scrum:seatKey'];
-    const wakeOn = a.wakeOn ?? a['scrum:wakeOn'];
     const state = a.state ?? a['scrum:state'];
-    // #1363 — a record that never chose gets the default ['mention']; an explicit [] is honoured.
-    const on = Array.isArray(wakeOn) ? wakeOn : ['mention'];
+    // The runner's own rule (#1346/#1363): the default ['mention'] for a record that never chose, an explicit []
+    // honoured, and in channel mode only `assignment` (the channel already delivers every post, so no mention wake).
+    const on = effectiveWakeOn({ wakeOn: a.wakeOn ?? a['scrum:wakeOn'], deliveryMode: a.deliveryMode ?? a['scrum:deliveryMode'] });
     if (typeof seat === 'string' && on.includes('mention') && !NOT_WOKEN_STATES.has(state)) out.add(seat.toLowerCase());
   }
   return out;

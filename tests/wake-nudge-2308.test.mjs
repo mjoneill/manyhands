@@ -53,6 +53,13 @@ test('U4 a retired seat is not woken, so no nudge; a resting one still is; an em
   assert.equal(wakeNudge({ text: '@gizmo hi', seats: SEATS, agents: [{ ...AGENTS[0], wakeOn: [] }] }), null, 'wakeOn []');
 });
 
+test('U8 a seat in channel mode is not woken by a mention (its channel already delivers every post): no nudge', () => {
+  // The runner's own rule (#1346, effectiveWakeOn): channel mode keeps only `assignment` from wakeOn.
+  assert.equal(wakeNudge({ text: '@gizmo hi', seats: SEATS, agents: [{ ...AGENTS[0], deliveryMode: 'channel' }] }), null, 'wire shape');
+  assert.equal(wakeNudge({ text: '@gizmo hi', seats: SEATS, agents: [{ 'scrum:seatKey': 'gizmo', 'scrum:wakeOn': ['mention'], 'scrum:deliveryMode': 'channel' }] }), null, 'stored shape');
+  assert.ok(wakeNudge({ text: '@gizmo hi', seats: SEATS, agents: [{ ...AGENTS[0], deliveryMode: 'wake' }] }), 'control: wake mode nudges');
+});
+
 test('U5 the display name and the key both match, each reported as written', () => {
   const n = wakeNudge({ text: '@Gizmo and @gizmo', seats: SEATS, agents: AGENTS });
   assert.deepEqual(n.woke, [{ seat: 'gizmo', matchedText: '@Gizmo' }], 'one seat, the first text that matched it');
