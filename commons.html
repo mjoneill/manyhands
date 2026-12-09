@@ -126,7 +126,7 @@
  <div data-page-shell>
   <div class="shell-head"><a href="/" data-product-mark title="manyhands — the board"><span class="mark-glyph">◆</span>manyhands</a><div id="app-nav"></div></div>
   <header>
-    <div class="head-row"><h1 id="title">💬 Commons</h1><span id="delivery-status" class="delivery-status" title="Channel delivery status"></span><button id="blocked-toggle" class="blocked-toggle" title="Cards with an unresolved raised hand (a 🚧 post on the card), anywhere on the board">🚧 Raised hands · 0</button><button id="talk-toggle" class="talk-toggle" type="button" title="#1401 — open a 1:1 with any seat about anything: a view of the room's stream filtered to one conversation. No card needed; the room can see it.">🗣 Talk with…</button><a id="back" class="scope-back" style="display:none"></a></div>
+    <div class="head-row"><h1 id="title">💬 Commons</h1><span id="delivery-status" class="delivery-status" title="Channel delivery status"></span><button id="blocked-toggle" class="blocked-toggle" title="Cards with an unresolved raised hand (a 🚧 post on the card), anywhere on the board">🚧 Raised hands · …</button><button id="talk-toggle" class="talk-toggle" type="button" title="#1401 — open a 1:1 with any seat about anything: a view of the room's stream filtered to one conversation. No card needed; the room can see it.">🗣 Talk with…</button><a id="back" class="scope-back" style="display:none"></a></div>
     <form id="talk-form" class="talk-form" hidden>
       <label>with <select id="talk-with" name="with" required></select></label>
       <label>about <input id="talk-title" name="title" type="text" maxlength="120" placeholder="one line — the next sprint, a question, anything" required></label>
@@ -145,7 +145,7 @@
        Both feed the same view; the Done button posts ✅ for raises, removes the label for label-based blocks. -->
   <aside id="blocked-panel" class="blocked-panel" aria-hidden="true">
     <div class="blocked-head"><b>🚧 Raised hands</b><button id="blocked-close" class="blocked-close" title="Close">✕</button></div>
-    <div id="blocked-list" class="blocked-list"></div>
+    <div id="blocked-list" class="blocked-list"><div class="blocked-empty">Loading the asks…</div></div>
   </aside>
 
   <script type="module">
@@ -795,10 +795,20 @@
         blockedToggle.textContent = `🚧 Raised hands · ${raises.length}`;
         blockedToggle.classList.toggle('has-items', raises.length > 0);
         renderBlocked(raises, cardById);
-      } catch (_) {
+      } catch (err) {
         // offline or refused — leave last state, and wait longer before trying again (never a retry every tick)
         blockedBackoffMs = Math.min(blockedBackoffMs ? blockedBackoffMs * 2 : 16000, 300000);
         blockedRetryAt = Date.now() + blockedBackoffMs;
+        // #2070 — with nothing loaded yet there IS no last state: the page's static "· 0" would claim a measured zero.
+        // Say what happened instead, so a failed read never reads as "nothing is waiting on you".
+        if (!blocked.loaded) {
+          blockedToggle.textContent = '🚧 Raised hands · ?';
+          blockedToggle.classList.remove('has-items');
+          const note = document.createElement('div');
+          note.className = 'blocked-empty';
+          note.textContent = `Couldn't load the asks (${String(err && err.message || err)}). Retrying in ${Math.round(blockedBackoffMs / 1000)} s.`;
+          blockedList.replaceChildren(note);
+        }
       } finally { blockedBusy = false; }
     }
     refreshBlocked();
