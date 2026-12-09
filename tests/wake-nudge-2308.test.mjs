@@ -156,7 +156,8 @@ test('R3 the raised-hand notice quoting a title and an ask with handles wakes no
 // which computes its answer in its own draft(). The document-path rows above do not reach it.
 test('R4 GRAPH PATH (the unit prod runs): the same post answers with wakeNudge, and the backticked one without', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)' }, async () => {
   const DSID = 'wake-2308';
-  const exec = await startExecutor({ store: tmpStore('wake2308-store-'), datasetId: DSID, create: true });
+  const store = tmpStore('wake2308-store-');
+  const exec = await startExecutor({ store, datasetId: DSID, create: true });
   const rest = await startRestServer({
     board: makeBoardFixture({ agents: [AGENT_ROW], postSeqEpoch: '11111111-2222-4333-8444-555555555555', nextPostSeq: 1 }),
     env: { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: DSID, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1' },
@@ -169,5 +170,5 @@ test('R4 GRAPH PATH (the unit prod runs): the same post answers with wakeNudge, 
     const quiet = await api(rest.baseUrl, 'POST', '/api/conversations', { body: 'who `@widget` is', author: 'ada' });
     assert.equal(quiet.status, 201, quiet.text);
     assert.equal(quiet.body.wakeNudge, undefined, quiet.text);
-  } finally { await rest.stop(); await killExecutor(exec); }
+  } finally { await rest.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); }   // the suite fails a new temp leak
 });
