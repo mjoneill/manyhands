@@ -76,6 +76,10 @@ export function stripCode(text) {
 
 export function extractMentions(text, seats = {}) {
   if (typeof text !== 'string') return [];
+  return mentionTokensWith(text, seatCanon(seats)).map((t) => t.seat);
+}
+
+function seatCanon(seats) {
   // key → key, and lowercased display name → key. Built per call because the
   // roster is small and a cached index is one more thing to invalidate.
   const canon = new Map();
@@ -93,13 +97,28 @@ export function extractMentions(text, seats = {}) {
       if (al && !canon.has(al)) canon.set(al, String(key).toLowerCase());
     }
   }
-  const found = new Set();
+  return canon;
+}
+
+/** #2308 — the mentions of `text` with the text that matched each: see mentionTokensWith. */
+export function mentionTokens(text, seats = {}) {
+  if (typeof text !== 'string') return [];
+  return mentionTokensWith(text, seatCanon(seats));
+}
+
+/**
+ * #2308 — each mention WITH the text that made it: `[{ seat, matchedText }]`, one per seat, the first text that matched
+ * it, in order. extractMentions is this list's seats, so the two cannot disagree about who a post mentions.
+ */
+function mentionTokensWith(text, canon) {
+  const out = new Map();
   for (const m of stripCode(text).matchAll(/@(\w+)/g)) {
     const hit = canon.get(m[1].toLowerCase());
-    if (hit) found.add(hit);
+    if (hit && !out.has(hit)) out.set(hit, m[0]);
   }
-  return [...found];
+  return [...out].map(([seat, matchedText]) => ({ seat, matchedText }));
 }
+
 
 export const PERSON_SOURCE_FIELDS = Object.freeze(['assignees', 'author', 'createdBy']);
 

@@ -58,6 +58,7 @@ import { REACTION_BATCH_MAX, normalizeReactionEmoji, topEmoji, TOP_DAYS, TOP_DAY
 import { BOARD_TOOLS } from './core/board-tools.mjs';
 import { resolveAttachedTo } from './core/attached-to.mjs'; // #761
 import { attachNudge } from './core/attach-nudge.mjs'; // #695
+import { wakeNudge, inertHandles } from './core/wake-nudge.mjs'; // #2308
 import { EventEmitter } from 'node:events';   // #2151 — the request a board post after a write is sent as
 import { withAttachmentFence, FENCE_BUSY, DEFAULT_WAIT_MS as DEFAULT_FENCE_WAIT_MS } from './core/attachment-fence.mjs';   // #1648
 import { promptGrantConflict, promptGrantWarning } from './core/prompt-grants.mjs'; // #1242
@@ -657,7 +658,8 @@ function claimAnnouncement(card, actor, action) {
   const others = (card.assignees || [])
     .filter(a => a && a !== actor && a !== 'unassigned');
   const who = others.length ? ` — assigned to ${others.map(a => `@${a}`).join(', ')}` : '';
-  const title = typeof card.title === 'string' && card.title ? ` “${card.title}”` : '';
+  // #2308 — the title is QUOTED: its handles are made inert, so a notice about a card never wakes a seat it names.
+  const title = typeof card.title === 'string' && card.title ? ` “${inertHandles(card.title)}”` : '';
   return `🔔 ${actor} ${action} #${card.shortId}${title}${who}`;
 }
 
@@ -10671,14 +10673,15 @@ function waitAskPost(card, b, roster) {
   const name = (roster && roster[b.person]?.name) || b.person;
   const oneLine = (t) => String(t).replace(/\s+/g, ' ').trim();
   const kind = b.kind ? b.kind : 'no kind';
-  const ask = b.note && oneLine(b.note) ? `ask: ${oneLine(b.note)}` : '⚠️ no ask written';
+  // #2308 — the title and the ask are QUOTED from the card: their handles are made inert, so the notice wakes nobody.
+  const ask = b.note && oneLine(b.note) ? `ask: ${inertHandles(oneLine(b.note))}` : '⚠️ no ask written';
   const by = b.openedBy ? ` (opened by ${b.openedBy})` : '';
   return {
     author: CLAIM_ANNOUNCER,
     attachedTo: card.id,
     // A retried delivery of the same opening replays instead of posting twice (the graph path keys on author+requestId).
     requestId: `wait-open-${crypto.createHash('sha256').update(`${card.id}|${b.person}|${b.openedAt || ''}`).digest('hex').slice(0, 40)}`,
-    body: `✋ #${card.shortId} "${oneLine(card.title || '')}" is now waiting on ${name}: ${kind} · ${ask}${by}. `
+    body: `✋ #${card.shortId} "${inertHandles(oneLine(card.title || ''))}" is now waiting on ${name}: ${kind} · ${ask}${by}. `
       + `${WAIT_ASK_QUESTION} If it does need ${name}: what do we recommend, and why?`,
   };
 }
@@ -14682,12 +14685,14 @@ async function handleCreateConversation(req, res) {
     // have to guess whose talk it is.
     let talkWith = null;
     let nudge = null;   // #695 — advice for the ANSWER only, computed from the same snapshot the post is resolved against
+    let wake = null;    // #2308 — who this post woke, for the answer only
     const created = await withWriteLock(async () => {
       const data = readBoard();
       assertPostSeqWritable(data);   // #1592 — a corrupt post sequence refuses the WHOLE write, before any change
       const ref = resolveAttachedTo(body.attachedTo, data.cards);
       if (!ref.ok) return { refused: ref.id };
       nudge = attachNudge({ body: body.body, attachedTo: ref.value, cards: data.cards });
+      wake = wakeNudge({ text: body.body, seats: currentRoster(data), agents: agentsOf(data) });
       const talk = resolveConversation(body.conversation, data);   // #1401
       if (!talk.ok) return { refusedTalk: talk.id, talkClosed: !!talk.closed };
       if (talk.value) talkWith = talksOf(data).find((e) => talkIdOf(e) === talk.value)?.['scrum:with'] ?? null;
@@ -14721,7 +14726,9 @@ async function handleCreateConversation(req, res) {
     const ignoredFields = unconsumedConversationFields(body);
     // #695 — like #843's ignoredFields, the nudge rides the response and is absent when it has nothing to say.
     const answer = ignoredFields.length ? { ...created, ignoredFields } : created;
-    sendJSON(res, 201, nudge ? { ...answer, attachNudge: nudge } : answer);
+    // #2308 — like attachNudge, present only when there is something to say.
+    const withWake = wake ? { ...answer, wakeNudge: wake } : answer;
+    sendJSON(res, 201, nudge ? { ...withWake, attachNudge: nudge } : withWake);
     recallAfterPost(created);   // #1689 — after the answer; it never touches it
   } catch (e) {
     if (e instanceof PostSeqStateCorrupt) return sendJSON(res, 500, e.body);   // #1592
@@ -14766,11 +14773,13 @@ async function createPostThroughGraph(res, body) {
   const postId = postWriteId(author, requestId);
   let talkWith = null;
   let nudge = null;   // #695 — the answer's advice, from the same snapshot draft() resolves against; never stored
+  let wake = null;    // #2308 — who this post woke, for the answer only
   // The post, minus its number and time, from exactly what the document path would store.
   const draft = (data) => {
     const ref = resolveAttachedTo(body.attachedTo, data.cards);
     if (!ref.ok) return { refused: ref.id };
     nudge = attachNudge({ body: body.body, attachedTo: ref.value, cards: data.cards });
+    wake = wakeNudge({ text: body.body, seats: currentRoster(data), agents: agentsOf(data) });
     const talk = resolveConversation(body.conversation, data);
     if (!talk.ok) return { refusedTalk: talk.id, talkClosed: !!talk.closed };
     if (talk.value) talkWith = talksOf(data).find((e) => talkIdOf(e) === talk.value)?.['scrum:with'] ?? null;
@@ -14923,7 +14932,8 @@ async function createPostThroughGraph(res, body) {
     if (!retry) notifyMcpOfPost({ id: post.id });
     const ignoredFields = unconsumedConversationFields(body).filter((k) => k !== 'requestId');
     const out = ignoredFields.length ? { ...post, ignoredFields } : post;
-    sendJSON(res, replay ? 200 : 201, nudge ? { ...out, attachNudge: nudge } : out);
+    const withWake = wake ? { ...out, wakeNudge: wake } : out;   // #2308
+    sendJSON(res, replay ? 200 : 201, nudge ? { ...withWake, attachNudge: nudge } : withWake);
     if (!retry) recallAfterPost(post);   // #1689 — after the answer, once per post (a retry or replay was decided by its first request)
     return;
   }
