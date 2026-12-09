@@ -126,6 +126,7 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:openerSource', 'scrum:openerPost', 'scrum:postCreatedAt', 'scrum:checked', 'scrum:checkedAt',
   'scrum:checkOutcome', 'scrum:lagSeconds', 'scrum:ofBell', 'scrum:eventType', 'scrum:tickAt', 'scrum:bootId',
   'scrum:bootAt', 'scrum:droppedSince', 'scrum:firstDropAt', 'scrum:detail',
+  'scrum:openerOutcome', 'scrum:openerCheckedAt', 'scrum:openedAt',   // #2312
   'scrum:ofPlaylist', 'scrum:evidencedBy', 'scrum:ofPrompt', 'scrum:order',
   'scrum:resolved', 'scrum:mentionsName', 'scrum:relatedTo', 'scrum:note',
   'scrum:status', 'scrum:blockedByPerson', 'scrum:blocks', 'scrum:mentionsCard',
@@ -750,6 +751,7 @@ export const TENDING_PREDICATES = Object.freeze({
   'scrum:lagSeconds': 'literal', 'scrum:ofBell': 'iri', 'scrum:eventType': 'literal', 'scrum:tickAt': 'literal',
   'scrum:bootId': 'literal', 'scrum:bootAt': 'literal', 'scrum:droppedSince': 'literal', 'scrum:firstDropAt': 'literal',
   'scrum:detail': 'literal',
+  'scrum:openerOutcome': 'literal', 'scrum:openerCheckedAt': 'literal', 'scrum:openedAt': 'literal',   // #2312
 });
 
 /**

@@ -21,6 +21,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const BELL_TOLERANCE_MS = 5 * 60 * 1000;
+// #2312 — how long the seat the bell names has to open the ceremony before the bell writes the miss (decision 845f5f5c).
+// Source of the number: the SM seat's measured pickup lag, max 41.5 min over 753 deliveries (12-08..12-09), plus a margin.
+export const OPENER_WINDOW_MS = 45 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -192,7 +195,7 @@ function openerLine(entry, slotMs, { opener, openerSource }) {
  * Accepted and ignored: `recentPosts`, `quietAfterMinutes` (the tending gate's
  * inputs). The bell does not read them, by design.
  */
-export async function ceremonyBellTick({ now, schedule, seatState, store, post, record = () => {} }) {
+export async function ceremonyBellTick({ now, schedule, seatState, store, post, record = () => {}, openerPosts = null }) {
   const nowMs = typeof now === 'number' ? now : Date.parse(now);
   const tickAt = new Date(nowMs).toISOString();
   const summary = { posted: 0, flagged: 0 };
@@ -277,7 +280,10 @@ export async function ceremonyBellTick({ now, schedule, seatState, store, post, 
       }
       continue;
     }
-    if (prior.checked) continue;
+    if (prior.checked) {
+      if (openerPosts) await checkOpener({ entry, slotMs, key, base, prior, nowMs, tickAt, store, post, record, openerPosts, summary });
+      continue;
+    }
 
     const who = { opener: prior.opener ?? null, openerSource: prior.openerSource ?? null };
     const createdMs = prior.state === 'posted' && prior.createdAt ? Date.parse(prior.createdAt) : NaN;
@@ -310,6 +316,73 @@ export async function ceremonyBellTick({ now, schedule, seatState, store, post, 
     record({ ...base, outcome, ...who });
   }
   return summary;
+}
+
+// ── #2312: did the named opener open? ──────────────────────────────────────
+
+/**
+ * Once, at slot + OPENER_WINDOW_MS, for a bell whose own post landed: ask whether the seat it named posted in the commons
+ * after the bell post and by the window's end. A seat that posted later, or another seat opening, is still this seat's
+ * miss ("whoever opens"). The outcome is stored BEFORE any flag posts, like the bell-post check, so a crash cannot flag twice.
+ * A read that fails is its own outcome and its own words: "could not check" is never reported as a miss or a pass.
+ */
+async function checkOpener({ entry, slotMs, key, base, prior, nowMs, tickAt, store, post, record, openerPosts, summary }) {
+  if (prior.openerOutcome || prior.state !== 'posted' || !prior.createdAt) return;
+  const endMs = slotMs + OPENER_WINDOW_MS;
+  if (nowMs < endMs) return;
+  const end = new Date(endMs).toISOString();
+  const seat = prior.opener ?? null;
+  const ev = { ...base, type: 'opener-check', opener: seat, openerSource: prior.openerSource ?? null, windowEnd: end };
+  let outcome, openedAt = null, error = null, flag = null;
+  if (!seat) {
+    outcome = 'no-named-opener';
+  } else {
+    try {
+      openedAt = await openerPosts({ seat, after: prior.createdAt, before: end });
+      outcome = openedAt ? 'opened-in-window' : 'opener-missed';
+    } catch (err) {
+      outcome = 'opener-unreadable';
+      error = String(err && err.message || err);
+    }
+  }
+  const window = `${OPENER_WINDOW_MS / 60000} min`;
+  if (outcome === 'opener-missed') {
+    flag = `⚠️ Incident: the ${entry.kind} for ${hhmm(slotMs)}Z has not been opened. \`${seat}\` was named to open it and had posted nothing in the commons by ${hhmm(endMs)}Z (window ${window}, decision 845f5f5c).`;
+  } else if (outcome === 'opener-unreadable') {
+    flag = `⚠️ The bell could not check whether the ${entry.kind} for ${hhmm(slotMs)}Z was opened: reading \`${seat}\`'s posts failed at ${hhmm(nowMs)}Z. This is not a recorded miss; whether it opened is unknown.`;
+  }
+  await store.put(key, { ...prior, openerOutcome: outcome, openerCheckedAt: tickAt, ...(openedAt ? { openedAt } : {}) });
+  if (flag) {
+    try {
+      await post({ kind: 'flag', key, body: flag });
+      summary.flagged++;
+    } catch (err) {
+      record({ ...ev, outcome: 'opener-flag-post-failed', checked: outcome, error: String(err && err.message || err) });
+      return;
+    }
+  }
+  record({ ...ev, outcome, ...(openedAt ? { openedAt } : {}), ...(error ? { error } : {}) });
+}
+
+/**
+ * #2312 — the post read for checkOpener, over REST: the seat's commons posts after `after` and up to `before`, earliest
+ * first. Filters again on this side, so the answer does not depend on whether REST's bounds are inclusive. Anything but a
+ * 200 with an array throws, so a refused read is never mistaken for "posted nothing".
+ */
+export function restOpenerPosts({ base, fetch: f = globalThis.fetch, timeoutMs = 30000 }) {
+  return async ({ seat, after, before }) => {
+    const u = new URL('/api/conversations', base);
+    u.searchParams.set('author', seat);
+    u.searchParams.set('attachedTo', 'null');
+    u.searchParams.set('since', after);
+    u.searchParams.set('before', before);
+    const r = await f(u, { signal: AbortSignal.timeout(timeoutMs) });
+    if (r.status !== 200) throw new Error(`GET /api/conversations: ${r.status}`);
+    const list = await r.json();
+    if (!Array.isArray(list)) throw new Error('GET /api/conversations: not an array');
+    const hits = list.map((p) => p && p.createdAt).filter((t) => typeof t === 'string' && Date.parse(t) > Date.parse(after) && Date.parse(t) <= Date.parse(before));
+    return hits.length ? hits.sort((a, b) => Date.parse(a) - Date.parse(b))[0] : null;
+  };
 }
 
 // ── REST store and recorder (#1815 wiring step A) ─────────────────────────────

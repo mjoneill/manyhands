@@ -100,7 +100,7 @@ const quietAfterMinutes = () => _tendingConfig.quietAfterMinutes;
 // #1216 — the daily digest: a whisper whose body is rendered from /api/checks
 // standing[] at fire time. Same quiet rule, same window discipline, same mint.
 import { digestTick } from './core/digest.mjs';
-import { ceremonyBellTick, scheduleSource, restBellStore, restRecorder } from './core/ceremony-bell.mjs';   // #1815
+import { ceremonyBellTick, scheduleSource, restBellStore, restRecorder, restOpenerPosts } from './core/ceremony-bell.mjs';   // #1815, #2312
 import { makeChecksTick } from './core/checks-tick.mjs';   // #1388
 import { staleClaimAskTick } from './core/stale-claim-ask.mjs';   // #455
 import { createDirectSegment } from './core/token-ring-direct.mjs';   // #1362
@@ -2966,6 +2966,7 @@ if (BELL_ON) {
   const bellSchedule = scheduleSource(BELL_SCHEDULE_FILE);
   const bellStore = restBellStore({ base: REST_API_BASE });
   const bellRecord = restRecorder({ base: REST_API_BASE, ...bellBoot });
+  const bellOpenerPosts = restOpenerPosts({ base: REST_API_BASE });
   let bellRunning = false;
   const bellTick = async () => {
     if (bellRunning) return;
@@ -2978,6 +2979,7 @@ if (BELL_ON) {
         store: bellStore,
         post: ({ body }) => apiCall('POST', '/api/conversations', { author: 'board', body }),
         record: bellRecord,
+        openerPosts: bellOpenerPosts,   // #2312 — at slot + 45 min, did the named opener open?
       });
     } catch (e) {
       console.error(`[#1815] ceremony bell tick failed: ${e?.message ?? e}`);

@@ -45,6 +45,10 @@ export const BELL_VALUE_FIELDS = Object.freeze({
   checkedAt: 'scrum:checkedAt',
   checkOutcome: 'scrum:checkOutcome',
   lagSeconds: 'scrum:lagSeconds',
+  // #2312 — the second check, at slot + 45 min: did the named opener open?
+  openerOutcome: 'scrum:openerOutcome',
+  openerCheckedAt: 'scrum:openerCheckedAt',
+  openedAt: 'scrum:openedAt',
 });
 
 /** The fields of `value` this table does not know, so a caller can refuse them. */
