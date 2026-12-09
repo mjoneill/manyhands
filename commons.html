@@ -829,8 +829,12 @@
         }
       } finally { blockedBusy = false; }
     }
+    // #2317 — a hidden tab does not poll the panel, the choice #1874 made for pollDelivery. The tick is two reads (a conversations
+    // delta and /api/cards?updatedSince), about 15 a minute from a tab nobody is looking at; on 12-09 one browser was a quarter
+    // of all REST traffic. The deltas carry their own cursors, so becoming visible refreshes at once and catches up in full.
     refreshBlocked();
-    setInterval(refreshBlocked, 8000);
+    setInterval(() => { if (document.visibilityState !== 'hidden') refreshBlocked(); }, 8000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshBlocked(); });
 
     const node = new URLSearchParams(location.search).get('node');
     const viewEl = document.getElementById('view');
