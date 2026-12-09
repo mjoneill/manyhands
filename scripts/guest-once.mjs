@@ -30,6 +30,15 @@ import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/gu
 import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
 import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
+import util from 'node:util';
+
+// #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
+// file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
+// placed. Every line of a multi-line write is stamped, because a reader greps lines, not writes.
+for (const k of ['log', 'error', 'warn', 'info']) {
+  const write = console[k].bind(console);
+  console[k] = (...a) => { const at = new Date().toISOString(); write(util.format(...a).split('\n').map((l) => `${at} ${l}`).join('\n')); };
+}
 const handedCapture = process.env.SCRUM_HANDED_DUMP
   ? makeHandedCapture({ file: process.env.SCRUM_HANDED_DUMP, wakeId: process.env.SCRUM_HANDED_WAKE_ID || null })
   : (fn) => fn;
@@ -123,7 +132,7 @@ try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* first
 // both answer one mention. The lock sits beside the state file.
 const lockPath = `${stateFile}.lock`;
 const lock = dry ? { acquired: true } : acquireLock(lockPath);
-if (!lock.acquired) { console.log(`${new Date().toISOString()} ${agent.seatKey}: lock held by another run (pid ${lock.holder?.pid ?? '?'} since ${lock.holder?.at ?? '?'}) — doing nothing`); process.exit(0); }
+if (!lock.acquired) { console.log(`${agent.seatKey}: lock held by another run (pid ${lock.holder?.pid ?? '?'} since ${lock.holder?.at ?? '?'}) — doing nothing`); process.exit(0); }
 if (lock.broke) console.error(`[#1237] ${agent.seatKey}: broke a STALE lock (pid ${lock.broke.pid}, held ${Math.round(lock.heldMs / 1000)}s) — a run died mid-wake; check the log above this line`);
 if (!dry) { const done = () => releaseLock(lockPath); process.on('exit', done); for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { done(); process.exit(1); }); }
 const getPage = async (p) => {
@@ -434,7 +443,7 @@ if (channelMode && !wakes.length) {
     }
   }
 }
-if (!wakes.length) { console.log(`${new Date().toISOString()} ${agent.seatKey}: nothing to wake for (${channelMode ? 'channel' : effectiveWakeOn(agent).join(', ')})`); process.exit(0); }
+if (!wakes.length) { console.log(`${agent.seatKey}: nothing to wake for (${channelMode ? 'channel' : effectiveWakeOn(agent).join(', ')})`); process.exit(0); }
 
 const wake = wakes[0];   // ONE wake per run — guest-once means once
 // #1446 — whose talk is it? Stamp the wake (and each post) with the seat the
