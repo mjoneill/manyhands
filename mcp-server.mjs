@@ -3978,10 +3978,24 @@ const httpServer = http.createServer(async (req, res) => {
     // count of receiving sessions. The board proxies this (same-origin) so the
     // commons can show "N deliveries pending" — answering "is she okay?" from the
     // UI instead of the gateway logs.
-    if (req.url === '/channel/status' && req.method === 'GET') {
+    const statusUrl = req.url.startsWith('/channel/status') ? new URL(req.url, 'http://localhost') : null;
+    if (statusUrl && statusUrl.pathname === '/channel/status' && req.method === 'GET') {
       const receivers = [...transports.keys()].filter(
         (sid) => (sessionMeta.get(sid)?.openStreamCount ?? 0) > 0,
       ).length;
+      // #2319 — THE BRIEF STATUS: only what MCP holds in memory. The commons badge polls this every 4 s per visible tab
+      // and shows mode / receivers / pending, nothing else. The full read below fetches each channel resident's inbox
+      // (/api/deliveries, ~13 s on the executor on 12-09) and the seat states, so a tab left open kept a delivery query
+      // running about 3 times a minute. The fanout watch and the deploy check still read the full status.
+      if (statusUrl.searchParams.get('brief') === '1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({
+          brief: true,
+          pending: channelScheduler.pending(),
+          mode: CHANNEL_STAGGER_OFF ? 'off' : (readConfig().mode || 'off'),
+          receivers,
+        }));
+      }
       // #703 — the per-seat table and the unbound count: the room-vetted
       // fail-open counterweight. This is what the fanout watch reads; an
       // unbound streamed session must be VISIBLE here, never only in a log.

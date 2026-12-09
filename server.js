@@ -11769,8 +11769,10 @@ async function handleChannelStatus(req, res) {
   const url = (process.env.SCRUM_MCP_STATUS_URL
     ?? (MCP_NOTIFY_URL ? MCP_NOTIFY_URL.replace('/internal/notify', '/channel/status') : ''));
   if (!url) return sendJSON(res, 200, { pending: 0, mode: 'off', receivers: 0, sessions: 0, mcp: 'disabled' });
+  // #2319 — `?brief=1` passes through: the commons badge asks for MCP's in-memory fields only, never the resident inboxes.
+  const brief = new URL(req.url, 'http://localhost').searchParams.get('brief') === '1';
   try {
-    const r = await fetch(url);
+    const r = await fetch(brief ? `${url}?brief=1` : url);
     if (!r.ok) return sendJSON(res, 200, { pending: 0, mode: 'unknown', receivers: 0, sessions: 0, mcp: 'error' });
     return sendJSON(res, 200, await r.json());
   } catch {

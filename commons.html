@@ -1096,7 +1096,7 @@
     const deliveryEl = document.getElementById('delivery-status');
     async function pollDelivery() {
       try {
-        const res = await fetch('/api/channel-status');
+        const res = await fetch('/api/channel-status?brief=1');   // #2319 — the in-memory fields only; never the resident inboxes
         if (!res.ok) { deliveryEl.textContent = ''; return; }
         const s = await res.json();
         deliveryEl.textContent = (s.pending > 0)
