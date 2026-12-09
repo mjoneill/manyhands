@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 import { withBrowserServer } from './helpers/harness.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const isFull = (u) => u.pathname === '/api/conversations' && ![...u.searchParams.keys()].length;
+// #2070 — the boot read: no parameters (before #2070) or only `q` (the bounded 🚧 read). Either way, the read a failing board refuses.
+const isFull = (u) => u.pathname === '/api/conversations' && [...u.searchParams.keys()].every((k) => k === 'q');
 const isDelta = (u) => u.pathname === '/api/conversations' && u.searchParams.has('since');
 const board = { cards: [], columns: [{ id: 'backlog', name: 'Backlog', order: 0 }], conversations: [{ id: 'm1', author: 'bo', body: 'hello room', createdAt: '2026-10-27T01:00:00.000Z', attachedTo: null }], nextShortId: 10 };
 

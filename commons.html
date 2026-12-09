@@ -718,6 +718,24 @@
       }
       return { rows: out, cursor };
     }
+    // #2070 — THE BOUNDED BOOT READ. It was GET /api/conversations with no parameters: every post ever made (82.9 MB and 12.9 s
+    // on prod, 12-09), to keep the few rows raiseRow accepts. A ✅ resolve only matters on a card that carries a 🚧 raise, so:
+    // the 🚧 posts first (`q` is a substring match over the body, server-side), then the posts of just the cards those raises
+    // sit on. A card that no longer exists answers 404, and its raise can no longer be open, so that read is empty, not a failure.
+    async function bootRaiseRows() {
+      const r = await fetch('/api/conversations?q=' + encodeURIComponent('🚧'));
+      if (!r.ok) throw new Error(`conversations ${r.status}`);
+      const hits = await r.json();
+      const cardIds = [...new Set((Array.isArray(hits) ? hits : []).filter(raiseRow).map((m) => m.attachedTo))];
+      const perCard = await Promise.all(cardIds.map(async (id) => {
+        const c = await fetch('/api/conversations?attachedTo=' + encodeURIComponent(id));
+        if (c.status === 404) return [];
+        if (!c.ok) throw new Error(`conversations ${c.status}`);
+        const rows = await c.json();
+        return Array.isArray(rows) ? rows : [];
+      }));
+      return perCard.flat();
+    }
     const maxStamp = (cur, rows, key) => rows.reduce((m, r) => (typeof r[key] === 'string' && (!m || r[key] > m) ? r[key] : m), cur);
     const raiseRow = (m) => m && typeof m.attachedTo === 'string' && m.attachedTo
       && (RAISE_RE.test(m.body || '') || RESOLVE_RE.test(m.body || ''));
@@ -738,7 +756,7 @@
           // running, so the guard would be released with a whole-corpus read still in flight and the next refresh could start
           // a second. The guard is held until BOTH have settled; then any failure is thrown (and backs off).
           const [convosR, cardsR] = await Promise.allSettled([
-            fetch('/api/conversations').then((r) => { if (!r.ok) throw new Error(`conversations ${r.status}`); return r.json(); }),
+            bootRaiseRows(),   // #2070 — the 🚧 posts and the posts of the cards they sit on, never every post
             fetchCardSummaries(),
           ]);
           if (convosR.status === 'rejected') throw convosR.reason;
