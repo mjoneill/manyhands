@@ -44,7 +44,12 @@ cd "$(dirname "$0")/.." || exit 2
 # (a review of 5c016b73 found that an unquoted `node-version: 22` did exactly that).
 want_major=''
 if [ -f .github/workflows/ci.yml ]; then
-  want_major=$(sed -n "s/.*node-version: *[\"']\{0,1\}\([0-9][0-9]*\).*/\1/p" .github/workflows/ci.yml | head -1)
+  want_major=$(sed -n "s/.*node-version: *[\"']\{0,1\}\([0-9][0-9]*\).*/\1/p" .github/workflows/ci.yml | sort -u)
+  # #2335 review: two jobs stating different majors state none (scripts/node-major-check.mjs agrees). Refuse.
+  if [ "$(printf '%s\n' "$want_major" | grep -c .)" -gt 1 ]; then
+    echo "── REFUSED: .github/workflows/ci.yml states more than one Node major ($(printf '%s' "$want_major" | tr '\n' ' ')). Change every node-version line together (#2335). No test has run ──"
+    exit 2
+  fi
   if [ -z "$want_major" ]; then
     echo "── REFUSED: can't read the Node major from .github/workflows/ci.yml (expected a line like node-version: 22). No test has run (#2334) ──"
     exit 2

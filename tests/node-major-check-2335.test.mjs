@@ -123,3 +123,54 @@ test('#2335 W6: the stated major sits beside its reason in ci.yml', () => {
   assert.match(text, /#2334/, 'ci.yml cites the measurement');
   assert.match(text, /undici/, 'ci.yml names what would unblock the next major');
 });
+
+test('#2335 W7 (review of e6ec7e73): a node job launched through a shell is measured; bare `node` is unknown; a script wrapper is counted, not passed', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'com.scrumboard.extract.plist'), plist('/bin/sh', '-c', 'K="$(get key)" exec "/n22/node" "/srv/extract-once.mjs"'));
+  fs.writeFileSync(path.join(dir, 'com.scrumboard.drift.plist'), plist('/bin/sh', '-c', 'exec /n24/node /srv/x.mjs'));
+  fs.writeFileSync(path.join(dir, 'com.scrumboard.bare.plist'), plist('/bin/bash', '-c', 'exec node /srv/x.mjs'));
+  fs.writeFileSync(path.join(dir, 'com.scrumboard.wrapper.plist'), plist('/bin/bash', '/srv/backup.sh'));
+  fs.writeFileSync(path.join(dir, 'com.scrumboard.mods.plist'), plist('/bin/zsh', '-c', 'cd /srv/node_modules && ./run'));
+  const majors = { '/n22/node': '22', '/n24/node': '24' };
+  const rows = checkJobs({ agentsDir: dir, want: '22', majorOf: (exe) => majors[exe] ?? null });
+  const by = Object.fromEntries(rows.map((r) => [r.label, r.verdict]));
+  assert.deepEqual(by, {
+    'com.scrumboard.bare': 'unknown',
+    'com.scrumboard.drift': 'MISMATCH',
+    'com.scrumboard.extract': 'ok',
+    'com.scrumboard.mods': 'skip',
+    'com.scrumboard.wrapper': 'skip',
+  });
+  assert.equal(rows.find((r) => r.label === 'com.scrumboard.extract').program, '/n22/node', 'the node it measured is the one the shell execs');
+});
+
+test('#2335 W8: the summary counts the jobs it did NOT check, so coverage shows in the output', () => {
+  const dir = tmp();
+  const bin = path.join(dir, 'n22');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\necho 22\n');
+  fs.chmodSync(path.join(bin, 'node'), 0o755);
+  const ciFile = path.join(dir, 'ci.yml');
+  fs.writeFileSync(ciFile, ci(`node-version: '22'`));
+  const agents = path.join(dir, 'agents');
+  fs.mkdirSync(agents);
+  fs.writeFileSync(path.join(agents, 'com.scrumboard.rest.plist'), plist(path.join(bin, 'node'), 'server.js'));
+  fs.writeFileSync(path.join(agents, 'com.scrumboard.extract.plist'), plist('/bin/sh', '-c', `exec "${path.join(bin, 'node')}" x.mjs`));
+  fs.writeFileSync(path.join(agents, 'com.scrumboard.backup.plist'), plist('/bin/bash', '/srv/backup.sh'));
+  const r = spawnSync(process.execPath, [CLI, '--ci', ciFile, '--agents', agents], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /all 2 node job\(s\) on Node 22/);
+  assert.match(r.stdout, /1 job\(s\) not checked \(no node at the top level of the launch command: com\.scrumboard\.backup\)/);
+});
+
+test('#2335 W9 (review nit): run-tests.sh refuses a ci.yml whose jobs state two different majors, as this check does', () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'run-tests.sh'), path.join(dir, 'scripts', 'run-tests.sh'));
+  fs.writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), ci(`node-version: '22'`, `node-version: '24'`));
+  const r = spawnSync('sh', [path.join(dir, 'scripts', 'run-tests.sh')], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /two Node majors|more than one Node major/);
+  assert.equal(wantMajor(ci(`node-version: '22'`, `node-version: '24'`)), null, 'and the check agrees: no single major');
+});
