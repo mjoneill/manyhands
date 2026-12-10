@@ -145,6 +145,23 @@ test('#2331 P7 local main holding an unpushed commit is never moved past it, wit
   }
 });
 
+test('#2331 P8 on SUCCESS the receipt carries the pre-push gate\'s own last words, so a witness reads its verdict directly', () => {
+  const f = fixture();
+  const hook = path.join(f.local, '.git', 'hooks', 'pre-push');
+  writeFileSync(hook, '#!/bin/sh\ncat >/dev/null\necho "  ✔ history gate: 1 ref(s) scanned, nothing new to refuse" >&2\nexit 0\n');
+  chmodSync(hook, 0o755);
+  const r = run(f, [f.second]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.json.gate, /✔ history gate: 1 ref\(s\) scanned, nothing new to refuse/);
+  const g = fixture();
+  const hook2 = path.join(g.local, '.git', 'hooks', 'pre-push');
+  writeFileSync(hook2, '#!/bin/sh\ncat >/dev/null\necho "  ✔ history gate: 1 ref(s) scanned, nothing new to refuse" >&2\nexit 0\n');
+  chmodSync(hook2, 0o755);
+  const human = spawnSync(process.execPath, [CLI, g.second, '--repo', g.local], { env: ENV, encoding: 'utf8' });
+  assert.equal(human.status, 0, human.stdout + human.stderr);
+  assert.match(human.stdout, /\n\s*gate: .*history gate: 1 ref\(s\) scanned/, 'the human receipt shows the gate line on its own line');
+});
+
 test('#2331 P6 without --json it prints one human receipt naming the range and the new main', () => {
   const f = fixture();
   const r = spawnSync(process.execPath, [CLI, f.second, '--repo', f.local], { env: ENV, encoding: 'utf8' });

@@ -101,6 +101,10 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
     return refuse(3, `the push was refused, and local main was not moved:\n${words}`);
   }
   res.pushed = true;
+  // The gate's own verdict, so a witness reads it directly. The first push with this tool (0e8745e7) swallowed it,
+  // which left "the gate accepted" as an inference from the push succeeding.
+  const said = `${push.stderr || ''}`.split('\n').map((l) => l.trim()).filter((l) => /gate/i.test(l));
+  res.gate = said.length ? said.slice(-3).join(' | ') : 'no gate output (is the pre-push hook installed?)';
 
   tryGit(git, 'fetch', '-q', remote, `+refs/heads/main:refs/remotes/${remote}/main`);
   res.newMain = git('rev-parse', upstream);
@@ -129,7 +133,7 @@ export function humanLine(r) {
   if (r.code !== 0) return `push-main refused (${r.code}): ${r.why}`;
   if (!r.pushed) return r.why;
   const as = r.onMain.startsWith?.('as:') ? ` as ${short(r.onMain.slice(3))}` : '';
-  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}`;
+  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}`;
 }
 
 function parseArgs(argv) {
