@@ -79,6 +79,40 @@ export function askGh(sha, { gh = process.env.CI_VERDICT_GH || 'gh', cwd = REPO_
 const NAME = { 0: 'GREEN', 1: 'RED', 2: 'UNKNOWN', 3: 'NO RUN', 4: 'PENDING', 5: 'CANCELLED' };
 
 /**
+ * #2336 — `--wait`: re-ask until the verdict is final or the cap runs out, spaced, and never the thing that drains the
+ * API quota. On 12-09 three `gh run watch` sessions took the account to 0/5000 (#2314); hand-written `sleep N` then
+ * guessed N, and twice on 12-10 the guess landed on PENDING.
+ *   - Gaps start at 2 min and stretch to 5, so a 45-minute wait is about a dozen checks of one `run list` each.
+ *   - Before each wait it reads `gh api rate_limit` (free: it does not count against the quota). Under 200 left, it
+ *     stops and says so: PENDING, with the budget and the reset time named.
+ *   - PENDING (and NO RUN: a push takes a few seconds to register a run) keep waiting; every other code is final.
+ *     At the cap the answer is PENDING, never green.
+ * `now`, `sleep` and `log` are injectable so a test can run a 45-minute wait instantly.
+ */
+const GAPS_MIN = [2, 2, 3, 3, 4, 5];
+const LOW_BUDGET = 200;
+export async function waitVerdict(sha, { gh = process.env.CI_VERDICT_GH || 'gh', cwd = REPO_ROOT, maxMinutes = 45,
+  now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = (l) => process.stdout.write(l + '\n') } = {}) {
+  const start = now();
+  const deadline = start + maxMinutes * 60_000;
+  const hhmm = (t) => new Date(t).toISOString().slice(11, 16) + 'Z';
+  for (let i = 0; ; i++) {
+    const v = askGh(sha, { gh, cwd });
+    const run = (v.runs || []).find((r) => r.status !== 'completed') || (v.runs || [])[0];
+    log(`${hhmm(now())} ${NAME[v.code].toLowerCase()}${run ? ` (run ${run.databaseId ?? '?'} ${run.status})` : ''}`);
+    if (v.code !== EXIT.PENDING && v.code !== EXIT.NO_RUN) return v;
+    const gap = GAPS_MIN[Math.min(i, GAPS_MIN.length - 1)] * 60_000;
+    if (now() + gap > deadline) return { ...v, code: EXIT.PENDING, why: `still pending after ${maxMinutes} min (${v.why})` };
+    const rl = spawnSync(gh, ['api', 'rate_limit'], { encoding: 'utf8', cwd });
+    let core = null;
+    try { core = JSON.parse(rl.stdout).resources.core; } catch { /* unreadable ⇒ do not keep spending blind */ }
+    if (!core || typeof core.remaining !== 'number') return { ...v, code: EXIT.PENDING, why: `could not read the API budget (gh api rate_limit), so the wait stopped rather than spend blind` };
+    if (core.remaining < LOW_BUDGET) return { ...v, code: EXIT.PENDING, why: `API budget low: ${core.remaining} left, resets ${hhmm(core.reset * 1000)}; the wait stopped` };
+    await sleep(gap);
+  }
+}
+
+/**
  * #2025 — `--explain`: say WHY a sha is red, from its failed logs and its diff (tools/ci-diagnose.mjs).
  * The exit code is still the gate's, from the runs alone: explaining never turns a red into anything else.
  * Read-only: gh run list / run view / api GET, and git diff / grep. It never pushes, reruns or deploys.
@@ -158,7 +192,18 @@ export async function explain(sha, { gh = process.env.CI_VERDICT_GH || 'gh', git
 
 function main(argv) {
   const sha = argv[2];
-  if (!sha) { process.stderr.write('usage: ci-verdict.mjs <full-sha> [--explain [--base <sha>]]\n'); return EXIT.UNKNOWN; }
+  if (!sha) { process.stderr.write('usage: ci-verdict.mjs <full-sha> [--explain [--base <sha>]] [--wait [--max <minutes>]]\n'); return EXIT.UNKNOWN; }
+  if (argv.includes('--wait')) {
+    const i = argv.indexOf('--max');
+    const maxMinutes = i > 0 ? Number(argv[i + 1]) : 45;
+    if (!Number.isFinite(maxMinutes) || maxMinutes < 0) { process.stderr.write('--max takes a number of minutes\n'); return EXIT.UNKNOWN; }
+    return waitVerdict(sha, { maxMinutes }).then((v) => {
+      const lines = [`   ci ${NAME[v.code]} — ${v.why}`];
+      for (const run of v.runs || []) lines.push(`      ${run.workflowName || 'run'} ${run.status}/${run.conclusion || '—'} ${run.url || ''}`);
+      process.stdout.write(lines.join('\n') + '\n');
+      return v.code;
+    });
+  }
   if (argv.includes('--explain')) {
     const i = argv.indexOf('--base');
     return explain(sha, { base: i > 0 ? argv[i + 1] : null }).then((x) => { process.stdout.write(x.text + '\n'); return x.code; });
