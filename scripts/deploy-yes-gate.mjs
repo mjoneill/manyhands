@@ -124,7 +124,6 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
  * is NOT_STORED, never done. The server's own rules stay underneath (a yes only on an ask that named it, #2246 b).
  * Not authentication (#2221): who may give a yes is unchanged, and declared.
  */
-const keyOf = (b) => (b.anyHuman === true ? { anyHuman: true } : b.anyoneBut ? { anyoneBut: b.anyoneBut } : { person: b.person });
 const describeBlocker = (b) => `${b.status} permission ${b.anyHuman ? 'of any human' : b.anyoneBut ? `of anyoneBut:${b.anyoneBut}` : `of ${b.person}`} `
   + `for ${b.object === undefined ? '(no digest)' : String(b.object)}${b.openedBy ? `, opened by ${b.openedBy} at ${b.openedAt}` : ''}`
   + `${b.recordedBy ? `, recorded by ${b.recordedBy} at ${b.recordedAt}` : ''}`;
@@ -165,12 +164,20 @@ export async function askDeploy({ api, card, sha, deployer, by, note, fetchImpl 
   return { stored, already: false };
 }
 
-/** Give the yes. Resolves { stored, already }; rejects BAD_INPUT, NO_CARD, NO_ASK, SELF_APPROVED, CANNOT_TELL, WRITE_FAILED or NOT_STORED. */
+/** Give the yes. Resolves { stored, already }; rejects BAD_INPUT, NO_CARD, NO_ASK, NOT_A_SEAT_ASK, SELF_APPROVED, CANNOT_TELL, WRITE_FAILED or NOT_STORED. */
 export async function giveDeploy({ api, card, sha, by, note, fetchImpl = fetch }) {
   checkInput({ card, sha, by });
   const digest = deployDigest(sha);
   const all = await readPermissions(api, card, fetchImpl, `no yes was given for ${digest}`);
-  const ask = all.find((b) => String(b.object) === digest);
+  // review of ae33e0de: answer ONLY the shape `ask` writes, a seat ask (anyoneBut). A person's or any-human permission with
+  // this digest is THEIRS to give, in their own session; recording it for them is not this verb's job. Filter first, so
+  // a person ask listed earlier cannot shadow the seat ask.
+  const ask = all.find((b) => typeof b.anyoneBut === 'string' && b.anyoneBut && String(b.object) === digest);
+  const theirs = all.find((b) => !(typeof b.anyoneBut === 'string' && b.anyoneBut) && String(b.object) === digest);
+  if (!ask && theirs) {
+    throw new GateRefused('NOT_A_SEAT_ASK', `the yes for ${digest} on card #${card} is ${theirs.anyHuman ? 'any human\'s' : `${theirs.person}'s`} to give, in their own session; `
+      + 'this verb records only a seat\'s yes (an ask of anyone but the deployer). Nothing was written.');
+  }
   if (!ask) {
     throw new GateRefused('NO_ASK', `card #${card} holds no ask for ${digest}. It has: ${describePermissions(all)}. `
       + `A yes answers an ask that named its act: run \`ask --card ${card} --sha ${sha} --deployer <seat>\` first.`);
@@ -181,9 +188,10 @@ export async function giveDeploy({ api, card, sha, by, note, fetchImpl = fetch }
     throw new GateRefused('SELF_APPROVED', `the ask for ${digest} on card #${card} is of anyone but ${ask.anyoneBut}, and ${by}${by === ask.anyoneBut ? ' is' : ' is one seat with'} ${ask.anyoneBut}: `
       + 'a seat does not approve its own deploy. Another seat (the reviewer of this sha) gives it.');
   }
-  await writeBlocker(api, card, by, { ...keyOf(ask), kind: 'permission', status: 'cleared', object: digest, ...(note ? { note } : {}) }, fetchImpl);
+  await writeBlocker(api, card, by, { anyoneBut: ask.anyoneBut, kind: 'permission', status: 'cleared', object: digest, ...(note ? { note } : {}) }, fetchImpl);
+  // read back THE entry written (same key), so an earlier yes for this digest under another key cannot stand in for it
   const stored = (await readPermissions(api, card, fetchImpl, `whether the yes for ${digest} was stored is unknown`))
-    .find((b) => b.status === 'cleared' && String(b.object) === digest && b.recordedBy);
+    .find((b) => b.anyoneBut === ask.anyoneBut && b.status === 'cleared' && String(b.object) === digest && b.recordedBy);
   if (!stored) throw new GateRefused('NOT_STORED', `the board accepted the yes for ${digest} on card #${card}, but reading the card back does not show it cleared. Treat it as NOT given.`);
   return { stored, already: false };
 }

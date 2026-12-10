@@ -111,6 +111,30 @@ test('#2337 Y6 ask refuses while the same deployer has an open ask for a differe
   assert.equal((await perms(base))[0].object, deployDigest(SHA), 'the first ask is untouched');
 }));
 
+test('#2337 Y9 (review of ae33e0de): give answers only a SEAT ask; a person\'s permission is theirs to give, never written for them', () => withServer(async (base) => {
+  const ask = await api(base, 'PATCH', '/api/cards/7', { by: 'zed', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'open', object: deployDigest(SHA) }] });
+  assert.equal(ask.status, 200, ask.text);
+  const e = await refused(giveDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' }));
+  assert.equal(e.code, 'NOT_A_SEAT_ASK');
+  assert.ok(e.message.includes('ada') && e.message.includes(deployDigest(SHA)), e.message);
+  const p = await perms(base);
+  assert.equal(p.length, 1);
+  assert.equal(p[0].status, 'open', 'the person\'s ask is untouched');
+  assert.equal(p[0].recordedBy, undefined);
+}));
+
+test('#2337 Y10: with a person ask listed FIRST and a seat ask for the same digest, give clears only the seat ask', () => withServer(async (base) => {
+  const a = await api(base, 'PATCH', '/api/cards/7', { by: 'zed', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'open', object: deployDigest(SHA) }] });
+  assert.equal(a.status, 200, a.text);
+  await askDeploy({ api: base, card: 7, sha: SHA, deployer: 'zed', by: 'zed' });
+  assert.equal((await perms(base))[0].person, 'ada', 'CONTROL: the person ask is listed first');
+  const g = await giveDeploy({ api: base, card: 7, sha: SHA, by: 'gizmo' });
+  assert.equal(g.stored.anyoneBut, 'zed', 'the read-back is the entry that was written');
+  const p = await perms(base);
+  assert.equal(p.find((b) => b.person === 'ada').status, 'open', 'the person ask is untouched');
+  assert.equal(p.find((b) => b.anyoneBut === 'zed').status, 'cleared');
+}));
+
 test('#2337 Y7 a read-back that does not show the write is a failure, never done', async () => {
   // a board that accepts the PATCH and then reads back a card without it
   const card = { shortId: 7, version: 3, blockers: [] };
