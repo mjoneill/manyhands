@@ -60,6 +60,7 @@ export function classifyDeliveries(list, opts = {}) {
 export function boundedResidentReader({ timeoutMs = 1500, minIntervalMs = 0, abandonAfterMs = timeoutMs * 10, now = Date.now } = {}) {
   let last = null;     // { residents, at, atMs, startedMs } — the last GOOD reading
   let flight = null;   // { promise, startedMs } — #1874: the one read in flight
+  let failed = null;   // { atMs, error } — #2320: the last read that FAILED, since the last good one
   const stamp = () => { const ms = now(); return { ms, iso: new Date(ms).toISOString() }; };
   function start(fn) {
     const startedMs = now();
@@ -69,8 +70,14 @@ export function boundedResidentReader({ timeoutMs = 1500, minIntervalMs = 0, aba
       // #1875 — but only if this read STARTED no earlier than the one already recorded: a read abandoned as hung that
       // lands after a newer one would otherwise put OLDER counts under a NEWER stamp, and the status cannot show that.
       if (last && startedMs < last.startedMs) return { residents, superseded: true };
-      const s = stamp(); last = { residents, at: s.iso, atMs: s.ms, startedMs }; return { residents };
-    }, (e) => ({ error: e?.message ?? String(e) })).finally(() => { if (flight?.promise === promise) flight = null; });
+      const s = stamp(); last = { residents, at: s.iso, atMs: s.ms, startedMs }; failed = null; return { residents };
+    }, (e) => {
+      // #2320 — a failure starts the floor too. Before, only a GOOD read set it, so while the board answered 503s every
+      // status call started a new read: the cap let through the most reads exactly when the executor was most overloaded.
+      const error = e?.message ?? String(e);
+      if (!last || startedMs >= last.startedMs) failed = { atMs: now(), error };
+      return { error };
+    }).finally(() => { if (flight?.promise === promise) flight = null; });
     flight = { promise, startedMs };
     return promise;
   }
@@ -78,6 +85,12 @@ export function boundedResidentReader({ timeoutMs = 1500, minIntervalMs = 0, aba
     // #1874 — a reading younger than minIntervalMs is answered without a new read (the commons tab polls every 4 s).
     if (last && minIntervalMs > 0 && now() - last.atMs < minIntervalMs) {
       return { residents: last.residents, read: { at: last.at, fresh: false, reason: `cached: younger than ${minIntervalMs}ms` } };
+    }
+    // #2320 — a read that FAILED less than minIntervalMs ago is not retried yet: answer as a failed read would.
+    if (failed && !flight && minIntervalMs > 0 && now() - failed.atMs < minIntervalMs) {
+      const reason = `${failed.error} (failed ${now() - failed.atMs}ms ago; not retried inside ${minIntervalMs}ms)`;
+      if (last) return { residents: last.residents, read: { at: last.at, fresh: false, reason } };
+      return { residents: { error: `resident inboxes unreadable: ${failed.error}` }, read: { at: null, fresh: false, reason } };
     }
     // #1874 — SINGLE-FLIGHT: a read still running is joined, not duplicated. One that has run past abandonAfterMs is
     // presumed hung and a new one starts, so a single stuck request cannot freeze the reading for good.

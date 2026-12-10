@@ -386,6 +386,46 @@ test('#1875 boundedResidentReader — a caller still waiting on the superseded r
   assert.equal(a.read.fresh, false); assert.match(a.read.reason, /started later landed first/);
 });
 
+test('#2320 boundedResidentReader — a FAILED read starts the floor too: inside minIntervalMs after a failure nothing is read, the last good reading (or the failure) is served and says why', async () => {
+  let t = 7_000_000; let started = 0;
+  const read = boundedResidentReader({ timeoutMs: 30, minIntervalMs: 10_000, now: () => t });
+  const ok = async () => { started += 1; return { gizmo: { deliveryMode: 'channel', open: started, inTurn: 0, stuck: 0 } }; };
+  const fail = async () => { started += 1; throw new Error('503 GRAPH_UNAVAILABLE'); };
+
+  // no good reading yet: a failure, then a call inside the interval reads NOTHING and still names the failure
+  const f1 = await read(fail);
+  assert.equal(started, 1); assert.match(f1.residents.error, /unreadable.*503 GRAPH_UNAVAILABLE/);
+  t += 1_000;
+  const f2 = await read(fail);
+  assert.equal(started, 1, `a failure 1 s ago must not start a second read inside the 10 s floor (the overload case): ${JSON.stringify(f2)}`);
+  assert.match(f2.residents.error, /unreadable.*503 GRAPH_UNAVAILABLE/);
+  assert.equal(f2.read.fresh, false); assert.match(f2.read.reason, /failed .*ago/);
+
+  // past the floor it tries again; a success is recorded as before
+  t += 9_001;
+  const g = await read(ok);
+  assert.equal(started, 2); assert.equal(g.read.fresh, true); assert.equal(g.residents.gizmo.open, 2);
+
+  // with a good reading in hand: past ITS floor a read fails; the next call inside the failure's floor reads nothing
+  t += 10_001;
+  const f3 = await read(fail);
+  assert.equal(started, 3); assert.equal(f3.residents.gizmo.open, 2, 'the last good reading is served');
+  t += 5_000;
+  const f4 = await read(ok);
+  assert.equal(started, 3, `5 s after a failure, still inside the floor: nothing is read: ${JSON.stringify(f4)}`);
+  assert.equal(f4.residents.gizmo.open, 2); assert.equal(f4.read.at, g.read.at, 'stamped with the GOOD reading\'s time');
+  assert.equal(f4.read.fresh, false); assert.match(f4.read.reason, /503 GRAPH_UNAVAILABLE/);
+  t += 5_001;
+  const h = await read(ok);
+  assert.equal(started, 4, 'past the failure\'s floor it reads again'); assert.equal(h.read.fresh, true);
+
+  // minIntervalMs 0 (the default) keeps today's behaviour: a failure is retried on the next call
+  const noLimit = boundedResidentReader({ timeoutMs: 30, now: () => t });
+  let n = 0; const bad = async () => { n += 1; throw new Error('x'); };
+  await noLimit(bad); await noLimit(bad);
+  assert.equal(n, 2, 'no floor configured: every call may read');
+});
+
 test('#1346 the status counter and the drain query agree on a third failure — one constant, both sides', async () => {
   const { classifyDeliveries, isOpenDelivery, DELIVERY_MAX_ATTEMPTS } = await import('../core/delivery.mjs');
   const claim = { state: 'runner-claimed', at: '2026-09-13T00:00:00Z' };
