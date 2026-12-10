@@ -515,6 +515,8 @@ function deployedSha() {
 const DEPLOY_WATCH_MS = Number(process.env.SCRUM_DEPLOY_WATCH_MS) > 0 ? Number(process.env.SCRUM_DEPLOY_WATCH_MS) : 30000;
 // Text is built with textContent, never innerHTML; no dollar signs, because this string is
 // handed to String.replace and a dollar sequence in a replacement means something else.
+// #2325 — a hidden tab skips the poll; the visibilitychange listener checks the moment it is shown,
+// so a hidden skip loses nothing.
 const deployWatchScript = () => `<script>(function(){
 var LOADED=${JSON.stringify(deployedSha())};
 if(!LOADED)return;
@@ -537,7 +539,7 @@ function show(){
   (document.body||document.documentElement).appendChild(bar);
 }
 function check(){
-  if(shown)return;
+  if(shown||document.hidden)return;
   fetch('/api/version',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(v){
     if(v&&v.sha&&v.sha!==LOADED)show();
   }).catch(function(){});
