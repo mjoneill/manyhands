@@ -33,7 +33,7 @@ const git = (clone, ...a) => spawnSync('git', ['-C', clone, ...a], { encoding: '
 const commit = (clone, msg) => git(clone, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', msg);
 
 /** A fixture clone; `check` is { table, code } for a fake serve-cwd-check, or null for none at all. */
-function fixtureClone(check) {
+function fixtureClone(check, nodeMajor = null) {
   const dir = mkdtempSync(join(ROOT_TMP, 'seam-'));
   const clone = join(dir, 'clone'); const serve = join(dir, 'serve'); const argvFile = join(dir, 'check-argv.json');
   mkdirSync(join(clone, 'tools'), { recursive: true }); mkdirSync(join(clone, 'scripts'), { recursive: true });
@@ -43,6 +43,10 @@ function fixtureClone(check) {
     writeFileSync(join(clone, 'scripts', 'serve-cwd-check.mjs'),
       `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\n`
       + `process.stdout.write(${JSON.stringify(check.table)});\nprocess.exit(${check.code});\n`);
+  }
+  if (nodeMajor) {
+    writeFileSync(join(clone, 'scripts', 'node-major-check.mjs'),
+      `process.stdout.write(${JSON.stringify(nodeMajor.out)});\nprocess.exit(${nodeMajor.code});\n`);
   }
   writeFileSync(join(clone, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/a': { version: '1.0.0' } } }));
   writeFileSync(join(clone, '.gitignore'), 'node_modules/\n');
@@ -70,10 +74,10 @@ async function captureBoard() {
 }
 
 /** `deploy.sh export` ASYNC (the capture server must answer while it runs). */
-function deploy(fx, n, boardUrl, pathPrefix) {
+function deploy(fx, n, boardUrl, pathPrefix, extraEnv = {}) {
   writeFileSync(join(fx.clone, 'release.txt'), `${n}\n`); commit(fx.clone, `release ${n}`);
   return new Promise((resolve) => {
-    const c = spawn('sh', [DEPLOY, 'export', '--yes', '1', '--as', 'zed'], { env: { PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve, DEPLOY_BOARD_API: boardUrl } });
+    const c = spawn('sh', [DEPLOY, 'export', '--yes', '1', '--as', 'zed'], { env: { PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH, DEPLOY_CLONE: fx.clone, DEPLOY_SERVE: fx.serve, DEPLOY_BOARD_API: boardUrl, ...extraEnv } });
     let out = ''; let err = '';
     c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
     const t = setTimeout(() => c.kill('SIGKILL'), 60000);
@@ -121,7 +125,7 @@ test('R3 COULD NOT CHECK IS NEVER A PASS: exit 2 → UNMEASURED with the command
   try {
     const r = await deploy(fx, 1, board.url);
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /UNMEASURED/, r.out);
+    assert.match(r.out, /serve-cwd UNMEASURED/, r.out);
     assert.match(r.out, /serve-cwd-check\.mjs --serve/, 'it names the command to run by hand');
     assert.doesNotMatch(r.out, /✓.*running job/i, 'and never reads as a pass');
     assert.equal(board.posts.length, 0);
@@ -134,7 +138,7 @@ test('R4 NO CHECK SCRIPT IN THE CLONE: UNMEASURED, no post; the deploy still suc
     const r = await deploy(fx, 1, board.url);
     assert.equal(r.status, 0, r.out);
     assert.ok(!existsSync(fx.argvFile));
-    assert.match(r.out, /UNMEASURED/, r.out);
+    assert.match(r.out, /serve-cwd UNMEASURED/, r.out);
     assert.equal(board.posts.length, 0);
   } finally { await board.close(); }
 });
@@ -167,4 +171,37 @@ test('R5 THE BOARD IS DOWN: exit 1 with no board to post to → the deploy still
   const r = await deploy(fx, 1, 'http://127.0.0.1:9');
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /not posted|tell the room by hand/i, r.out);
+});
+
+// #2335 — the same post-deploy report also says whether every board job that runs node is on ci.yml's major.
+const AGENTS = { DEPLOY_LAUNCH_AGENTS: '/fixture-agents' };   // the fake check ignores it; without it (no HOME here) the hook stops early
+const CURRENT = { table: 'serve com.scrumboard.rest pid=11 cwd=/s (inode 1)\nserve-cwd: 1 running jobs checked; exit 0\n', code: 0 };
+
+test('#2335 R7 A JOB ON ANOTHER NODE MAJOR IS NAMED, and the deploy still succeeds (the owner moves launchers, not the deploy)', async () => {
+  const out = 'MISMATCH com.scrumboard.rest /n24/node (major 24, want 22)\n1 of 1 node job(s) NOT on Node 22 (ci.yml).\n';
+  const fx = fixtureClone(CURRENT, { out, code: 1 }); const board = await captureBoard();
+  try {
+    const r = await deploy(fx, 1, board.url, null, AGENTS);
+    assert.equal(r.status, 0, `never fatal\n${r.out}`);
+    assert.match(r.out, /MISMATCH com\.scrumboard\.rest/, `the job is named\n${r.out}`);
+    assert.match(r.out, /⚠️ a board job runs another Node major/, r.out);
+  } finally { await board.close(); }
+});
+
+test('#2335 R8 ALL ON THE MAJOR: one ✓ line from the check; COULD NOT CHECK or NO SCRIPT: UNMEASURED, never ✓', async () => {
+  const board = await captureBoard();
+  try {
+    let r = await deploy(fixtureClone(CURRENT, { out: 'all 3 node job(s) on Node 22, as ci.yml states\n', code: 0 }), 1, board.url, null, AGENTS);
+    assert.match(r.out, /✓ all 3 node job\(s\) on Node 22/, r.out);
+    r = await deploy(fixtureClone(CURRENT, { out: 'UNMEASURED: no com.scrumboard.* plist in /x\n', code: 2 }), 1, board.url, null, AGENTS);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /node major UNMEASURED \(the check exited 2\)/, r.out);
+    assert.doesNotMatch(r.out, /✓.*node job/, 'never reads as a pass');
+    r = await deploy(fixtureClone(CURRENT), 1, board.url, null, AGENTS);
+    assert.match(r.out, /node major UNMEASURED \(no .*node-major-check/, r.out);
+    // set -u: with no HOME and no DEPLOY_LAUNCH_AGENTS the deploy must still succeed, and say why it couldn't look
+    r = await deploy(fixtureClone(CURRENT, { out: 'all 3 node job(s) on Node 22, as ci.yml states\n', code: 0 }), 1, board.url);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /node major UNMEASURED \(no DEPLOY_LAUNCH_AGENTS and no HOME/, r.out);
+  } finally { await board.close(); }
 });

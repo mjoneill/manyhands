@@ -357,6 +357,7 @@ stamp_shas() {
 #   exit 0 → ✓ · exit 1 → name the jobs, post one line to the commons
 #   anything else, or no check script → UNMEASURED (never read as a pass)
 report_serve_cwd() {
+  report_node_major
   cwd_check="$CLONE/scripts/serve-cwd-check.mjs"
   if [ ! -f "$cwd_check" ]; then
     say "⚠️ serve-cwd UNMEASURED (no $cwd_check) — which running jobs are on an older tree is not known"
@@ -378,6 +379,38 @@ report_serve_cwd() {
     *)
       printf '%s\n' "$cwd_out" | sed 's/^/   /'
       say "⚠️ serve-cwd UNMEASURED (the check exited $cwd_rc) — look yourself: node $cwd_check --serve $SERVE"
+      ;;
+  esac
+  return 0
+}
+
+# #2335 — SAY WHETHER EVERY BOARD JOB THAT RUNS NODE IS ON THE MAJOR CI STATES. Node 24.22.1's built-in fetch exits a
+# REST server on every executor restart (#2334), so a plist moved to another Node would turn each deploy's restart into
+# an outage. node-major-check reads ci.yml and the launchd plists; it changes nothing and is NEVER fatal (moving a
+# launcher is the owner's call). Runs beside report_serve_cwd, at every exit that reports on the running jobs.
+#   exit 0 → ✓ · exit 1 → name the jobs · anything else, or no check script → UNMEASURED (never read as a pass)
+report_node_major() {
+  nm_check="$CLONE/scripts/node-major-check.mjs"
+  nm_agents="${DEPLOY_LAUNCH_AGENTS:-${HOME:+$HOME/Library/LaunchAgents}}"   # set -u: a bare $HOME kills the deploy where HOME is unset
+  if [ ! -f "$nm_check" ]; then
+    say "⚠️ node major UNMEASURED (no $nm_check)"
+    return 0
+  fi
+  if [ -z "$nm_agents" ]; then
+    say "⚠️ node major UNMEASURED (no DEPLOY_LAUNCH_AGENTS and no HOME, so no launchd folder to read)"
+    return 0
+  fi
+  nm_rc=0
+  nm_out="$(node "$nm_check" --ci "$CLONE/.github/workflows/ci.yml" --agents "$nm_agents" 2>&1)" || nm_rc=$?
+  case "$nm_rc" in
+    0) say "✓ $(printf '%s\n' "$nm_out" | tail -1) (node-major-check)" ;;
+    1)
+      printf '%s\n' "$nm_out" | sed 's/^/   /'
+      say "⚠️ a board job runs another Node major than ci.yml states (#2335) — tell the owner; don't move it yourself"
+      ;;
+    *)
+      printf '%s\n' "$nm_out" | sed 's/^/   /'
+      say "⚠️ node major UNMEASURED (the check exited $nm_rc) — look yourself: node $nm_check --ci $CLONE/.github/workflows/ci.yml --agents $nm_agents"
       ;;
   esac
   return 0
