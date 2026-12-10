@@ -32,6 +32,39 @@ trap 'got=130' INT
 
 cd "$(dirname "$0")/.." || exit 2
 
+# #2334: the tests run under the Node MAJOR that CI and the live server run, or not at all. Measured 2026-12-10: the
+# default local `node` became 24 while CI and production run 22, and Node 24.22.1's built-in fetch (undici 7.30.1)
+# throws `setTypeOfService EINVAL` uncaught when a server fetches an executor that was just killed. graph-slice-routes'
+# stop/start rows went red about 1 run in 2 locally and never on CI, so a local red stopped meaning what a CI red
+# means. The major is read from ci.yml, so there is one place to change it (#2335). Selection, in order: the `node` on
+# PATH if it matches; NODE_FOR_TESTS; Homebrew's node@<major>. The chosen node goes FIRST on PATH, because the test
+# helpers start servers as plain `node`. A banner names it either way; if none matches, refuse before any test runs.
+# A tree with no ci.yml (the harness's own fixtures copy this script alone) makes no Node claim and is skipped.
+want_major=$(sed -n "s/.*node-version: *'\([0-9][0-9]*\)'.*/\1/p" .github/workflows/ci.yml 2>/dev/null | head -1)
+if [ -n "$want_major" ]; then
+  major_of() { "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null; }
+  cur_major=$(major_of node)
+  test_node=''
+  if [ "$cur_major" = "$want_major" ]; then
+    test_node=$(command -v node)
+  else
+    brew_node=''
+    command -v brew >/dev/null 2>&1 && brew_node="$(brew --prefix 2>/dev/null)/opt/node@$want_major/bin/node"
+    for cand in "${NODE_FOR_TESTS:-}" "$brew_node"; do
+      [ -n "$cand" ] || continue
+      if [ -x "$cand" ] && [ "$(major_of "$cand")" = "$want_major" ]; then test_node=$cand; break; fi
+    done
+  fi
+  if [ -z "$test_node" ]; then
+    echo "── REFUSED: this node is ${cur_major:-unknown}; CI and production run $want_major (.github/workflows/ci.yml). No test has run (#2334) ──"
+    echo "── a red under another major can be the RUNTIME, not the code (measured: Node 24's fetch exits a server on an executor restart)"
+    echo "── fix: brew install node@$want_major, or NODE_FOR_TESTS=/path/to/node$want_major scripts/run-tests.sh ──"
+    exit 2
+  fi
+  PATH="$(dirname "$test_node"):$PATH"; export PATH
+  echo "── node: $test_node $("$test_node" --version) (CI and production run $want_major) ──"
+fi
+
 # #1835: the tests run against THIS tree's node_modules. On a worktree that is usually a symlink to a shared tree,
 # and nothing keeps that tree in step with the lockfile. Measured 2026-11-08: the shared tree dated from 08-04 and
 # held no @langchain/* at all, so the LangGraph saver files failed to LOAD on every worktree that symlinked it. A
