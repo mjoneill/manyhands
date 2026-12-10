@@ -133,3 +133,59 @@ test('#2333 without --json: one line per wait, then a summary line that names th
     assert.match(lines.at(-1), /2 with a second seat's why/);
   } finally { s.close(); }
 });
+
+// ── Review of 1040a8a9: --since was compared as a STRING. An offset date or a non-ISO date gave a confident wrong
+// answer (a "Dec 10 2026" since made every ISO openedAt compare false: 0 new, exit 0). Times are compared as times.
+const TIME_ROWS = [
+  { id: '201', t: '2026-12-10T05:00:00Z', by: 'person:bex' },   // before Chicago midnight (06:00Z)
+  { id: '202', t: '2026-12-10T07:00:00Z', by: 'person:bex' },   // after it
+  { id: '203', t: 'not a time', by: 'person:bex' },
+];
+
+test('#2333 --since with an offset is compared as a time, not as text', async () => {
+  const s = await stub(graphOK(TIME_ROWS));
+  try {
+    const r = await cli(['--person', 'ada', '--since', '2026-12-10T00:00:00-06:00', '--api', s.api, '--json']);
+    assert.equal(row(r, '201').new, false, r.stdout + r.stderr);
+    assert.equal(row(r, '202').new, true);
+    assert.equal(row(r, '203').new, 'unknown', 'an unparseable openedAt is unknown, never compared');
+  } finally { s.close(); }
+});
+
+test('#2333 a non-ISO --since still compares by time: no confident zero', async () => {
+  const s = await stub(graphOK(TIME_ROWS));
+  try {
+    const r = await cli(['--person', 'ada', '--since', 'Dec 1 2026', '--api', s.api, '--json']);
+    assert.deepEqual(r.json?.since.cards, ['201', '202'], r.stdout + r.stderr);
+  } finally { s.close(); }
+});
+
+test('#2333 the marker accepts the person key in place of him/her/them, and numbered or heading prefixes', async () => {
+  const rows = [
+    { id: '301', t: '2026-12-08T10:00:00Z', by: 'person:bex', post: 'entity:q1', author: 'person:gizmo', text: 'Why only Ada: the signing key is hers.' },
+    { id: '302', t: '2026-12-08T10:00:00Z', by: 'person:bex', post: 'entity:q2', author: 'person:gizmo', text: '1. why only them: budget authority' },
+    { id: '303', t: '2026-12-08T10:00:00Z', by: 'person:bex', post: 'entity:q3', author: 'person:gizmo', text: '### why only him: the account' },
+    { id: '304', t: '2026-12-08T10:00:00Z', by: 'person:bex', post: 'entity:q4', author: 'person:gizmo', text: 'why only you: this is the person replying, not a reason' },
+  ];
+  const s = await stub(graphOK(rows));
+  try {
+    const r = await cli(['--person', 'ada', '--api', s.api, '--json']);
+    assert.equal(row(r, '301').why.status, 'yes', r.stdout + r.stderr);
+    assert.equal(row(r, '302').why.status, 'yes');
+    assert.equal(row(r, '303').why.status, 'yes');
+    assert.equal(row(r, '304').why.status, 'no');
+  } finally { s.close(); }
+});
+
+test('#2333 a marker posted BEFORE this blocker opened (for an earlier wait on the card) does not count for it', async () => {
+  const rows = [
+    { id: '401', t: '2026-12-08T10:00:00Z', by: 'person:bex', post: 'entity:old', author: 'person:gizmo', created: '2026-12-01T10:00:00Z', text: 'why only him: an earlier wait' },
+    { id: '402', t: '2026-12-08T10:00:00Z', by: 'person:bex', post: 'entity:new', author: 'person:gizmo', created: '2026-12-08T11:00:00Z', text: 'why only him: this wait' },
+  ];
+  const s = await stub(graphOK(rows));
+  try {
+    const r = await cli(['--person', 'ada', '--api', s.api, '--json']);
+    assert.equal(row(r, '401').why.status, 'no', r.stdout + r.stderr);
+    assert.equal(row(r, '402').why.status, 'yes');
+  } finally { s.close(); }
+});

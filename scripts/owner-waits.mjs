@@ -18,7 +18,11 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const MARKER = /^[\s>*_-]*why only (him|her|them)\s*[*_]*\s*:/im;
+// A line that STARTS with the marker: markdown emphasis, quote, list dash, heading # or a number may come first.
+// The person's own key is accepted in place of him/her/them (a seat writing about a person often uses the name).
+// The key is validated before it gets here, so it is safe inside the pattern.
+const markerFor = (key) => new RegExp(`^[\\s>*_#-]*(?:\\d+[.)]\\s*)?why only (him|her|them|${key})\\s*[*_]*\\s*:`, 'im');
+const ms = (t) => (t == null ? NaN : Date.parse(t));
 const KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const LIMIT = 1000;
 
@@ -30,23 +34,30 @@ export function buildQuery(person) {
   OPTIONAL { ?b scrum:openedAt ?t }
   OPTIONAL { ?b scrum:openedBy ?by }
   OPTIONAL { ?post a schema:Comment ; schema:about ?c ; schema:author ?author ; schema:text ?text .
-             FILTER(CONTAINS(LCASE(?text), "why only")) }
+             FILTER(CONTAINS(LCASE(?text), "why only"))
+             OPTIONAL { ?post schema:dateCreated ?created } }
 }`;
 }
 
 const seat = (iri) => (typeof iri === 'string' ? iri.replace(/^person:/, '') : null);
 
 /** Fold graph rows (one per blocker × candidate post) into one entry per blocker. */
-export function judge(rows, since) {
+export function judge(rows, since, person) {
+  const MARKER = markerFor(person);
+  const sinceMs = since ? ms(since) : NaN;
   const byBlocker = new Map();
   for (const r of rows) {
     const k = `${r.id}|${r.t ?? ''}|${r.by ?? ''}`;
     if (!byBlocker.has(k)) byBlocker.set(k, { card: String(r.id), openedAt: r.t ?? null, openedBy: seat(r.by), posts: [] });
-    if (r.post && r.text) byBlocker.get(k).posts.push({ post: r.post, author: seat(r.author), text: r.text });
+    if (r.post && r.text) byBlocker.get(k).posts.push({ post: r.post, author: seat(r.author), text: r.text, created: r.created ?? null });
   }
   const waits = [...byBlocker.values()].map((w) => {
-    const isNew = !since ? null : w.openedAt == null ? 'unknown' : w.openedAt >= since;
-    const marked = w.posts.filter((p) => MARKER.test(p.text));
+    // Times compare as TIMES: a string compare called an offset or non-ISO --since wrong with full confidence.
+    const opened = ms(w.openedAt);
+    const isNew = !since ? null : Number.isNaN(opened) ? 'unknown' : opened >= sinceMs;
+    // A marker written before THIS blocker opened belongs to an earlier wait on the card. Undated posts still count.
+    const marked = w.posts.filter((p) => MARKER.test(p.text)
+      && !(p.created && !Number.isNaN(opened) && ms(p.created) < opened));
     let why;
     if (!w.openedBy) why = { status: 'unknown', reason: 'no recorded opener, so no way to tell a second seat' };
     else {
@@ -88,7 +99,7 @@ export async function ownerWaits({ person, since, api }) {
   }
   if (!Array.isArray(body?.rows)) return { open: 'unknown', why: 'graph read: no rows in the answer' };
   if (body.truncated) return { open: 'unknown', why: `graph read was truncated at ${body.returned ?? body.rows.length} rows, so any count would be short` };
-  return { person, ...judge(body.rows, since) };
+  return { person, ...judge(body.rows, since, person) };
 }
 
 export function humanLines(r) {
