@@ -41,6 +41,7 @@ const setHidden = (page, hidden) => page.evaluate((h) => {
 for (const [name, url] of [['the board page', '/index.html'], ['the commons page', '/commons.html']]) {
   test(`#2325 ${name}: the served deploy watcher stops polling /api/version while hidden, and checks at once when shown`, async () => {
     const dir = staticRoot();
+    try {
     await withBrowserServer(async ({ server, browser }) => {
       const page = await browser.newPage();
       const calls = [];
@@ -70,6 +71,7 @@ for (const [name, url] of [['the board page', '/index.html'], ['the commons page
       await settle(Math.floor(WATCH_MS / 2));
       assert.ok(calls.some((t) => t - shownAt < WATCH_MS / 2 + 50), 'W3: becoming visible checks immediately, so a hidden skip loses nothing');
     }, { server: { staticDir: dir, env: { SCRUM_DEPLOY_WATCH_MS: String(WATCH_MS) } } });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }   // the runner fails a file that leaves temp entries
   });
 }
 
@@ -87,6 +89,7 @@ const intervalLines = (text) => text.split('\n').map((l) => l.trim()).filter((l)
 
 test('#2325 W0 every setInterval the server injects into a served page is on the injected allowlist', async () => {
   const dir = staticRoot();
+  try {
   await withBrowserServer(async ({ server }) => {
     for (const f of ['index.html', 'commons.html']) {
       const served = intervalLines(await (await fetch(`${server.baseUrl}/${f}`)).text());
@@ -98,4 +101,5 @@ test('#2325 W0 every setInterval the server injects into a served page is on the
       assert.deepEqual(unlisted, [], `${f}: a server-injected setInterval is not on INJECTED_ALLOWED: ${unlisted.join(' | ')}`);
     }
   }, { server: { staticDir: dir, env: { SCRUM_DEPLOY_WATCH_MS: String(WATCH_MS) } } });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
