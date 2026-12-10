@@ -61,3 +61,32 @@ test('#2334 N3 NODE_FOR_TESTS of the WRONG major is not used: it refuses', () =>
   assert.notEqual(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout + r.stderr, /REFUSED: this node is 99/, "refused for the NODE, not by an unrelated check that a shim node happens to break");
 });
+
+// A tree holding only run-tests.sh and a ci.yml of the given text. The Node choice is made before anything else the
+// runner needs, so the rows read only its first lines: the banner, or the refusal.
+function treeWithCi(ciText) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodepin-ci-2334-'));
+  roots.push(dir);
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.copyFileSync(HELPER, path.join(dir, 'scripts', 'run-tests.sh'));
+  if (ciText != null) { fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true }); fs.writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), ciText); }
+  return dir;
+}
+const runIn = (dir, extra) => spawnSync('sh', [path.join(dir, 'scripts', 'run-tests.sh')], { cwd: dir, env: env(extra), encoding: 'utf8', timeout: 60000 });
+
+test('#2334 N4 the major is read whether ci.yml quotes it singly, doubly, or not at all', { skip: process.versions.node.split('.')[0] !== WANT && `this runner is node ${process.versions.node}, not ${WANT}` }, () => {
+  for (const form of [`'${WANT}'`, `"${WANT}"`, `${WANT}`]) {
+    const r = runIn(treeWithCi(`jobs:\n  t:\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: ${form}\n`), { PATH: wrongNodePath(), NODE_FOR_TESTS: process.execPath });
+    const out = r.stdout + r.stderr;
+    assert.match(out, new RegExp(`── node: .* v${WANT}\\.\\S+ \\(CI and production run ${WANT}\\)`), `form ${form}: ${out.slice(0, 400)}`);
+    assert.doesNotMatch(out, /REFUSED: (this node|can't read)/, `form ${form}`);
+  }
+});
+
+test('#2334 N5 a ci.yml with no readable major REFUSES (the guard never switches itself off); no ci.yml at all is skipped', () => {
+  const r = runIn(treeWithCi('jobs:\n  t:\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version-file: .nvmrc\n'), { PATH: wrongNodePath() });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /REFUSED: can't read the Node major from \.github\/workflows\/ci\.yml/);
+  const none = runIn(treeWithCi(null), { PATH: wrongNodePath() });
+  assert.doesNotMatch(none.stdout + none.stderr, /REFUSED: (this node|can't read)|── node:/, 'a tree with no ci.yml makes no Node claim');
+});

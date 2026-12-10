@@ -40,7 +40,16 @@ cd "$(dirname "$0")/.." || exit 2
 # PATH if it matches; NODE_FOR_TESTS; Homebrew's node@<major>. The chosen node goes FIRST on PATH, because the test
 # helpers start servers as plain `node`. A banner names it either way; if none matches, refuse before any test runs.
 # A tree with no ci.yml (the harness's own fixtures copy this script alone) makes no Node claim and is skipped.
-want_major=$(sed -n "s/.*node-version: *'\([0-9][0-9]*\)'.*/\1/p" .github/workflows/ci.yml 2>/dev/null | head -1)
+# A ci.yml that EXISTS but yields no major refuses: a quoting change there must not switch this guard off silently
+# (a review of 5c016b73 found that an unquoted `node-version: 22` did exactly that).
+want_major=''
+if [ -f .github/workflows/ci.yml ]; then
+  want_major=$(sed -n "s/.*node-version: *[\"']\{0,1\}\([0-9][0-9]*\).*/\1/p" .github/workflows/ci.yml | head -1)
+  if [ -z "$want_major" ]; then
+    echo "── REFUSED: can't read the Node major from .github/workflows/ci.yml (expected a line like node-version: 22). No test has run (#2334) ──"
+    exit 2
+  fi
+fi
 if [ -n "$want_major" ]; then
   major_of() { "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null; }
   cur_major=$(major_of node)
