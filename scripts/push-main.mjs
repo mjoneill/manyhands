@@ -109,10 +109,18 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
     { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }).trim();
   res.onMain = contains(gitArr, res.target, upstream);
 
+  // Move local main ONLY forward, and only if it holds nothing the push did not carry. A review of 3f5a72a7 found:
+  // an unguarded update-ref here left a local-only commit reachable from no branch, with exit 0 and no word.
+  const old = tryGit(git, 'rev-parse', '--verify', '--quiet', 'refs/heads/main').out;
+  if (old && !tryGit(git, 'merge-base', '--is-ancestor', old, res.target).ok) {
+    const n = Number(tryGit(git, 'rev-list', '--count', `${res.target}..${old}`).out || 0);
+    res.why = `local main has ${n} commit${n === 1 ? '' : 's'} not in what was pushed; left alone at ${short(old)}`;
+    return { ...res, code: 0 };
+  }
   const wt = mainWorktree(git);
   const ff = wt
     ? tryGit(makeGit(wt), 'merge', '--ff-only', '-q', res.target)
-    : tryGit(git, 'update-ref', 'refs/heads/main', res.target);
+    : tryGit(git, 'update-ref', 'refs/heads/main', res.target, ...(old ? [old] : []));   // old value: atomic, or refused
   if (!ff.ok) res.why = `pushed, but local main was not fast-forwarded (${wt ? `in ${wt}` : 'no worktree has main'}): run git merge --ff-only ${short(res.target)} there`;
   return { ...res, code: 0 };
 }

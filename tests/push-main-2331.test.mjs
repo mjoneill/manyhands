@@ -132,6 +132,19 @@ test('#2331 P5 a target already on the remote main pushes nothing and says so', 
   assert.ok(!existsSync(path.join(f.local, '.git', 'refs', 'heads', 'push-main')) || tempBranches(f) === '');
 });
 
+test('#2331 P7 local main holding an unpushed commit is never moved past it, with or without a worktree on main', () => {
+  for (const withWorktree of [false, true]) {
+    const f = fixture();
+    const own = commit(f.local, 'z.txt', 'mine\n', 'local-only work on main');
+    if (!withWorktree) git(f.local, 'checkout', '-q', 'feat');   // now no worktree has main checked out
+    const r = run(f, [f.second]);
+    assert.equal(r.code, 0, `withWorktree=${withWorktree}: ${r.stdout}${r.stderr}`);
+    assert.equal(remoteMain(f), f.second, 'the push itself still lands');
+    assert.equal(localMain(f), own, `withWorktree=${withWorktree}: local main keeps its unpushed commit`);
+    assert.match(r.json.why, /local main has 1 commit not in what was pushed/);
+  }
+});
+
 test('#2331 P6 without --json it prints one human receipt naming the range and the new main', () => {
   const f = fixture();
   const r = spawnSync(process.execPath, [CLI, f.second, '--repo', f.local], { env: ENV, encoding: 'utf8' });
