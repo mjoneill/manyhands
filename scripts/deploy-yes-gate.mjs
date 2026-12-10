@@ -13,6 +13,8 @@
  * ⚠️ Not authentication (#2221): any local process can write a cleared blocker. This makes a wrong or reused yes
  * VISIBLE and REFUSED by honest tools; it does not stop a dishonest one.
  *
+ *   node scripts/deploy-yes-gate.mjs ask    --api URL --card N --sha <40 hex> --deployer SEAT --by WHO   (#2337: opens the ask)
+ *   node scripts/deploy-yes-gate.mjs give   --api URL --card N --sha <40 hex> --by WHO   (#2337: answers it; never the deployer)
  *   node scripts/deploy-yes-gate.mjs claim  --api URL --card N --sha <40 hex> --by WHO   → prints the run id
  *   node scripts/deploy-yes-gate.mjs settle --api URL --run ID --state S --by WHO [--note TEXT]
  *   node scripts/deploy-yes-gate.mjs bootstrap-claim  --api URL --card N --sha <40 hex> --by WHO --clone DIR --serve DIR --claims-dir DIR
@@ -95,8 +97,9 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
   const yes = blockers.find((b) => b && b.kind === 'permission' && b.status === 'cleared' && String(b.object) === digest && b.recordedBy);
   if (!yes) {
     throw new GateRefused('NO_YES', `card #${card} holds no yes for ${digest}. It has: ${describePermissions(blockers)}. `
-      + 'A yes covers the act it was asked about: ask for this exact digest on the card (a permission blocker with '
-      + `object ${JSON.stringify(digest)}), and record the answer by clearing it with that same object.`);
+      + 'A yes covers the act it was asked about. Write it with the verbs (#2337): '
+      + `\`deploy-yes-gate.mjs ask --card ${card} --sha ${sha} --deployer ${by} --by <seat>\`, then a seat that isn't ${by} runs `
+      + `\`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat>\`.`);
   }
   // PO ruling (01:17Z): whoever answers a deploy ask, it is never the seat deploying (declared on both sides, #2221)
   if (await sameSeat(api, yes.recordedBy, by, fetchImpl)) {
@@ -111,6 +114,78 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
       + `(state ${r.state}, at ${r.startedAt}). A yes is used once; deploying again needs a new ask.`);
   }
   throw new GateRefused('CLAIM_FAILED', `could not claim ${claimKey} (HTTP ${made.status}: ${made.text.slice(0, 200)}), so nothing was deployed`);
+}
+
+/**
+ * #2337 — THE YES IS WRITTEN BY CODE, NOT BY HAND. `claimDeploy` above CHECKS a yes; these two WRITE one. Measured
+ * 2026-12-10: on #2325 the digest went into the note and the bare sha into `object`, so the gate refused, and every deploy
+ * that day was three hand writes. `ask` opens the permission with `deployDigest(sha)` as its object; `give` clears that
+ * same ask with the same digest. Both READ THE CARD BACK and return what is stored: a write the read-back does not show
+ * is NOT_STORED, never done. The server's own rules stay underneath (a yes only on an ask that named it, #2246 b).
+ * Not authentication (#2221): who may give a yes is unchanged, and declared.
+ */
+const keyOf = (b) => (b.anyHuman === true ? { anyHuman: true } : b.anyoneBut ? { anyoneBut: b.anyoneBut } : { person: b.person });
+const describeBlocker = (b) => `${b.status} permission ${b.anyHuman ? 'of any human' : b.anyoneBut ? `of anyoneBut:${b.anyoneBut}` : `of ${b.person}`} `
+  + `for ${b.object === undefined ? '(no digest)' : String(b.object)}${b.openedBy ? `, opened by ${b.openedBy} at ${b.openedAt}` : ''}`
+  + `${b.recordedBy ? `, recorded by ${b.recordedBy} at ${b.recordedAt}` : ''}`;
+export { describeBlocker };
+
+function checkInput({ card, sha, by }) {
+  if (!FULL_SHA.test(String(sha))) throw new GateRefused('BAD_INPUT', `the sha must be the full 40 lowercase hex characters (got ${JSON.stringify(sha)})`);
+  if (!/^[1-9][0-9]*$/.test(String(card))) throw new GateRefused('BAD_INPUT', `--card takes a card number (got ${JSON.stringify(card)})`);
+  if (typeof by !== 'string' || !by.trim()) throw new GateRefused('BAD_INPUT', 'by is required: who is writing');
+}
+async function readPermissions(api, card, fetchImpl, what) {
+  const got = await call(api, 'GET', `/api/cards/${card}`, undefined, fetchImpl);
+  if (got.status !== 200) throw new GateRefused('NO_CARD', `card #${card} could not be read (HTTP ${got.status}), so ${what}`);
+  return (Array.isArray(got.json?.blockers) ? got.json.blockers : []).filter((b) => b && b.kind === 'permission');
+}
+async function writeBlocker(api, card, by, entry, fetchImpl) {
+  const w = await call(api, 'PATCH', `/api/cards/${card}`, { by, blockersUpsert: [entry] }, fetchImpl);
+  if (w.status !== 200) throw new GateRefused('WRITE_FAILED', `the board refused the write on card #${card} (HTTP ${w.status}): ${w.text.slice(0, 300)}`);
+}
+
+/** Open the ask. Resolves { stored, already }; rejects BAD_INPUT, NO_CARD, ASK_PENDING, WRITE_FAILED or NOT_STORED. */
+export async function askDeploy({ api, card, sha, deployer, by, note, fetchImpl = fetch }) {
+  checkInput({ card, sha, by });
+  if (typeof deployer !== 'string' || !deployer.trim()) throw new GateRefused('BAD_INPUT', '--deployer is required: the seat that will run the deploy (the yes must come from anyone but it)');
+  const digest = deployDigest(sha);
+  const mine = (await readPermissions(api, card, fetchImpl, `no ask was opened for ${digest}`)).filter((b) => b.anyoneBut === deployer);
+  const same = mine.find((b) => b.status === 'open' && String(b.object) === digest);
+  if (same) return { stored: same, already: true };
+  const other = mine.find((b) => b.status === 'open');
+  if (other) {
+    throw new GateRefused('ASK_PENDING', `card #${card} already has an open ask of anyoneBut:${deployer} for ${other.object === undefined ? '(no digest)' : String(other.object)}, `
+      + `and a card holds one such ask at a time, so ${digest} was not asked. Answer or clear that one first, or ask on a dedicated deploy card.`);
+  }
+  await writeBlocker(api, card, by, { anyoneBut: deployer, kind: 'permission', status: 'open', object: digest, note: note || `deploy yes asked for ${digest}` }, fetchImpl);
+  const stored = (await readPermissions(api, card, fetchImpl, `whether the ask for ${digest} was stored is unknown`))
+    .find((b) => b.anyoneBut === deployer && b.status === 'open' && String(b.object) === digest);
+  if (!stored) throw new GateRefused('NOT_STORED', `the board accepted the ask for ${digest} on card #${card}, but reading the card back does not show it. Treat it as NOT asked.`);
+  return { stored, already: false };
+}
+
+/** Give the yes. Resolves { stored, already }; rejects BAD_INPUT, NO_CARD, NO_ASK, SELF_APPROVED, CANNOT_TELL, WRITE_FAILED or NOT_STORED. */
+export async function giveDeploy({ api, card, sha, by, note, fetchImpl = fetch }) {
+  checkInput({ card, sha, by });
+  const digest = deployDigest(sha);
+  const all = await readPermissions(api, card, fetchImpl, `no yes was given for ${digest}`);
+  const ask = all.find((b) => String(b.object) === digest);
+  if (!ask) {
+    throw new GateRefused('NO_ASK', `card #${card} holds no ask for ${digest}. It has: ${describePermissions(all)}. `
+      + `A yes answers an ask that named its act: run \`ask --card ${card} --sha ${sha} --deployer <seat>\` first.`);
+  }
+  if (ask.status === 'cleared') return { stored: ask, already: true };
+  // PO ruling (01:17Z): the yes never comes from the seat deploying; the same check `claim` makes, made before any write
+  if (ask.anyoneBut && await sameSeat(api, by, ask.anyoneBut, fetchImpl)) {
+    throw new GateRefused('SELF_APPROVED', `the ask for ${digest} on card #${card} is of anyone but ${ask.anyoneBut}, and ${by}${by === ask.anyoneBut ? ' is' : ' is one seat with'} ${ask.anyoneBut}: `
+      + 'a seat does not approve its own deploy. Another seat (the reviewer of this sha) gives it.');
+  }
+  await writeBlocker(api, card, by, { ...keyOf(ask), kind: 'permission', status: 'cleared', object: digest, ...(note ? { note } : {}) }, fetchImpl);
+  const stored = (await readPermissions(api, card, fetchImpl, `whether the yes for ${digest} was stored is unknown`))
+    .find((b) => b.status === 'cleared' && String(b.object) === digest && b.recordedBy);
+  if (!stored) throw new GateRefused('NOT_STORED', `the board accepted the yes for ${digest} on card #${card}, but reading the card back does not show it cleared. Treat it as NOT given.`);
+  return { stored, already: false };
 }
 
 /** Move the claim to its outcome. Resolves the run as the board returns it. */
@@ -256,6 +331,14 @@ async function main(argv) {
       process.stdout.write(`${r.runId}\n`);
       return 0;
     }
+    if (verb === 'ask' || verb === 'give') {
+      const r = verb === 'ask'
+        ? await askDeploy({ api: need('api'), card: need('card'), sha: need('sha'), deployer: need('deployer'), by: need('by'), note: a.note })
+        : await giveDeploy({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by'), note: a.note });
+      if (r.already) process.stderr.write(`· already ${verb === 'ask' ? 'asked' : 'given'}: nothing written\n`);
+      process.stdout.write(`${describeBlocker(r.stored)}\n`);
+      return 0;
+    }
     if (verb === 'settle') {
       const r = await settleRun({ api: need('api'), runId: need('run'), state: need('state'), by: need('by'), note: a.note });
       process.stdout.write(`${r.id} ${r.state}\n`);
@@ -277,7 +360,7 @@ async function main(argv) {
       process.stdout.write(`${r.id} ${r.state}\n`);
       return 0;
     }
-    process.stderr.write('⛔ usage: deploy-yes-gate.mjs claim|settle|bootstrap-claim|bootstrap-settle|settle-checked …\n');
+    process.stderr.write('⛔ usage: deploy-yes-gate.mjs ask|give|claim|settle|bootstrap-claim|bootstrap-settle|settle-checked …\n');
     return 2;
   } catch (e) {
     process.stderr.write(`⛔ ${e.message}\n`);

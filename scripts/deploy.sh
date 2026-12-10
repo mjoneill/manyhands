@@ -47,6 +47,9 @@
 #   … --yes <card>                   REQUIRED on both forms above (#2246): the card holding a cleared permission for
 #                                    exactly `deploy:prod@<the sha being deployed>`. The yes is claimed before anything is
 #                                    exported and used once; the claim is settled succeeded, or unknown if the run ends early.
+#                                    Write it with the verbs, never by hand (#2337): the deployer or reviewer runs
+#                                    `node scripts/deploy-yes-gate.mjs ask --api URL --card N --sha <40 hex> --deployer SEAT --by WHO`,
+#                                    and a seat that isn't the deployer answers with `… give --api URL --card N --sha <40 hex> --by WHO`.
 #   … --bootstrap                    ONLY for the first deploy carrying the gate, or a rollback below it: allowed while the
 #                                    serve tree's DEPLOYED-SHA predates digest asks (detected); the yes is the bare sha; a
 #                                    local claim beside the operation lock is taken before the swap (#2246 bootstrap).
@@ -424,7 +427,8 @@ report_node_major() {
 # refused, by honest tools.
 yes_needed() {
   [ -n "$YES_CARD" ] || die "a deploy needs --yes <card>: the card holding a cleared permission for deploy:prod@$1.
-   Ask on the card with that exact digest as the blocker's object; when the yes comes, clear it with the same object.
+   Ask with: node scripts/deploy-yes-gate.mjs ask --api <board> --card <N> --sha $1 --deployer <seat> --by <seat>
+   and a seat that isn't the deployer answers with: … give --api <board> --card <N> --sha $1 --by <seat> (#2337).
    Nothing was exported or restarted."
   # PO ruling (01:17Z): the seat that deploys may not be the seat that said yes, and every seat on one machine shares
   # $USER, so the deploy must say which seat it is. Declared, not authenticated, like the yes itself.
