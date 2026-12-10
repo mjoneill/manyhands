@@ -131,6 +131,10 @@ test('#2332 an unpushed commit → onMain no, exit 2 (and a different patch on m
     const r = await run(f.local, mine, v.url);
     assert.equal(r.json?.onMain, 'no', r.stdout + r.stderr);
     assert.equal(r.code, 2);
+    // A "no" says what it ruled out: a change that landed MODIFIED (a conflict fix, a squash) has another patch-id
+    // and reads as no, so the reader must see that only an ancestor and an identical patch were checked.
+    const human = await cli([mine, '--repo', f.local, '--version-url', v.url]);
+    assert.match(human.stdout, /NOT on main \(no ancestor, no identical patch\)/);
   } finally { v.close(); }
 });
 

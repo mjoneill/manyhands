@@ -14,6 +14,11 @@
  *   3. It never says "no" for something it did not measure. A failed fetch or version read is "unknown", with a
  *      `why`, and exit 3.
  *
+ * What "no" and "yes" do NOT mean:
+ *   - "no" rules out an ancestor and an IDENTICAL patch only. A change that landed modified (a conflict fix, a
+ *     squash) has a different patch-id and reads as "no".
+ *   - "yes" is ancestry. A commit that was later reverted still reads as on main and live.
+ *
  * Exit: 0 on main and live · 1 on main, not live · 2 not on main · 3 unknown.
  * Output: one human line, or with --json {sha, onMain, live, inLive, fetchedAt, why?}.
  */
@@ -108,7 +113,7 @@ export function humanLine(r) {
   const short = (s) => (s && /^[0-9a-f]{12,}$/.test(s) ? s.slice(0, 8) : s);
   const as = (v) => (v.startsWith('as:') ? ` as ${short(v.slice(3))}` : '');
   const main = r.onMain === 'unknown' ? 'main: UNKNOWN'
-    : r.onMain === 'no' ? 'NOT on main' : `on main${as(r.onMain)}`;
+    : r.onMain === 'no' ? 'NOT on main (no ancestor, no identical patch)' : `on main${as(r.onMain)}`;
   const live = r.inLive === 'unknown' ? 'live: UNKNOWN'
     : r.inLive === 'no' ? `not live (live is ${short(r.live)})` : `live${as(r.inLive)} (live is ${short(r.live)})`;
   return `${short(r.sha)}: ${main}; ${live}${r.why ? ` (${r.why})` : ''}`;
