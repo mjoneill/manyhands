@@ -21,7 +21,7 @@ after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true
 
 // A fake gh: `run list` answers in_progress until the Nth call, then completed/<final>; `api rate_limit` answers
 // <remaining>. Every call is appended to calls.log so a row can count them.
-function fakeGh({ greenOn = Infinity, final = 'success', remaining = 4000 }) {
+function fakeGh({ greenOn = Infinity, final = 'success', remaining = 4000, empty = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ciwait-2336-'));
   roots.push(dir);
   const log = path.join(dir, 'calls.log');
@@ -30,7 +30,7 @@ function fakeGh({ greenOn = Infinity, final = 'success', remaining = 4000 }) {
 echo "$*" >> "${log}"
 case "$1 $2" in
   "api rate_limit") echo '{"resources":{"core":{"limit":5000,"remaining":${remaining},"reset":1800000000}}}' ;;
-  "run list") n=$(grep -c '^run list' "${log}"); if [ "$n" -ge ${greenOn === Infinity ? 999999 : greenOn} ]; then echo '[{"databaseId":7,"status":"completed","conclusion":"${final}","workflowName":"CI","url":"u"}]'; else echo '[{"databaseId":7,"status":"in_progress","conclusion":"","workflowName":"CI","url":"u"}]'; fi ;;
+  "run list") ${empty ? "echo '[]'; exit 0;" : ''} n=$(grep -c '^run list' "${log}"); if [ "$n" -ge ${greenOn === Infinity ? 999999 : greenOn} ]; then echo '[{"databaseId":7,"status":"completed","conclusion":"${final}","workflowName":"CI","url":"u"}]'; else echo '[{"databaseId":7,"status":"in_progress","conclusion":"","workflowName":"CI","url":"u"}]'; fi ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 `);
@@ -90,4 +90,13 @@ test('#2336 W5 the CLI flag: --wait --max 0 does one check and reports pending w
   const r = spawnSync(process.execPath, [CLI, SHA, '--wait', '--max', '0'], { env: { ...process.env, CI_VERDICT_GH: f.gh }, encoding: 'utf8' });
   assert.equal(r.status, EXIT.PENDING, r.stdout + r.stderr);
   assert.match(r.stdout, /still pending after 0 min/);
+});
+
+test('#2336 W6 a sha with NO run stops after ~5 minutes with NO RUN (3), not a PENDING at the cap (review of b3c91826)', async () => {
+  const f = fakeGh({ empty: true });
+  const c = clock();
+  const r = await waitVerdict(SHA, { gh: f.gh, now: c.now, sleep: c.sleep, log: () => {} });
+  assert.equal(r.code, EXIT.NO_RUN);
+  assert.match(r.why, /no CI run appeared within 5 min/);
+  assert.ok(f.calls().filter((l) => l.startsWith('run list')).length <= 3);
 });

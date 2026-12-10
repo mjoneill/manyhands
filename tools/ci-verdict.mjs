@@ -91,6 +91,7 @@ const NAME = { 0: 'GREEN', 1: 'RED', 2: 'UNKNOWN', 3: 'NO RUN', 4: 'PENDING', 5:
  */
 const GAPS_MIN = [2, 2, 3, 3, 4, 5];
 const LOW_BUDGET = 200;
+const NO_RUN_GRACE_MS = 5 * 60_000;
 export async function waitVerdict(sha, { gh = process.env.CI_VERDICT_GH || 'gh', cwd = REPO_ROOT, maxMinutes = 45,
   now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = (l) => process.stdout.write(l + '\n') } = {}) {
   const start = now();
@@ -100,8 +101,12 @@ export async function waitVerdict(sha, { gh = process.env.CI_VERDICT_GH || 'gh',
     const v = askGh(sha, { gh, cwd });
     const run = (v.runs || []).find((r) => r.status !== 'completed') || (v.runs || [])[0];
     log(`${hhmm(now())} ${NAME[v.code].toLowerCase()}${run ? ` (run ${run.databaseId ?? '?'} ${run.status})` : ''}`);
+    if (v.code === EXIT.UNKNOWN) return { ...v, why: `${v.why} (one failed ask, not CI's verdict: rerun the wait)` };
     if (v.code !== EXIT.PENDING && v.code !== EXIT.NO_RUN) return v;
     const gap = GAPS_MIN[Math.min(i, GAPS_MIN.length - 1)] * 60_000;
+    // A run registers within seconds of a push. NO RUN that outlasts the next check past 5 minutes means nothing is
+    // coming (never pushed, no workflow, CI off), so say NO RUN then, never PENDING at the cap (review of b3c91826).
+    if (v.code === EXIT.NO_RUN && now() + gap - start > NO_RUN_GRACE_MS) return { ...v, why: `no CI run appeared within ${NO_RUN_GRACE_MS / 60_000} min of waiting (${v.why})` };
     if (now() + gap > deadline) return { ...v, code: EXIT.PENDING, why: `still pending after ${maxMinutes} min (${v.why})` };
     const rl = spawnSync(gh, ['api', 'rate_limit'], { encoding: 'utf8', cwd });
     let core = null;
