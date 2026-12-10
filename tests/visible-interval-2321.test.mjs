@@ -115,7 +115,6 @@ const ALLOWED = [
   { file: 'index.html', match: 'setInterval(pollBoard, BOARD_POLL_INTERVAL_MS)', reason: 'UNGUARDED: polls while hidden; #1650 owns the fix' },
   { file: 'index.html', match: 'setInterval(pollRoster, BOARD_POLL_INTERVAL_MS)', reason: 'UNGUARDED: polls while hidden; #1650 owns the fix' },
   { file: 'index.html', match: 'setInterval(pollConversations, CONVS_POLL_INTERVAL_MS)', reason: 'UNGUARDED: polls while hidden; #1650 owns the fix' },
-  { file: 'core/commons-panel.mjs', match: 'if (!isOpen()) refreshUnread()', reason: 'UNGUARDED: the unread badge polls every 15 s while hidden; #2322 owns the fix' },
   { file: 'core/composer-watch.mjs', match: 'setInterval(sample, HOST_SAMPLE_MS)', reason: 'samples the composer in memory; makes no request' },
 ];
 

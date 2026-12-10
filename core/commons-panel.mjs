@@ -30,6 +30,8 @@
  * cleanly under node, and `document` is only touched inside mount*().
  */
 
+import { visibleInterval } from './visible-interval.mjs';   // #2322 — no badge poll while the tab is hidden
+
 /** The one written-down exception: the Commons page IS the room. */
 export const ENTRANCE_ABSENT_ON = 'commons';
 
@@ -448,7 +450,6 @@ export function mountCommonsPanel(doc, opts = {}) {
   toggleEl.addEventListener('click', onToggleClick);
   panel.addEventListener('click', onPanelClick);
   doc.addEventListener('keydown', onKeydown);
-  doc.addEventListener('visibilitychange', onWake);
   const win = doc.defaultView;
   if (win) {
     win.addEventListener('focus', onWake);
@@ -456,7 +457,9 @@ export function mountCommonsPanel(doc, opts = {}) {
     win.addEventListener('scroll', onReflow, { passive: true });
   }
 
-  const timer = setInterval(() => { if (!isOpen()) refreshUnread(); }, pollMs);
+  // #2322 — the tick skips a hidden tab (#2321's helper); becoming visible is onWake, which was this page's own
+  // visibilitychange listener until the helper took that job.
+  const timer = visibleInterval(() => { if (!isOpen()) refreshUnread(); }, pollMs, { doc, win: win || globalThis, onVisible: onWake });
   syncPanelTop();
   refreshUnread();
 
@@ -468,11 +471,10 @@ export function mountCommonsPanel(doc, opts = {}) {
     element: toggleEl,
     panel,
     destroy() {
-      clearInterval(timer);
+      timer.stop();
       toggleEl.removeEventListener('click', onToggleClick);
       panel.removeEventListener('click', onPanelClick);
       doc.removeEventListener('keydown', onKeydown);
-      doc.removeEventListener('visibilitychange', onWake);
       if (win) {
         win.removeEventListener('focus', onWake);
         win.removeEventListener('resize', onReflow);
