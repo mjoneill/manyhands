@@ -72,3 +72,30 @@ for (const [name, url] of [['the board page', '/index.html'], ['the commons page
     }, { server: { staticDir: dir, env: { SCRUM_DEPLOY_WATCH_MS: String(WATCH_MS) } } });
   });
 }
+
+/**
+ * W0 — the inventory half of done-when 1. #2321's I1 reads files on disk; this row
+ * reads what the server actually SENDS. Every `setInterval(` the server splices in
+ * (the served page minus the same file on disk) must be a known, guarded one. Today
+ * that is exactly one: the #1510 deploy watcher, guarded by W2 above. A new
+ * server-injected poller makes this row red, so it is reviewed instead of shipped silently.
+ */
+const INJECTED_ALLOWED = [
+  { match: 'setInterval(check,', reason: '#1510 deploy watcher; hidden-guarded, proven by W2/W3 in this file' },
+];
+const intervalLines = (text) => text.split('\n').map((l) => l.trim()).filter((l) => /\bsetInterval\(/.test(l));
+
+test('#2325 W0 every setInterval the server injects into a served page is on the injected allowlist', async () => {
+  const dir = staticRoot();
+  await withBrowserServer(async ({ server }) => {
+    for (const f of ['index.html', 'commons.html']) {
+      const served = intervalLines(await (await fetch(`${server.baseUrl}/${f}`)).text());
+      const onDisk = intervalLines(fs.readFileSync(path.join(ROOT, f), 'utf8'));
+      const injected = [...served];
+      for (const l of onDisk) { const i = injected.indexOf(l); if (i >= 0) injected.splice(i, 1); }
+      assert.ok(injected.length >= 1, `CONTROL ${f}: the served page carries at least the #1510 watcher beyond the file on disk`);
+      const unlisted = injected.filter((l) => !INJECTED_ALLOWED.some((a) => l.includes(a.match)));
+      assert.deepEqual(unlisted, [], `${f}: a server-injected setInterval is not on INJECTED_ALLOWED: ${unlisted.join(' | ')}`);
+    }
+  }, { server: { staticDir: dir, env: { SCRUM_DEPLOY_WATCH_MS: String(WATCH_MS) } } });
+});
