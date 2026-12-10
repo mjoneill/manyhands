@@ -27,6 +27,7 @@ import { installLeavingGuard, registerComposer } from './leaving-guard.mjs';
 import { recallBlock } from './recall-line.mjs';   // #1689 — what the room has read, under a post that touches it
 import { renderReactionRow, reactionsUrls } from './reactions-view.mjs';   // #449 — the chips under a post
 import { expandComposerCommands } from './composer-commands.mjs';   // #2026 — /shrug
+import { visibleInterval } from './visible-interval.mjs';   // #2321 — no poll while the tab is hidden
 
 // ── pure helpers (node-testable) ───────────────────────────────────────────
 
@@ -1127,7 +1128,9 @@ export function mountConversationView(opts = {}) {
   load().then(() => {
     refreshReactions();
     refreshTop();   // #2026
-    if (poll && doc.defaultView) timer = doc.defaultView.setInterval(async () => { await pollOnce(); await refreshReactions(); }, pollMs);
+    // #2321 — a hidden tab skips the tick (24 reads a minute from a tab nobody was looking at, 12-10); becoming visible
+    // runs it once at once, and the afterCommit cursor catches up in that one read.
+    if (poll && doc.defaultView) timer = visibleInterval(async () => { await pollOnce(); await refreshReactions(); }, pollMs, { doc, win: doc.defaultView });
   });
 
   return {
@@ -1136,7 +1139,7 @@ export function mountConversationView(opts = {}) {
     solo,                       // presence — solo a mind's voice (key | null)
     get soloed() { return authorSolo; },
     destroy() {
-      if (timer != null && doc.defaultView) doc.defaultView.clearInterval(timer);
+      if (timer != null) timer.stop();
       timer = null;
       mount.innerHTML = '';
     },
