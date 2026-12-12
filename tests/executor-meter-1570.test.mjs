@@ -10,6 +10,8 @@
  *   EM4 real REST + real executor: a card read shows up as a cards/query/200 entry under the card route, and no meter line
  *       contains query text.
  *   EM5 a graph 503 is logged as one "executor-meter 503:" line with its code; SCRUM_EXECUTOR_METER=0 → no meter lines.
+ *   EM6 (#1727) the daily "still running" commons post is retired: nothing is posted, and the minute, callers and slow
+ *       lines are still written to the REST log.
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createExecutorMeter, createKeepAlive } from '../core/executor-meter.mjs';
+import { createExecutorMeter } from '../core/executor-meter.mjs';
 import { createGraphClient, setExecutorMeter } from '../core/graph-client.mjs';
 import { createReadGate } from '../core/read-admission.mjs';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
@@ -128,69 +130,24 @@ test('EM5 a graph 503 is one "executor-meter 503:" line; SCRUM_EXECUTOR_METER=0 
   } finally { await off.stop(); await killExecutor(exec2); }
 });
 
-test('EM6 the daily keep-alive: the summary counts the day and says how to turn it off; REST posts it to the board as "board"', { skip: SKIP, timeout: 300000 }, async () => {
-  const m = createExecutorMeter({ slowMs: 100, log: () => {} });
-  m.record({ label: 'cards', kind: 'query', outcome: '200', elapsedMs: 5 });
-  m.record({ label: 'posts', kind: 'query', outcome: 'timeout', elapsedMs: 250 });
-  m.unavailable('GRAPH_UNAVAILABLE');
-  const { text, snap } = m.prepareDaily({ pid: 4242 });
-  assert.match(text, /executor meter is still running in REST \(pid 4242\)/);
-  assert.match(text, /2 executor calls, 1 slow \(>= 100 ms\), 1 graph-unavailable 503s/);
-  assert.match(text, /To turn it off: set SCRUM_EXECUTOR_METER=0/);
-  m.record({ label: 'cards', kind: 'query', outcome: '200', elapsedMs: 5 });   // arrives between prepare and ack
-  m.ackDaily(snap);
-  assert.match(m.prepareDaily().text, / 1 executor calls, 0 slow/, 'the ack subtracts exactly what was reported; a later call survives');
-  m.stop();
+test('EM6 #1727: the meter posts nothing to the commons; its minute, callers and slow lines stay in the REST log', { skip: SKIP, timeout: 300000 }, async () => {
   const exec = await startExecutor({ store: store('em6-'), datasetId: 'em6-test', create: true });
-  const env = { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: 'em6-test', SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_EXECUTOR_METER_FIRST_POST_MS: '500', SCRUM_EXECUTOR_METER_DAILY_MS: '600000' };
+  // The retired post fired 10 min after boot by default and honoured these knobs; set them short so a leftover would fire here.
+  const env = { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: 'em6-test', SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_EXECUTOR_METER_MS: '300', SCRUM_EXECUTOR_METER_SLOW_MS: '0', SCRUM_EXECUTOR_METER_FIRST_POST_MS: '200', SCRUM_EXECUTOR_METER_DAILY_MS: '400' };
   const rest = await startRestServer({ board: makeBoardFixture(), env });
   try {
-    let post = null;
-    for (let i = 0; i < 60 && !post; i++) {
+    for (let i = 0; i < 8; i++) {
+      await fetch(`${rest.baseUrl}/api/conversations?limit=20`, { signal: AbortSignal.timeout(30000) });
       await new Promise((r) => setTimeout(r, 250));
-      const list = await (await fetch(`${rest.baseUrl}/api/conversations?limit=20`, { signal: AbortSignal.timeout(30000) })).json();
-      post = (Array.isArray(list) ? list : list.conversations || []).find((c) => /#1570 executor meter is still running/.test(c.body || ''));
     }
-    assert.ok(post, `the keep-alive reached the board (${rest.stderr().split('\n').filter((l) => /keep-alive/.test(l)).join(' | ')})`);
-    assert.equal(post.author, 'board');
+    const list = await (await fetch(`${rest.baseUrl}/api/conversations?limit=50`, { signal: AbortSignal.timeout(30000) })).json();
+    const posts = Array.isArray(list) ? list : list.conversations || [];
+    assert.ok(!posts.some((c) => /executor meter is still running/.test(c.body || '')), 'no meter post reached the commons');
+    assert.ok(!/keep-alive/.test(rest.stderr()), 'no keep-alive attempt in the log');
+    assert.ok(await rest.waitForStderr(/executor-meter minute: /, 5000), 'CONTROL: the per-minute line is still written (#1650)');
+    assert.ok(/executor-meter callers: /.test(rest.stderr()), 'the callers line is still written (#1650)');
+    assert.ok(/executor-meter slow: /.test(rest.stderr()), 'the slow line is still written (#1661)');
   } finally { await rest.stop(); await killExecutor(exec); }
-});
-
-// A delay histogram the test controls: the accounting is what EM7 tests, not node's sampler.
-function fakeLoop() {
-  const h = { max: 0, count: 0, enable() {}, disable() {}, reset() { h.max = 0; h.count = 0; }, percentile() { return h.max; }, stall(ms) { h.max = Math.max(h.max, ms * 1e6); h.count += 1; } };
-  return h;
-}
-
-test('EM7 a keep-alive that fails is retried with the SAME text and requestId, and the day is reset only after confirmed delivery', async () => {
-  const loop = fakeLoop();
-  loop.stall(20);   // before the snapshot: belongs to the first post
-  const m = createExecutorMeter({ slowMs: 100, log: () => {}, loopFactory: () => loop });
-  m.record({ label: 'cards', kind: 'query', outcome: '200', elapsedMs: 5 });
-  const sent = [];
-  let answer = [false, 'throw', true];
-  const timers = [];
-  const ka = createKeepAlive({
-    meter: m, retryMs: 1, log: () => {}, newId: () => 'req-00000001', setTimer: (fn) => timers.push(fn),
-    post: async (text, requestId) => { sent.push({ text, requestId }); const a = answer.shift(); if (a === 'throw') throw new Error('connection reset'); return a; },
-  });
-  assert.equal(await ka.fire(), false, 'a refusal is not delivery');
-  assert.ok(ka.pending(), 'the summary is kept');
-  m.record({ label: 'posts', kind: 'query', outcome: '200', elapsedMs: 5 });   // keeps counting meanwhile
-  assert.equal(await timers.shift()(), false, 'a thrown post is not delivery either');
-  loop.stall(150);   // a 150 ms stall AFTER the snapshot, during the retries
-  m.flush();         // the minute line takes it out of the histogram, as it does in production, before delivery is confirmed
-  assert.equal(await timers.shift()(), true, 'the third attempt is confirmed');
-  assert.equal(sent.length, 3);
-  assert.ok(sent.every((x) => x.requestId === 'req-00000001' && x.text === sent[0].text), 'every retry is the same post');
-  assert.match(sent[0].text, / 1 executor calls,/);
-  assert.equal(ka.pending(), null);
-  const next = m.prepareDaily().text;
-  assert.match(next, / 1 executor calls,/, 'only the reported call was subtracted; the one made during the retries remains');
-  const peak = Number(/worst event-loop delay (\d+) ms/.exec(next)[1]);
-  assert.equal(peak, 150, `the 150 ms stall during the retries survives the ack (${peak} ms)`);
-  assert.equal(Number(/worst event-loop delay (\d+) ms/.exec(sent[0].text)[1]), 20, 'and the acknowledged post reported only the stall before its snapshot');
-  m.stop();
 });
 
 test('EM8 a slow call and the 503 it caused carry the SAME server-generated request id', { skip: SKIP, timeout: 300000 }, async () => {

@@ -95,7 +95,7 @@ import * as READING from './core/knowledge-reading.mjs';   // #1894
 import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferProjection, createRecallHook, publicItem as recallPublicItem, RECALL_COUNTS_MEANS,
   POST_IRI as RECALL_POST_IRI, offerIri as recallOfferIri, offerIntention as recallOfferIntention, openIntention as recallOpenIntention, readIntention as recallReadIntention,
   offersQuery as recallOffersQuery, offersOfRows, RECALL_TERMS } from './core/knowledge-recall.mjs';   // #1689
-import { createExecutorMeter, createKeepAlive, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
+import { createExecutorMeter, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
 import { postFeed, DiscoveryError } from './core/post-discovery.mjs';   // #1574 R3
 import { createReadGate } from './core/read-admission.mjs';   // #1574 A1–A5
 import { RESERVATIONS_FIELD, postWriteId, findReservation, reservationKey, pruneReservations, validRequestId, validAttachmentSize, postWriteIntention } from './core/post-write.mjs';   // #1574 R2
@@ -16128,23 +16128,8 @@ if (process.env.SCRUM_GRAPH_EXECUTOR_URL && process.env.SCRUM_EXECUTOR_METER !==
       .catch((e) => console.error(`${new Date().toISOString()} #1570 cpu profile: failed: ${e.message}`));
   });
   console.error(`${new Date().toISOString()} #1570 executor meter ON: one "executor-meter minute:" line a minute; slow calls and graph 503s are logged as they happen`);
-  // Owner decision, 2026-10-07: at least once a day it says on the board that it is still running, so nobody forgets it is out
-  // there or forgets to turn it off. Posted through REST's own public route, as the board, like the fanout watch.
-  // A post counts as delivered only when REST CONFIRMS it (core/executor-meter.mjs createKeepAlive); a refused or failed
-  // post is retried with the SAME requestId, which REST's post-create replays idempotently (no double post).
-  const keepAlive = createKeepAlive({
-    meter: EXECUTOR_METER,
-    retryMs: Number(process.env.SCRUM_EXECUTOR_METER_RETRY_MS ?? 300_000),
-    post: async (text, requestId) => {
-      const r = await fetch(`http://127.0.0.1:${PORT}/api/conversations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: text, author: 'board', requestId }), signal: AbortSignal.timeout(30_000) });
-      if (r.status >= 200 && r.status < 300) return true;
-      console.error(`${new Date().toISOString()} #1570 meter keep-alive post refused: http ${r.status}`);
-      return false;
-    },
-  });
-  const postKeepAlive = () => { if (!keepAlive.pending()) keepAlive.fire(); };
-  const dailyMs = Number(process.env.SCRUM_EXECUTOR_METER_DAILY_MS ?? 86_400_000);
-  setTimeout(() => { postKeepAlive(); setInterval(postKeepAlive, dailyMs).unref(); }, Number(process.env.SCRUM_EXECUTOR_METER_FIRST_POST_MS ?? 600_000)).unref();
+  // #1727 — the daily "still running" post to the commons is retired (PO decision 2026-12-08, option d). The meter itself
+  // stays: #1661 reads its slow: lines and #1650 its per-minute lines, all in the REST log.
 }
 if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
   if (!GRAPH_SLICE.enabled) throw new Error('#1574: SCRUM_GRAPH_UNIT_CONVERSATIONS=1 requires the graph slice (SCRUM_GRAPH_EXECUTOR_URL + SCRUM_GRAPH_DATASET_ID)');

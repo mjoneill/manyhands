@@ -19,7 +19,7 @@
  *
  * It changes no behaviour: it observes calls that happen anyway, and a meter failure is swallowed.
  */
-import crypto, { createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 const ms = (ns) => Math.round(ns / 1e6);
@@ -43,12 +43,6 @@ export function createExecutorMeter({ routeOf = () => 'background', ridOf = () =
   const peerToken = () => {
     try { const p = peerOf(); return Number.isInteger(p) && p >= 1 && p <= 65535 ? String(p) : '-'; } catch { return '-'; }
   };
-  // #1570 — the running totals the daily "still running" post reports (owner decision, 2026-10-07: so nobody forgets it is out there).
-  let day = { since: now(), calls: 0, slow: 0, unavailable: 0, loopMaxMs: 0 };
-  // The worst loop delay seen AFTER the outstanding snapshot was taken: it belongs to the next post, so an ack keeps it.
-  let snapOutstanding = false;
-  let peakSinceSnap = 0;
-  const notePeak = (v) => { if (v > day.loopMaxMs) day.loopMaxMs = v; if (snapOutstanding && v > peakSinceSnap) peakSinceSnap = v; };
   let loop = null;
   try { loop = loopFactory(); loop.enable(); } catch { loop = null; }   // loopFactory: injectable for tests
 
@@ -59,9 +53,7 @@ export function createExecutorMeter({ routeOf = () => 'background', ridOf = () =
       const b = buckets.get(key) || { label, kind, outcome, route, n: 0, totalMs: 0, maxMs: 0 };
       b.n += 1; b.totalMs += elapsedMs; if (elapsedMs > b.maxMs) b.maxMs = elapsedMs;
       buckets.set(key, b);
-      day.calls += 1;
       if (elapsedMs >= slowMs) {
-        day.slow += 1;
         const sha = typeof body === 'string' ? createHash('sha256').update(body).digest('hex').slice(0, 16) : '-';
         log(`${now().toISOString()} executor-meter slow: ${Math.round(elapsedMs)}ms label=${label} kind=${kind} outcome=${outcome} route=${route} rid=${ridOf() || '-'} caller=${callerToken()} peer=${peerToken()} body=${sha}`);
       }
@@ -81,7 +73,6 @@ export function createExecutorMeter({ routeOf = () => 'background', ridOf = () =
   /** A 503 the server sent because the graph could not be read; `code` is the response's code. */
   function unavailable(code) {
     try {
-      day.unavailable += 1;
       const l = loopNow();
       log(`${now().toISOString()} executor-meter 503: code=${code} route=${routeOf() || 'background'} rid=${ridOf() || '-'} caller=${callerToken()} peer=${peerToken()} loopMaxThisMinuteMs=${l ? l.max : 'n/a'}`);
     } catch { /* never breaks the response */ }
@@ -92,7 +83,6 @@ export function createExecutorMeter({ routeOf = () => 'background', ridOf = () =
     const rows = [...buckets.values()].sort((a, b) => b.totalMs - a.totalMs);
     buckets = new Map();
     const l = loopNow();
-    if (l) notePeak(l.max);
     if (loop) loop.reset();
     const calls = rows.reduce((s, r) => s + r.n, 0);
     const parts = rows.map((r) => `${r.label}/${r.kind}/${r.outcome}@${r.route} n=${r.n} total=${Math.round(r.totalMs)}ms max=${Math.round(r.maxMs)}ms`);
@@ -111,57 +101,9 @@ export function createExecutorMeter({ routeOf = () => 'background', ridOf = () =
     return line;
   }
 
-  /**
-   * The daily keep-alive: a SNAPSHOT of what ran since the last confirmed post, and how to turn it off. Nothing is reset
-   * here: the counters keep running, and only ackDaily(snap) — called once the post is CONFIRMED delivered — subtracts
-   * exactly what that post reported. A refused or failed post leaves the day intact for the retry (review 2026-10-07).
-   */
-  function prepareDaily({ pid = process.pid, off = 'set SCRUM_EXECUTOR_METER=0 in the REST launchd plist and restart REST' } = {}) {
-    const l = loopNow();
-    if (l) notePeak(l.max);
-    if (loop) loop.reset();   // what the histogram held is now in the snapshot; anything later is post-snapshot
-    const snap = { ...day, until: now() };
-    snapOutstanding = true;
-    peakSinceSnap = 0;
-    const text = `📈 #1570 executor meter is still running in REST (pid ${pid}). From ${snap.since.toISOString()} to ${snap.until.toISOString()}: ${snap.calls} executor calls, ${snap.slow} slow (>= ${slowMs} ms), ${snap.unavailable} graph-unavailable 503s, worst event-loop delay ${snap.loopMaxMs} ms. Per-minute detail: "executor-meter" lines in the REST log. To turn it off: ${off}.`;
-    return { text, snap };
-  }
-  function ackDaily(snap) {
-    const l = loopNow();
-    if (l) notePeak(l.max);
-    day = { since: snap.until, calls: Math.max(0, day.calls - snap.calls), slow: Math.max(0, day.slow - snap.slow), unavailable: Math.max(0, day.unavailable - snap.unavailable), loopMaxMs: peakSinceSnap };
-    snapOutstanding = false;
-    peakSinceSnap = 0;
-  }
-
   function stop() { try { loop?.disable(); } catch { /* already off */ } }
 
-  return { record, request, unavailable, flush, prepareDaily, ackDaily, stop, loopNow };
-}
-
-/**
- * #1570 — the keep-alive's delivery loop, kept apart from the server so it can be tested with a failing `post`.
- * `post(text, requestId)` resolves to true only when the board CONFIRMED the post. The meter's counters are reduced by
- * what a post reported only after that confirmation; a refusal or failure keeps the SAME text and requestId and retries
- * after `retryMs` (REST's post-create replays a known requestId, so a retry can never post twice).
- */
-export function createKeepAlive({ meter, post, retryMs = 300_000, log = (line) => console.error(line), now = () => new Date(), setTimer = (fn, ms) => setTimeout(fn, ms).unref?.(), newId = () => crypto.randomUUID() }) {
-  let pending = null;
-  let inFlight = false;
-  async function fire() {
-    if (inFlight) return;
-    if (!pending) pending = { ...meter.prepareDaily(), requestId: newId() };
-    const p = pending;
-    inFlight = true;
-    let ok = false;
-    try { ok = (await post(p.text, p.requestId)) === true; } catch (e) { log(`${now().toISOString()} #1570 meter keep-alive post failed: ${e.message}`); }
-    inFlight = false;
-    if (ok) { meter.ackDaily(p.snap); pending = null; return true; }
-    log(`${now().toISOString()} #1570 meter keep-alive not confirmed; retrying in ${retryMs} ms with the same requestId`);
-    setTimer(fire, retryMs);
-    return false;
-  }
-  return { fire, pending: () => pending };
+  return { record, request, unavailable, flush, stop, loopNow };
 }
 
 /**
