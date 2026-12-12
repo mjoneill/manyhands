@@ -152,3 +152,48 @@ test('#2342 FIXTURE #12 control: with the roster unread, no wake is called "unde
   const facts = wakeFactsFrom([{ seat: '435th heartbeat -- seat_wake per #2342 v11', at: '2026-12-12T01:25:36.709Z' }], HB, { now, knownSeats: null });
   assert.deepEqual(facts.unattributed, []);
 });
+
+// ── Review findings (independent review of 28769a8d), each with its control ──────────────────────────────────────
+import { staleSeats, answeredSeatsFrom } from '../scripts/fanout-decide.mjs';
+
+test('#2342 review 1: a heartbeat seat between wakes is not named DEAF (#1195) either', () => {
+  const now = at('09:01:00');
+  const status = { binding: 'active', seats: { alpha: { streams: 1 } }, staleSessions: [{ seat: 'hourly', firstAt: '2026-12-10T14:21:00.000Z', hits: 2 }] };
+  const present = presentHeartbeatSeats(wakeFactsFrom([{ seat: 'hourly', at: '2026-12-11T08:26:10.000Z' }], HB, { now, knownSeats: ROSTER }));
+  // CONTROL — without the wake reading the #1195 path names her, with the restart wording.
+  const before = decide({ ...base, now, state: healthy, staleSeats: staleSeats(status) }).warnBody;
+  assert.match(before, /DEAF SEAT NAMED \(#1195\) — hourly/);
+  assert.deepEqual(staleSeats(status, { heartbeatPresent: present }), []);
+  const after = decide({ ...base, now, state: healthy, staleSeats: staleSeats(status, { heartbeatPresent: present }) }).warnBody;
+  assert.doesNotMatch(after ?? '', /DEAF SEAT NAMED/);
+});
+
+test('#2342 review 4: a present heartbeat seat is not carried as an "answered" episode either', () => {
+  const now = at('16:32:00');
+  const facts = wakeFactsFrom([{ seat: 'hourly', at: iso(at('16:25:30')) }], HB, { now, knownSeats: ROSTER });
+  const writes = { hourly: '2026-12-11T15:28:00.000Z' };
+  // CONTROL — a write newer than the frozen request stamp makes it "answered" without the wake reading.
+  assert.deepEqual(answeredSeatsFrom(statusAt(), { now, staleMs: 20 * MIN, claimsBySeat: CLAIMS, lastWriteBySeat: writes }).map((a) => a.seat), ['hourly']);
+  assert.deepEqual(answeredSeatsFrom(statusAt(), { now, staleMs: 20 * MIN, claimsBySeat: CLAIMS, lastWriteBySeat: writes, wakeFacts: facts }), []);
+});
+
+test('#2342 review 5: the floor headline says which counted seats are between scheduled wakes', () => {
+  const now = at('09:01:00');
+  const { warnBody } = decide({ ...base, floor: 4, now, state: healthy, listening: 3, cutSeats: [], scheduledPresent: ['hourly'] });
+  assert.match(warnBody, /only 3 seats hold an open stream, counting hourly between scheduled wakes/);
+  const plain = decide({ ...base, floor: 4, now, state: healthy, listening: 3, cutSeats: [] }).warnBody;
+  assert.doesNotMatch(plain, /between scheduled wakes/, 'no scheduled seats ⇒ the old headline, unchanged');
+});
+
+test('#2342 review 8: an unattributed wake is cited only inside the named seat\'s own window', () => {
+  const hb = heartbeatSeatsFrom('hourly:60,slow:180');
+  const now = at('14:00:00');   // after the frozen 13:00:02Z request stamp, so the request reads stale
+  const facts = wakeFactsFrom([
+    { seat: 'hourly', at: '2026-12-11T11:30:00.000Z' },
+    { seat: 'label text', at: '2026-12-11T11:00:00.000Z' },   // inside slow's 190-min window, outside hourly's 70
+  ], hb, { now, knownSeats: [...ROSTER, 'slow'] });
+  const stopped = stoppedSeats(statusAt(), { now, staleMs: 20 * MIN, claimsBySeat: CLAIMS, wakeFacts: facts });
+  assert.equal(facts.unattributed.length, 1, 'collected over the widest window');
+  assert.deepEqual(stopped.map((x) => x.seat), ['hourly']);
+  assert.deepEqual(stopped[0].wake.unattributed, [], 'but not cited on a seat whose window it is outside');
+});

@@ -124,7 +124,7 @@ delete prevState.lastSig; delete prevState.lastWarnAt;
 
 // #1195 — the seats that are deaf BY NAME, from the same payload. The counters
 // above cannot see one deaf seat among hearing ones; this can.
-const stale = staleSeats(status);
+let stale = staleSeats(status);   // #2342 — re-read below once the heartbeat seats' wakes are known
 // #717 — STOPPED seats need one more fact than /channel/status has: who holds a
 // claim. Fetched from REST once per tick; unreadable → no seat is named stopped
 // this tick (fail quiet, say so), because "I could not look" is not "nobody is
@@ -213,40 +213,57 @@ try {
   }
 }
 // #2342 — seats that run on a schedule are measured by their wakes. Config only (SCRUM_HEARTBEAT_SEATS="<seat>:<min>,…");
-// unset ⇒ no fetch and nothing changes. An unreadable wake list credits nobody, so the alarm still speaks.
+// unset ⇒ no fetch and nothing changes. A wake list that cannot be read neither CREDITS nor ACCUSES a heartbeat seat
+// (#717: unknown is not none): it is left out of the stopped, deaf and cut readings this tick, and not counted at the floor.
 const HEARTBEAT = heartbeatSeatsFrom(process.env.SCRUM_HEARTBEAT_SEATS);
-const HEARTBEAT_SLACK_MS = Number(process.env.SCRUM_HEARTBEAT_SLACK_MS ?? 10 * 60 * 1000);
+const slackRaw = Number(process.env.SCRUM_HEARTBEAT_SLACK_MS ?? 10 * 60 * 1000);
+const HEARTBEAT_SLACK_MS = Number.isFinite(slackRaw) && slackRaw >= 0 ? slackRaw : 10 * 60 * 1000;
+const WAKES_URL = CARDS_URL.replace(/\/api\/cards$/, '/api/wakes');
 let wakeFacts = null;
+let heartbeatUnknown = new Set();
 if (Object.keys(HEARTBEAT).length) {
   try {
-    const r = await fetch(CARDS_URL.replace(/\/api\/cards$/, '/api/wakes?limit=200'), { headers: AUTH, signal: AbortSignal.timeout(5000) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const j = await r.json();
-    if (!Array.isArray(j)) throw new Error('wake list is not an array');
-    // The roster names every seat, bound or not; unreadable ⇒ null, and no wake is called "under no seat's name".
+    const getJson = async (url) => {
+      const r = await fetch(url, { headers: AUTH, signal: AbortSignal.timeout(5000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    };
+    // Each heartbeat seat's newest wake by its own query, so no other seat's wakes can push it off a shared page.
+    const wakes = [];
+    for (const seat of Object.keys(HEARTBEAT)) {
+      const j = await getJson(`${WAKES_URL}?seat=${encodeURIComponent(seat)}&limit=1`);
+      if (!Array.isArray(j)) throw new Error('wake list is not an array');
+      wakes.push(...j);
+    }
+    // The recent page and the roster only serve the "under no seat's name" sentence; either unreadable ⇒ that sentence is skipped.
     let knownSeats = null;
     try {
-      const rr = await fetch(CARDS_URL.replace(/\/api\/cards$/, '/api/roster'), { headers: AUTH, signal: AbortSignal.timeout(5000) });
-      const roster = rr.ok ? await rr.json() : null;
-      if (roster?.seats && typeof roster.seats === 'object') {
+      const page = await getJson(`${WAKES_URL}?limit=200`);
+      const roster = await getJson(CARDS_URL.replace(/\/api\/cards$/, '/api/roster'));
+      if (Array.isArray(page) && roster?.seats && typeof roster.seats === 'object') {
+        wakes.push(...page);
         knownSeats = Object.entries(roster.seats).flatMap(([k, v]) => [k, ...(Array.isArray(v?.aliases) ? v.aliases : [])]);
       }
     } catch { knownSeats = null; }
-    wakeFacts = wakeFactsFrom(j, HEARTBEAT, { now: Date.now(), slackMs: HEARTBEAT_SLACK_MS, knownSeats });
+    wakeFacts = wakeFactsFrom(wakes, HEARTBEAT, { now: Date.now(), slackMs: HEARTBEAT_SLACK_MS, knownSeats });
     for (const [seat, f] of Object.entries(wakeFacts.seats)) console.log(`${now} heartbeat seat ${seat}: newest wake ${f.lastWakeAt ?? 'none'}, window ${Math.round(f.windowMs / 60000)} min, ${f.present ? 'present' : 'NOT present'}`);
     if (wakeFacts.unattributed.length) console.log(`${now} wakes under no seat's name: ${wakeFacts.unattributed.map((u) => `${u.seat}@${u.at}`).join('; ')}`);
   } catch (e) {
-    console.log(`${now} wake list UNREADABLE (${e.message}) — no heartbeat seat is credited this tick (#2342)`);
     wakeFacts = null;
+    heartbeatUnknown = new Set(Object.keys(HEARTBEAT));
+    console.log(`${now} wake list UNREADABLE (${e.message}) — heartbeat seats ${[...heartbeatUnknown].join(', ')} are neither credited nor named this tick (#2342)`);
   }
 }
 const heartbeatPresent = presentHeartbeatSeats(wakeFacts);
+const notAccused = new Set([...heartbeatPresent, ...heartbeatUnknown]);
+const scheduledPresent = [...heartbeatPresent].filter((seat) => !(Number(Object.entries(status?.seats ?? {}).find(([k]) => k.toLowerCase() === seat)?.[1]?.streams ?? 0) > 0)).sort();
+stale = staleSeats(status, { heartbeatPresent: notAccused });
 // On an unreadable tick the client-request reading alone still says who it CANNOT
 // confirm; decide() reports them as a degraded observation, never as STOPPED.
-const candidates = claimsBySeat ? stoppedSeats(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat, waitsByCard, wakeFacts }) : [];
+const candidates = claimsBySeat ? stoppedSeats(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat, waitsByCard, wakeFacts }).filter((c) => !heartbeatUnknown.has(c.seat.toLowerCase())) : [];
 const stopped = writesUnreadable ? [] : candidates;
 const unconfirmed = writesUnreadable ? candidates : null;
-const answeredSeats = claimsBySeat ? answeredSeatsFrom(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat }) : [];
+const answeredSeats = claimsBySeat ? answeredSeatsFrom(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat, wakeFacts }) : [];
 if (answeredSeats.length) console.log(`${now} answered stalls (not re-asked inside ${Math.round(STOPPED_REFIRE_MS / 60000)} min): ${answeredSeats.map((a) => `${a.seat} wrote ${a.lastWriteAt} after its request ${a.lastClientRequestAt}`).join('; ')}`);
 if (stopped.length) console.log(`${now} stopped seats: ${stopped.map((s) => `${s.seat} since ${s.lastClientRequestAt} holding ${s.claims.map((c) => `#${c}`).join(',')}`).join('; ')}`);
 if (stale.length) console.log(`${now} stale seats: ${stale.map((s) => `${s.seat} since ${s.firstAt} (${s.hits} hits)`).join(', ')}`);
@@ -267,8 +284,9 @@ const { state: st, warnBody } = decide({
   stoppedRefireMs: STOPPED_REFIRE_MS,
   maintenance,
   keyStreams: keyStreamsFrom(status),   // #1546 — name the key whose stream count fell
-  listening: listeningSeats(status, { present: heartbeatPresent }),    // #731 — the floor counts seats, not streams
-  cutSeats: cutSeatsFrom(status, { heartbeatPresent }),       // #731 — name who a restart cut and who is not back
+  listening: listeningSeats(status, { present: heartbeatPresent }),
+  scheduledPresent,                     // #2342 — named in the floor headline, since they hold no stream    // #731 — the floor counts seats, not streams
+  cutSeats: cutSeatsFrom(status, { heartbeatPresent: notAccused }),       // #731 — name who a restart cut and who is not back
 });
 
 fs.writeFileSync(STATE_FILE, JSON.stringify(st));

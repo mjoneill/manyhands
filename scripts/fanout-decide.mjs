@@ -83,7 +83,7 @@ export function maintenanceFrom(changes, { now = Date.now(), windowMs = 10 * 60 
   return best;
 }
 
-export function decide({ receivers, sessions, floor, cooldownMs, now, state, staleSeats: stale = [], stoppedSeats: stopped = [], answeredSeats: answered = [], unconfirmedSeats: unconfirmed = null, writesUnreadableReason = null, stoppedRefireMs = 60 * 60 * 1000, staleFacts = null, maintenance = null, keyStreams = null, flapMs = 30 * 60 * 1000, listening = null, cutSeats = [] }) {
+export function decide({ receivers, sessions, floor, cooldownMs, now, state, staleSeats: stale = [], stoppedSeats: stopped = [], answeredSeats: answered = [], unconfirmedSeats: unconfirmed = null, writesUnreadableReason = null, stoppedRefireMs = 60 * 60 * 1000, staleFacts = null, maintenance = null, keyStreams = null, flapMs = 30 * 60 * 1000, listening = null, cutSeats = [], scheduledPresent = [] }) {
   // Deep-copy the two containers. A spread alone leaves `sigTimes` and `hist`
   // ALIASED to the caller's objects, so decide() would edit state it was only
   // asked to read — invisible in production (each run reads fresh state off
@@ -348,8 +348,10 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     if (((!wasBelow && !flap) || deeper || heldPastFlap) && !suppressedByMaintenance) {
       // A late (held-flap) post is not a new collapse: say how long it has been below.
       const lateNote = heldPastFlap ? `, below since ${new Date(st.belowFloorSince).toISOString().slice(11, 16)}Z` : '';
+      // #2342 — a scheduled seat between wakes is counted but holds no stream; the headline says so instead of claiming it does.
+      const schedNote = bySeat && scheduledPresent?.length ? `, counting ${scheduledPresent.join(', ')} between scheduled wakes` : '';
       const headline = bySeat
-        ? `⚠️ fanout watch: only ${fl} seat${fl === 1 ? '' : 's'} hold${fl === 1 ? 's' : ''} an open stream `
+        ? `⚠️ fanout watch: only ${fl} seat${fl === 1 ? '' : 's'} hold${fl === 1 ? 's' : ''} an open stream${schedNote} `
         : `⚠️ fanout watch: only ${fl} of ${sessions} live sessions hold an open stream `;
       warnBody = headline
         + `(floor: ${floor}${lateNote}). ${cutLine(cutSeats)}Seats without a stream receive NOTHING — no queue, no replay (#624). `
@@ -383,7 +385,7 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
       const stillCut = Array.isArray(cutSeats) && cutSeats.length
         ? ` Still not back: ${cutSeats.map((c) => c.seat).join(', ')}.` : '';
       warnBody = (bySeat
-        ? `✅ fanout watch: back above the floor — ${fl} seats hold an open stream `
+        ? `✅ fanout watch: back above the floor — ${fl} seats hold an open stream${bySeat && scheduledPresent?.length ? `, counting ${scheduledPresent.join(', ')} between scheduled wakes` : ''} `
         : `✅ fanout watch: back above the floor — ${fl} of ${sessions} live sessions hold an open stream `)
         + `(floor: ${floor}); it was below for ${mins} min.${stillCut} (#1229)`;
     }
@@ -659,7 +661,7 @@ export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 100
     // different quantities were sharing one name across the boundary, so the
     // threshold is carried explicitly rather than re-derived or guessed.
     out.push({ seat, streams, lastClientRequestAt: s.lastClientRequestAt, lastWriteAt: typeof lastWrite === 'string' ? lastWrite : null, staleMs: age, thresholdMs: staleMs, claims: [...claims], ...(waits.some((w) => !live(w)) ? { waits: waits.filter((w) => !live(w)) } : {}),
-      ...(hb ? { wake: { lastWakeAt: hb.lastWakeAt, windowMs: hb.windowMs, unattributed: wakeFacts.unattributed ?? [] } } : {}) });
+      ...(hb ? { wake: { lastWakeAt: hb.lastWakeAt, windowMs: hb.windowMs, unattributed: (wakeFacts.unattributed ?? []).filter((u) => now - Date.parse(u.at) <= hb.windowMs) } } : {}) });
   }
   return out.sort((a, b) => a.seat.localeCompare(b.seat));
 }
@@ -672,9 +674,10 @@ export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 100
  * quiet, so the seat has spoken since — decide() keeps the episode as answered
  * and re-asks only after its backoff.
  */
-export function answeredSeatsFrom(status, { staleMs = 20 * 60 * 1000, now = Date.now(), claimsBySeat = {}, lastWriteBySeat = {} } = {}) {
+export function answeredSeatsFrom(status, { staleMs = 20 * 60 * 1000, now = Date.now(), claimsBySeat = {}, lastWriteBySeat = {}, wakeFacts = null } = {}) {
   const out = [];
   for (const [seat, s] of Object.entries(status?.seats ?? {})) {
+    if (wakeFacts?.seats?.[seat.toLowerCase()]?.present) continue;   // #2342 — same population as stoppedSeats
     const streams = Number(s?.streams);
     if (!Number.isFinite(streams) || streams <= 0) continue;
     if (typeof s?.lastClientRequestAt !== 'string') continue;
@@ -735,10 +738,12 @@ export function staleFacts(status) {
   return [...new Set((status?.staleSessions ?? []).filter((s) => s?.seat && s.firstAt).map((s) => `${s.seat}@${s.firstAt}`))];
 }
 
-export function staleSeats(status) {
+export function staleSeats(status, { heartbeatPresent = null } = {}) {
   const out = new Map();
+  const hb = new Set([...(heartbeatPresent ?? [])]);
   for (const s of status?.staleSessions ?? []) {
     if (!s?.seat) continue;
+    if (hb.has(String(s.seat).toLowerCase())) continue;   // #2342 — between wakes, not deaf (same rule as cutSeatsFrom)
     const row = status?.seats?.[s.seat];
     const bound = status?.binding === 'active' && status?.seats && typeof status.seats === 'object';
     const streams = row ? Number(row.streams) : (bound ? 0 : NaN);
