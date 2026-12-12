@@ -54,7 +54,7 @@ import fs from 'node:fs';
 // why: six production fixes, no test, and the seventh change had a failure mode
 // (a watch that stops warning) indistinguishable from a healthy room.
 import { maintenanceFromFile, maintenanceFilePath } from './maintenance-declaration.mjs';   // #2176
-import { decide, keyStreamsFrom, seatSuffix, seatBracket, staleSeats, staleFacts, stoppedSeats, answeredSeatsFrom, lastWriteBySeatFrom, maintenanceFrom, listeningSeats, cutSeatsFrom } from './fanout-decide.mjs';
+import { decide, keyStreamsFrom, seatSuffix, seatBracket, staleSeats, staleFacts, stoppedSeats, answeredSeatsFrom, lastWriteBySeatFrom, maintenanceFrom, listeningSeats, cutSeatsFrom, heartbeatSeatsFrom, wakeFactsFrom, presentHeartbeatSeats } from './fanout-decide.mjs';
 
 import { seatBearerHeaders } from '../core/seat-bearer.mjs';   // #310
 const AUTH = seatBearerHeaders();   // #310 the board key for REST when SCRUM_SEAT_TOKEN_FILE names one; {} when unset
@@ -212,9 +212,38 @@ try {
     console.log(`${now} maintenance declared locally by ${local.by ?? 'unknown'} at ${new Date(local.at).toISOString()} (#2176)`);
   }
 }
+// #2342 — seats that run on a schedule are measured by their wakes. Config only (SCRUM_HEARTBEAT_SEATS="<seat>:<min>,…");
+// unset ⇒ no fetch and nothing changes. An unreadable wake list credits nobody, so the alarm still speaks.
+const HEARTBEAT = heartbeatSeatsFrom(process.env.SCRUM_HEARTBEAT_SEATS);
+const HEARTBEAT_SLACK_MS = Number(process.env.SCRUM_HEARTBEAT_SLACK_MS ?? 10 * 60 * 1000);
+let wakeFacts = null;
+if (Object.keys(HEARTBEAT).length) {
+  try {
+    const r = await fetch(CARDS_URL.replace(/\/api\/cards$/, '/api/wakes?limit=200'), { headers: AUTH, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    if (!Array.isArray(j)) throw new Error('wake list is not an array');
+    // The roster names every seat, bound or not; unreadable ⇒ null, and no wake is called "under no seat's name".
+    let knownSeats = null;
+    try {
+      const rr = await fetch(CARDS_URL.replace(/\/api\/cards$/, '/api/roster'), { headers: AUTH, signal: AbortSignal.timeout(5000) });
+      const roster = rr.ok ? await rr.json() : null;
+      if (roster?.seats && typeof roster.seats === 'object') {
+        knownSeats = Object.entries(roster.seats).flatMap(([k, v]) => [k, ...(Array.isArray(v?.aliases) ? v.aliases : [])]);
+      }
+    } catch { knownSeats = null; }
+    wakeFacts = wakeFactsFrom(j, HEARTBEAT, { now: Date.now(), slackMs: HEARTBEAT_SLACK_MS, knownSeats });
+    for (const [seat, f] of Object.entries(wakeFacts.seats)) console.log(`${now} heartbeat seat ${seat}: newest wake ${f.lastWakeAt ?? 'none'}, window ${Math.round(f.windowMs / 60000)} min, ${f.present ? 'present' : 'NOT present'}`);
+    if (wakeFacts.unattributed.length) console.log(`${now} wakes under no seat's name: ${wakeFacts.unattributed.map((u) => `${u.seat}@${u.at}`).join('; ')}`);
+  } catch (e) {
+    console.log(`${now} wake list UNREADABLE (${e.message}) — no heartbeat seat is credited this tick (#2342)`);
+    wakeFacts = null;
+  }
+}
+const heartbeatPresent = presentHeartbeatSeats(wakeFacts);
 // On an unreadable tick the client-request reading alone still says who it CANNOT
 // confirm; decide() reports them as a degraded observation, never as STOPPED.
-const candidates = claimsBySeat ? stoppedSeats(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat, waitsByCard }) : [];
+const candidates = claimsBySeat ? stoppedSeats(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat, waitsByCard, wakeFacts }) : [];
 const stopped = writesUnreadable ? [] : candidates;
 const unconfirmed = writesUnreadable ? candidates : null;
 const answeredSeats = claimsBySeat ? answeredSeatsFrom(status, { now: Date.now(), staleMs: STOPPED_AFTER_MS, claimsBySeat, lastWriteBySeat }) : [];
@@ -238,8 +267,8 @@ const { state: st, warnBody } = decide({
   stoppedRefireMs: STOPPED_REFIRE_MS,
   maintenance,
   keyStreams: keyStreamsFrom(status),   // #1546 — name the key whose stream count fell
-  listening: listeningSeats(status),    // #731 — the floor counts seats, not streams
-  cutSeats: cutSeatsFrom(status),       // #731 — name who a restart cut and who is not back
+  listening: listeningSeats(status, { present: heartbeatPresent }),    // #731 — the floor counts seats, not streams
+  cutSeats: cutSeatsFrom(status, { heartbeatPresent }),       // #731 — name who a restart cut and who is not back
 });
 
 fs.writeFileSync(STATE_FILE, JSON.stringify(st));

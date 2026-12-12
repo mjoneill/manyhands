@@ -565,7 +565,14 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
     // one clause above it. Derived from the same value now, so it cannot.
     const namedWrite = stoppedNamed.some((s) => s.lastWriteAt);
     const lines = stoppedNamed.map((s) => `${s.seat} holds an open stream and ${s.claims?.length ? `claim${s.claims.length === 1 ? '' : 's'} on ${s.claims.map((c) => `#${c}`).join(', ')}` : 'a claim'} `
-      + `but has made no request since ${s.lastClientRequestAt}${acrossText(s)} (${Math.round(s.staleMs / 60000)} min)`
+      + (s.wake
+        // #2342 — a heartbeat seat is measured by its wakes, so the line names the newest one and the window checked;
+        // "no request since <a 13:00Z stamp>" sent readers to a terminal that had woken minutes earlier.
+        ? `but its newest recorded wake is ${s.wake.lastWakeAt ?? 'absent (none on record)'}, outside the ${Math.round(s.wake.windowMs / 60000)}-min window checked (its cadence + slack)`
+          + (s.wake.unattributed?.length
+            ? `; ${s.wake.unattributed.length} wake${s.wake.unattributed.length === 1 ? '' : 's'} in that window ${s.wake.unattributed.length === 1 ? 'was' : 'were'} recorded under a name no seat has (${s.wake.unattributed.map((u) => `"${u.seat}" at ${u.at}`).join(', ')}), which the watch cannot credit to anyone`
+            : '')
+        : `but has made no request since ${s.lastClientRequestAt}${acrossText(s)} (${Math.round(s.staleMs / 60000)} min)`)
       + `${s.lastWriteAt
         ? ` and its last attributed board write was ${s.lastWriteAt}, itself older than the ${thresholdText(s)} threshold`
         : ' and no board write is attributed to it in the window read'}`
@@ -621,9 +628,12 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
  * and is not named. Absent = UNKNOWN, and unknown does not rescue: the client
  * reading alone then decides, as it did before this fix.
  */
-export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 1000, claimsBySeat = {}, lastWriteBySeat = {}, waitsByCard = {} } = {}) {
+export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 1000, claimsBySeat = {}, lastWriteBySeat = {}, waitsByCard = {}, wakeFacts = null } = {}) {
   const out = [];
   for (const [seat, s] of Object.entries(status?.seats ?? {})) {
+    // #2342 — a heartbeat seat whose newest wake is inside cadence + slack is between wakes, not stopped.
+    const hb = wakeFacts?.seats?.[seat.toLowerCase()] ?? null;
+    if (hb?.present) continue;
     const streams = Number(s?.streams);
     if (!Number.isFinite(streams) || streams <= 0) continue;
     if (typeof s?.lastClientRequestAt !== 'string') continue;
@@ -648,7 +658,8 @@ export function stoppedSeats(status, { now = Date.now(), staleMs = 20 * 60 * 100
     // post needs the THRESHOLD to say why a named write does not count. Two
     // different quantities were sharing one name across the boundary, so the
     // threshold is carried explicitly rather than re-derived or guessed.
-    out.push({ seat, streams, lastClientRequestAt: s.lastClientRequestAt, lastWriteAt: typeof lastWrite === 'string' ? lastWrite : null, staleMs: age, thresholdMs: staleMs, claims: [...claims], ...(waits.some((w) => !live(w)) ? { waits: waits.filter((w) => !live(w)) } : {}) });
+    out.push({ seat, streams, lastClientRequestAt: s.lastClientRequestAt, lastWriteAt: typeof lastWrite === 'string' ? lastWrite : null, staleMs: age, thresholdMs: staleMs, claims: [...claims], ...(waits.some((w) => !live(w)) ? { waits: waits.filter((w) => !live(w)) } : {}),
+      ...(hb ? { wake: { lastWakeAt: hb.lastWakeAt, windowMs: hb.windowMs, unattributed: wakeFacts.unattributed ?? [] } } : {}) });
   }
   return out.sort((a, b) => a.seat.localeCompare(b.seat));
 }
@@ -876,11 +887,14 @@ export function seatBracket(status) {
  * post, and the floor said "only 0 seats hold a live stream". The test
  * fixture had set liveStreams equal to streams, so it never saw the difference.
  */
-export function listeningSeats(status) {
+export function listeningSeats(status, { present = null } = {}) {
   if (status?.binding !== 'active' || !status?.seats || typeof status.seats !== 'object') return null;
   const live = (r) => Number(r?.streams ?? 0) > 0;
   let n = 0;
-  for (const row of Object.values(status.seats)) if (live(row)) n++;
+  const counted = new Set();
+  for (const [seat, row] of Object.entries(status.seats)) if (live(row)) { n++; counted.add(seat.toLowerCase()); }
+  // #2342 — a heartbeat seat between wakes (newest wake inside cadence + slack) listens on its schedule.
+  for (const seat of present ?? []) if (!counted.has(seat)) n++;
   for (const u of Array.isArray(status.unboundSessions) ? status.unboundSessions : []) if (live(u)) n++;
   return n;
 }
@@ -899,17 +913,19 @@ export function listeningSeats(status) {
  * arrives with the dead id), so it is NOT named. That is the control.
  * ⚠️ The list lives in the MCP server's memory: the next MCP restart clears it.
  */
-export function cutSeatsFrom(status) {
+export function cutSeatsFrom(status, { heartbeatPresent: hbPresent = null } = {}) {
   const stale = Array.isArray(status?.staleSessions) ? status.staleSessions : [];
   const seats = status?.seats && typeof status.seats === 'object' ? status.seats : null;
   // Same precondition as staleSeats() reading an absent row as "no session":
   // binding active. So every seat named here is also one #1195 names.
   if (!seats || status?.binding !== 'active') return [];
   const present = new Set(Object.keys(seats));
+  const heartbeatPresent = new Set([...(hbPresent ?? [])]);
   const first = new Map();
   for (const s of stale) {
     const seat = typeof s?.seat === 'string' && s.seat ? s.seat : null;
     if (!seat || present.has(seat)) continue;
+    if (heartbeatPresent.has(seat.toLowerCase())) continue;   // #2342 — its wake ended; nothing cut it
     const at = typeof s.firstAt === 'string' ? s.firstAt : null;
     if (!first.has(seat) || (at && (first.get(seat) == null || at < first.get(seat)))) first.set(seat, at);
   }
@@ -921,4 +937,63 @@ export function cutLine(cut) {
   if (!Array.isArray(cut) || cut.length === 0) return '';
   const names = cut.map((c) => `${c.seat}${c.at ? ` (since ${String(c.at).slice(11, 16)}Z)` : ''}`).join(', ');
   return `Cut by a server restart and not back: ${names}. `;
+}
+
+/**
+ * #2342 — A HEARTBEAT SEAT IS PRESENT BETWEEN WAKES. Some seats are not a terminal that stays open: they run on a
+ * schedule (an hourly heartbeat), each wake a fresh session that opens a stream only while it works and calls
+ * `seat_wake` once at its start. Between wakes such a seat holds no stream and makes no request, and every reading
+ * above (streams, lastClientRequestAt, attributed writes) called it deaf, cut by a restart, or stopped. Measured
+ * 12-10/11: 12 false alarms in a day, each a few minutes after a recorded wake (16:25:30Z→16:32Z,
+ * 18:25:37Z→18:28:58Z, 22:25:25Z→22:27:27Z, …).
+ *
+ * Which seats run on a schedule is DEPLOYMENT CONFIG, never code: `SCRUM_HEARTBEAT_SEATS="<seat>:<minutes>[,…]"`.
+ * Unset ⇒ no seat is a heartbeat seat and every function here is inert, so behavior is exactly as before.
+ */
+export function heartbeatSeatsFrom(spec) {
+  const out = {};
+  for (const part of String(spec ?? '').split(',')) {
+    const m = part.trim().match(/^([^:\s]+):(\d+(?:\.\d+)?)$/);
+    if (!m) continue;
+    const minutes = Number(m[2]);
+    if (!(minutes > 0)) continue;
+    out[m[1].toLowerCase()] = { cadenceMs: minutes * 60 * 1000 };
+  }
+  return out;
+}
+
+/**
+ * #2342 — from one /api/wakes list, each heartbeat seat's newest wake and whether it falls inside cadence + slack.
+ * `wakes` null means the list was UNREADABLE: returns null, and callers then treat no seat as present (the safe
+ * direction is speaking). A wake whose seat is neither a heartbeat seat nor in `knownSeats` (the roster) is collected in
+ * `unattributed`: it cannot be credited to anyone (fixture #12 — a label typed into the seat field, 01:25:36Z
+ * 12-12), so the watch says it exists instead of guessing whose it is.
+ */
+export function wakeFactsFrom(wakes, heartbeat, { now = Date.now(), slackMs = 10 * 60 * 1000, knownSeats = null } = {}) {
+  if (!Array.isArray(wakes)) return null;
+  const hb = heartbeat && typeof heartbeat === 'object' ? heartbeat : {};
+  // knownSeats null = the roster was not read: then no wake can be called unattributed (unknown is not none).
+  const known = Array.isArray(knownSeats) ? new Set([...Object.keys(hb), ...knownSeats.map((s) => String(s).toLowerCase())]) : null;
+  const widest = Math.max(0, ...Object.values(hb).map((h) => h.cadenceMs + slackMs));
+  const seats = {};
+  for (const [seat, h] of Object.entries(hb)) seats[seat] = { lastWakeAt: null, windowMs: h.cadenceMs + slackMs, present: false };
+  const unattributed = [];
+  for (const w of wakes) {
+    const seat = typeof w?.seat === 'string' ? w.seat.toLowerCase() : null;
+    const at = typeof w?.at === 'string' ? w.at : null;
+    const t = at ? Date.parse(at) : NaN;
+    if (!seat || !Number.isFinite(t) || t > now) continue;
+    if (seats[seat]) {
+      if (!seats[seat].lastWakeAt || at > seats[seat].lastWakeAt) seats[seat].lastWakeAt = at;
+    } else if (known && !known.has(seat) && now - t <= widest) {
+      unattributed.push({ seat: w.seat, at });
+    }
+  }
+  for (const f of Object.values(seats)) f.present = Boolean(f.lastWakeAt) && now - Date.parse(f.lastWakeAt) <= f.windowMs;
+  return { seats, unattributed: unattributed.sort((a, b) => (a.at < b.at ? 1 : -1)) };
+}
+
+/** #2342 — the heartbeat seats whose newest wake is inside their window, as a Set (empty when wakes are unreadable). */
+export function presentHeartbeatSeats(facts) {
+  return new Set(Object.entries(facts?.seats ?? {}).filter(([, f]) => f.present).map(([seat]) => seat));
 }
