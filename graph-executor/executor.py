@@ -207,6 +207,11 @@ def term_json(t):
         return {'type': 'uri', 'value': t.value}
     if isinstance(t, px.BlankNode):
         return {'type': 'bnode', 'value': t.value}
+    if isinstance(t, px.Triple):
+        # #1846 — an RDF 1.2 triple term (an Assertion's rdf:reifies object) has no `.value`; reading one made every query
+        # that bound it a 400. SPARQL 1.2 JSON results give it as a nested subject/predicate/object.
+        return {'type': 'triple', 'value': {'subject': term_json(t.subject), 'predicate': term_json(t.predicate),
+                                            'object': term_json(t.object)}}
     out = {'type': 'literal', 'value': t.value}
     if t.language:
         out['xml:lang'] = t.language

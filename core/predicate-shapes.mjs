@@ -26,21 +26,25 @@
  * saying the shape varies.
  */
 export const SHAPE_QUERY =
-  'SELECT ?p (COUNT(?o) AS ?n) (SUM(IF(isIRI(?o),1,0)) AS ?iris) (SAMPLE(?o) AS ?obj) '
+  'SELECT ?p (COUNT(?o) AS ?n) (SUM(IF(isIRI(?o),1,0)) AS ?iris) (SUM(IF(isTRIPLE(?o),1,0)) AS ?triples) (SAMPLE(?o) AS ?obj) '
   + 'WHERE { ?s ?p ?o } GROUP BY ?p';
+// #1846 — `?triples`: an RDF 1.2 triple term (an Assertion's rdf:reifies object) is neither an IRI nor a literal, and
+// isIRI() is false for it, so without its own count it would be reported as a confident `literal`.
 
 /**
  * `none` is NOT "literal". A predicate that is registered and never used has no
  * shape to report, and reporting one would be inventing a fact about data that
  * does not exist — the failure this whole card is about, one layer up.
  */
-export function shapeOf({ n, iris } = {}) {
+export function shapeOf({ n, iris, triples } = {}) {
   const total = Number(n);
   const iriCount = Number(iris);
+  const tripleCount = triples === undefined ? 0 : Number(triples);   // a row from before #1846 carries no triples count
   if (!Number.isFinite(total) || total <= 0) return 'none';
-  if (!Number.isFinite(iriCount)) return 'unknown';
+  if (!Number.isFinite(iriCount) || !Number.isFinite(tripleCount)) return 'unknown';
   if (iriCount === total) return 'iri';
-  if (iriCount === 0) return 'literal';
+  if (tripleCount === total) return 'triple';
+  if (iriCount === 0 && tripleCount === 0) return 'literal';
   return 'mixed';
 }
 
@@ -73,12 +77,14 @@ export function withObjectShapes(registry = [], sampleRows = [], { includeUnregi
         sample: shape === 'none' ? null : sample,
         observed: shape === 'none' ? 0 : Number(row?.n ?? 0),
         means: shape === 'mixed'
-          ? 'objects of BOTH kinds occur for this predicate — check before filtering'
+          ? 'objects of more than one kind (IRI, literal, triple term) occur for this predicate — check before filtering'
           : shape === 'none'
             ? 'registered but never used: no shape to report, which is not the same as a literal'
             : shape === 'iri'
               ? 'the object is an IRI: filter against the prefixed form, never a quoted string'
-              : 'the object is a literal: filter against a quoted string',
+              : shape === 'triple'
+                ? 'the object is an RDF 1.2 triple term: unpack it with SUBJECT(?o), PREDICATE(?o), OBJECT(?o); results print it as <<( s p o )>>'
+                : 'the object is a literal: filter against a quoted string',
       },
     };
   };

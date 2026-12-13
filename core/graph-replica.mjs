@@ -2442,6 +2442,22 @@ function shorten(value) {
 }
 
 /**
+ * #1846 — one SPARQL-JSON binding from the executor as the text a row carries: an IRI shortened, a literal or blank node
+ * its value, and an RDF 1.2 TRIPLE TERM (`{type:'triple', value:{subject,predicate,object}}`, an Assertion's rdf:reifies
+ * object) as `<<( s p o )>>`, its parts rendered the same way and a literal part quoted so `"x y"` stays one token.
+ * Before this a triple term reached here only as the executor's 400; read raw it would have been an object in a row.
+ */
+function bindingText(v, { inTriple = false } = {}) {
+  if (v?.type === 'triple') {
+    const { subject, predicate, object } = v.value ?? {};
+    return `<<( ${[subject, predicate, object].map((t) => bindingText(t, { inTriple: true })).join(' ')} )>>`;
+  }
+  if (v?.type === 'uri') return shorten(v.value);
+  if (v?.type === 'bnode') return inTriple ? `_:${v.value}` : v.value;
+  return inTriple ? JSON.stringify(v?.value ?? '') : v?.value;
+}
+
+/**
  * #1104's open slice — THE GUARD'S OWN STALENESS, measured on the live store.
  *
  * The unknown-term guard refuses any schema:/scrum: term not in
@@ -2887,7 +2903,7 @@ export async function selectExecutorAll(executorUrl, sparql, { maxRows = 500_000
   }
   return j.results.bindings.map((b) => {
     const row = {};
-    for (const [k, v] of Object.entries(b)) row[k] = v.type === 'uri' ? shorten(v.value) : v.value;
+    for (const [k, v] of Object.entries(b)) row[k] = bindingText(v);   // #1846 — a triple term prints, it is not an object
     return row;
   });
 }
@@ -2930,10 +2946,10 @@ export async function queryGraphExecutor(executorUrl, sparql, { limit, terms = f
   for (const b of j.results.bindings) {
     const row = {};
     for (const [k, v] of Object.entries(b)) {
-      const termType = v.type === 'uri' ? 'NamedNode' : v.type === 'bnode' ? 'BlankNode' : 'Literal';
+      const termType = v.type === 'uri' ? 'NamedNode' : v.type === 'bnode' ? 'BlankNode' : v.type === 'triple' ? 'Triple' : 'Literal';
       row[k] = terms
-        ? { value: v.value, termType, datatype: termType === 'Literal' ? (v.datatype ?? (v['xml:lang'] ? RDF_LANG_STRING : XSD_STRING)) : null }
-        : (termType === 'NamedNode' ? shorten(v.value) : v.value);
+        ? { value: termType === 'Triple' ? bindingText(v) : v.value, termType, datatype: termType === 'Literal' ? (v.datatype ?? (v['xml:lang'] ? RDF_LANG_STRING : XSD_STRING)) : null }
+        : bindingText(v);   // #1846 — a triple term prints as <<( s p o )>>; every other kind is unchanged
     }
     rows.push(row);
     if (rows.length > wanted) break;

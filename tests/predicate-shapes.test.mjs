@@ -75,7 +75,7 @@ test('#1244 MIXED says so rather than picking a winner', () => {
     [{ p: 'scrum:sometimes', n: '10', iris: '4', obj: 'entity:x' }],
   );
   assert.equal(out[0].objectShape.shape, 'mixed');
-  assert.match(out[0].objectShape.means, /BOTH kinds/);
+  assert.match(out[0].objectShape.means, /more than one kind/);
 });
 
 test('#1244 ⛔ THE REGISTRY IS NOT THE VOCABULARY — an emitted, unregistered predicate still gets a shape', () => {
