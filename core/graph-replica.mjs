@@ -121,6 +121,8 @@ export const GRAPH_VOCABULARY = new Set([
   // window; `legacyClockWindow` above is #805's import and stays distinct.
   'scrum:shuffle', 'scrum:clockWindow',
   'scrum:tendingCycle',   // #1384 — the shuffle-bag cycle a firing was dealt in
+  'scrum:quietAfterMinutes',   // #2361 — TENDING_PREDICATES projected it and the guard refused it
+  'scrum:claimKey',   // #2246/#2361 — a run that is a claim carries its key; projected, and refused until now
   // #1815 — the ceremony bell (core/ceremony-bell-graph.mjs)
   'scrum:bellKey', 'scrum:ceremonyKind', 'scrum:slotAt', 'scrum:bellState', 'scrum:stateAt', 'scrum:opener',
   'scrum:openerSource', 'scrum:openerPost', 'scrum:postCreatedAt', 'scrum:checked', 'scrum:checkedAt',
@@ -2875,6 +2877,15 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   'scrum:RecallRead', 'scrum:readOf', 'scrum:readBy',
   // #1902 — a delivery row's receipt from its own seat (kind delivery.received)
   'scrum:receivedAt', 'scrum:receivedBy',
+  // #2361 — terms the executor's writer (LOGBORN_TERMS) emits that this set had missed, so graph_query refused them.
+  // tests/graph-vocabulary-writers-2361.test.mjs now reads the writer's own table, so the next one fails the suite.
+  'scrum:Reaction', 'scrum:reactionTo', 'scrum:reactor', 'scrum:reactionEmoji', 'scrum:reactionState', 'scrum:reactedAt',  // #449
+  'scrum:retrievedBy',   // #1902 delivery.retrieved
+  'scrum:latestFetchedBy', 'scrum:latestFetchedPost', 'scrum:latestFetchedSeq', 'scrum:latestFetchedPostAt', 'scrum:latestFetchedAt',  // #1902 seat.latestFetched
+  'scrum:ConsolidationReport', 'scrum:withdrawnReifies', 'scrum:withdrawnAt', 'scrum:withdrawnBy',  // #2278 consolidation.publish/withdraw
+  'scrum:RefusalRecord', 'scrum:route', 'scrum:refusedAction', 'scrum:code', 'scrum:rule', 'scrum:entityId',  // #1217 refusal.record
+  'scrum:RedactedPost', 'scrum:redactedBy',   // post.redact
+  'scrum:opId', 'scrum:priorRelatedTo',   // a created or imported post's op id; memory.revise's prior relatedTo, beside priorName
 ]);
 // the executor gate's own set: graph_query on the executor is judged against it, and so is the vocabulary drift the
 // executor route reports (#1645), so the two can never disagree about which terms are known
