@@ -7381,6 +7381,20 @@ function deliveryPageOf(q) {
   return { after, limit: Math.min(hasLimit ? parsed : DELIVERY_PAGE_MAX, DELIVERY_PAGE_MAX) };
 }
 
+/**
+ * #2352 — true only when the board can READ the post and it does not concern `seat` (the reconciler's own test,
+ * seatInboxConcerns, on the live roster). A seat's connector reads its receipt row to close a post; an empty answer
+ * otherwise meant both "not written yet" and "never will be", and it retried the second kind for 24 hours. A post the
+ * board does not hold, or cannot read right now, is false: the board cannot say, so it says nothing.
+ */
+async function postNotConcerning(postId, seat) {
+  if (!U3.POST_ID_RE.test(postId)) return false;
+  const g = await readGraphPost(postId);
+  if (g.unavailable || g.absent) return false;
+  if (g.redacted) return true;
+  return !seatInboxConcerns(g.post).includes(String(seat).trim().toLowerCase());
+}
+
 async function handleListDeliveries(req, res) {
   try { return await handleListDeliveriesInner(req, res); }
   catch (e) { console.error('GET /api/deliveries:', e.message); if (!res.headersSent) sendJSON(res, 500, { error: e.message }); }
@@ -7388,7 +7402,9 @@ async function handleListDeliveries(req, res) {
 async function handleListDeliveriesInner(req, res) {
   const q = parseQuery(req.url);
   if (DELIVERIES_UNIT) {
-    const r = await graphListDeliveries(q); return sendJSON(res, r.status, r.wire);
+    const r = await graphListDeliveries(q);
+    if (r.status === 200 && Array.isArray(r.wire?.deliveries) && r.wire.deliveries.length === 0 && q.to && q.conversation && await postNotConcerning(q.conversation, q.to)) r.wire.notConcerned = true;
+    return sendJSON(res, r.status, r.wire);
   }
   let out = deliveriesOf(readBoard());
   if (q.to) out = out.filter((d) => d['scrum:deliveredTo'] === q.to);

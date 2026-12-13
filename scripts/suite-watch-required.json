@@ -61,6 +61,7 @@
   "tests/definitions-graph-d1.test.mjs",
   "tests/delivery-graph-post-d1.test.mjs",
   "tests/deliveries-cursor-1826.test.mjs",
+  "tests/deliveries-not-concerned-2352.test.mjs",
   "tests/delivery-graph-y1.test.mjs",
   "tests/delivery-received-1902.test.mjs",
   "tests/delivery-selector-order-1776.test.mjs",
