@@ -6873,6 +6873,25 @@ async function graphCreateDelivery({ by, to, conversation, source }) {
 }
 
 /**
+ * #2367 — A REQUESTID'S STORED REFUSAL, answered with a CODE, so a client can act on it without parsing prose.
+ * A stored PRECONDITION_FAILED means the step LOST A RACE: it was never judged against the row as it now stands. So judge it
+ * now, exactly as the live race branch does: still allowed ⇒ `DELIVERY_CHANGED` (the same step under a NEW requestId would
+ * apply); no longer allowed ⇒ that verdict, coded `STEP_NOT_ALLOWED`. Any other stored refusal is `REQUEST_ID_SPENT`.
+ * Measured on c51b0859 (12-13): a declined close lost to a late turn-started commit, and the uncoded 409 it read back
+ * was resent 136 times by a connector that could not tell "retry with a new id" from "stop".
+ */
+function storedRefusal(rows, entity, input, rid) {
+  const st = deliveryState(entity);
+  const head = `this requestId was already refused: the delivery is ${st}`;
+  if (rows.some((r) => r.o?.value === 'urn:ex:PRECONDITION_FAILED')) {
+    const verdict = deliveryNextEvent(entity, input, null);
+    if (verdict.ev) return { status: 409, wire: { error: `${head}. It lost a race with another step, and the same step is still allowed: send it again with a NEW requestId.`, state: st, code: 'DELIVERY_CHANGED', requestId: rid } };
+    return { status: verdict.status, wire: { ...verdict.wire, error: `${head}. It lost a race with another step, and the same step is no longer allowed: ${verdict.wire.error}`, code: 'STEP_NOT_ALLOWED', requestId: rid } };
+  }
+  return { status: 409, wire: { error: `${head}. Read it, and send a NEW requestId for a new step.`, state: st, code: 'REQUEST_ID_SPENT', requestId: rid } };
+}
+
+/**
  * ONE STEP, through the graph. The requestId names the caller's INTENT: its opId is derived from (delivery, requestId), so
  * a retry of the same request reads its own stored outcome back (APPLIED → 200 with the delivery as it stands; refused →
  * the 409 it got), and only a NEW requestId is a new attempt against the delivery's current version.
@@ -6891,7 +6910,7 @@ async function graphDeliveryStep(id, input) {
   if (rec.rows.length) {
     if (!cur.entity) return deliveryGraphDown('this requestId has a stored outcome but its delivery cannot be read', { requestId: rid });
     if (U3.isApplied(rec.rows)) return { status: 200, wire: deliveryToWire(cur.entity) };
-    return { status: 409, wire: { error: `this requestId was already refused: the delivery is ${deliveryState(cur.entity)}. Read it, and send a NEW requestId for a new step.`, state: deliveryState(cur.entity), requestId: rid } };
+    return storedRefusal(rec.rows, cur.entity, input, rid);
   }
   if (!cur.entity) return { status: 404, wire: { error: `no delivery ${id}` } };
   let modelCall = null;
@@ -6931,7 +6950,7 @@ async function graphDeliveryStep(id, input) {
     const again = await graphDelivery(iri);
     if (rec2.ok && again.entity) {
       if (U3.isApplied(rec2.rows)) return { status: 200, wire: deliveryToWire(again.entity) };
-      return { status: 409, wire: { error: `this requestId was already refused: the delivery is ${deliveryState(again.entity)}`, state: deliveryState(again.entity), requestId: rid } };
+      return storedRefusal(rec2.rows, again.entity, input, rid);
     }
     return deliveryGraphDown(rec2.reason || again.unavailable || 'the stored outcome cannot be read', { requestId: rid });
   }
