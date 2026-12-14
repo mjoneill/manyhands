@@ -131,6 +131,10 @@ const waitGone = async (pids, ms = 5000) => { for (let t = 0; t < ms && pids.som
 const entries = (dir) => { try { return fs.readdirSync(dir).sort(); } catch { return []; } };
 const SKIP_PY = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
 
+// #2368 — the spawner fixtures outlive their test file on purpose, so each process they make watches the ROW that started it (FIXTURE_GUARD_PID, set by `start()`) and exits once that pid is
+// gone: a row SIGKILLed by an aborting outer run (#1588) cannot leave a tree spawning every 20 ms. Unset (NaN), `process.kill` throws a non-ESRCH error and the fixture behaves as before.
+const GUARD_TICK = "try { process.kill(+process.env.FIXTURE_GUARD_PID, 0); } catch (e) { if (e.code === 'ESRCH') process.exit(0); }";
+const GUARDED_SLEEP = `setInterval(() => { ${GUARD_TICK} }, 250); setTimeout(() => {}, 300000)`;
 const FIXTURES = {
   'clean.test.mjs': `import { test } from 'node:test'; test('clean', () => {});\n`,
   // two directories (one holding 1 KiB) and a 1 KiB file, all at the top level of TMPDIR
@@ -183,7 +187,7 @@ test('envimpostor', () => {
 test('spawner', () => {
   const s = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-spawner-'));
   const code = \`const { spawn } = require('child_process'), fs = require('fs');
-    setInterval(() => { const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, 20);\`;
+    setInterval(() => { ${GUARD_TICK} const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, 20);\`;
   const sp = spawn(process.execPath, ['-e', code], { stdio: 'ignore', detached: true }); sp.unref();
   fs.writeFileSync(process.env.SPAWNER_PID_FILE, String(sp.pid));
 });\n`,
@@ -191,9 +195,9 @@ test('spawner', () => {
   'burstspawner.test.mjs': `import { test } from 'node:test'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawn } from 'node:child_process';
 test('burstspawner', () => {
   const s = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-burst-'));
-  for (let i = 0; i < 80; i++) { const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', '--', '--store', s], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\n'); }
+  for (let i = 0; i < 80; i++) { const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', s], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\n'); }
   const code = \`const { spawn } = require('child_process'), fs = require('fs');
-    setInterval(() => { const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)', '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, 20);\`;
+    setInterval(() => { ${GUARD_TICK} const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, 20);\`;
   const sp = spawn(process.execPath, ['-e', code], { stdio: 'ignore', detached: true }); sp.unref();
   fs.writeFileSync(process.env.SPAWNER_PID_FILE, String(sp.pid));
 });\n`,
@@ -276,7 +280,7 @@ async function withWorld(body) {
     });
     /** Start the runner on `files` with TMPDIR = the outer directory. Resolves a handle; `done` settles when the runner has exited. */
     const start = (files, extraEnv = {}, runnerPath = RUNNER) => {
-      const env = { ...process.env, TMPDIR: outer, RUN_TESTS_CONCURRENCY: '2', RUN_TESTS_FILE_TIMEOUT_MS: '90000', ...extraEnv };
+      const env = { ...process.env, TMPDIR: outer, RUN_TESTS_CONCURRENCY: '2', RUN_TESTS_FILE_TIMEOUT_MS: '90000', FIXTURE_GUARD_PID: String(process.pid), ...extraEnv };
       for (const k of ['NODE_TEST_CONTEXT', 'RUN_TESTS_LEDGER', 'RUN_TESTS_RUN_ID', 'RUN_TESTS_PARENT_RUN_ID']) delete env[k];
       const child = spawn('sh', [runnerPath, ...files], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       let output = ''; child.stdout.on('data', (d) => { output += d; }); child.stderr.on('data', (d) => { output += d; });
@@ -564,6 +568,28 @@ test('RN3p the same tree with a slow ps still ends as a normal run: exit 0, ever
   // design pins (not safety): the kill pass must not fork a naming call per process, and the whole run (this fixture needs ~9 s with a fast ps) must not grow with the number of processes times the cost of naming one
   assert.ok(x.psCalls <= 10, `the run made ${x.psCalls} slow naming calls (cap 10): naming belongs off the kill path`);
   assert.ok(x.elapsedMs < 60000, `the run, naming included, took ${x.elapsedMs} ms (bound 60000): moving the slow lookups after the kills must not make the diagnostic phase unbounded`);
+}));
+
+// RN4 (#2368): the spawner fixtures outlive their test file ON PURPOSE (the runner under test must find and kill them), so the only thing that ever stopped them was this row's cleanup or the inner
+// runner. When the OUTER suite aborts mid-file (#1588 host guard: SIGKILL to this file's group), neither runs, and a spawner that makes a 5-minute sleeper every 20 ms is orphaned with nothing to stop it:
+// measured 2026-12-14 11:05Z, 3,644 sleepers and 3,995 of a 4,000 per-user process limit. The fixture tree must die with the row that started it, which `start()` names in FIXTURE_GUARD_PID.
+test('RN4 a spawner tree whose row is killed stops spawning and its sleepers exit: an aborted outer run cannot orphan it', { timeout: 60000 }, () => withWorld(async (w) => {
+  const spawnerPidFile = path.join(w.res, 'spawner.pid'); const spawnedFile = path.join(w.res, 'spawned.pids');
+  const guard = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore', detached: true }); guard.unref();   // stands in for the row process the outer runner SIGKILLs
+  w.own.adopt(async () => { try { process.kill(guard.pid, 'SIGKILL'); } catch { /* gone */ } await waitGone([guard.pid]); });
+  const env = { ...process.env, TMPDIR: w.outer, SPAWNER_PID_FILE: spawnerPidFile, SPAWNED_PIDS_FILE: spawnedFile, FIXTURE_GUARD_PID: String(guard.pid) };
+  for (const k of ['NODE_TEST_CONTEXT', 'RUN_TESTS_LEDGER', 'RUN_TESTS_RUN_ID', 'RUN_TESTS_PARENT_RUN_ID']) delete env[k];
+  execFileSync(process.execPath, ['--test', w.f('burstspawner.test.mjs')], { cwd: ROOT, env, stdio: 'ignore' });
+  await sleep(1000);
+  const spawnerPid = Number(fs.readFileSync(spawnerPidFile, 'utf8'));
+  const before = fs.readFileSync(spawnedFile, 'utf8').split('\n').filter(Boolean).map(Number);
+  assert.ok(alive(spawnerPid) && before.length > 80, `CONTROL: with its row alive the spawner runs and keeps spawning (spawner alive: ${alive(spawnerPid)}, ${before.length} recorded)`);
+  process.kill(guard.pid, 'SIGKILL');
+  await waitGone([guard.pid]);
+  const all = () => [spawnerPid, ...fs.readFileSync(spawnedFile, 'utf8').split('\n').filter(Boolean).map(Number)];
+  const left = await waitGone(all(), 5000);
+  const recorded = all().length;
+  assert.deepEqual(left, [], `${left.length} of ${recorded} fixture processes are still alive 5 s after their row died (${pidFacts(left.slice(0, 5))}): an aborted outer run would orphan them`);
 }));
 
 test('RO an owned process with an empty argv[0] is not left alive beneath a deleted folder', { timeout: 120000 }, () => withWorld(async (w) => {
