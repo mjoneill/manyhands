@@ -21,7 +21,7 @@
  *
  * Would fail without the change: Z1 and Z2 read `code` off a 409 that has none today (server.js stored-outcome branch).
  */
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,6 +34,7 @@ const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip i
 const EPOCH_DOC = '11111111-2222-4333-8444-555555555555';
 const ROSTER_FILE = path.join(os.tmpdir(), `z2367-roster-${process.pid}.json`);
 fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, gizmo: { name: 'Gizmo', glyph: 'g', color: '#c4a07c' }, board: { name: 'Board', glyph: 'o', color: '#8899aa', kind: 'system' } } }));
+after(() => fs.rmSync(ROSTER_FILE, { force: true }));   // the runner fails a run on a NEW tmp leak
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const api = async (base, method, route, body) => {
   const res = await fetch(`${base}${route}`, { method, headers: { 'Content-Type': 'application/json' }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60000) });
@@ -69,14 +70,15 @@ async function startHoldProxy(execUrl) {
 
 async function unitOn(body) {
   const dsid = 'z2367-test';
-  const exec = await startExecutor({ store: tmpStore('z2367-store-'), datasetId: dsid, create: true });
+  const store = tmpStore('z2367-store-');
+  const exec = await startExecutor({ store, datasetId: dsid, create: true });
   const proxy = await startHoldProxy(exec.baseUrl);
   const rest = await startRestServer({ board: makeBoardFixture({ conversations: [post('p1', 1)], postSeqEpoch: EPOCH_DOC, nextPostSeq: 2 }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: proxy.url, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1' } });
   try {
     const d = await create(rest.baseUrl, 'p1');
     assert.equal(d.status, 201, `CONTROL setup: the create answers 201 (${d.status} ${d.text.slice(0, 160)})`);
     return await body({ base: rest.baseUrl, id: d.body?.id, proxy });
-  } finally { await rest.stop(); try { await proxy.down(); } catch { /* down */ } await killExecutor(exec); }
+  } finally { await rest.stop(); try { await proxy.down(); } catch { /* down */ } await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); }
 }
 
 test('Z0 CONTROL: nothing held, claim -> turn-started -> declined each answer 201', { skip: SKIP, timeout: 240000 }, async () => {
