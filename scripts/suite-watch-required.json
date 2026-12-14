@@ -95,6 +95,7 @@
   "tests/graph-post-discovery-r3.test.mjs",
   "tests/graph-query-logborn-1570.test.mjs",
   "tests/graph-query-source-1658.test.mjs",
+  "tests/graph-query-triple-term-1846.test.mjs",
   "tests/graph-slice-routes.test.mjs",
   "tests/graph-store-backup-1559.test.mjs",
   "tests/graph-store-backup-clone-1634.test.mjs",

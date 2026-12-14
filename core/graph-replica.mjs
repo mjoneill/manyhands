@@ -2447,14 +2447,16 @@ function shorten(value) {
  * object) as `<<( s p o )>>`, its parts rendered the same way and a literal part quoted so `"x y"` stays one token.
  * Before this a triple term reached here only as the executor's 400; read raw it would have been an object in a row.
  */
+// STRICT on purpose: a null or malformed binding THROWS, exactly as the `v.type`/`v.value` reads this replaced did,
+// so a damaged executor answer stays a loud failure and never a quiet 200 (ready-executor-1644 R8e pins that).
 function bindingText(v, { inTriple = false } = {}) {
-  if (v?.type === 'triple') {
-    const { subject, predicate, object } = v.value ?? {};
+  if (v.type === 'triple') {
+    const { subject, predicate, object } = v.value;
     return `<<( ${[subject, predicate, object].map((t) => bindingText(t, { inTriple: true })).join(' ')} )>>`;
   }
-  if (v?.type === 'uri') return shorten(v.value);
-  if (v?.type === 'bnode') return inTriple ? `_:${v.value}` : v.value;
-  return inTriple ? JSON.stringify(v?.value ?? '') : v?.value;
+  if (v.type === 'uri') return shorten(v.value);
+  if (v.type === 'bnode') return inTriple ? `_:${v.value}` : v.value;
+  return inTriple ? JSON.stringify(v.value) : v.value;
 }
 
 /**
