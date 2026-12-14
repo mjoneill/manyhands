@@ -28,7 +28,8 @@ const claims = (d) => (Array.isArray(d?.events) ? d.events : []).filter((e) => e
 /** The drain rule on a WIRE record: never claimed, or failed with tries left. */
 export function isOpenDelivery(d) {
   if (OPEN.has(d?.state)) return true;
-  return d?.state === 'failed' && claims(d) < DELIVERY_MAX_ATTEMPTS;
+  // #2169 — a `fail-fast` failure (a refusal the provider will repeat, e.g. a 402) is final: retrying it only repeats the refusal.
+  return d?.state === 'failed' && d?.events?.at?.(-1)?.reason !== 'fail-fast' && claims(d) < DELIVERY_MAX_ATTEMPTS;
 }
 const latestAt = (d) => Date.parse(d?.events?.at(-1)?.at ?? d?.offeredAt ?? 0) || 0;
 

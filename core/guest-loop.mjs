@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runToolLoop } from './tool-loop.mjs';
+import { classifyStatus } from './model-adapter.mjs';   // #2169 — which refusals are final, one policy with the adapter's
 import { readWithheldState, writePending, clearPending, preservePending, handBackFromState, defaultWithheldStatePath, isBareDecline } from './withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded per-seat local record of every withheld reply
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
@@ -398,6 +399,8 @@ export function deliveryOutcome(r, deliveries) {
   const modelCall = r?.ledger?.ledgerId ? { modelCall: r.ledger.ledgerId } : {};
   if (r?.posted) return { state: 'published', ...(deliveries.length > 1 ? { reason: 'batch-ambiguous' } : {}), ...modelCall };
   if (r?.declined) return { state: 'declined', reason: 'explicit', ...modelCall };
+  // #2169 — a refusal the provider will repeat is not retried: `fail-fast` makes the failure final (isOpenDelivery).
+  if (r?.failFast) return { state: 'failed', reason: 'fail-fast', note: r?.reason ?? 'model-failed', ...modelCall };
   return { state: 'failed', note: r?.reason ?? 'halted', ...modelCall };
 }
 
@@ -877,6 +880,35 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError })
 }
 
 /**
+ * #2169 — ONE NOTICE PER FAILURE EPISODE. During an outage the same refusal repeats on every wake (2026-12-14: a 402,
+ * out of credits, about every 80 s for hours), and a notice per wake buries the room and teaches seats to skip the line.
+ * An episode is keyed by (provider, code): the same key again is withheld and counted; a new key posts; the first
+ * success after an episode posts one recovery line. The key lives in the seat's guest-state file (`failureEpisode`).
+ */
+export function failureEpisodeKey({ agent, error }) {
+  const provider = agent?.model?.baseUrl || agent?.model?.protocol || 'unknown';
+  const code = Number.isInteger(error?.status) ? String(error.status) : String(error?.code || error?.name || 'error');
+  return { provider, code };
+}
+export function failureNoticeDecision({ prior, key, at }) {
+  if (prior && prior.provider === key.provider && prior.code === key.code) {
+    return { post: false, next: { ...prior, lastAt: at, withheld: (Number(prior.withheld) || 0) + 1 } };
+  }
+  return { post: true, next: { ...key, since: at, lastAt: at, withheld: 0 } };
+}
+/** #2169 — a refusal the provider will repeat (classifyStatus says refuse or retire): retrying it spends nothing and says it again. */
+export function isFailFastRefusal(error) {
+  return error?.code === 'REFUSED' && Number.isInteger(error?.status) && ['refuse', 'retire'].includes(classifyStatus(error.status).action);
+}
+async function postRecoveryLine({ agent, prior, post, onError }) {
+  const name = agent.name || agent.seatKey;
+  const withheld = Number(prior?.withheld) || 0;
+  const body = `✅ ${name}: my model calls work again (they had failed with ${scrubErrorText(prior?.code)} since ${prior?.since ?? 'an unrecorded time'}; ${withheld} repeat notice${withheld === 1 ? '' : 's'} withheld).`;
+  try { const r = await post({ author: agent.seatKey, body }); return r?.id ?? null; }
+  catch (e) { onError(`[#2169] ${agent.seatKey}: recovery line not posted (${e?.message ?? e})`); return null; }
+}
+
+/**
  * One wake. Everything injected.
  *
  *   agent      {seatKey, name?, systemPrompt?, contextPolicy?, model: {model, protocol, baseUrl, sampling?}}
@@ -902,7 +934,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, rulings = null, reactions = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, rulings = null, reactions = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #1202 — the budget gate, BEFORE any context is fetched or any call is made.
@@ -1064,8 +1096,16 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // nobody (so it wakes nobody): the asker learns in the same minute and a
     // second mention is a deliberate retry. A failure of the line itself is
     // logged and never thrown — the ledger row already holds the truth.
-    const failureLine = await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError });
-    return { posted: false, reason: 'model-failed', ledger: row, failureLine };
+    // #2169 — but once per failure EPISODE, not once per wake: the same (provider, code) again is withheld and counted.
+    const episode = failureNoticeDecision({ prior: failureEpisode, key: failureEpisodeKey({ agent, error: e }), at: now() });
+    const failureLine = episode.post ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError }) : null;
+    if (onFailureEpisode) { try { await onFailureEpisode(episode.next); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
+    return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !episode.post, failFast: isFailFastRefusal(e) };
+  }
+  // #2169 — the first call that works after an episode says so, once, and ends the episode.
+  if (failureEpisode) {
+    await postRecoveryLine({ agent, prior: failureEpisode, post, onError });
+    if (onFailureEpisode) { try { await onFailureEpisode(null); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not cleared (${x?.message ?? x})`); } }
   }
   // #1246b — A NARRATED LOOKUP GETS ONE CHANCE TO BECOME A REAL ONE.
   //

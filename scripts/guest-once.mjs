@@ -532,6 +532,14 @@ const r = await guestOnce({
     writeStateAtomic(stateFile, state);
     return prepared;
   } : null,
+  // #2169 — the failure EPISODE (provider, code, since, withheld) lives in this seat's state file, so a repeat of the same
+  // refusal on the next wake is withheld instead of posted again, and the first success posts one recovery line.
+  failureEpisode: state.failureEpisode ?? null,
+  onFailureEpisode: dry ? null : async (ep) => {
+    const { failureEpisode: _prev, ...rest } = state;
+    state = ep ? { ...rest, failureEpisode: ep } : rest;
+    writeStateAtomic(stateFile, state);
+  },
   agent, wake, changes: () => { if (changesError) throw changesError; return rows; }, ledgerSink, spentToday, memories, priorRefusals, priorWithheld, withheldStateFile, withheldLogFile, writeMemory, claimCard,
   // #2029 — the reactions given since this seat's last settled wake (its own checkpoint, its own receive setting). The read
   // is kept in `handedReactions` so the checkpoint moves only past what this wake was actually handed.
