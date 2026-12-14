@@ -65,6 +65,7 @@
   "tests/delivery-graph-y1.test.mjs",
   "tests/delivery-received-1902.test.mjs",
   "tests/delivery-selector-order-1776.test.mjs",
+  "tests/delivery-step-stored-409-code-2367.test.mjs",
   "tests/dispatch-hold-1749.test.mjs",
   "tests/emptied-document-e1.test.mjs",
   "tests/epoch-cursor-1575.test.mjs",
