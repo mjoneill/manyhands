@@ -857,6 +857,8 @@ export function scrubErrorText(error) {
  * #1420 — one line where the mention came from, naming nobody. Returns the
  * post id, or null when the line could not be posted (logged, not thrown).
  */
+// #2169 — the first notice of an episode says the silence that follows is deliberate (review nit, 12-14).
+const EPISODE_CLAUSE = " I won't repeat this notice while the same failure continues, and I'll post once when my calls work again.";
 async function postFailureLine({ agent, wake, error, latencyMs, post, onError }) {
   const name = agent.name || agent.seatKey;
   const secs = Number.isFinite(latencyMs) ? ` after ${Math.round(latencyMs / 1000)} s` : '';
@@ -869,8 +871,8 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError })
   // assignment or a scheduled check-in says what woke it.
   const cause = { channel: 'a room post reached me', assignment: 'a card assigned to me woke me', schedule: 'my scheduled check-in woke me' }[wake?.kind];
   const body = cause
-    ? `⚠️ ${name}: ${cause} but my model call failed${secs} (${why}) — no answer this time.`
-    : `⚠️ ${name}: I was named but my model call failed${secs} (${why}) — no answer this time; name me again to retry.`;
+    ? `⚠️ ${name}: ${cause} but my model call failed${secs} (${why}) — no answer this time.${EPISODE_CLAUSE}`
+    : `⚠️ ${name}: I was named but my model call failed${secs} (${why}) — no answer this time; name me again to retry.${EPISODE_CLAUSE}`;
   const where = {
     ...(typeof wake?.attachedTo === 'string' && wake.attachedTo ? { attachedTo: wake.attachedTo } : {}),
     ...(replyTalkFor(wake, agent.seatKey) ? { conversation: replyTalkFor(wake, agent.seatKey) } : {}),   // #1446

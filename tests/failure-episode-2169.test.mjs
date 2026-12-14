@@ -44,6 +44,7 @@ test('#2169 F1 the first failure of an episode posts its notice and records the 
   assert.equal(r.reason, 'model-failed');
   assert.equal(posts.length, 1, 'one notice for the first failure');
   assert.match(posts[0].body, /model call failed/);
+  assert.match(posts[0].body, /won't repeat this notice/, 'the first notice says the silence that follows is deliberate');
   assert.equal(episodes.length, 1);
   assert.deepEqual({ provider: episodes[0].provider, code: episodes[0].code, withheld: episodes[0].withheld }, { provider: 'http://provider.test', code: '402', withheld: 0 });
 });
