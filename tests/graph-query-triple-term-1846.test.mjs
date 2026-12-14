@@ -16,6 +16,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 import { queryGraphExecutor } from '../core/graph-replica.mjs';
 
@@ -24,10 +25,11 @@ const S = 'https://scrumboard.local/ns#';
 const E = 'https://scrumboard.local/entity/';
 const REIFIES = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies';
 let ex;
+let store;   // removed in after(): the runner fails a run on a NEW tmp leak, and this store is 0.5 MB
 
 before(async () => {
   if (SKIP) return;
-  const store = tmpStore('tt1846-');
+  store = tmpStore('tt1846-');
   const first = await startExecutor({ store, datasetId: 'tt1846', create: true });   // the executor initialises its own store
   await killExecutor(first);
   // then the triple-term data goes into the DEFAULT graph directly, the shape the extractor writes (an Assertion reifies a claim)
@@ -43,7 +45,7 @@ s.flush()`], { encoding: 'utf8' });
   assert.equal(seed.status, 0, seed.stderr);
   ex = await startExecutor({ store, datasetId: 'tt1846' });
 });
-after(async () => { if (ex) await killExecutor(ex); });
+after(async () => { if (ex) await killExecutor(ex); if (store) fs.rmSync(store, { recursive: true, force: true }); });
 
 const raw = async (sparql) => {
   const r = await fetch(`${ex.baseUrl}/query?dataset=public`, { method: 'POST', body: sparql });
