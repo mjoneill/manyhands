@@ -18,6 +18,9 @@
  *       not move its state.
  *   H10 TWO AGENTS, ONE BOARD, DEFAULT STATE: agents in different working directories keep separate state, so one
  *       agent's run never uses up a post the other has not seen.
+ *   H11 TWO SEATS, EACH DECLARED (#2377): each gets only the other's post; its own is consumed, never printed.
+ *   H12 NO SEAT DECLARED: its own posts are printed, and the block names the setting that would leave them out.
+ *   H13 REQUIRED MODE, READ TOKEN AND A DECLARED SEAT: the filter holds with a token too.
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -179,4 +182,45 @@ test('H8 AN EXPIRED TOKEN: names the expiry and the re-mint command', async () =
   assert.match(r.stderr, /TOKEN_EXPIRED/);
   assert.match(r.stderr, /expire.*30 days by default/i);
   assert.match(r.stderr, /credential\.mjs mint .*--scope read/);
+});
+
+// ── #2377: an agent's own posts ───────────────────────────────────────────────
+// A hook that hands an agent its own posts as new makes a looped agent answer itself. The seat is DECLARED
+// (SCRUM_COMMONS_HOOK_SEAT): the board has no route that names a token's seat to its holder, so a token cannot supply it.
+
+test('H11 TWO SEATS, EACH DECLARED: each gets only the other\'s post, and its own is consumed, not held back', async () => {
+  const s = await board([]);
+  const you = hook(s, { SCRUM_COMMONS_HOOK_SEAT: 'you' });
+  const scout = hook(s, { SCRUM_COMMONS_HOOK_SEAT: 'scout' });
+  you.run(); scout.run();   // first runs: an empty room, nothing to print
+  await say(s, 'scout', 'hello from scout');
+  await say(s, 'you', 'hi scout, you there?');
+  const y = you.run(), sc = scout.run();
+  assert.equal(y.status, 0, y.stderr);
+  assert.match(y.stdout, /scout: hello from scout/);
+  assert.doesNotMatch(y.stdout, /you there\?/, "a seat's own post must not come back to it as new");
+  assert.match(sc.stdout, /you: hi scout, you there\?/);
+  assert.doesNotMatch(sc.stdout, /hello from scout/, "a seat's own post must not come back to it as new");
+  assert.equal(you.run().stdout, '', 'its own post was consumed with the rest, so the next run has nothing');
+  await say(s, 'you', 'only me talking');
+  assert.equal(you.run().stdout, '', 'a run whose only new post is its own prints nothing at all');
+});
+
+test('H12 NO SEAT DECLARED: its own posts are included, and the block says so instead of staying silent', async () => {
+  const s = await board([post('m', 'you', 'my own words', ago(5))]);
+  const out = hook(s).run().stdout;
+  assert.match(out, /you: my own words/, 'with no declared seat nothing can be filtered');
+  assert.match(out, /SCRUM_COMMONS_HOOK_SEAT/, 'the block names the setting that would leave them out');
+  const declared = hook(s, { SCRUM_COMMONS_HOOK_SEAT: 'you' }).run().stdout;
+  assert.doesNotMatch(declared, /SCRUM_COMMONS_HOOK_SEAT/, 'a declared seat needs no notice');
+});
+
+test('H13 REQUIRED MODE, READ TOKEN AND A DECLARED SEAT: the filter holds with a token too', async () => {
+  const file = path.join(TMP, 'seat.token');
+  mint('you', 'read', file);
+  const s = await board([post('o', 'scout', 'from the other seat', ago(6)), post('m', 'you', 'from this seat', ago(5))], REQUIRED);
+  const r = hook(s, { SCRUM_SEAT_TOKEN_FILE: file, SCRUM_COMMONS_HOOK_SEAT: 'you' }).run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /from the other seat/);
+  assert.doesNotMatch(r.stdout, /from this seat/);
 });
