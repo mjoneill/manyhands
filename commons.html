@@ -722,13 +722,16 @@
     // on prod, 12-09), to keep the few rows raiseRow accepts. A ✅ resolve only matters on a card that carries a 🚧 raise, so:
     // the 🚧 posts first (`q` is a substring match over the body, server-side), then the posts of just the cards those raises
     // sit on. A card that no longer exists answers 404, and its raise can no longer be open, so that read is empty, not a failure.
+    const EPOCH_ISO = '1970-01-01T00:00:00.000Z';   // #2378 — `since=` this early asks for every match
     async function bootRaiseRows() {
       const r = await fetch('/api/conversations?q=' + encodeURIComponent('🚧'));
       if (!r.ok) throw new Error(`conversations ${r.status}`);
       const hits = await r.json();
       const cardIds = [...new Set((Array.isArray(hits) ? hits : []).filter(raiseRow).map((m) => m.attachedTo))];
+      // #2378 — `since=` with no limit is the server's TARGETED read (every match, server.js #1574/#1607). A bare `?attachedTo=`
+      // takes the bulk path, which reads every post: five raised cards were five whole-corpus reads at once (12-15, #1662).
       const perCard = await Promise.all(cardIds.map(async (id) => {
-        const c = await fetch('/api/conversations?attachedTo=' + encodeURIComponent(id));
+        const c = await fetch('/api/conversations?attachedTo=' + encodeURIComponent(id) + '&since=' + encodeURIComponent(EPOCH_ISO));
         if (c.status === 404) return [];
         if (!c.ok) throw new Error(`conversations ${c.status}`);
         const rows = await c.json();
@@ -744,6 +747,10 @@
     // reads kept failing (measured 2026-10-27 01:20–01:38Z: one tab, 64 full reads at 30–90 s each). So: one refresh at a
     // time, an error reply is an error (never "zero posts"), and a failed boot read backs off (16 s, doubling, ≤ 5 min).
     let blockedBusy = false, blockedBackoffMs = 0, blockedRetryAt = 0;
+    // #2378 — the backoff made a failing boot slower, never finite: a boot that cannot succeed under its own load retried every
+    // ~320 s for as long as the tab was open. After this many failed boots in a row the panel stops and says so; a reload retries.
+    const MAX_FAILED_BOOTS = 3;
+    let failedBoots = 0;
     async function refreshBlocked() {
       if (blockedBusy || Date.now() < blockedRetryAt) return;
       blockedBusy = true;
@@ -770,6 +777,7 @@
           blocked.convoSince = maxStamp(blocked.convoSince, rows, 'createdAt') || bootAt;
           blocked.cardSince = maxStamp(blocked.cardSince, [...blocked.cards.values()], 'updatedAt') || bootAt;
           blocked.loaded = true;
+          failedBoots = 0;   // #2378 — the cap counts failures IN A ROW
           changed = true;
         } else {
           // the same rule for the deltas: hold the guard until both settle, and a refused read is an error, not an empty delta
@@ -820,11 +828,17 @@
         // #2070 — with nothing loaded yet there IS no last state: the page's static "· 0" would claim a measured zero.
         // Say what happened instead, so a failed read never reads as "nothing is waiting on you".
         if (!blocked.loaded) {
+          failedBoots += 1;
+          const stopped = failedBoots >= MAX_FAILED_BOOTS;
+          if (stopped) blockedRetryAt = Infinity;   // #2378 — no more automatic boots from this tab
           blockedToggle.textContent = '🚧 Raised hands · ?';
           blockedToggle.classList.remove('has-items');
           const note = document.createElement('div');
           note.className = 'blocked-empty';
-          note.textContent = `Couldn't load the asks (${String(err && err.message || err)}). Retrying in ${Math.round(blockedBackoffMs / 1000)} s.`;
+          const why = String(err && err.message || err);
+          note.textContent = stopped
+            ? `Couldn't load the asks (${why}). Stopped trying after ${failedBoots} attempts, so this tab doesn't keep loading the board. Reload the page to try again.`
+            : `Couldn't load the asks (${why}). Retrying in ${Math.round(blockedBackoffMs / 1000)} s.`;
           blockedList.replaceChildren(note);
         }
       } finally { blockedBusy = false; }
