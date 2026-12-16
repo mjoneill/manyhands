@@ -276,5 +276,6 @@
   "tests/wake-nudge-2308.test.mjs",
   "tests/delivery-open-marker-2380.test.mjs",
   "tests/delivery-open-marker-backfill-2380.test.mjs",
-  "tests/delivery-open-reader-2380.test.mjs"
+  "tests/delivery-open-reader-2380.test.mjs",
+  "tests/delivery-inturn-read-2380.test.mjs"
 ]

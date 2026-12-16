@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import { LOGBORN_TERMS as TM } from './graph-compiler.mjs';
 import { BK } from './graph-vocab.mjs';
+import { IN_TURN_STATES } from './delivery.mjs';
 
 // Chosen once, NEVER changed: a different namespace derives a different id for the same pair.
 export const DELIVERY_NAMESPACE = 'd301e56c-6e8a-45e0-a348-a63ab5295c8e';
@@ -101,7 +102,7 @@ export const splitDeliveryRows = (iri, rows) => ({ nodeRows: rows.filter((r) => 
  * offered, queued or failed; the caller still applies isOpenDelivery for the failed-attempt rule. `recentSince` (an ISO
  * instant) keeps active deliveries plus those offered at/after it.
  */
-function deliverySelector({ to, conversation, open, recentSince, ids } = {}) {
+function deliverySelector({ to, conversation, open, inTurn, recentSince, ids } = {}) {
   // #1826 — `ids` (the delivery IRIs a page query chose) pins ?d first; any id that is not a delivery IRI is dropped, never
   // spliced into SPARQL.
   const pin = Array.isArray(ids) ? `VALUES ?d { ${ids.filter((i) => deliverySuffix(i)).map((i) => `<${i}>`).join(' ')} } ` : '';
@@ -121,6 +122,10 @@ function deliverySelector({ to, conversation, open, recentSince, ids } = {}) {
     // #1582 hotfix 2: `recentSince` keeps deliveries that are still ACTIVE (latest step not published or declined) OR were
     // offered at/after that instant. A seat's whole history is ~9,600 deliveries / 435k rows; the callers that list without
     // `open` (MCP inbox counts, the direct tick, the runner) only ever use active or recent ones.
+    // #2380 — `inTurn` keeps only deliveries whose LATEST step is in a turn: the stale sweep's whole population. The old
+    // sweep read the default list, whose "active" half keeps every closed failure forever (live 2026-12-16T14:40Z: 656
+    // deliveries / 624,591 B / 7.19 s for one seat, all closed, none in a turn).
+    + (inTurn ? ` GRAPH ${BK} { ?d <urn:ex:ver> ?xiv } ?xis ${t('stepOf')} ?d ; ${t('stepIndex')} ?xiv ; ${t('state')} ?xist . FILTER(?xist IN (${IN_TURN_STATES.map(lit).join(', ')}))` : '')
     + (recentSince ? ` GRAPH ${BK} { ?d <urn:ex:ver> ?xrv } ?d ${t('offeredAt')} ?xro . ?xrs ${t('stepOf')} ?d ; ${t('stepIndex')} ?xrv ; ${t('state')} ?xrst . FILTER(!(?xrst IN ("published", "declined")) || ?xro >= ${lit(recentSince)})` : '');
 }
 
@@ -129,6 +134,14 @@ export function deliveriesForQuery(opts = {}) {
   // #1638 — the third branch re-reads the node's `ver` from the bookkeeping graph (it no longer sits beside `?d ?p ?o`)
   return `SELECT ?d ?s ?p ?o WHERE { { ${sel} ?d ?p ?o . BIND(?d AS ?s) } UNION { ${sel} GRAPH ${BK} { ?d <${TM.ver}> ?o } BIND(<${TM.ver}> AS ?p) BIND(?d AS ?s) } UNION { ${sel} ?s ${t('stepOf')} ?d . ?s ?p ?o } }`;
 }
+
+/**
+ * #2380 (2) — the ids the selector picks, the selector evaluated ONCE. deliveriesForQuery repeats the selector inside each of
+ * its three UNION branches (#1582's fix for an unbound first branch), so a selector that costs ~1.1 s and finds nothing
+ * still costs ~5.7 s there (live, 2026-12-16T14:45Z, the `inTurn` selector for a seat with 36,236 deliveries). Reading the
+ * ids first and then deliveriesForQuery({ ids }) pays it once. Rows: ?d.
+ */
+export const deliveryIdsQuery = (filters = {}) => `SELECT DISTINCT ?d WHERE { ${deliverySelector(filters)} }`;
 
 /**
  * #1826 — a delivery list page is TWO reads. This one chooses the page's deliveries, bounded IN THE QUERY (ORDER BY offeredAt,

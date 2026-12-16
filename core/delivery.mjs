@@ -15,7 +15,11 @@ export function deliveryStaleMs(env = process.env) {
   const n = Number(env.SCRUM_DELIVERY_STALE_MS);
   return Number.isFinite(n) && n > 0 ? n : DELIVERY_STALE_MS_DEFAULT;
 }
-const IN_TURN = new Set(['claimed', 'runner-claimed', 'turn-started']);   // #1373 — the old spelling reads as the new
+// #1373 — the old spelling reads as the new. #2380 — exported so the graph's `inTurn` read and this rule share ONE list.
+export const IN_TURN_STATES = Object.freeze(['claimed', 'runner-claimed', 'turn-started']);
+const IN_TURN = new Set(IN_TURN_STATES);
+/** #2380 — the stale sweep's population: a WIRE record whose latest step is in a turn (stale or not). */
+export const isInTurnDelivery = (d) => IN_TURN.has(d?.state);
 const OPEN = new Set(['offered', 'queued']);
 /**
  * The retry budget: a failed delivery is open while it has tries left, capped

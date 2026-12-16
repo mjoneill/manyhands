@@ -390,6 +390,9 @@ if (channelMode && !wakes.length) {
     // window ⇒ failed (reason: stale), which makes it claimable again below
     // at attempt +1. Inside the window it is somebody's turn — untouched.
     const staleMs = deliveryStaleMs();
+    // #2380 (2) — the sweep asks only for deliveries IN A TURN (`inTurn=1`), the only ones it can mark stale. It used to read
+    // the default list, which keeps every closed failure forever: 656 deliveries / 7.19 s for one seat on 2026-12-16, all
+    // closed, and one sweep read 503'd. The history below is why it also runs at most once per interval.
     // #2380 — the sweep reads the seat's whole 24 h list, which for a seat with a long history cost the executor 8.2 s
     // (measured 2026-12-15), on top of the `open` read, against REST's 10 s limit, on EVERY tick. It only finds work when a
     // runner died mid-turn, so it runs at most once per SWEEP interval. The interval defaults to the stale window itself
@@ -404,7 +407,7 @@ if (channelMode && !wakes.length) {
     const lastSweep = Date.parse(state.staleSweepAt ?? '') || 0;
     if (Date.now() - lastSweep >= sweepMs) {
       try {
-        const mine = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}`)).deliveries ?? [];
+        const mine = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}&inTurn=1`)).deliveries ?? [];
         const stale = mine.filter((x) => isStaleDelivery(x, { staleMs }));
         const staleResults = await deliverySteps(stale.map((d) => ({ id: d.id, state: 'failed', reason: 'stale', note: `no outcome ${Math.round(staleMs / 1000)}s after ${d.state}` })));
         for (const [i, d] of stale.entries()) console.log(`[#1346] ${agent.seatKey}: delivery ${d.id} was ${d.state} past the stale window — marked failed (${staleResults[i]?.status}); reclaimable`);

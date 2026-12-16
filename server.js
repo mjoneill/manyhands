@@ -35,7 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { isOpenDelivery, classifyDeliveries } from './core/delivery.mjs';   // #1346; classifyDeliveries: #1902's report
+import { isOpenDelivery, isInTurnDelivery, classifyDeliveries } from './core/delivery.mjs';   // #1346; classifyDeliveries: #1902's report
 import { exportableSpaces, resolveSpaces, describeExportSet, readRouteSources, graphCountOf, routeTotalOf } from './core/export-spaces.mjs';   // #1321
 import { loadDomain, loadDomainShared, saveDomain } from './core/store.mjs';
 import { validateCompare, evaluateCompareAsync } from './core/check-compare.mjs';   // #1610; #1643 one async form serves both sources
@@ -7023,8 +7023,11 @@ async function graphListDeliveries(q) {
   // #1582 hotfix 2: a list without `open`, `conversation` or `all=1` is bounded to active deliveries plus the last 24 hours
   // (a seat's full history costs the executor seconds to minutes; `all=1` still asks for it, explicitly).
   const openOnly = q.open === '1' || q.open === 'true';
-  const recentSince = !openOnly && !q.conversation && q.all !== '1' ? new Date(Date.now() - 86400_000).toISOString() : undefined;
-  const filters = { to: q.to, conversation: q.conversation, open: openOnly, recentSince };
+  // #2380 — `inTurn=1`: only deliveries whose latest step is in a turn (the stale sweep's population). It is narrower than
+  // the 24 h bound, so that bound is not added on top.
+  const inTurnOnly = q.inTurn === '1' || q.inTurn === 'true';
+  const recentSince = !openOnly && !inTurnOnly && !q.conversation && q.all !== '1' ? new Date(Date.now() - 86400_000).toISOString() : undefined;
+  const filters = { to: q.to, conversation: q.conversation, open: openOnly, inTurn: inTurnOnly, recentSince };
   const page = deliveryPageOf(q);
   if (page.error) return { status: 400, wire: { error: page.error, code: 'BAD_CURSOR' } };
   if (page.limit) {
@@ -7045,14 +7048,24 @@ async function graphListDeliveries(q) {
     // `next` comes from the page's chosen ids, never from what survived that filter, so the walk still covers every one.
     if (openOnly) out = out.filter(deliveryOpen);
     out = sortDeliveryWire(out.map(deliveryToWire));
+    if (inTurnOnly) out = out.filter(isInTurnDelivery);
     const next = more ? U3.encodeDeliveryCursor(kept[kept.length - 1]) : null;
     return { status: 200, wire: { deliveries: out, count: out.length, next } };
   }
-  const r = await POSTS_BULK_READER.query(U3.deliveriesForQuery(filters));
+  // #2380 (2) — an `inTurn` list picks its ids with the selector ONCE, then reads only those (U3.deliveryIdsQuery says why).
+  let ids;
+  if (inTurnOnly) {
+    const p = await POSTS_BULK_READER.query(U3.deliveryIdsQuery(filters));
+    if (!p.ok) return deliveryGraphDown(p.reason || 'unreadable');
+    ids = p.rows.map((row) => row.d?.value).filter((iri) => U3.deliverySuffix(iri));
+    if (!ids.length) return { status: 200, wire: { deliveries: [], count: 0 } };
+  }
+  const r = await POSTS_BULK_READER.query(U3.deliveriesForQuery(ids ? { to: q.to, ids } : filters));
   if (!r.ok) return deliveryGraphDown(r.reason || 'unreadable');
   let out = U3.groupByDelivery(r.rows).map((d) => d.entity);
   if (q.open === '1' || q.open === 'true') out = out.filter(deliveryOpen);
   out = sortDeliveryWire(out.map(deliveryToWire));
+  if (inTurnOnly) out = out.filter(isInTurnDelivery);
   return { status: 200, wire: { deliveries: out, count: out.length } };
 }
 
@@ -7435,6 +7448,7 @@ async function handleListDeliveriesInner(req, res) {
   if (q.conversation) out = out.filter((d) => d['scrum:ofConversation'] === q.conversation);
   if (q.open === '1' || q.open === 'true') out = out.filter(deliveryOpen);
   out = sortDeliveryWire(out.map(deliveryToWire));
+  if (q.inTurn === '1' || q.inTurn === 'true') out = out.filter(isInTurnDelivery);   // #2380 — the graph unit's `inTurn`
   // #1826 — the same page contract as the graph unit, so a caller (the exporter) walks either store the same way.
   const page = deliveryPageOf(q);
   if (page.error) return sendJSON(res, 400, { error: page.error, code: 'BAD_CURSOR' });
