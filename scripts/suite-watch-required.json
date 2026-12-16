@@ -275,5 +275,6 @@
   "tests/changes-since-floor-no-frontier-2184.test.mjs",
   "tests/wake-nudge-2308.test.mjs",
   "tests/delivery-open-marker-2380.test.mjs",
-  "tests/delivery-open-marker-backfill-2380.test.mjs"
+  "tests/delivery-open-marker-backfill-2380.test.mjs",
+  "tests/delivery-open-reader-2380.test.mjs"
 ]

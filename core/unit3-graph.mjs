@@ -108,13 +108,16 @@ function deliverySelector({ to, conversation, open, recentSince, ids } = {}) {
   // #1776 — the most selective triple first. The engine joins in the written order, so leading with `?d a Delivery` scanned
   // every delivery on the board before narrowing (measured on a copy of the live store, 2026-12-01: a one-post lookup took
   // 351–488 ms type-first and 0–2 ms post-first; a seat's 24 h read took 374–1,251 ms type-first and ~375 ms seat-first).
+  // #2380 stage B — `open` reads the marker stage A writes with every step (`scrum:openFor "<seat>"`, present exactly while
+  // isOpenDelivery holds), in place of joining every delivery of the seat to its latest step: that join's cost grew with
+  // the seat's whole history (~7 s at the executor for a seat with ~36,000 deliveries, measured 2026-12-15). With a seat
+  // the marker IS the narrowing (its value is the seat); without one, any marker will do.
   const narrowing = [
     ...(conversation ? [`${t('ofConversation')} <${ENTITY_PREFIX}${conversation}>`] : []),
-    ...(to ? [`${t('deliveredTo')} ${lit(to)}`] : []),
+    ...(to ? [open ? `${t('openFor')} ${lit(to)}` : `${t('deliveredTo')} ${lit(to)}`] : (open ? [`${t('openFor')} ?xof`] : [])),
     `<${RDF_TYPE}> ${t('Delivery')}`,
   ];
   return `${pin}?d ${narrowing.join(' ; ')} .`
-    + (open ? ` GRAPH ${BK} { ?d <urn:ex:ver> ?xv } ?xls ${t('stepOf')} ?d ; ${t('stepIndex')} ?xv ; ${t('state')} ?xst . FILTER(?xst IN ("offered", "queued", "failed"))` : '')
     // #1582 hotfix 2: `recentSince` keeps deliveries that are still ACTIVE (latest step not published or declined) OR were
     // offered at/after that instant. A seat's whole history is ~9,600 deliveries / 435k rows; the callers that list without
     // `open` (MCP inbox counts, the direct tick, the runner) only ever use active or recent ones.

@@ -51,9 +51,11 @@ test('S3: control: with no filter the selector is the type triple alone', () => 
 // ---- S4: the reorder changes no answer -------------------------------------------------------------------------------
 
 /** The type-first form this card replaced, rebuilt from the query as built: same triples, old order. */
-function typeFirst(q, { to, conversation }) {
-  const now = [...(conversation ? [POST(conversation)] : []), ...(to ? [SEAT(to)] : []), TYPE].join(' ; ');
-  const old = [TYPE, ...(to ? [SEAT(to)] : []), ...(conversation ? [POST(conversation)] : [])].join(' ; ');
+function typeFirst(q, { to, conversation, open }) {
+  // #2380 stage B — an open read narrows by the seat's open marker, not by deliveredTo; the order question is the same
+  const seat = (x) => (open ? `<${RS}openFor> ${JSON.stringify(x)}` : SEAT(x));
+  const now = [...(conversation ? [POST(conversation)] : []), ...(to ? [seat(to)] : []), TYPE].join(' ; ');
+  const old = [TYPE, ...(to ? [seat(to)] : []), ...(conversation ? [POST(conversation)] : [])].join(' ; ');
   assert.ok(q.includes(`?d ${now} .`), 'the selector is where this test expects it');
   return q.split(`?d ${now} .`).join(`?d ${old} .`);
 }
@@ -71,6 +73,8 @@ function fixture() {
       const offeredAt = new Date(Date.UTC(2026, 10, 30, 12) + (si * 4 + pi) * 3 * 3600_000).toISOString();
       const steps = pi === 0 ? ['offered'] : ['offered', states[(pi + si) % 4]];
       quads.push(`<${d}> ${TYPE} .`, `<${d}> ${SEAT(seat)} .`, `<${d}> ${POST(post)} .`, `<${d}> <${RS}offeredAt> ${lit(offeredAt)} .`);
+      // #2380 — the open marker as the live writer leaves it: offered, or failed with tries left (no claims in this fixture)
+      if (['offered', 'failed'].includes(steps.at(-1))) quads.push(`<${d}> <${RS}openFor> ${lit(seat)} .`);
       quads.push(`${BK} { <${d}> <urn:ex:ver> ${lit(steps.length)}^^<http://www.w3.org/2001/XMLSchema#integer> }`);
       for (const [i, state] of steps.entries()) {
         const s = stepIri(d, i + 1);
