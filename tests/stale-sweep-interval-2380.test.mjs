@@ -64,7 +64,7 @@ async function setup() {
   await new Promise((r) => setTimeout(r, 1200));
   const states = async (id) => (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo')).body.deliveries.find((d) => d.id === id).events.map((e) => e.state);
   const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: stateFile, SCRUM_DELIVERY_STALE_MS: '1000' };
-  return { srv, ollama, stateFile, mk, dead, states, env, stop: async () => { await ollama.stop(); await srv.stop(); } };
+  return { srv, ollama, stateFile, mk, dead, states, env, stop: async () => { await ollama.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 
 test('#2380 S1 — a sweep recorded inside the interval: the stale delivery is left alone, and the open drain still runs', async () => {
