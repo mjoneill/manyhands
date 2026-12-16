@@ -6925,9 +6925,14 @@ async function graphDeliveryStep(id, input) {
   const next = deliveryNextEvent(cur.entity, input, modelCall);
   if (!next.ev) return next;
   const ev = next.ev; const index = cur.ver + 1;
+  // #2380 — whether the delivery is open AFTER this step, by the drain's own rule on the record as it will read back; the
+  // compiler replaces the node's `scrum:openFor` marker with this verdict in the same guarded update as the step.
+  const after = { ...cur.entity, 'scrum:hasEvent': [...deliveryEventsOf(cur.entity), ev] };
+  const afterWire = deliveryToWire(after);
+  const openFor = isOpenDelivery(afterWire) ? afterWire.to : null;
   const r = await ANNOUNCE_EXECUTOR.update({
     kind: 'delivery.step', opId, actor: graphActor(input.by),
-    target: { iri, expectedVersion: String(cur.ver) },
+    target: { iri, expectedVersion: String(cur.ver), openFor },
     step: { iri: U3.stepIri(iri, index), index: String(index), state: ev['scrum:state'], at: ev['scrum:at'], source: ev['scrum:source'], creator: ev.creator,
       ...(ev['scrum:attempt'] != null ? { attempt: ev['scrum:attempt'] } : {}), ...(ev['scrum:reason'] != null ? { reason: ev['scrum:reason'] } : {}),
       ...(ev.text != null ? { text: ev.text } : {}), ...(ev['scrum:traceId'] != null ? { traceId: ev['scrum:traceId'] } : {}),

@@ -179,7 +179,7 @@ async function claimedDelivery(to) {
     delivery: { iri, deliveredTo: to, ofConversation: POSTI(pid), source: 'fanout', offeredAt: t, step: { iri: `${iri}/step/1`, index: '1', state: 'offered', at: t, source: 'fanout', creator: 'board' } } });
   assert.equal(c.outcome, 'APPLIED', JSON.stringify(c));
   const s = await client.update({ kind: 'delivery.step', opId: `urn:ex:op/delivery/${iri.split('/').pop()}/req/claim-${crypto.randomUUID()}`, actor: `https://scrumboard.local/person/${to}`,
-    target: { iri, expectedVersion: '1' }, step: { iri: `${iri}/step/2`, index: '2', state: 'claimed', at: at(), source: 'guest-runner', creator: to, attempt: 1 } });
+    target: { iri, expectedVersion: '1', openFor: null }, step: { iri: `${iri}/step/2`, index: '2', state: 'claimed', at: at(), source: 'guest-runner', creator: to, attempt: 1 } });
   assert.equal(s.outcome, 'APPLIED', JSON.stringify(s));
   return { iri, pid };
 }
@@ -209,7 +209,7 @@ test('K3 the mark leaves the delivery\'s version and steps exactly as they were;
   assert.equal(afterMark.ver, before.ver, 'the version is unchanged');
   assert.deepEqual(afterMark.entity['scrum:hasEvent'], before.entity['scrum:hasEvent'], 'the steps are unchanged');
   const t = await client.update({ kind: 'delivery.step', opId: `urn:ex:op/delivery/${iri.split('/').pop()}/req/ts-${crypto.randomUUID()}`, actor: 'https://scrumboard.local/person/gizmo',
-    target: { iri, expectedVersion: String(before.ver) }, step: { iri: `${iri}/step/${before.ver + 1}`, index: String(before.ver + 1), state: 'turn-started', at: at(), source: 'guest-runner', creator: 'gizmo', attempt: 1 } });
+    target: { iri, expectedVersion: String(before.ver), openFor: null }, step: { iri: `${iri}/step/${before.ver + 1}`, index: String(before.ver + 1), state: 'turn-started', at: at(), source: 'guest-runner', creator: 'gizmo', attempt: 1 } });
   assert.equal(t.outcome, 'APPLIED', 'the runner\'s next step, written against the version it read before the mark, still applies');
 });
 

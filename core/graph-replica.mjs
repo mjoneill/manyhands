@@ -2851,6 +2851,7 @@ export function queryGraph(store, sparql, { limit, terms = false } = {}) {
  * Used ONLY when graph_query reads the executor; the old copy's gate is unchanged.
  */
 export const EXECUTOR_ONLY_VOCABULARY = new Set([
+  'scrum:openFor',   // #2380 — the delivery open marker: written by the executor's delivery kinds only, never projected
   'scrum:creator', 'scrum:stepIndex', 'scrum:stepOf', 'scrum:postSeq', 'scrum:requestId', 'scrum:postedText',
   'scrum:sourceDigest', 'scrum:priorTag', 'scrum:inCollection', 'scrum:originMutation', 'scrum:originSlot',
   'scrum:originOccurredAt', 'scrum:originActor', 'scrum:priorName', 'scrum:priorCurrentVersion', 'scrum:revision',
