@@ -385,15 +385,33 @@ let claimed = [];
 if (channelMode && !wakes.length) {
   let openList = [];
   try {
-    const mine = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}`)).deliveries ?? [];
     // THE STALE SWEEP (slice 3 review): a runner that claimed, started its
     // turn and died leaves a record no producer can move. Older than the
     // window ⇒ failed (reason: stale), which makes it claimable again below
     // at attempt +1. Inside the window it is somebody's turn — untouched.
     const staleMs = deliveryStaleMs();
-    const stale = mine.filter((x) => isStaleDelivery(x, { staleMs }));
-    const staleResults = await deliverySteps(stale.map((d) => ({ id: d.id, state: 'failed', reason: 'stale', note: `no outcome ${Math.round(staleMs / 1000)}s after ${d.state}` })));
-    for (const [i, d] of stale.entries()) console.log(`[#1346] ${agent.seatKey}: delivery ${d.id} was ${d.state} past the stale window — marked failed (${staleResults[i]?.status}); reclaimable`);
+    // #2380 — the sweep reads the seat's whole 24 h list, which for a seat with a long history cost the executor 8.2 s
+    // (measured 2026-12-15), on top of the `open` read, against REST's 10 s limit, on EVERY tick. It only finds work when a
+    // runner died mid-turn, so it runs at most once per SWEEP interval. The interval defaults to the stale window itself
+    // (10 min): a turn cannot be stale before that, so sweeping more often finds nothing new. It is time, not a run count,
+    // so it means the same whatever the tick cadence. Nominal worst case, with a wake every minute and reads that succeed: a
+    // stuck delivery is reclaimed after the stale window plus one interval (20 min by default) instead of the stale window
+    // plus one tick (~11 min). A failed sweep read, a stopped wake or load extends it. SCRUM_DELIVERY_SWEEP_MS overrides.
+    // The sweep has its OWN try: a refused sweep read must not cost the open drain below (it did, before #2380). The attempt
+    // is recorded whether or not the read worked, so a seat whose list keeps failing pays for it once per interval, not
+    // once per tick; a stuck delivery cannot be swept while the read fails anyway.
+    const sweepMs = Number(process.env.SCRUM_DELIVERY_SWEEP_MS) > 0 ? Number(process.env.SCRUM_DELIVERY_SWEEP_MS) : staleMs;
+    const lastSweep = Date.parse(state.staleSweepAt ?? '') || 0;
+    if (Date.now() - lastSweep >= sweepMs) {
+      try {
+        const mine = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}`)).deliveries ?? [];
+        const stale = mine.filter((x) => isStaleDelivery(x, { staleMs }));
+        const staleResults = await deliverySteps(stale.map((d) => ({ id: d.id, state: 'failed', reason: 'stale', note: `no outcome ${Math.round(staleMs / 1000)}s after ${d.state}` })));
+        for (const [i, d] of stale.entries()) console.log(`[#1346] ${agent.seatKey}: delivery ${d.id} was ${d.state} past the stale window — marked failed (${staleResults[i]?.status}); reclaimable`);
+      } catch (e) { console.error(`[#2380] ${agent.seatKey}: the stale sweep could not read the delivery list (${e.message}); next sweep in ${Math.round(sweepMs / 1000)}s, the open drain goes ahead`); }
+      state = { ...state, staleSweepAt: new Date().toISOString() };
+      if (!dry) writeStateAtomic(stateFile, state);
+    }
     openList = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}&open=1`)).deliveries ?? [];
   }
   catch (e) { console.error(`[#1346] ${agent.seatKey}: deliveries unreadable — nothing drained this run: ${e.message}`); }
