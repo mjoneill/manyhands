@@ -1,7 +1,7 @@
 /**
  * #2380 (1) — THE BACKFILL: deliveries written before stage A carry no `scrum:openFor` marker. The script marks every one
- * whose latest step is offered, queued or failed (the selector's own rule, a safe superset of isOpenDelivery: an extra marker
- * costs a row the reader filters out; a missing one hides a delivery from the drain). It ONLY ADDS: each mark is guarded on the
+ * the drain would take (isOpenDelivery on its steps; the SPARQL's offered/queued/failed rule only picks candidates), so the
+ * drift count it prints can read 0 once the live writer is closing dead deliveries. It ONLY ADDS: each mark is guarded on the
  * delivery's version, its latest step's state and the absence of a marker, so a step that lands between the read and the
  * write turns that mark into PRECONDITION_FAILED instead of a stale marker.
  *
@@ -9,6 +9,7 @@
  *   B2  --apply marks exactly the offered and failed deliveries; claimed and published stay unmarked
  *   B3  a second --apply finds nothing missing and adds nothing (idempotent)
  *   B4  a mark written against a stale version is PRECONDITION_FAILED and adds no marker
+ *   B5  the count is EXACT (isOpenDelivery): a delivery the new writer closed by fail-fast or out of tries is not "missing"
  *
  * Pre-stage-A history is made the only way it can exist: the executor is stopped and the markers are deleted from its store
  * directly, then it is restarted on the same store. Synthetic content. No pyoxigraph: SKIPPED, and a skip is NOT a pass.
@@ -115,4 +116,29 @@ test('B4 a mark written against a stale version is PRECONDITION_FAILED and adds 
     assert.equal(ok.outcome, 'APPLIED', `CONTROL: an offered delivery at its current version is marked: ${JSON.stringify(ok)}`);
     assert.deepEqual(await w.marked(), [w.ids.p1]);
   } finally { await w.stop(); }
+});
+
+test('B5 the drift count is EXACT: a delivery the NEW writer closed by fail-fast or by its third failed claim is not "missing", and --apply does not mark it', { skip: SKIP, timeout: 300000 }, async () => {
+  const dsid = `omb-${process.pid}-${++rq}`;
+  const store = tmpStore('omb-store-');
+  const exec = await startExecutor({ store, datasetId: dsid, create: true });
+  const board = makeBoardFixture({ conversations: [1, 2, 3].map((n) => post(`p${n}`, n)), postSeqEpoch: '41111111-2222-4333-8444-555555555555', nextPostSeq: 4 });
+  const rest = await startRestServer({ board, env: { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1' } });
+  try {
+    const ids = [];
+    for (const n of [1, 2, 3]) { const d = await api(rest.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: `p${n}`, source: 'fanout', by: 'board' }); assert.equal(d.status, 201); ids.push(d.body.id); }
+    const must = async (id, state, extra = {}) => { const r = await api(rest.baseUrl, 'POST', `/api/deliveries/${encodeURIComponent(id)}/events`, { by: 'gizmo', source: 'guest-runner', state, requestId: RID(state), ...extra }); assert.equal(r.status, 201, `${state}: ${r.text.slice(0, 160)}`); };
+    await must(ids[0], 'runner-claimed'); await must(ids[0], 'failed', { reason: 'fail-fast' });          // dead: fail-fast
+    for (let i = 0; i < 3; i++) { await must(ids[1], 'runner-claimed'); await must(ids[1], 'failed'); }  // dead: out of tries
+    await must(ids[2], 'runner-claimed'); await must(ids[2], 'failed');                                   // CONTROL: open, marked by the writer
+    const args = ['--executor', exec.baseUrl, '--dataset', dsid];
+    const dry = await runScript(args);
+    assert.equal(dry.status, 0, dry.err);
+    assert.equal(dry.report?.missing, 0, `nothing the drain could take is unmarked, so the drift reads 0: ${dry.out}`);
+    const run = await runScript([...args, '--apply']);
+    assert.equal(run.report?.added, 0, `and --apply marks neither dead delivery: ${run.out}`);
+    const g = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: dsid, timeoutMs: 30000 });
+    const q = await g.query(`SELECT ?d WHERE { ?d <${OPEN_FOR}> "gizmo" }`);
+    assert.deepEqual(q.rows.map((r) => r.d.value), [ids[2]], 'CONTROL: only the open one carries a marker');
+  } finally { await rest.stop(); await killExecutor(exec); try { fs.rmSync(store, { recursive: true, force: true }); } catch { /* best effort */ } }
 });

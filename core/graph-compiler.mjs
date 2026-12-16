@@ -32,8 +32,8 @@ import * as RF from './refusal-record.mjs';   // #1762 S2 — the refusal regist
 import { EX, NS, RECEIPT_PREDICATES, MARKER_SUBJECT, MARKER_PREDICATES, LG, LG_NS, lgMetaPredicate, BK, BOOKKEEPING_PREDICATES, isBookkeeping, POSTSEQ_TERMS, ORIGIN_TERMS } from './graph-vocab.mjs';
 import { reserveOpId as _reserveOpId, canonReservationBatch as _canonReservationBatch, reserveDigestBody as _reserveDigestBody, canonAnnouncementDraft } from './postseq-reserve.mjs';
 import { announcePostId, opIdFor as announceOpIdFor, postCreateIntention as announcePostCreateIntention } from './announce-outbox.mjs';
-import { CRI, cardNames, jsonDigest, namesListOf } from './card-ref-index.mjs';
-import { isOpenDelivery } from './delivery.mjs';   // #2380 — the open marker is the drain rule, computed in ONE place   // #1744 — the derived card reference index
+import { CRI, cardNames, jsonDigest, namesListOf } from './card-ref-index.mjs';   // #1744 — the derived card reference index
+import { isOpenDelivery } from './delivery.mjs';   // #2380 — the open marker is the drain rule, computed in ONE place
 
 export const DIGEST_V = 1;
 /** The literal canonicalization policy (A5). Bound into every digest; bump it if a canonical form changes. */
@@ -1632,7 +1632,11 @@ function planRecord(c) {
       D = R.target.iri; S = R.step; target = D;
       // #2380 — the marker is replaced in THIS guarded update, so it describes the step it lands with
       delAll.push({ s: D, p: TM.openFor });
-      if (R.target.openFor != null) add(D, TM.openFor, L(R.target.openFor));
+      if (R.target.openFor != null) {
+        // the verdict can only name the delivery's own seat: a wrong-seat marker is impossible, not merely unlikely
+        pre.push(`    ${I(D)} ${I(TM.deliveredTo)} ${L(R.target.openFor)} .`);
+        add(D, TM.openFor, L(R.target.openFor));
+      }
       pre.push(`    ${I(D)} ${I(TM.type)} ${I(TM.Delivery)} .`, `    GRAPH ${BK} { ${I(D)} ${I(TM.ver)} ?xv . }`, `    FILTER(?xv = ${R.target.expectedVersion})`);   // #1638
       verGuard = D;
       if (S.ofModelCall) pre.push(`    ${I(S.ofModelCall)} ${I(TM.type)} ${I(TM.ModelCall)} .`);   // a step names a ledger row that exists

@@ -14,6 +14,7 @@
  *   M6  CONTROL: open=1 (still the latest-step rule in stage A) and the marker agree on the same deliveries
  *   M7  an IMPORTED delivery (the #1582 migration, the third write site) carries the marker its history earns
  *   M8  a step that does not say whether the delivery stays open is REFUSED; saying null removes the marker
+ *   M9  a step's verdict can only name the delivery's own seat; another seat's writes nothing
  *
  * Synthetic content. Without a python with pyoxigraph the rows are SKIPPED, and a skip is NOT a pass.
  */
@@ -165,5 +166,19 @@ test('M8 a step that does not say whether the delivery stays open is REFUSED, ne
     const said = await g.update(stepOf({ iri, expectedVersion: '1', openFor: null }));
     assert.equal(said.outcome, 'APPLIED', `CONTROL: the same step saying "closed" applies (${JSON.stringify(said)})`);
     assert.deepEqual(await markOf(g, iri), [], 'and removes the marker');
+  });
+});
+
+test('M9 a step can only mark the delivery open for ITS OWN seat: a verdict naming another seat writes nothing', { skip: SKIP, timeout: 240000 }, async () => {
+  await bareExecutor(async (g) => {
+    const { iri, intention } = importOf(6, [['offered'], ['runner-claimed'], ['failed']]);
+    assert.equal((await g.update(intention)).outcome, 'APPLIED');
+    const stepWith = (openFor) => ({ kind: 'delivery.step', opId: `urn:ex:op/delivery/om-import-6/req/claim-${++rq}`, actor: 'https://scrumboard.local/person/gizmo',
+      target: { iri, expectedVersion: '3', openFor }, step: { iri: `${iri}/step/4`, index: '4', state: 'failed', at: iso(1), source: 'guest-runner', creator: 'gizmo' } });
+    const wrong = await g.update(stepWith('ada'));
+    assert.notEqual(wrong.outcome, 'APPLIED', `a marker for another seat is never written (${JSON.stringify(wrong)})`);
+    assert.deepEqual(await markOf(g, iri), ['gizmo'], 'the delivery keeps its own seat\'s marker');
+    const right = await g.update(stepWith('gizmo'));
+    assert.equal(right.outcome, 'APPLIED', `CONTROL: the same step naming its own seat applies (${JSON.stringify(right)})`);
   });
 });
