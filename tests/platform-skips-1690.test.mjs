@@ -390,7 +390,7 @@ test('#1690 (G5) FAILS CLOSED: a receipt missing its sha or manifest hash, or un
 
 // ------------------------------------------------------------------- the real manifest and the real workflow
 
-test('#1690 (W1) the checked-in manifest lists exactly the 32 platform-only tests (seven before #1634, its 18 APFS clone rows, #1854\'s 2 textutil rows and #2256\'s 5 sandboxed-PDF rows), each with a reason, in a file that exists and names it', () => {
+test('#1690 (W1) the checked-in manifest lists exactly the 38 platform-only tests (seven before #1634, its 18 APFS clone rows, #1854\'s 2 textutil rows, #2256\'s 5 sandboxed-PDF rows and #2387\'s 6 sandbox-exec rows), each with a reason, in a file that exists and names it', () => {
   assert.ok(fs.existsSync(REAL_MANIFEST), 'tests/platform-only-manifest.json must exist');
   const m = JSON.parse(fs.readFileSync(REAL_MANIFEST, 'utf8'));
   // The census is EXACT on purpose: a new platform skip must change this row, in review, not slip into CI. #1634 added 18 clone rows that need APFS
@@ -403,11 +403,18 @@ test('#1690 (W1) the checked-in manifest lists exactly the 32 platform-only test
   // #2256 remote PDFs: the rows that convert a real PDF inside macOS's sandbox-exec (Linux CI has none). Their names all begin
   // "#2256", so they are known by their second word. P2-P4, P6 and P9 use fakes or no sandbox and run in CI, so they must NOT appear here.
   const PDF_2256 = ['P1', 'P5', 'P7', 'P8', 'R14p'];
+  // #2387: the read-confinement and egress rows that need macOS's sandbox-exec (Linux CI has none). D0 and P0-P2 run in CI,
+  // so they must NOT appear here.
+  const SANDBOX_2387 = ['R0', 'R1', 'R2', 'N0', 'N1', 'N3'];
   const idOf = (name) => { const [a, b] = name.split(' '); return a === '#2256' ? b : a; };
-  assert.equal(m.length, BEFORE_1634.length + CLONE_1634.length + TEXTUTIL_1854.length + PDF_2256.length, `32 entries today: I1 to I5, RL, #1764 B3, #1634's 18 clone rows, #1854's D1 and D3, and #2256's P1, P5, P7, P8 and R14p (got ${m.length})`);
+  assert.equal(m.length, BEFORE_1634.length + CLONE_1634.length + TEXTUTIL_1854.length + PDF_2256.length + SANDBOX_2387.length, `38 entries today: I1 to I5, RL, #1764 B3, #1634's 18 clone rows, #1854's D1 and D3, #2256's P1, P5, P7, P8 and R14p, and #2387's R0-R2, N0, N1 and N3 (got ${m.length})`);
   const ids = m.map((e) => idOf(e.name)).sort();
-  assert.deepEqual(ids, [...BEFORE_1634, ...CLONE_1634, ...TEXTUTIL_1854, ...PDF_2256].sort());
+  assert.deepEqual(ids, [...BEFORE_1634, ...CLONE_1634, ...TEXTUTIL_1854, ...PDF_2256, ...SANDBOX_2387].sort());
   assert.equal(new Set(m.map((e) => e.name)).size, m.length, 'no test is listed twice');
+  for (const e of m.filter((x) => x.file === 'tests/builder-isolation-2387.test.mjs')) {
+    assert.ok(SANDBOX_2387.includes(idOf(e.name)), `${e.name.slice(0, 20)}: a #2387 row in the manifest is one of the sandbox-exec rows`);
+    assert.match(e.reason, /sandbox-exec/, `${e.name.slice(0, 20)}: its reason names the platform it needs`);
+  }
   for (const e of m.filter((x) => CLONE_1634.includes(x.name.split(' ')[0]))) {
     assert.equal(e.file, 'tests/graph-store-backup-clone-1634.test.mjs', `${e.name.slice(0, 20)}: a #1634 clone row lives in the clone file`);
     assert.match(e.reason, /APFS/, `${e.name.slice(0, 20)}: its reason names the platform it needs`);
