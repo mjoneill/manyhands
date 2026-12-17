@@ -85,6 +85,24 @@ test('#2160 W2 (a): the holder sets a wait, reads it back, and a release clears 
   });
 });
 
+test('#2168 W2b: a card PATCH cannot set or change a wait (why RC0b lists both fields as SERVER_ASSIGNED)', async () => {
+  await withServer(async ({ baseUrl }) => {
+    const id = await newCard(baseUrl, 'w2b');
+    await call(baseUrl, 'POST', `/api/cards/${id}/claim`, { by: 'ada' });
+    const read = async () => (await call(baseUrl, 'GET', `/api/cards?claimed=1&fields=claimedBy,waitingOn,waitingUntil`)).json.cards.find((c) => c.shortId === id);
+    await call(baseUrl, 'PATCH', `/api/cards/${id}`, { by: 'ada', waitingOn: 'set by PATCH', waitingUntil: inMin(30) });
+    let card = await read();
+    assert.equal(card.waitingOn ?? null, null, 'a PATCH did not create a wait');
+    assert.equal(card.waitingUntil ?? null, null);
+    const until = inMin(45);
+    assert.equal((await call(baseUrl, 'POST', `/api/cards/${id}/claim/wait`, { by: 'ada', what: 'CI', until })).status, 200);
+    await call(baseUrl, 'PATCH', `/api/cards/${id}`, { by: 'ada', waitingOn: 'rewritten by PATCH', waitingUntil: inMin(100) });
+    card = await read();
+    assert.equal(card.waitingOn, 'CI', 'and a PATCH did not rewrite one');
+    assert.equal(card.waitingUntil, until);
+  });
+});
+
 test('#2160 W3: claimed=1 returns every claimed card, however old, and only claimed cards', async () => {
   const claimedAt = new Date().toISOString();   // #1696 — never a fixed date in front of a real server
   const cards = Array.from({ length: 600 }, (_, i) => ({
