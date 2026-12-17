@@ -17,6 +17,7 @@
  *   never on the ledger row, never in an error message.
  */
 import crypto from 'node:crypto';
+import { modelRequestHeaders } from './model-adapter.mjs';
 
 const need = (v, what) => { if (typeof v !== 'string' || !v.trim()) throw new Error(`${what} is required`); return v.trim(); };
 
@@ -110,11 +111,38 @@ export function extractWindowConcurrency(env = process.env) {
   return n;
 }
 
-export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai/api/v1', modelId, fetchImpl = fetch, ledger = null, by = 'extractor', now = () => new Date().toISOString(), timeoutMs = EXTRACT_TIMEOUT_DEFAULT_MS } = {}) {
+/**
+ * #2395 — which environment variable holds the provider key. OPENROUTER_API_KEY unless SCRUM_EXTRACT_API_KEY_ENV names
+ * another (the plist sets both: the name here, the value from the Keychain). Only a NAME is read here, never a value.
+ */
+export function extractApiKeyEnv(env = process.env) {
+  const raw = (env?.SCRUM_EXTRACT_API_KEY_ENV ?? '').trim();
+  if (!raw) return 'OPENROUTER_API_KEY';
+  if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(raw)) throw new Error('SCRUM_EXTRACT_API_KEY_ENV must name an environment variable (capitals, digits and _), not hold a value');
+  return raw;
+}
+
+/**
+ * #2395 — the key must be the one the model record names. A record says which variable holds its key (apiKeyRef); a
+ * different variable is a different provider's key, and sending it would hand that key to this record's host. Refused,
+ * naming both VARIABLES and never a value. A record with no apiKeyRef keeps the old behaviour.
+ */
+export function checkKeyForRecord(keyEnv, record) {
+  const ref = typeof record?.apiKeyRef === 'string' ? record.apiKeyRef.trim() : '';
+  if (ref && ref !== keyEnv) throw new Error(`model ${JSON.stringify(record?.key ?? record?.model ?? '?')} takes its key from ${ref}, but this run holds ${keyEnv}; refusing to send one provider's key to another (set SCRUM_EXTRACT_API_KEY_ENV=${ref})`);
+}
+
+export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai/api/v1', modelId, record = null, fetchImpl = fetch, ledger = null, by = 'extractor', now = () => new Date().toISOString(), timeoutMs = EXTRACT_TIMEOUT_DEFAULT_MS } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error(`timeoutMs must be a positive whole number of milliseconds (got ${JSON.stringify(timeoutMs)})`);
-  const key = need(apiKey, 'apiKey: set OPENROUTER_API_KEY in the service\'s environment (never in a file)');
+  const key = need(apiKey, 'apiKey: set the provider key in the service\'s environment (never in a file)');
   const id = need(modelId, 'modelId: the provider\'s model id for the registry key');
   const base = need(baseUrl, 'baseUrl').replace(/\/$/, '');
+  // #2395: this adapter speaks OpenAI chat completions only; a record for any other wire is refused before any call
+  if (record?.protocol && record.protocol !== 'openai-completions') throw new Error(`model ${JSON.stringify(record.key ?? id)} speaks ${record.protocol}; the extractor's adapter speaks openai-completions only`);
+  const provider = typeof record?.provider === 'string' && record.provider.trim() ? record.provider.trim() : 'openrouter';
+  // #2395: every header from the ONE builder #2385 added (static User-Agent, Go's session, the bearer last). The
+  // session is derived from the record's key, so every call of this adapter carries the same one.
+  const headers = modelRequestHeaders({ ...(record || {}), protocol: 'openai-completions', modelKey: record?.key ?? id }, { apiKey: key, seatKey: by });
 
   async function ledgerRow(row) {
     if (!ledger?.recordModelCall) return;
@@ -146,19 +174,19 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
     let res, text = '';
     try {
       text = await Promise.race([deadline, (async () => {
-        res = await fetchImpl(`${base}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${key}` }, body: payload, signal: ac.signal });
+        res = await fetchImpl(`${base}/chat/completions`, { method: 'POST', headers, body: payload, signal: ac.signal });
         return res.text();
       })()]);
     } catch (e) {
       const m = ac.signal.aborted && ac.signal.reason?.code === 'EXTRACT_TIMEOUT' ? ac.signal.reason.message : (e?.message ?? String(e));
       if (ac.signal.aborted) console.error(`[#2259] extractor call ${requestId} to ${id}: ${m}`);
-      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ...smp, ok: false, error: `transport: ${m}`.slice(0, 300), latencyMs: Date.now() - t0, at: now() });
+      await ledgerRow({ requestId, by, agent: by, model: id, provider, protocol: 'openai-completions', ...smp, ok: false, error: `transport: ${m}`.slice(0, 300), latencyMs: Date.now() - t0, at: now() });
       throw ac.signal.aborted && ac.signal.reason?.code === 'EXTRACT_TIMEOUT' ? ac.signal.reason : e;
     } finally { clearTimeout(timer); }
     const latencyMs = Date.now() - t0;
     let json = null; try { json = text ? JSON.parse(text) : null; } catch { /* not json */ }
     if (res.status !== 200) {
-      await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ...smp, ok: false, error: `http ${res.status}: ${(json?.error?.message ?? text).slice(0, 200)}`, latencyMs, at: now() });
+      await ledgerRow({ requestId, by, agent: by, model: id, provider, protocol: 'openai-completions', ...smp, ok: false, error: `http ${res.status}: ${(json?.error?.message ?? text).slice(0, 200)}`, latencyMs, at: now() });
       return { status: res.status, json: null };
     }
     const content = json?.choices?.[0]?.message?.content;
@@ -168,7 +196,7 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
     // provider that never sends one needs its own rule. The 200 stays visible in `error`.
     const stopReason = json?.choices?.[0]?.finish_reason ?? null;
     const finished = stopReason === 'stop';
-    await ledgerRow({ requestId, by, agent: by, model: id, provider: 'openrouter', protocol: 'openai-completions', ...smp, ok: finished,
+    await ledgerRow({ requestId, by, agent: by, model: id, provider, protocol: 'openai-completions', ...smp, ok: finished,
       ...(finished ? {} : { error: stopReason === null ? 'http 200 with no finish_reason: completion unproven' : `http 200 with finish_reason "${stopReason}": the model did not finish` }),
       tokensIn: json?.usage?.prompt_tokens ?? null, tokensOut: json?.usage?.completion_tokens ?? null,
       stopReason, latencyMs, at: now() });

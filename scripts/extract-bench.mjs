@@ -35,7 +35,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { DEFAULT_PROMPT, extractorRegistry } from '../core/knowledge-extraction.mjs';
-import { createOpenRouterModel, createRestBoard, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
+import { createOpenRouterModel, createRestBoard, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord } from '../core/knowledge-extraction-adapters.mjs';
 import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
 import { acceptedJobs, createBench, codeVersion, rescore, benchSummary } from '../core/knowledge-extraction-bench.mjs';
 // the executor's startup contract (ready line, kill on a failed start, lock released on exit) lives with the tests that pin it
@@ -69,8 +69,9 @@ if (RESCORE) {
   if (r.new.wronglyWithheld.length) console.log(`wrongly withheld (marked readable, still a miss): ${r.new.wronglyWithheld.join(' ')}`);
   process.exit(0);
 }
-const apiKey = DRY ? null : (process.env.OPENROUTER_API_KEY ?? '').trim();
-if (!DRY && !apiKey) die('OPENROUTER_API_KEY is not set (or pass --dry-run to check the plumbing without a model)');
+let KEY_ENV; try { KEY_ENV = extractApiKeyEnv(); } catch (e) { die(e.message); }   // #2395
+const apiKey = DRY ? null : (process.env[KEY_ENV] ?? '').trim();
+if (!DRY && !apiKey) die(`${KEY_ENV} is not set (or pass --dry-run to check the plumbing without a model)`);
 if (!HAVE_PY) die(`no python with pyoxigraph at ${PY}: set GRAPH_EXECUTOR_PYTHON`);
 const BOARD = (process.env.SCRUM_BOARD_URL || 'http://127.0.0.1:3141').replace(/\/$/, '');
 const MODEL_KEY = (process.env.SCRUM_EXTRACT_MODEL_KEY || 'deepseek-v4-flash').trim();
@@ -118,9 +119,10 @@ async function main() {
     const models = await getJson('/api/models');
     const entry = (Array.isArray(models) ? models : []).find((m) => m.key === MODEL_KEY);
     if (!entry?.model || !entry?.baseUrl) die(`no usable registered model with key ${JSON.stringify(MODEL_KEY)}`);
+    try { checkKeyForRecord(KEY_ENV, entry); } catch (e) { die(e.message); }   // #2395
     const board = token ? createRestBoard({ baseUrl: BOARD, token, by: 'extractor' }) : null;
     const ledger = { async recordModelCall(row) { ledgerRows.push(row); if (board) await board.recordModelCall(row); } };
-    model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger, by: 'extractor', timeoutMs: extractTimeoutMs() });   // as the service (#2259)
+    model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, record: entry, ledger, by: 'extractor', timeoutMs: extractTimeoutMs() });   // as the service (#2259)
     modelId = entry.model;
   }
 

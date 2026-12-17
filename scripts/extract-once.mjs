@@ -25,6 +25,8 @@
  *
  * Environment (names, no values):
  *   OPENROUTER_API_KEY            the key, from the Keychain via the plist      (required, checked FIRST)
+ *   SCRUM_EXTRACT_API_KEY_ENV     #2395: names ANOTHER variable to hold the key  (default OPENROUTER_API_KEY; must match
+ *                                 the model record's apiKeyRef, or the run is refused before any provider call)
  *   SCRUM_BOARD_URL               REST                                           (default http://127.0.0.1:3141)
  *   SCRUM_SEAT_TOKEN_FILE         this seat's bearer token, one line             (required)
  *   SCRUM_GRAPH_EXECUTOR_URL      the graph executor                             (required)
@@ -49,7 +51,7 @@
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor, extractorRegistry, DEFAULT_PROMPT } from '../core/knowledge-extraction.mjs';
-import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
+import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord } from '../core/knowledge-extraction-adapters.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
 import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
@@ -67,7 +69,9 @@ function need(name, hint) {
 }
 
 // ⛔ FIRST, before any network: the key. Its NAME is the only thing ever written anywhere.
-const apiKey = need('OPENROUTER_API_KEY', 'The launchd job loads it from the Keychain into the environment (security find-generic-password -s OPENROUTER_API_KEY -w); nothing reads it from a file.');
+// #2395: OPENROUTER_API_KEY unless SCRUM_EXTRACT_API_KEY_ENV names the variable the model record's apiKeyRef names
+let KEY_ENV; try { KEY_ENV = extractApiKeyEnv(); } catch (e) { console.error(`extract-once: ${e.message}`); process.exit(2); }
+const apiKey = need(KEY_ENV, `The launchd job loads it from the Keychain into the environment (security find-generic-password -s ${KEY_ENV} -w); nothing reads it from a file.`);
 const BOARD = (process.env.SCRUM_BOARD_URL || 'http://127.0.0.1:3141').replace(/\/$/, '');
 const tokenFile = need('SCRUM_SEAT_TOKEN_FILE', 'The seat\'s bearer token, one line.');
 const EXEC_URL = need('SCRUM_GRAPH_EXECUTOR_URL');
@@ -96,6 +100,7 @@ async function main() {
   const entry = (Array.isArray(models) ? models : []).find((m) => m.key === MODEL_KEY);
   if (!entry) { console.error(`extract-once: no registered model with key ${JSON.stringify(MODEL_KEY)} (SCRUM_EXTRACT_MODEL_KEY)`); process.exit(2); }
   if (!entry.model || !entry.baseUrl) { console.error(`extract-once: registry entry ${MODEL_KEY} lacks model or baseUrl`); process.exit(2); }
+  try { checkKeyForRecord(KEY_ENV, entry); } catch (e) { console.error(`extract-once: ${e.message}`); process.exit(2); }   // #2395
   // the writer's allow-list: the registered predicates, by name
   const predicates = await getJson('/api/predicates');
   const registry = extractorRegistry(predicates);   // #2278: unscoped predicates only; the consolidation pass's SKOS terms never reach the prompt
@@ -103,7 +108,7 @@ async function main() {
 
   const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'extractor' });
   const board = createRestBoard({ baseUrl: BOARD, token, by: ACTOR });
-  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
+  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, record: entry, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR, windowConcurrency: extractWindowConcurrency(), reasoning: extractReasoning() });   // #2273, #2276
   // #2256: every kind of link is read through ONE chain, built in core/knowledge-extraction-sources.mjs, the one place the
   // bench (scripts/extract-bench.mjs) builds it too, so the bench measures what the service reads.

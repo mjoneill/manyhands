@@ -10,7 +10,8 @@
  *
  * The wiring is extract-once's: the same model registry entry, the same predicate allow-list, the same graph client,
  * the same board adapter, the same extractor. Environment, by NAME (values are never printed):
- *   OPENROUTER_API_KEY (from the Keychain: security find-generic-password -s OPENROUTER_API_KEY -w)
+ *   OPENROUTER_API_KEY (from the Keychain: security find-generic-password -s OPENROUTER_API_KEY -w), or the variable
+ *   SCRUM_EXTRACT_API_KEY_ENV names (#2395); it must be the one the model record's apiKeyRef names
  *   SCRUM_SEAT_TOKEN_FILE, SCRUM_GRAPH_EXECUTOR_URL, SCRUM_GRAPH_DATASET_ID, SCRUM_EXTRACT_SOURCES_DIR   (required)
  *   SCRUM_BOARD_URL, SCRUM_EXTRACT_MODEL_KEY, SCRUM_EXTRACT_PROMPT, SCRUM_EXTRACT_TIMEOUT_MS (#2259),
  *   SCRUM_EXTRACT_WINDOW_CONCURRENCY (#2273), SCRUM_EXTRACT_REASONING (#2276)   (optional)
@@ -24,7 +25,7 @@
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor, extractorRegistry } from '../core/knowledge-extraction.mjs';
-import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning } from '../core/knowledge-extraction-adapters.mjs';
+import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord } from '../core/knowledge-extraction-adapters.mjs';
 import { extractFile, convertFile } from '../core/knowledge-extraction-file.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
@@ -47,7 +48,8 @@ function need(name) {
   if (typeof v !== 'string' || !v.trim()) fail(`${name} is not set`);
   return v.trim();
 }
-const apiKey = need('OPENROUTER_API_KEY');
+let KEY_ENV; try { KEY_ENV = extractApiKeyEnv(); } catch (e) { fail(e.message); }   // #2395: the key's variable, by name
+const apiKey = need(KEY_ENV);
 const BOARD = (process.env.SCRUM_BOARD_URL || 'http://127.0.0.1:3141').replace(/\/$/, '');
 const tokenFile = need('SCRUM_SEAT_TOKEN_FILE');
 const EXEC_URL = need('SCRUM_GRAPH_EXECUTOR_URL');
@@ -73,13 +75,14 @@ async function main() {
   const models = await getJson('/api/models');
   const entry = (Array.isArray(models) ? models : []).find((m) => m.key === MODEL_KEY);
   if (!entry?.model || !entry?.baseUrl) fail(`no usable registered model with key ${JSON.stringify(MODEL_KEY)}`);
+  try { checkKeyForRecord(KEY_ENV, entry); } catch (e) { fail(e.message); }   // #2395: never one provider's key to another's host
   const predicates = await getJson('/api/predicates');
   const registry = extractorRegistry(predicates);   // #2278: unscoped predicates only; the consolidation pass's SKOS terms never reach the prompt
   if (!registry.has('scrum:relatedTo')) fail('the registry does not hold scrum:relatedTo; refusing to run');
 
   const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'extractor' });
   const board = createRestBoard({ baseUrl: BOARD, token, by: ACTOR });
-  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
+  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, record: entry, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR, windowConcurrency: extractWindowConcurrency(), reasoning: extractReasoning() });   // #2273, #2276
   // #1862: the run reports itself in the room, as a link's run does. A refused post never fails the run.
   const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ post: async (body) => {
