@@ -20,7 +20,7 @@
  * A job that DIES mid-run is not forgotten (51192 finding 1): it goes on the state file's PENDING list before it runs,
  * and every tick first RESUMES what is pending (from the saver's checkpoint, so the model is not asked again) before
  * reading new posts. A pending job that fails to resume three ticks running is dropped as failed, with its reason, and
- * kept in the state file under `dropped` (#2396), so a job that is gone can always be traced.
+ * kept in the state file under `dropped` (#2396). That log holds the newest MAX_DROPPED; an older drop is evicted.
  *
  * The bytes a source fetched are kept on disk under `sourcesDir` (pointer + hash: the graph never holds them), and
  * the Source carries `prov:wasDerivedFrom` the FIRST post that shared it. A URL whose fetch fails is a failed job for
@@ -330,15 +330,18 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     }
 
     // 2. NEW posts since the cursor — or, if the board refuses the cursor, re-seed at the head and report the window
-    // #2396: a read that fails here must not throw the tick away. The resumes above already happened and are already in
-    // the file; the summary is the only record of their reasons, so it is returned with `readError` and the cursor unmoved.
-    let got;
-    try { got = await page(st); } catch (e) {
+    // #2396: a read that fails here (the page, or a refused cursor's re-seed) must not throw the tick away. The resumes
+    // above already happened and are already in the file; the summary is the only record of their reasons, so it is
+    // returned with `readError` and the cursor unmoved.
+    const readFailed = (e) => {
       log(`[#2396] extract: the board read failed after the resumes: ${e?.message ?? e}`);
       return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: st.cursor, mode: st.mode, read: 0, announced, readError: String(e?.message ?? e) }, linkRetries));
-    }
+    };
+    let got;
+    try { got = await page(st); } catch (e) { return readFailed(e); }
     if (got.refused) {
-      const r = await resync(st, got.refused);
+      let r;
+      try { r = await resync(st, got.refused); } catch (e) { return readFailed(e); }
       const resyncs = [...st.resyncs, r.record];
       writeState({ cursor: r.cursor, mode: r.mode, pending, resyncs, lastReadAt: r.record.at });   // the re-seed read the head
       if (r.record.announced) announced.push(r.record.at);

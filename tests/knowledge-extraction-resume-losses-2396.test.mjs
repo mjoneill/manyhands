@@ -9,6 +9,8 @@
  *   L3  a board read that fails AFTER the resume loop does not throw away the tick: tick() returns its summary with
  *       `readError`, the resume's failure in `failed`, the state already written, and the cursor where it was
  *   L4  `dropped` is bounded, so a long outage cannot grow the state file without limit
+ *   L5  the same holds when the page read is REFUSED (409) and the re-seed's own head read then fails (503): the
+ *       summary comes back with `readError`, the cursor is unmoved, and no resync is recorded
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +34,7 @@ function harness({ boardStatus = () => 200, resume } = {}) {
   const fetchImpl = async (url) => {
     calls.reads += 1;
     const status = boardStatus(calls.reads, String(url));
+    if (status === 409) return new Response(JSON.stringify({ error: 'cursor refused', code: 'CURSOR_EPOCH' }), { status, headers: { 'content-type': 'application/json' } });
     if (status !== 200) return new Response(JSON.stringify({ error: 'the graph could not be read', code: 'GRAPH_DISCOVERY_UNAVAILABLE' }), { status, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify({ conversations: [], nextAfterSeq: CURSOR }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
@@ -93,5 +96,18 @@ test('#2396 L4 — `dropped` keeps only the newest MAX_DROPPED records', async (
     assert.equal(d.length, MAX_DROPPED, `bounded at ${MAX_DROPPED}`);
     assert.equal(d.at(-1).jobId, 'job-a', 'the newest is kept');
     assert.ok(!d.some((x) => x.jobId === 'old-0'), 'the oldest is the one let go');
+  } finally { h.done(); }
+});
+
+test('#2396 L5 — a refused cursor (409) whose re-seed read then fails (503) still returns the summary, cursor unmoved', async () => {
+  const h = harness({ resume: failing, boardStatus: (n) => (n === 1 ? 409 : 503) });
+  try {
+    const t = await h.intake.tick();
+    assert.match(t.readError ?? '', /503/, `the re-seed failure is named (${JSON.stringify(t)})`);
+    assert.ok(t.failed.some((f) => f.jobId === 'job-a' && /injected/.test(f.reason)), 'the resume failure is in the summary');
+    const s = h.state();
+    assert.equal(s.cursor, CURSOR, 'the cursor did not move');
+    assert.equal((s.resyncs ?? []).length, 0, 'no resync was recorded for a re-seed that never read the head');
+    assert.equal(s.pending.find((p) => p.jobId === 'job-a')?.resumeFailures, 1, 'the failed resume was counted in the file');
   } finally { h.done(); }
 });
