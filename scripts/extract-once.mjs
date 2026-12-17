@@ -128,6 +128,8 @@ async function main() {
   const intake = createIntake({ boardUrl: BOARD, token, stateFile: STATE_FILE, sourcesDir: SOURCES_DIR, fetchSource, extractor, modelKey: MODEL_KEY, prompt: PROMPT, sharers: SHARERS, allowHttp: ALLOW_HTTP, link, ...(report ? { report } : {}) });
   const summary = await intake.tick();
   console.log(JSON.stringify({ at: new Date().toISOString(), modelKey: MODEL_KEY, model: entry.model, ...summary }));
+  // #2396: a board read that failed after the resumes still prints the summary above, then fails the launch
+  if (summary.readError) { console.error(`extract-once: ${summary.readError}`); process.exitCode = 1; }
 }
 
 main().catch((e) => {

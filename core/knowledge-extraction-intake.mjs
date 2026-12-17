@@ -19,7 +19,8 @@
  *
  * A job that DIES mid-run is not forgotten (51192 finding 1): it goes on the state file's PENDING list before it runs,
  * and every tick first RESUMES what is pending (from the saver's checkpoint, so the model is not asked again) before
- * reading new posts. A pending job that fails to resume three ticks running is dropped as failed, with its reason.
+ * reading new posts. A pending job that fails to resume three ticks running is dropped as failed, with its reason, and
+ * kept in the state file under `dropped` (#2396), so a job that is gone can always be traced.
  *
  * The bytes a source fetched are kept on disk under `sourcesDir` (pointer + hash: the graph never holds them), and
  * the Source carries `prov:wasDerivedFrom` the FIRST post that shared it. A URL whose fetch fails is a failed job for
@@ -34,6 +35,8 @@ import { linkPublished, linkAgain, linkSummary } from './knowledge-linking-suppl
 
 export const NON_SOURCE_AUTHORS = Object.freeze(['board', 'system']);
 export const MAX_RESUME_ATTEMPTS = 3;
+/** #2396 — how many given-up jobs the state file remembers under `dropped`, newest last. */
+export const MAX_DROPPED = 50;
 const ENTITY = 'https://scrumboard.local/entity/';
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -173,8 +176,10 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       const mode = s.mode === 'commit' || s.mode === 'seq' ? s.mode : (cursor && cursor.startsWith('ps1.') ? 'seq' : cursor && /^g[bc]1\./.test(cursor) ? 'commit' : null);
       // #1852: pendingLinks is absent in a file written before it existed, and reads as none. An entry that is not one is dropped.
       const pendingLinks = (Array.isArray(s.pendingLinks) ? s.pendingLinks : []).filter((e) => e && typeof e.runId === 'string' && e.runId && typeof e.url === 'string' && Number.isInteger(e.tries) && e.tries >= 1);
-      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks };
-    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [] }; }
+      // #2396: the jobs given up, newest last. An entry that is not one is dropped; a file written before it existed has none.
+      const dropped = (Array.isArray(s.dropped) ? s.dropped : []).filter((e) => e && typeof e.jobId === 'string' && typeof e.url === 'string');
+      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks, dropped };
+    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [], dropped: [] }; }
   }
   /**
    * #1852 — the runs whose links are still owed, oldest first: { runId, url, tries, lastReason, firstRefusedAt } and, while a
@@ -184,13 +189,16 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
    * to that code forgets the owed retries (the runs stay published; scripts/link-run.mjs links them by hand).
    */
   let linkQueue = [];
+  // #2396 — the given-up jobs, held like linkQueue: loaded when a tick begins and written by EVERY writeState, so a caller
+  // that builds its own state object cannot erase the record of what was dropped. Bounded at MAX_DROPPED, newest last.
+  let droppedLog = [];
   let lastWritten = null;
   function writeState(st) {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     const tmp = `${stateFile}.tmp`;
-    const { updatedAt: _dropped, pendingLinks: _own, ...rest } = st;
+    const { updatedAt: _stamp, pendingLinks: _own, dropped: _log, ...rest } = st;
     lastWritten = rest;
-    fs.writeFileSync(tmp, JSON.stringify({ ...rest, ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), updatedAt: now() }, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify({ ...rest, ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), ...(droppedLog.length ? { dropped: droppedLog } : {}), updatedAt: now() }, null, 2));
     fs.renameSync(tmp, stateFile);
   }
   /** Save the queue alone: the file's other fields exactly as this tick last wrote (or read) them. */
@@ -271,6 +279,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     let st = readState();
     reportErrors = 0;
     linkQueue = st.pendingLinks;
+    droppedLog = st.dropped;
     lastWritten = { cursor: st.cursor, mode: st.mode, pending: st.pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt };
     const started = [], skipped = [], failed = [], resumed = [];
     let pending = [...st.pending];
@@ -302,15 +311,32 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         resumed.push({ url: p.url, jobId: p.jobId, runId: r.runId, outcome: r.outcome, published: r.published.length, rejected: r.rejected.length, ...linked });
         pending = pending.filter((x) => x.jobId !== p.jobId);
       } catch (e) {
+        // #2396: the RESUMES are counted on their own. `attempts` starts at 1 for the run itself, so giving up at
+        // attempts >= MAX gave a job one resume fewer than MAX; resumeFailures counts only the resumes that failed.
         const attempts = (p.attempts ?? 1) + 1;
-        if (attempts >= MAX_RESUME_ATTEMPTS) { failed.push({ url: p.url, jobId: p.jobId, reason: `resume gave up after ${attempts} attempts: ${e?.message ?? e}` }); pending = pending.filter((x) => x.jobId !== p.jobId); await tell({ kind: 'fail', url: p.url, reason: failed.at(-1).reason, retry: false }); }
-        else { failed.push({ url: p.url, jobId: p.jobId, reason: `resume: ${e?.message ?? e} (attempt ${attempts} of ${MAX_RESUME_ATTEMPTS}, still pending)` }); pending = pending.map((x) => (x.jobId === p.jobId ? { ...x, attempts } : x)); await tell({ kind: 'fail', url: p.url, reason: failed.at(-1).reason, retry: true }); }
+        const resumeFailures = (p.resumeFailures ?? 0) + 1;
+        if (resumeFailures >= MAX_RESUME_ATTEMPTS) {
+          failed.push({ url: p.url, jobId: p.jobId, reason: `resume gave up after ${resumeFailures} failed resumes: ${e?.message ?? e}` });
+          pending = pending.filter((x) => x.jobId !== p.jobId);
+          droppedLog = [...droppedLog, { jobId: p.jobId, url: p.url, postId: p.postId ?? null, reason: failed.at(-1).reason, at: now() }].slice(-MAX_DROPPED);
+          await tell({ kind: 'fail', url: p.url, reason: failed.at(-1).reason, retry: false });
+        } else {
+          failed.push({ url: p.url, jobId: p.jobId, reason: `resume: ${e?.message ?? e} (failed resume ${resumeFailures} of ${MAX_RESUME_ATTEMPTS}, still pending)` });
+          pending = pending.map((x) => (x.jobId === p.jobId ? { ...x, attempts, resumeFailures } : x));
+          await tell({ kind: 'fail', url: p.url, reason: failed.at(-1).reason, retry: true });
+        }
       }
       writeState({ cursor: st.cursor, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt });
     }
 
     // 2. NEW posts since the cursor — or, if the board refuses the cursor, re-seed at the head and report the window
-    const got = await page(st);
+    // #2396: a read that fails here must not throw the tick away. The resumes above already happened and are already in
+    // the file; the summary is the only record of their reasons, so it is returned with `readError` and the cursor unmoved.
+    let got;
+    try { got = await page(st); } catch (e) {
+      log(`[#2396] extract: the board read failed after the resumes: ${e?.message ?? e}`);
+      return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: st.cursor, mode: st.mode, read: 0, announced, readError: String(e?.message ?? e) }, linkRetries));
+    }
     if (got.refused) {
       const r = await resync(st, got.refused);
       const resyncs = [...st.resyncs, r.record];
