@@ -100,6 +100,15 @@ test('#2168 W2b: a card PATCH cannot set or change a wait (why RC0b lists both f
     card = await read();
     assert.equal(card.waitingOn, 'CI', 'and a PATCH did not rewrite one');
     assert.equal(card.waitingUntil, until);
+    // RC0b's SERVER_ASSIGNED entry also drops these fields from its stored-versus-declared check (review), so the
+    // graph mapping of a wait written through its REAL route is pinned here instead.
+    const g = await call(baseUrl, 'POST', '/api/graph', { query: `SELECT ?on ?until WHERE { ?c schema:identifier "${id}" ; scrum:waitingOn ?on ; scrum:waitingUntil ?until }` });
+    assert.equal(g.status, 200, JSON.stringify(g.json));
+    assert.deepEqual(g.json.rows.map((r) => [r.on, String(r.until)]), [['CI', until]], 'the graph carries the wait the route wrote, and only that one');
+    assert.equal((await call(baseUrl, 'DELETE', `/api/cards/${id}/claim`, { by: 'ada' })).status, 200);
+    const gone = await call(baseUrl, 'POST', '/api/graph', { query: `ASK { ?c schema:identifier "${id}" ; scrum:waitingOn ?on }` });
+    assert.equal(gone.status, 200, JSON.stringify(gone.json));
+    assert.equal(gone.json.result ?? gone.json.boolean ?? gone.json.ask, false, 'and a release takes it out of the graph');
   });
 });
 

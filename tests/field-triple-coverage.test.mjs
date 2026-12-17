@@ -67,10 +67,12 @@ const SERVER_ASSIGNED = new Set([
   // PRODUCTION (#1051 after the first assertion), not from source.
   'dependentSeats',
   'claimedAt',    // ditto
-  // #2160 / #2168 — a claim's declared wait. Written ONLY by POST /api/cards/:id/claim-wait (the holder, `what` + `until`)
+  // #2160 / #2168 — a claim's declared wait. Written ONLY by POST /api/cards/:id/claim/wait (the holder, `what` + `until`)
   // and deleted by release; absent from PATCHABLE_CARD_FIELDS, so a card write cannot set either. Like `version`, they
   // entered this universe from PRODUCTION: only once a live card carried a wait (12-17, two #2387/#2395 waits), which is
-  // why RC0b passed locally until then. Reopens if a card PATCH ever accepts either name.
+  // why RC0b passed locally until then. The entry also drops them from the stored-versus-declared check, so
+  // tests/claim-wait-2160.test.mjs W2b pins their graph mapping through the real route. Reopens if a card PATCH ever
+  // accepts either name.
   'waitingOn',
   'waitingUntil',
   // #1584 — idempotency keys the server copies from the request's own `requestId` (create: handleCreateCard; move: the
