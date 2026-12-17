@@ -23,6 +23,7 @@ import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
 import { REL_TYPES, MENTIONS_CARD, POST_MENTIONS_CARD, columnIri } from './jsonld.mjs';
 import { APEX_PREFIX } from './apex-labels.mjs';
+import { parseModelHeaders } from './model-adapter.mjs';
 
 export const IRI = Object.freeze({
   entity: 'https://scrumboard.local/entity/',
@@ -234,7 +235,7 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:promptGrantConflict', 'scrum:promptGrantConflictReason', 'scrum:promptGrantConflictSince',
   // #1197 — the model registry node
   'scrum:Model', 'scrum:baseUrl', 'scrum:contextWindow', 'scrum:numCtx', 'scrum:thinking', 'scrum:maxOutputTokens',
-  'scrum:timeoutMs', 'scrum:costIn', 'scrum:costOut', 'scrum:rates', 'scrum:freeTier', 'scrum:capability', 'scrum:apiKeyRef',
+  'scrum:timeoutMs', 'scrum:costIn', 'scrum:costOut', 'scrum:rates', 'scrum:headers', 'scrum:freeTier', 'scrum:capability', 'scrum:apiKeyRef',
   'scrum:deprecatesOn', 'scrum:lastProbeClass', 'scrum:lastProbeAt', 'scrum:lastProbeStatus', 'scrum:modelKey', 'scrum:usesModel',
   'scrum:wakeOn', 'scrum:everyMinutes', // #1226
   'scrum:memoryBudgetBytes', // #1473
@@ -280,6 +281,16 @@ export const LIMIT_CEILING = 1000;
 // percent-encoded at projection, so a bad node is queryable at its encoded
 // name instead of poisoning the store. Counted, so it can be surfaced.
 export const invalidIriSeen = { count: 0, samples: [] };
+// #2385 — a model record with malformed stored headers must not fail the whole
+// graph projection. Its invalid headers are omitted (the model node and every
+// other record still project); the record-scoped error is counted, sampled and
+// logged so it is loud without taking the query surface down.
+export const invalidModelHeadersSeen = { count: 0, samples: [] };
+function noteInvalidModelHeaders(message) {
+  invalidModelHeadersSeen.count += 1;
+  if (invalidModelHeadersSeen.samples.length < 5) invalidModelHeadersSeen.samples.push(message);
+  console.error(`${new Date().toISOString()} graph-replica: omitted ${message}`);
+}
 const IRI_BAD = /[\s<>"{}|\\^`]/g;
 // #1426 — an absolute IRI has a SCHEME. A value that reaches here without one
 // (2026-09-20: `https%3A%2F%2F…`, a URL-encoded id that a caller's
@@ -1479,6 +1490,18 @@ function projectModel(store, e) {
   // exactly what #875's census forbids: an emitted predicate nobody declared.
   // A blob is queryable and honest; invented predicate names would be neither.
   if (e['scrum:rates'] && typeof e['scrum:rates'] === 'object') add(nn(S + 'rates'), lit(JSON.stringify(e['scrum:rates'])));
+  // #2385 — static headers as ONE JSON literal (the values are validated and
+  // contain only User-Agent; secrets are refused at the write boundary). A
+  // corrupt stored record omits its invalid headers and reports a record-scoped
+  // error; it must not take the whole projection down with it.
+  if (e['scrum:headers'] !== undefined) {
+    const parsedHeaders = parseModelHeaders(e['scrum:headers']);
+    if (parsedHeaders.error) {
+      noteInvalidModelHeaders(`invalid stored headers for model ${JSON.stringify(e['scrum:modelKey'] ?? e['@id'])}: ${parsedHeaders.error}`);
+    } else if (parsedHeaders.value) {
+      add(nn(S + 'headers'), lit(JSON.stringify(parsedHeaders.value)));
+    }
+  }
   if (Number.isFinite(Number(e['scrum:costIn'])) && e['scrum:costIn'] != null) add(nn(S + 'costIn'), dec(e['scrum:costIn']));
   if (Number.isFinite(Number(e['scrum:costOut'])) && e['scrum:costOut'] != null) add(nn(S + 'costOut'), dec(e['scrum:costOut']));
   if (e['scrum:freeTier'] != null) add(nn(S + 'freeTier'), lit(String(!!e['scrum:freeTier'])));

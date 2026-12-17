@@ -35,7 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runToolLoop } from './tool-loop.mjs';
-import { classifyStatus } from './model-adapter.mjs';   // #2169 — which refusals are final, one policy with the adapter's
+import { classifyStatus, opencodeSessionId, isOpencodeGoModel } from './model-adapter.mjs';   // #2169 — which refusals are final, one policy with the adapter's; #2385 — stable per-wake session, Go only
 import { readWithheldState, writePending, clearPending, preservePending, handBackFromState, defaultWithheldStatePath, isBareDecline } from './withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded per-seat local record of every withheld reply
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
@@ -1061,13 +1061,19 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // Fixing only the measured branch would have turned every test in that file green
   // and changed nothing on a live turn.
   const thinkingOpt = typeof agent.thinking === 'boolean' ? { thinking: agent.thinking } : {};
+  // #2385 — one stable x-opencode-session for every call in this wake (or its
+  // conversation), across tool hops, retries and the narration retry — ONLY
+  // when the model explicitly opted in as OpenCode Go. Other providers never
+  // receive the session option at all.
+  const wakeSession = isOpencodeGoModel(agent.model) ? opencodeSessionId({ seatKey: agent.seatKey, wake }) : null;
+  const sessionOpt = wakeSession ? { session: wakeSession } : {};
   let result; let hops = []; let modelCalls = 1; let stoppedBecause = null; let finalTurn = null;   // #1444
   try {
     if (useTools) {
       const loop = await runToolLoop({
         agent: agent.model, messages, tools, execute, callModel,
         ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
-        opts: { ...(agent.model.sampling || {}), ...thinkingOpt },
+        opts: { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt },
       });
       // #1294 — CARRY THE LOOP'S USAGE. This line said `usage: null`, so even
       // once runToolLoop summed it the ledger would still record nothing:
@@ -1078,7 +1084,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       // predicate the publish gate uses, so the row and the room agree.
       if (finalTurn === 'answered' && textHasStandaloneSentinel(loop.text)) finalTurn = 'declined';
     } else {
-      result = await callModel(agent.model, messages, { ...(agent.model.sampling || {}), ...thinkingOpt });
+      result = await callModel(agent.model, messages, { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt });
     }
   } catch (e) {
     // #1435 — THE FAILED ROW CARRIES WHAT THE CALL SPENT. The adapter attaches
@@ -1137,7 +1143,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
             { role: 'assistant', content: String(result?.text ?? '') },
             { role: 'user', content: performOrDeclineNudge(announced.phrase) }],
           ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
-          opts: { ...(agent.model.sampling || {}), ...thinkingOpt },
+          opts: { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt },
         });
         modelCalls += again.modelCalls;
         if (again.hops.length) {

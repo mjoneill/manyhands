@@ -1427,14 +1427,17 @@ function buildMcpServer() {
       + 'VERSION 1 of a versioned document, never a string on the node), context policy, tool grants, a daily '
       + 'budget, and residency. Its job lives only in the prompt and the grants — the server does not know what '
       + 'a librarian is. Refused: a duplicate seat key (version the prompt instead), a model spec carrying a key '
-      + '(use apiKeyRef, an env var NAME), a missing prompt.',
+      + '(use apiKeyRef, an env var NAME), a missing prompt. ⚠️ #2385 — an INLINE model spec cannot set provider '
+      + '(the schema has no provider field and MCP refuses extra keys), so it CANNOT opt into the OpenCode Go '
+      + 'provider/x-opencode-session. Register the model first with model_register (provider opencode-go, protocol '
+      + 'openai-completions) and pass its key as modelKey.',
     inputSchema: {
       seatKey: z.string().min(2).max(32).describe('The author every post will carry. Lowercase, letters/digits/-/_'),
       name: z.string().optional(), emoji: z.string().optional(),
       color: z.string().optional().describe('#1200 — the seat\'s roster colour (#rrggbb); derived from the seat key when absent'),
       prompt: z.string().min(1).describe('The system prompt text — becomes AgentPromptVersion 1'),
-      modelKey: z.string().optional().describe('#1197 — the KEY of a registered scrum:Model (see model_register); the spec is derived from the node and scrum:usesModel links them'),
-      model: z.object({ model: z.string(), protocol: z.string(), baseUrl: z.string().optional(), apiKeyRef: z.string().optional(), sampling: z.record(z.any()).optional() }).optional().describe('Inline model spec, accepted when no modelKey is given. NEVER a key.'),
+      modelKey: z.string().optional().describe('#1197 — the KEY of a registered scrum:Model (see model_register); the spec is derived from the node and scrum:usesModel links them. #2385 — REQUIRED to opt into provider opencode-go (registered with that provider and protocol openai-completions); an inline model cannot name a provider.'),
+      model: z.object({ model: z.string(), protocol: z.string(), baseUrl: z.string().optional(), apiKeyRef: z.string().optional(), sampling: z.record(z.any()).optional(), headers: z.record(z.string()).optional().describe('#2385 — static headers; only User-Agent is allowed. NEVER a secret: use apiKeyRef.') }).optional().describe('Inline model spec, accepted when no modelKey is given. NEVER a key. #2385 — has no provider field (extra keys such as provider are refused), so it cannot opt into provider opencode-go / x-opencode-session; use modelKey of a registered model for that.'),
       contextPolicy: z.enum(['artifact-only', 'thread']).optional(),
       toolGrants: z.array(z.string()).optional().describe('Which verbs it may call — write authority by blast radius'),
       budgetPerDay: z.number().min(0).optional().describe('Halts loudly on breach (#987, via the #1202 ledger)'),
@@ -1471,13 +1474,18 @@ function buildMcpServer() {
   mcp.registerTool('model_register', {
     description: 'Register a MODEL the board can call, as a graph node (#1197): provider, baseUrl, protocol, '
       + 'contextWindow, Ollama num_ctx, thinking flag, maxOutputTokens, timeoutMs, costIn/costOut or freeTier, '
-      + 'capabilities (jsonSchema, tools, images), deprecatesOn. Every field is sourced to a failure that happened. '
-      + 'The key is a REFERENCE — apiKeyRef names an env var; a value is refused. Agents then name it by key.',
+      + 'capabilities (jsonSchema, tools, images), deprecatesOn, headers (static User-Agent only; no secrets). '
+      + 'provider opencode-go with protocol openai-completions opts into x-opencode-session. '
+      + 'Every field is sourced to a failure that happened. '
+      + 'The key is a REFERENCE — apiKeyRef names an env var; a value is refused. Agents then name it by key '
+      + '(agent_create modelKey is the way to opt into the Go provider; inline agent_create model specs cannot set provider).',
     inputSchema: {
       key: z.string().min(1).max(64).describe('Registry key, e.g. gemma3-12b — how an agent names it'),
       name: z.string().optional(), model: z.string().min(1).describe('The id the PROVIDER knows, e.g. gemma3:12b'),
-      provider: z.string().optional(), protocol: z.enum(['ollama-native', 'openai-completions', 'mlx']),
+      provider: z.string().optional().describe('opencode-go + protocol openai-completions opts into the x-opencode-session header; other providers never receive it'),
+      protocol: z.enum(['ollama-native', 'openai-completions', 'mlx']),
       baseUrl: z.string().optional(), apiKeyRef: z.string().optional().describe('Env var NAME, never a value'),
+      headers: z.record(z.string()).optional().describe('#2385 — static headers; only User-Agent is allowed. NEVER a secret: use apiKeyRef.'),
       contextWindow: z.number().min(0).optional(), numCtx: z.number().min(0).optional(), thinking: z.boolean().optional(),
       maxOutputTokens: z.number().min(0).optional(), timeoutMs: z.number().min(0).optional(),
       costIn: z.number().min(0).optional(), costOut: z.number().min(0).optional(), freeTier: z.boolean().optional(),

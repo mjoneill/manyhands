@@ -80,6 +80,9 @@ if (seatArg) {
   if (!list.length) { console.error(`no agent with seatKey "${seatArg}" on ${BOARD} — agent_create it, or pass --agent <file>`); process.exit(2); }
   const a = list[0];
   if (a.state === 'retired') { console.error(`${seatArg} is retired; not waking it`); process.exit(2); }
+  // #2385 — the wire omits invalid stored headers so one bad record cannot take
+  // the listing down; the affected seat still fails loudly at call time.
+  if (a.headersError) { console.error(`${seatArg}: ${a.headersError} — refusing to wake this seat`); process.exit(2); }
   agent = { seatKey: a.seatKey, name: a.name, systemPrompt: a.prompt?.body ?? '', promptVersion: a.prompt?.id ?? null,
     contextPolicy: a.contextPolicy, residency: a.residency, budgetPerDay: a.budgetPerDay ?? undefined,
     toolGrants: a.toolGrants ?? [], wakeOn: a.wakeOn ?? ['mention'], everyMinutes: a.everyMinutes ?? undefined,

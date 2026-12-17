@@ -195,6 +195,8 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:costIn': 'scrum:costIn', 'scrum:costOut': 'scrum:costOut',
   // #1296 → literal: the JSON rate table, open category set
   'scrum:rates': 'scrum:rates',
+  // #2385 → literal: static request headers (User-Agent only; validated, no secrets)
+  'scrum:headers': 'scrum:headers',
   'scrum:freeTier': 'scrum:freeTier',
   'scrum:capability': 'scrum:capability', 'scrum:apiKeyRef': 'scrum:apiKeyRef', 'scrum:deprecatesOn': 'scrum:deprecatesOn',
   'scrum:modelKey': 'scrum:modelKey', 'scrum:usesModel': 'scrum:usesModel',

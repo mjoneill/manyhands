@@ -31,6 +31,8 @@
  * nothing about the models.
  */
 
+import crypto from 'node:crypto';
+
 /** Measured in #58, kept verbatim from the vendored source. */
 export const RUNAWAY_RATIO = 3.0;
 export const RUNAWAY_FLOOR_TOKENS = 2000;
@@ -168,6 +170,128 @@ export function classifyStatus(status) {
   }
   if (status >= 400) return { action: 'refuse', reason: `client error ${status}` };
   return { action: 'ok', reason: '' };
+}
+
+/**
+ * #2385 — STATIC HEADERS LIVE ON THE MODEL RECORD, AND ONLY User-Agent IS ALLOWED.
+ *
+ * The model record is snapshotted on every board write, so a header record is
+ * a place a credential would live forever. The allowlist and validation below
+ * refuse every other header name and secret-shaped values outright; apiKeyRef
+ * remains the only way to name a key, and the resolved key is never stored.
+ */
+export const MODEL_STATIC_HEADER_ALLOWLIST = Object.freeze(['User-Agent']);
+const SECRET_SHAPED_HEADER_VALUE = [
+  /\b(?:bearer|basic)\s+\S+/i,
+  /\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{4,}/i,
+  /\b(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)\b\s*[:=]/i,
+  /\b(?:secret|password|passwd|token|api[_-]?key)\b/i,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./,
+  /[A-Za-z0-9_-]{32,}/,
+];
+
+/** Parse and validate a model record's static `headers` field. */
+export function parseModelHeaders(value) {
+  if (value === undefined) return { value: undefined, error: null };
+  if (value === null) return { value: null, error: null };
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    return { error: 'headers must be an object with User-Agent (static header); credentials use apiKeyRef and are never stored in a header record' };
+  }
+  const out = {};
+  for (const [name, raw] of Object.entries(value)) {
+    if (name.toLowerCase() !== 'user-agent') {
+      return { error: `header ${JSON.stringify(name)} is not supported — model records may set only the static User-Agent header; credentials use apiKeyRef and are never stored in a header record` };
+    }
+    if (out['User-Agent'] !== undefined) return { error: 'User-Agent header was given twice (header names are case-insensitive)' };
+    if (typeof raw !== 'string') return { error: 'User-Agent header must be a string' };
+    const v = raw.trim();
+    if (!v) return { error: 'User-Agent header must not be empty' };
+    if (v.length > 256) return { error: 'User-Agent header must be at most 256 characters' };
+    if (!/^[\x20-\x7E]+$/.test(v)) return { error: 'User-Agent header must contain only printable ASCII (no control characters or newlines)' };
+    if (SECRET_SHAPED_HEADER_VALUE.some((re) => re.test(v))) {
+      return { error: 'User-Agent header must not carry a secret or credential — use apiKeyRef (an env var NAME), never a value' };
+    }
+    out['User-Agent'] = v;
+  }
+  return { value: Object.keys(out).length ? out : null, error: null };
+}
+
+/**
+ * #2385 — a stable session identifier for one wake or conversation. Derived
+ * deterministically from seat + context so tool hops, retries and separate
+ * calls in the same wake/conversation carry the same x-opencode-session.
+ */
+export function opencodeSessionId({ seatKey = null, wake = null, wakeId = null, conversation = null } = {}) {
+  const wakeObj = wake && typeof wake === 'object' ? wake : null;
+  const conv = typeof conversation === 'string' && conversation.trim()
+    ? conversation.trim()
+    : (typeof wakeObj?.conversation === 'string' && wakeObj.conversation.trim() ? wakeObj.conversation.trim() : null);
+  const id = wakeObj && wakeObj.id != null ? String(wakeObj.id)
+    : (typeof wake === 'string' || typeof wake === 'number' ? String(wake)
+      : (wakeId != null ? String(wakeId) : null));
+  const key = conv ?? (id && id.trim() ? id.trim() : null);
+  if (!key) return null;
+  const seat = String(seatKey ?? 'unknown').trim() || 'unknown';
+  const digest = crypto.createHash('sha256').update(`manyhands\0${seat}\0${key}`).digest('hex').slice(0, 32);
+  return `manyhands-${digest}`;
+}
+
+function normalizedSession(value, opts = {}) {
+  let s = value;
+  if (s && typeof s === 'object') s = opencodeSessionId(s);
+  if ((typeof s !== 'string' || !s.trim()) && (opts.wake !== undefined || opts.wakeId != null || opts.conversation != null)) {
+    s = opencodeSessionId({ seatKey: opts.seatKey ?? opts.seat, wake: opts.wake, wakeId: opts.wakeId, conversation: opts.conversation });
+  }
+  if (typeof s !== 'string') return null;
+  const v = s.trim();
+  if (!v || v.length > 128 || !/^[\x21-\x7E]+$/.test(v)) return null;
+  return v;
+}
+
+/**
+ * #2385 — ONLY an explicitly opted-in OpenCode Go model gets the session
+ * header. The model record opts in by naming its provider `opencode-go` and
+ * using the OpenAI-completions protocol Go speaks; every other provider keeps
+ * its existing request headers, even if a caller passes a session.
+ */
+export function isOpencodeGoModel(agent) {
+  const provider = typeof agent?.provider === 'string' ? agent.provider.trim().toLowerCase() : '';
+  return provider === 'opencode-go' && agent?.protocol === 'openai-completions';
+}
+
+function modelSession(agent, opts = {}) {
+  if (!isOpencodeGoModel(agent)) return null;
+  const given = normalizedSession(opts.session, opts);
+  if (given) return given;
+  // A direct call or probe may not have a wake/conversation. Go still requires
+  // a stable session, so derive one from the model identity instead of sending
+  // a request Go will reject with MissingSessionID.
+  const key = agent?.modelKey ?? agent?.model;
+  if (typeof key !== 'string' || !key.trim()) return null;
+  return opencodeSessionId({ seatKey: opts.seatKey ?? opts.seat ?? 'model', wakeId: key });
+}
+
+function staticHeadersOf(agent) {
+  const parsed = parseModelHeaders(agent?.headers);
+  if (parsed.error) throw new ModelAssertionError('headers', parsed.error);
+  return parsed.value || {};
+}
+
+/**
+ * Build every provider request header in ONE place: static User-Agent from the
+ * model record, the stable per-wake/conversation x-opencode-session ONLY for
+ * an opted-in Go model, and the resolved bearer key last so a stored header
+ * can never override it. Ollama requests keep their original headers (#2385
+ * approval covers Go only; no Ollama headers are added).
+ */
+export function modelRequestHeaders(agent, opts = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  const staticHeaders = staticHeadersOf(agent);
+  if (agent?.protocol !== 'ollama-native' && staticHeaders['User-Agent']) headers['User-Agent'] = staticHeaders['User-Agent'];
+  const session = modelSession(agent, opts);
+  if (session) headers['x-opencode-session'] = session;
+  if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+  return headers;
 }
 
 /** Sampling knobs, per call. Absent keys are left to the provider's default. */
@@ -414,8 +538,9 @@ export async function probeModel(agent, opts = {}) {
   if (!protocol) return { status: null, klass: 'unknown-protocol', reason: `unknown protocol ${JSON.stringify(agent?.protocol)}`, bodyHead: null };
   const transport = opts.transport || defaultTransport;
   const { path, body } = protocol.request(agent.model, [{ role: 'user', content: 'ping' }], { maxTokens: 1 });
-  const headers = { 'Content-Type': 'application/json' };
-  if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+  const headers = modelRequestHeaders(agent, {
+    apiKey: opts.apiKey, session: opts.session, seatKey: opts.seatKey, wake: opts.wake, wakeId: opts.wakeId, conversation: opts.conversation,
+  });
   const base = String(agent.baseUrl || DEFAULT_OLLAMA_URL).replace(/\/+$/, '');
   withDataPolicy(base, body);   // #1447 — probe under the policy the live calls run under
   const started = Date.now();
@@ -475,8 +600,9 @@ export async function callModel(agent, messages, opts = {}) {
   // grant, decided where agents are defined, and it travels on its own channel.
   const grants = { tools: opts.tools ?? agent.tools ?? null, thinking: opts.thinking ?? agent.thinking };
   const { path, body } = protocol.request(agent.model, messages, sampling, grants);
-  const headers = { 'Content-Type': 'application/json' };
-  if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+  const headers = modelRequestHeaders(agent, {
+    apiKey: opts.apiKey, session: opts.session, seatKey: opts.seatKey, wake: opts.wake, wakeId: opts.wakeId, conversation: opts.conversation,
+  });
 
   const base = String(agent.baseUrl || DEFAULT_OLLAMA_URL).replace(/\/+$/, '');
   // #1447 — OpenRouter's "no providers that retain or train on prompts" is an

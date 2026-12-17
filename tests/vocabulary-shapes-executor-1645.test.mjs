@@ -71,6 +71,7 @@ const DECLARED_SINCE_GOLDEN = [
   'scrum:waitingOn', 'scrum:waitingUntil',   // #2160 — a claim's declared wait
   'scrum:openerOutcome', 'scrum:openerCheckedAt', 'scrum:openedAt',   // #2312 — the bell's check at slot + 45: did the named opener open?
   'scrum:quietAfterMinutes', 'scrum:claimKey',   // #2361 — projected all along, refused by the guard until declared
+  'scrum:headers',   // #2385 — static model request headers (User-Agent only; validated, no secrets)
 ];
 const PREFIX = { scrum: 'https://scrumboard.local/ns#', schema: 'https://schema.org/', entity: 'https://scrumboard.local/entity/', column: 'https://scrumboard.local/column/' };
 const iri = (pfx) => { const [p, l] = pfx.split(':'); return PREFIX[p] ? `<${PREFIX[p]}${l}>` : null; };

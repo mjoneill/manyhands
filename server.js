@@ -120,7 +120,7 @@ import { extractMentions as extractMentionsFromRoster } from './core/people.mjs'
 // heading that says "no install step". The board does not need a SPARQL replica
 // in order to serve a board, so boot must not require one.
 import { domainToJsonLd } from './core/jsonld.mjs';
-import { probeModel, PROTOCOL_NAMES as MODEL_PROTOCOLS } from './core/model-adapter.mjs'; // #1197
+import { probeModel, PROTOCOL_NAMES as MODEL_PROTOCOLS, parseModelHeaders } from './core/model-adapter.mjs'; // #1197; #2385
 import { deriveGraph, personByKey, EXCLUDED_IDENTITIES } from './core/people.mjs';   // EXCLUDED_IDENTITIES: #1689
 import { queryCards, facetCards, excerptOf, EXCERPT_CEILING } from './core/cards-query.mjs';
 import { similarCards } from './core/similar-cards.mjs';
@@ -5210,24 +5210,46 @@ const modelEvent = (op, e, actor) => ({ op, actor, entity: { kind: 'model', id: 
 const MODEL_CAPABILITIES = new Set(['jsonSchema', 'tools', 'images']);
 const MODEL_NUMERIC = ['contextWindow', 'numCtx', 'maxOutputTokens', 'timeoutMs', 'costIn', 'costOut'];
 function findModel(data, key) { return modelsOf(data).find((m) => m['scrum:modelKey'] === key) || null; }
+// #2385 — stored headers are validated at every read, not silently dropped. A
+// corrupt or hand-edited record must fail loudly FOR THAT RECORD (modelSpecOf /
+// call time, probe, binding), but a single bad record must never take down the
+// list endpoints or the graph projection: wire/read surfaces omit the invalid
+// headers and carry a record-scoped error instead.
+function storedModelHeadersResult(value, where) {
+  const parsed = parseModelHeaders(value);
+  if (parsed.error) return { headers: null, error: `invalid stored headers for ${where}: ${parsed.error}` };
+  return { headers: parsed.value ?? null, error: null };
+}
+function storedModelHeaders(value, where) {
+  const result = storedModelHeadersResult(value, where);
+  if (result.error) throw new Error(result.error);
+  return result.headers;
+}
 /** The inline spec shape the adapter and guest loop already consume, derived from the node. */
 function modelSpecOf(m) {
-  const spec = { model: m['scrum:model'], protocol: m['scrum:protocol'], baseUrl: m['scrum:baseUrl'] ?? undefined, apiKeyRef: m['scrum:apiKeyRef'] ?? undefined, modelKey: m['scrum:modelKey'] };
+  const where = `model ${JSON.stringify(m['scrum:modelKey'] ?? m['@id'])}`;
+  const spec = { model: m['scrum:model'], protocol: m['scrum:protocol'], baseUrl: m['scrum:baseUrl'] ?? undefined, apiKeyRef: m['scrum:apiKeyRef'] ?? undefined, provider: m['scrum:provider'] ?? undefined, modelKey: m['scrum:modelKey'] };
   const sampling = {};
   if (m['scrum:maxOutputTokens'] != null) sampling.maxTokens = m['scrum:maxOutputTokens'];
   if (Object.keys(sampling).length) spec.sampling = sampling;
   if (m['scrum:timeoutMs'] != null) spec.timeoutMs = m['scrum:timeoutMs'];
   if (m['scrum:thinking'] != null) spec.thinking = m['scrum:thinking'];
+  // #2385 — static User-Agent (only) rides from the model record to the adapter.
+  // This is the write/bind/probe path: malformed stored headers throw here.
+  const headers = storedModelHeaders(m['scrum:headers'], where);
+  if (headers) spec.headers = headers;
   return JSON.parse(JSON.stringify(spec));
 }
 function modelToWire(e) {
+  const { headers, error: headersError } = storedModelHeadersResult(e['scrum:headers'], `model ${JSON.stringify(e['scrum:modelKey'] ?? e['@id'])}`);
   return {
     id: e['@id'], key: e['scrum:modelKey'], name: e.name ?? e['scrum:modelKey'], model: e['scrum:model'] ?? null,
     provider: e['scrum:provider'] ?? null, baseUrl: e['scrum:baseUrl'] ?? null, protocol: e['scrum:protocol'] ?? null,
     apiKeyRef: e['scrum:apiKeyRef'] ?? null, contextWindow: e['scrum:contextWindow'] ?? null, numCtx: e['scrum:numCtx'] ?? null,
     thinking: e['scrum:thinking'] ?? null, maxOutputTokens: e['scrum:maxOutputTokens'] ?? null, timeoutMs: e['scrum:timeoutMs'] ?? null,
     costIn: e['scrum:costIn'] ?? null, costOut: e['scrum:costOut'] ?? null, freeTier: e['scrum:freeTier'] ?? null,
-    rates: e['scrum:rates'] ?? null,
+    rates: e['scrum:rates'] ?? null, headers,
+    ...(headersError ? { headersError } : {}),
     capabilities: e['scrum:capability'] ?? [], deprecatesOn: e['scrum:deprecatesOn'] ?? null,
     lastProbe: e['scrum:lastProbeClass'] ? { klass: e['scrum:lastProbeClass'], status: e['scrum:lastProbeStatus'] ?? null, at: e['scrum:lastProbeAt'] ?? null } : null,
     createdAt: e['scrum:importedAt'] ?? null, updatedAt: e.dateModified ?? null,
@@ -5241,6 +5263,13 @@ function modelFieldsFrom(body, into) {
   if (body.apiKeyRef !== undefined) {
     if (body.apiKeyRef != null && !/^[A-Z_][A-Z0-9_]{0,63}$/.test(String(body.apiKeyRef))) return 'apiKeyRef must look like an env var NAME (A-Z, 0-9, _), never a value';
     into['scrum:apiKeyRef'] = body.apiKeyRef ?? null;
+  }
+  // #2385 — static headers are stored on the model record and snapshotted; only
+  // User-Agent is allowed and secret-shaped values are refused.
+  if (body.headers !== undefined) {
+    const parsed = parseModelHeaders(body.headers);
+    if (parsed.error) return parsed.error;
+    into['scrum:headers'] = parsed.value;
   }
   if (body.protocol !== undefined) {
     if (!MODEL_PROTOCOLS.includes(body.protocol)) return `protocol must be one of ${MODEL_PROTOCOLS.join(', ')}`;
@@ -5314,11 +5343,13 @@ async function handleCreateModel(req, res) {
   } catch (e) { console.error('POST /api/models:', e.message); sendJSON(res, 500, { error: e.message }); }
 }
 function handleListModels(req, res) {
-  const q = parseQuery(req.url);
-  let out = modelsOf(readBoard()).map(modelToWire);
-  if (q.provider) out = out.filter((m) => m.provider === q.provider);
-  if (q.key) out = out.filter((m) => m.key === q.key);
-  sendJSON(res, 200, out);
+  try {
+    const q = parseQuery(req.url);
+    let out = modelsOf(readBoard()).map(modelToWire);
+    if (q.provider) out = out.filter((m) => m.provider === q.provider);
+    if (q.key) out = out.filter((m) => m.key === q.key);
+    sendJSON(res, 200, out);
+  } catch (e) { console.error('GET /api/models:', e.message); sendJSON(res, 500, { error: e.message }); }
 }
 async function handlePatchModel(req, res, key) {
   try {
@@ -5355,7 +5386,7 @@ async function handleProbeModel(req, res, key) {
     const m = findModel(data, key);
     if (!m) return sendJSON(res, 404, { error: `no model with key "${key}"` });
     const apiKey = m['scrum:apiKeyRef'] ? process.env[m['scrum:apiKeyRef']] : undefined;
-    const spec = { model: m['scrum:model'], protocol: m['scrum:protocol'], baseUrl: m['scrum:baseUrl'] };
+    const spec = modelSpecOf(m);
     const timeoutMs = Number(body.timeoutMs ?? m['scrum:timeoutMs'] ?? 20_000);
     const fakeId = `no-such-model-${crypto.randomBytes(4).toString('hex')}`;
     const [real, control] = await Promise.all([
@@ -5406,9 +5437,30 @@ const DELIVERY_MODE_DEFAULT = 'wake';
 function agentToWire(data, e) {
   const versions = agentPromptsOf(data).filter((v) => v['@type'] === 'scrum:AgentPromptVersion' && v['scrum:ofPrompt'] === AGENT_PROMPT_ID(e['scrum:seatKey']));
   const current = versions.find((v) => v['@id'] === e['scrum:currentPrompt']) || null;
+  // #2385 — an inline model spec stored on the agent is validated for the wire
+  // without taking down the listing: invalid headers are omitted from the
+  // returned spec and the record carries its own headersError (guest-once
+  // refuses to wake a seat whose wire record says this, so the call still fails).
+  const rawModelSpec = e['scrum:modelSpec'] ?? null;
+  let model = rawModelSpec;
+  let headersError = null;
+  if (rawModelSpec && typeof rawModelSpec === 'object' && rawModelSpec.headers !== undefined) {
+    const parsed = parseModelHeaders(rawModelSpec.headers);
+    if (parsed.error) {
+      headersError = `invalid stored headers for agent ${JSON.stringify(e['scrum:seatKey'] ?? e['@id'])}: ${parsed.error}`;
+      const { headers: _invalidHeaders, ...rest } = rawModelSpec;
+      model = rest;
+    } else if (parsed.value) {
+      model = { ...rawModelSpec, headers: parsed.value };
+    } else {
+      const { headers: _emptyHeaders, ...rest } = rawModelSpec;
+      model = rest;
+    }
+  }
   return {
     id: e['@id'], seatKey: e['scrum:seatKey'], name: e.name ?? e['scrum:seatKey'], emoji: e['scrum:emoji'] ?? null,
-    model: e['scrum:modelSpec'] ?? null, modelId: e['scrum:model'] ?? null, usesModel: e['scrum:usesModel'] ?? null,
+    model, modelId: e['scrum:model'] ?? null, usesModel: e['scrum:usesModel'] ?? null,
+    ...(headersError ? { headersError } : {}),
     contextPolicy: e['scrum:contextPolicy'] ?? 'thread', toolGrants: e['scrum:toolGrant'] ?? [],
     budgetPerDay: e['scrum:budgetPerDay'] ?? null, residency: e['scrum:residency'] ?? 'guest', state: e['scrum:state'] ?? 'invited',
     // #1363 — an EXPLICIT empty list is honoured (not woken); only a record that never chose gets the default. Decision fc4cfeef.
@@ -5459,6 +5511,11 @@ async function handleCreateAgent(req, res) {
     const model = body.model && typeof body.model === 'object' ? body.model : null;
     if (!modelKey && (!model || typeof model.model !== 'string' || !model.model || typeof model.protocol !== 'string')) return sendJSON(res, 400, { error: 'modelKey (a registered scrum:Model) or model {model, protocol, baseUrl?, apiKeyRef?, sampling?} is required. NEVER a key: apiKeyRef names an env var.' });
     if (model && Object.keys(model).some((k) => /key|token|secret/i.test(k) && k !== 'apiKeyRef')) return sendJSON(res, 400, { error: 'a model spec must not carry a key — this document is snapshotted on every write. Use apiKeyRef (an env var NAME).' });
+    if (model && model.headers !== undefined) {
+      const parsed = parseModelHeaders(model.headers);
+      if (parsed.error) return sendJSON(res, 400, { error: parsed.error });
+      if (parsed.value) model.headers = parsed.value; else delete model.headers;
+    }
     const contextPolicy = body.contextPolicy ?? 'thread';
     if (!AGENT_CONTEXT_POLICIES.has(contextPolicy)) return sendJSON(res, 400, { error: 'contextPolicy must be artifact-only or thread' });
     const residency = body.residency ?? 'guest';
@@ -5640,6 +5697,11 @@ async function handlePatchAgent(req, res, seat) {
     if (body.contextPolicy != null && !AGENT_CONTEXT_POLICIES.has(body.contextPolicy)) return sendJSON(res, 400, { error: 'contextPolicy must be artifact-only or thread' });
     if (body.prompt !== undefined) return sendJSON(res, 400, { error: 'the prompt is not a field of the agent — POST /api/agents/:seat/prompt mints a new VERSION; overwriting would lose which prompt wrote which post' });
     if (body.sampling !== undefined && body.sampling !== null) { const err = samplingError(body.sampling); if (err) return sendJSON(res, 400, { error: err }); }
+    if (body.model && typeof body.model === 'object' && typeof body.model.model === 'string' && body.model.headers !== undefined) {
+      const parsed = parseModelHeaders(body.model.headers);
+      if (parsed.error) return sendJSON(res, 400, { error: parsed.error });
+      if (parsed.value) body.model.headers = parsed.value; else delete body.model.headers;
+    }
     let agentPub = null;   // #1574 1b — the rest/retire notice as a publisher obligation (unit on)
     const result = await withWriteLock(async () => {
       agentPub = null;   // reset per attempt

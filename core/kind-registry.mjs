@@ -387,7 +387,10 @@ export const KIND_DECLARATIONS = Object.freeze([
     definition: 'A MODEL THE BOARD CAN CALL, as a node rather than a line in a JSON file (#1197): provider, '
       + 'baseUrl, protocol (ollama-native | openai-completions | mlx), contextWindow, the Ollama num_ctx '
       + 'separately, a thinking flag, maxOutputTokens, a per-model timeoutMs, cost in and out per token or a '
-      + 'freeTier flag, capabilities (jsonSchema, tools, images), a deprecatesOn date — every field sourced to '
+      + 'freeTier flag, capabilities (jsonSchema, tools, images), a deprecatesOn date, and static headers '
+      + '(User-Agent only; secret-shaped values and all other header names are refused); provider opencode-go '
+      + 'with openai-completions on a REGISTERED model opts into x-opencode-session (agents bind it by modelKey; '
+      + 'inline MCP agent_create cannot set provider) — every field sourced to '
       + 'a failure that happened. The API key is a REFERENCE (an env var name), never a value: the board file '
       + 'is snapshotted on every write. The probe measures what the provider actually answers for this id.',
   },
