@@ -199,6 +199,12 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
       if (j?.error === 'HOLD_PROTECTED' && j.applied === false) return { outcome: 'REJECTED', reason: 'HOLD_PROTECTED: an update may not change the recovery hold or a reconciliation record; nothing was applied', digest };
       if (j?.reconcileRequired) return { outcome: 'RECONCILE_REQUIRED', reason: `epoch changed (store ${j.reconcileRequired.storeEpoch}, this write ${j.reconcileRequired.callerEpoch}) and this opId has no receipt here: reconcile downstream, then refresh the epoch and use a fresh opId`, reconcileRequired: j.reconcileRequired, digest };
     }
+    // #2397: an /update over the executor's body limit is refused before it is read or parsed (applied:false). Definitive:
+    // the same intention will be refused again, so it is REJECTED with the limit, which a writer uses to size its chunks
+    if (res.status === 413) {
+      let j = null; try { j = JSON.parse(res.text); } catch { /* not the executor's refusal */ }
+      if (j?.error === 'UPDATE_TOO_LARGE' && j.applied === false) return { outcome: 'REJECTED', reason: `UPDATE_TOO_LARGE: this update is ${j.bytes} bytes and the executor accepts at most ${j.limitBytes}; nothing was applied`, limitBytes: j.limitBytes, digest };
+    }
     // #1559: a latched executor refuses BEFORE applying anything, so this is provably not applied
     if (res.status === 503) {
       let j = null; try { j = JSON.parse(res.text); } catch { /* not the latch */ }

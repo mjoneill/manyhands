@@ -149,6 +149,27 @@ def announce_post_id(mutation_id, slot):
 # hidden tail. Callers are local and few; 128 removes the cliff without being unbounded.
 LISTEN_BACKLOG = 128
 
+# #2397 — a large /update must be refused or applied, never kill the process. pyoxigraph recurses over an update's algebra,
+# and the extractor's guarded publish grows that algebra by a few BINDs and FILTER NOT EXISTS per assertion: measured
+# 12-17 at about 9 KB of stack per assertion, so a 16 MB worker thread (CPython's macOS default) died with SIGBUS between
+# 1,600 and 2,000 assertions, three times live. Two rails, because neither alone is enough:
+#   REQUEST_STACK_BYTES  every request thread is started with this stack (virtual: only the pages used are touched), so a
+#                        deep but legitimate update has room. 256 MiB is about 28,000 assertions of that shape.
+#   UPDATE_BODY_LIMIT_BYTES  an /update body above this is refused 413 before it is parsed. For the extractor's publish
+#                        shape (~2.1 KB of SPARQL per assertion) 8 MiB admits about 3,900 assertions. TESTED: one
+#                        near-limit publish of the test fixture (5,959 shorter assertions, 90-100% of the limit) is
+#                        applied and the executor survives (tests/graph-executor-body-limit-2397.test.mjs B4b).
+#                        ESTIMATED, not tested: at ~9 KB of stack per assertion, 6,000 assertions need ~54 MB, so the
+#                        stack's margin is several-fold. A publish with even shorter items packs more per byte. The largest entity
+#                        row in the board's event log over the last 30 days was 524 KB, so no ordinary write is near the
+#                        limit. Writers read both values from /health and size their chunks from the limit.
+# What the limit does NOT establish: a different compiled shape that is deeper per byte could exhaust the stack while
+# staying UNDER the limit. That is unmeasured (#2397). A Rust stack overflow cannot be caught from Python, so for any new
+# deep shape the margin has to be measured, not assumed.
+REQUEST_STACK_BYTES = 256 * 1024 * 1024
+UPDATE_BODY_LIMIT_BYTES = 8 * 1024 * 1024
+UPDATE_TOO_LARGE_DRAIN_MAX = 64 * 1024 * 1024   # read (and drop) up to this much of a refused body so the 413 reaches the client
+
 
 class Server(ThreadingHTTPServer):
     request_queue_size = LISTEN_BACKLOG
@@ -1438,7 +1459,8 @@ class Executor:
         return {**m, **self._identity(), 'status': 'DEGRADED' if self.degraded else 'OK', 'degraded': self.degraded, 'promoted': self.promoted,
                 'readOnly': self.read_only, 'layout': 'bookkeeping-graph', 'writeFloor': self.write_floor,
                 'recoveryHold': self._hold_present_or_none(), 'reconciled': self.reconciled,
-                'flushes': self.flushes, 'updates': self.updates, 'writeRevision': self.write_revision(), 'syncMode': SYNC_MODE, 'listenBacklog': LISTEN_BACKLOG}
+                'flushes': self.flushes, 'updates': self.updates, 'writeRevision': self.write_revision(), 'syncMode': SYNC_MODE, 'listenBacklog': LISTEN_BACKLOG,
+                'updateBodyLimitBytes': UPDATE_BODY_LIMIT_BYTES, 'requestStackBytes': REQUEST_STACK_BYTES}   # #2397
 
 
 # #2243 — the Host guard, #1338's rule (core/host-guard.mjs) for the executor. It binds 127.0.0.1 and asks no credential,
@@ -1564,7 +1586,24 @@ def make_handler(ex):
             if self._host_refused(drain=True):   # #2243 before the body is parsed or anything is run
                 return
             t0 = time.perf_counter()
-            raw = self.rfile.read(int(self.headers.get('content-length', 0)))
+            try:
+                n = int(self.headers.get('content-length', 0) or 0)
+            except ValueError:
+                n = 0
+            if self.path == '/update' and n > UPDATE_BODY_LIMIT_BYTES:   # #2397 refused before it is read into memory or parsed
+                left = n if n <= UPDATE_TOO_LARGE_DRAIN_MAX else 0
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1024 * 1024))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+                ex.log(self.headers.get('x-op-id'), 'update', 'REFUSED-TOO-LARGE', (time.perf_counter() - t0) * 1000, '-')
+                self.close_connection = True
+                return self._send(413, {'error': 'UPDATE_TOO_LARGE', 'applied': False, 'limitBytes': UPDATE_BODY_LIMIT_BYTES, 'bytes': n,
+                                        'reason': f'an /update body may be at most {UPDATE_BODY_LIMIT_BYTES} bytes; this one is {n}. '
+                                                  'Nothing was applied. Send it in smaller updates (#2397: a body past the limit can '
+                                                  'recurse past the request thread\'s stack and kill the executor).'})
+            raw = self.rfile.read(n)
             sha = hashlib.sha256(raw).hexdigest()
             body = raw.decode()
             op = self.headers.get('x-op-id')
@@ -1654,6 +1693,7 @@ def main(argv):
         r = ex.reconciled
         print(f'ALREADY reconciled {r["record"]}' if r['result'] == 'ALREADY'
               else f'RECONCILED {r["record"]}: allocation resumes at {r["nextPostSeq"]}', file=sys.stderr, flush=True)
+    threading.stack_size(REQUEST_STACK_BYTES)   # #2397 every request thread started from here on gets this stack
     srv = Server(('127.0.0.1', a.port), make_handler(ex))
     if a.exit_on_stdin_eof:
         def watch():
