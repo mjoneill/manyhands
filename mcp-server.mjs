@@ -3103,8 +3103,12 @@ async function residentInboxes() {
     const out = {};
     const staleMs = deliveryStaleMs();
     for (const a of (Array.isArray(agents) ? agents : []).filter((x) => x && x.deliveryMode === 'channel' && x.state === 'invited' && x.seatKey)) {
-      const list = (await apiCall('GET', `/api/deliveries?to=${encodeURIComponent(a.seatKey)}`))?.deliveries ?? [];
-      out[a.seatKey] = { deliveryMode: 'channel', ...classifyDeliveries(list, { staleMs }) };
+      // #2384 — read only the two halves classifyDeliveries counts (open, in a turn), never the whole default list:
+      // a seat whose history is all closed failures made that list 7–8 s under this read's 1.5 s bound.
+      const to = encodeURIComponent(a.seatKey);
+      const [open, inTurn] = await Promise.all([`open=1`, `inTurn=1`].map(async (f) => (await apiCall('GET', `/api/deliveries?to=${to}&${f}`))?.deliveries ?? []));
+      const byId = new Map([...open, ...inTurn].map((d) => [d?.id, d]));
+      out[a.seatKey] = { deliveryMode: 'channel', ...classifyDeliveries([...byId.values()], { staleMs }) };
     }
     return out;
   });
