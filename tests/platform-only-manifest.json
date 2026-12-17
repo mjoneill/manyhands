@@ -158,5 +158,35 @@
     "file": "tests/knowledge-extraction-entry-1810.test.mjs",
     "name": "#2256 R14p — a shared link to a PDF is read: the entry converts it here and the model reads its pages, where before it was refused as \"unsupported content type\"",
     "reason": "UNAVAILABLE: needs pdftotext and sandbox-exec, which only macOS has (a skip is not a pass)"
+  },
+  {
+    "file": "tests/builder-isolation-2387.test.mjs",
+    "name": "R0 CONTROL: without --confine-reads a file under the fake home is readable inside the sandbox",
+    "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/builder-isolation-2387.test.mjs",
+    "name": "R1 CONTENTS UNDER THE ROOT DENIED: under --confine-reads a file is unreadable, its directory unlistable, a recursive grep finds nothing; stat still works",
+    "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/builder-isolation-2387.test.mjs",
+    "name": "R2 STILL READS WHERE IT WORKS: worktree, tmp, --write-also, --read-also (file and directory); outside the root stays readable",
+    "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/builder-isolation-2387.test.mjs",
+    "name": "N0 CONTROL: without --egress-port a sandboxed connect to the non-loopback address is not stopped by the sandbox (anything but EPERM)",
+    "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/builder-isolation-2387.test.mjs",
+    "name": "N1 OUTBOUND LIMITED (decision de5f83ce, option A): with --egress-port only the relay port answers; the non-loopback connect and any other localhost server are stopped",
+    "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/builder-isolation-2387.test.mjs",
+    "name": "N3 NOTHING LOCAL BUT THE RELAY with --egress-port: seven loopback listeners NOT named anywhere all refuse (no snapshot needed), the relay answers, no name resolves",
+    "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
   }
 ]
