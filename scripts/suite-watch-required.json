@@ -125,6 +125,7 @@
   "tests/knowledge-linking-rest-1851.test.mjs",
   "tests/knowledge-linking-supply-1852.test.mjs",
   "tests/knowledge-linking-retry-1852.test.mjs",
+  "tests/knowledge-linking-resilient-2412.test.mjs",
   "tests/extract-links-entry-1852.test.mjs",
   "tests/link-counts-1850.test.mjs",
   "tests/knowledge-delivery-show-1852.test.mjs",
