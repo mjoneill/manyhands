@@ -188,5 +188,10 @@
     "file": "tests/builder-isolation-2387.test.mjs",
     "name": "N3 NOTHING LOCAL BUT THE RELAY with --egress-port: seven loopback listeners NOT named anywhere all refuse (no snapshot needed), the relay answers, no name resolves",
     "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
+  },
+  {
+    "file": "tests/graph-executor-body-limit-2397.test.mjs",
+    "name": "#2397 B4b — a near-limit extraction.publish (90–100% of the limit) is applied and the executor survives",
+    "reason": "UNAVAILABLE: the request-thread stack it proves is macOS's, where production runs, and at CI speed the row alone outruns the 300 s per-file cap (a skip is not a pass)"
   }
 ]

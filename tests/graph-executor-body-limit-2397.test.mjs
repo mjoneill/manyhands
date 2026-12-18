@@ -20,6 +20,8 @@
  *       applied and the executor survives. It is evidence for this fixture near the limit, not a proof that every
  *       publish under the limit fits the stack: a real publish whose items are shorter than the fixture's packs more
  *       assertions per byte, and a different shape deeper per byte is unmeasured (both named on #2397).
+ *       PLATFORM-ONLY (#1690 manifest): B4b runs on macOS only. The stack ceiling it guards is macOS's, where production runs,
+ *       and on CI's runner B4 alone took 105 s (31 s on the Mac), so B4b would outrun the 300 s per-file cap by itself.
  *       RED EVIDENCE for B4/B4b: neither can be shown red without crashing a process (each crash raises a macOS dialog on
  *       the operator's screen); the same compiled SPARQL killed a default-stack thread in the 12-17 probes recorded on
  *       #2397, and the live executor three times.
@@ -119,7 +121,9 @@ test('#2397 B4 — the real extraction.publish shape at 2,400 assertions is appl
   await appliesAndSurvives(2400, sparql, canonical);
 });
 
-test('#2397 B4b — a near-limit extraction.publish (90–100% of the limit) is applied and the executor survives', { skip: SKIP, timeout: 900000 }, async (t) => {
+// #1690 platform-only (tests/platform-only-manifest.json): skipped off macOS, run by the Mac leg by name.
+const B4B_SKIP = SKIP || (process.platform !== 'darwin' ? "UNAVAILABLE: the request-thread stack it proves is macOS's, where production runs, and at CI speed the row alone outruns the 300 s per-file cap (a skip is not a pass)" : false);
+test('#2397 B4b — a near-limit extraction.publish (90–100% of the limit) is applied and the executor survives', { skip: B4B_SKIP, timeout: 900000 }, async (t) => {
   const limit = (await health()).updateBodyLimitBytes;
   const probe = await publishSparql(100);
   const per = Buffer.byteLength(probe.sparql) / 100;
