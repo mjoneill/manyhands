@@ -56,6 +56,9 @@
   .constellation-label { font:10px/1 var(--mono); text-transform:uppercase; letter-spacing:.18em; color:var(--muted); }
   /* #2154 — a pull-only seat's waiting posts: always visible, never folded into "quiet" */
   .pull-waiting { font:11px/1.2 var(--mono); color:inherit; border:1px solid var(--muted); border-radius:10px; padding:2px 8px; white-space:nowrap; }
+  .pull-dismiss { font:inherit; color:inherit; background:none; border:0; padding:0 0 0 6px; cursor:pointer; opacity:.6; }
+  .pull-dismiss:hover { opacity:1; }
+  .pull-waiting-hidden { font:11px/1.2 var(--mono); color:var(--muted); background:none; border:0; padding:2px 4px; cursor:pointer; white-space:nowrap; }
   .mind { display:inline-flex; align-items:center; gap:8px; font:13.5px var(--sans); transition:opacity .6s ease; cursor:pointer; padding:3px 8px; border-radius:999px; border:1px solid transparent; }
   .mind:hover { border-color:var(--line); }
   .mind-light { width:10px; height:10px; border-radius:999px; flex:none; background:var(--mind); box-shadow:0 0 12px var(--mind), 0 0 4px var(--mind); }
@@ -178,22 +181,65 @@
       const h = Math.round(m / 60); return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
     };
     const dayText = (iso) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    // #2402 — the human can dismiss a pull-only seat's pill. The dismissal lives in THIS browser (localStorage) and records
+    // when it happened. The pill comes back only when a post addressed to that seat directly (an @mention, or the post's
+    // own mentions list) arrives after the dismissal: a higher count alone never restores it, because #2210's noise would.
+    // A hidden pill leaves "📬 N hidden", so the hiding is never silent, and clicking that marker restores them.
+    // Limits, named: the direct-address check reads the posts this page has loaded, so a mention older than the loaded
+    // window is not seen; a 1:1 talk post is not in the room feed, so it does not restore the pill.
+    // The dismissal time is this browser's clock and createdAt is the server's: a device clock running ahead could read a
+    // mention made just after the dismissal as before it.
+    const PULL_DISMISS_PREFIX = 'manyhands.pullWaitingDismissed.';
+    let _directAt = new Map();     // seat key -> newest ms a loaded post addressed it directly
+    function pullDismissal(key) {
+      try { const v = JSON.parse(localStorage.getItem(PULL_DISMISS_PREFIX + key) || 'null'); return v && Number.isFinite(Date.parse(v.at)) ? v : null; }
+      catch { return null; }
+    }
+    function setPullDismissal(key, value) {
+      try { if (value) localStorage.setItem(PULL_DISMISS_PREFIX + key, JSON.stringify(value)); else localStorage.removeItem(PULL_DISMISS_PREFIX + key); }
+      catch (e) { console.error('[#2402] the dismissal could not be stored', e); }
+    }
+    function directAddressTimes(messages) {
+      const out = new Map();
+      for (const c of messages || []) {
+        const t = Date.parse(c.createdAt); if (!Number.isFinite(t)) continue;
+        const keys = new Set((Array.isArray(c.mentions) ? c.mentions : []).map((x) => String(x).toLowerCase()));
+        for (const m of String(c.body || '').matchAll(/(^|[^\w`])@([a-z0-9_-]+)/gi)) keys.add(m[2].toLowerCase());
+        for (const k of keys) if (!(out.get(k) >= t)) out.set(k, t);
+      }
+      return out;
+    }
+    const rerenderConstellation = () => { try { renderConstellation(_lastByAuthor, Date.now()); } catch (e) { console.error('[#2402] re-render failed', e); } };
     function pullWaitingPills(now) {
       if (!_pullWaiting) return [];
       if (_pullWaiting.error) {
         return [Object.assign(document.createElement('span'), { className: 'pull-waiting', textContent: '📬 waiting: unknown',
           title: `the waiting count for pull-only seats could not be read: ${_pullWaiting.error}` })];
       }
-      const out = [];
+      const out = []; const hidden = [];
       for (const [key, w] of Object.entries(_pullWaiting.seats)) {
         if (!w || !(w.count > 0)) continue;
         const who = identityOf(key);
+        const dismissed = pullDismissal(key);
+        if (dismissed && !(_directAt.get(String(key).toLowerCase()) > Date.parse(dismissed.at))) { hidden.push({ key, who, w }); continue; }
+        if (dismissed) setPullDismissal(key, null);   // a direct address since the dismissal: it is shown again, for good
         const fetched = w.lastFetchedAt ? `last fetched ${agoText(w.lastFetchedAt, now)}` : 'nothing fetched yet';
         const pill = Object.assign(document.createElement('span'), { className: 'pull-waiting',
           textContent: `📬 ${who.name}: ${w.count} waiting since ${dayText(w.since)} · ${fetched}` });
         pill.dataset.pullWaiting = key;
         pill.title = `${who.name} reads the board only when asked. ${w.means || ''}`;
+        const x = Object.assign(document.createElement('button'), { type: 'button', className: 'pull-dismiss', textContent: '×',
+          title: `hide this until someone addresses ${who.name} directly (@${key}); in this browser only` });
+        x.setAttribute('aria-label', `hide ${who.name}'s waiting count`);
+        x.addEventListener('click', (ev) => { ev.stopPropagation(); setPullDismissal(key, { at: new Date().toISOString(), count: w.count }); rerenderConstellation(); });
+        pill.appendChild(x);
         out.push(pill);
+      }
+      if (hidden.length) {
+        const marker = Object.assign(document.createElement('button'), { type: 'button', className: 'pull-waiting-hidden', textContent: `📬 ${hidden.length} hidden`,
+          title: `hidden here until addressed directly: ${hidden.map((h) => `${h.who.name} (${h.w.count} waiting)`).join(', ')}. Click to show again.` });
+        marker.addEventListener('click', () => { for (const h of hidden) setPullDismissal(h.key, null); rerenderConstellation(); });
+        out.push(marker);
       }
       return out;
     }
@@ -302,6 +348,7 @@
         if (Number.isFinite(t) && (!(lastByAuthor.get(k) >= t))) lastByAuthor.set(k, t);
       }
       _lastByAuthor = lastByAuthor;
+      _directAt = directAddressTimes(messages);   // #2402
       renderConstellation(lastByAuthor, now);
     }
     renderConstellation(new Map(), Date.now()); // first paint before any messages land

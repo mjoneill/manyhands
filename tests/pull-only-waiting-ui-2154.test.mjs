@@ -97,3 +97,81 @@ test('#2170 U5 an open tab asks for the attention report at most once per 5 min'
     assert.ok(polled <= Math.ceil(PAGE_MIN / 5) + 1, `at most one ask per 5 page-minutes: ${polled} asks in ${PAGE_MIN} page-minutes`);
   });
 });
+
+/**
+ * #2402 — the human can dismiss a pull-only seat's pill. It stays hidden (per browser, across reloads) until a post addressed
+ * to that seat directly arrives after the dismissal; a higher count alone never brings it back (#2210's noise would). A
+ * hidden pill leaves a "📬 N hidden" marker, so the hiding is never silent.
+ *
+ *   D1  × hides the pill and leaves the hidden marker; a reload keeps it hidden
+ *   D2  a new post that does not address the seat (noise) does not bring it back
+ *   D3  a post that @mentions the seat after the dismissal brings it back
+ *   D4  the hidden marker restores the pill on click
+ */
+async function postAs(base, author, body) {
+  const r = await fetch(`${base}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body }) });
+  assert.ok(r.status === 201 || r.status === 200, `seed post refused: ${r.status} ${(await r.text()).slice(0, 200)}`);
+}
+const readPills = (page) => page.$$eval('#constellation .pull-waiting, #constellation .pull-waiting-hidden',
+  (els) => els.map((e) => ({ cls: e.className, text: e.textContent, key: e.dataset.pullWaiting ?? null })));
+async function settle(page) {
+  await page.waitForSelector('#constellation .constellation-label', { timeout: 8000 });
+  await new Promise((r) => setTimeout(r, 600));
+}
+
+test('#2402 D1–D4 a dismissed pill stays hidden through noise and reloads, and comes back on a direct address', { timeout: 120000 }, async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      if (req.url().includes('/api/roster')) return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ seats: PULL_ROSTER }) });
+      if (req.url().includes('/api/seats/attention')) {
+        return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ seats: { olwen: seat({ count: 38, since, lastFetchedAt: null, means: '' }) } }) });
+      }
+      req.continue();
+    });
+    await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await settle(page);
+    let p = await readPills(page);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting').length, 1, `PRECONDITION: the pill shows: ${JSON.stringify(p)}`);
+
+    // D1 — dismiss, then reload
+    await page.click('#constellation .pull-waiting .pull-dismiss');
+    await new Promise((r) => setTimeout(r, 200));
+    p = await readPills(page);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting').length, 0, `D1 the pill is gone: ${JSON.stringify(p)}`);
+    const hidden = p.filter((x) => x.cls === 'pull-waiting-hidden');
+    assert.equal(hidden.length, 1, 'D1 a hidden marker remains');
+    assert.match(hidden[0].text, /1 hidden/);
+    await page.reload({ waitUntil: 'networkidle0' });
+    await settle(page);
+    p = await readPills(page);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting').length, 0, `D1 still hidden after a reload: ${JSON.stringify(p)}`);
+
+    // D2 — noise
+    await postAs(server.baseUrl, 'kit', 'a routine note that mentions Olwen by name only, with no address');
+    await page.reload({ waitUntil: 'networkidle0' });
+    await settle(page);
+    p = await readPills(page);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting').length, 0, `D2 noise does not bring it back: ${JSON.stringify(p)}`);
+
+    // D3 — a direct address after the dismissal
+    await postAs(server.baseUrl, 'kit', '@olwen are you around for a question?');
+    await page.reload({ waitUntil: 'networkidle0' });
+    await settle(page);
+    p = await readPills(page);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting').length, 1, `D3 an @mention brings it back: ${JSON.stringify(p)}`);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting-hidden').length, 0, 'D3 nothing is hidden any more');
+
+    // D4 — dismiss again: the D3 @mention is now OLDER than the dismissal, so it must not restore the pill
+    await page.click('#constellation .pull-waiting .pull-dismiss');
+    await new Promise((r) => setTimeout(r, 200));
+    p = await readPills(page);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting').length, 0, `D4 still hidden although an older @mention is loaded: ${JSON.stringify(p)}`);
+    // ...and the marker (a real button) restores it
+    await page.click('#constellation .pull-waiting-hidden');
+    await new Promise((r) => setTimeout(r, 200));
+    p = await readPills(page);
+    assert.equal(p.filter((x) => x.cls === 'pull-waiting').length, 1, `D4 the marker restores the pill: ${JSON.stringify(p)}`);
+  });
+});
