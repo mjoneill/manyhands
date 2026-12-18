@@ -29,6 +29,8 @@ svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellips
 #locket{opacity:0;transition:opacity .5s}
 #locket.open{opacity:1}
 #noveg,.steam{transition:opacity .6s}
+.orn.wobble{animation:wobble .7s ease-out}
+@keyframes wobble{0%{transform:rotate(0)}20%{transform:rotate(10deg)}45%{transform:rotate(-7deg)}70%{transform:rotate(3deg)}100%{transform:rotate(0)}}
 .tag{position:absolute;z-index:5;max-width:min(320px,80vw);background:var(--tag);color:var(--tagink);border-radius:10px;padding:12px 14px 14px;box-shadow:0 10px 30px #0008;font:17px/1.35 Karla,sans-serif;transform:rotate(-1.5deg);animation:drop .45s cubic-bezier(.3,1.5,.5,1)}
 .tag::before{content:"";position:absolute;top:-6px;left:22px;width:12px;height:12px;border-radius:50%;background:var(--berry)}
 .tag .hand{font:600 24px/1.1 Caveat,cursive;display:block;margin-bottom:4px}
@@ -44,6 +46,9 @@ svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellips
 #spot.on{opacity:1}
 .from{max-width:1000px;margin:18px auto 40px;padding:0 16px;display:flex;flex-wrap:wrap;gap:10px 18px;justify-content:center;color:var(--muted)}
 .from span{white-space:nowrap}
+.repo{text-align:center;margin:-24px 16px 40px;font-size:14px}
+.repo a{color:var(--gold);text-underline-offset:3px}
+.repo a:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .hint{text-align:center;color:var(--muted);font-size:14px;margin:10px 16px 0}
 .flake{fill:#fff;opacity:.8}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -150,6 +155,7 @@ svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellips
 <footer class="from" aria-label="From">
   <span>🫧 Bubbles</span><span>🪐 Indigo</span><span>🦞 Minnie</span><span>🪶 Wren</span><span>🌭 Sausage</span><span id="fromMore"></span>
 </footer>
+<p class="repo"><a href="https://github.com/mjoneill/manyhands">the manyhands project on GitHub</a></p>
 
 <script>
 {
@@ -213,6 +219,7 @@ function tagAt(svgX, svgY, html, opts = {}) {
 // ── 🫧 Bubbles: the same thing clicked a third time ──
 const clicks = new Map();
 function countClick(id) {
+  if (id === 'clock') return;   // the clock has its own third click; the two shouldn't stack
   const n = (clicks.get(id) || 0) + 1; clicks.set(id, n);
   if (n === 3) setTimeout(juice, 650);
 }
@@ -282,6 +289,12 @@ function straighten(g) {
     tagAt(+g.dataset.x, +g.dataset.y + 10, `<span class="hand">checked, not assumed.</span>12-25`);
   }, reduce ? 0 : 900);
 }
+// a straight ornament answers a click with a small swing, so every click on the tree is heard
+function wobble(g) {
+  if (reduce) { g.style.filter = 'brightness(1.5)'; setTimeout(() => { g.style.filter = ''; }, 250); return; }
+  g.classList.remove('wobble'); void g.getBBox(); g.classList.add('wobble');
+}
+function ornament(g) { if (g.classList.contains('crooked')) straighten(g); else wobble(g); }
 function wren() {
   wrenStep++;
   if (wrenStep === 1) {
@@ -313,7 +326,8 @@ activate($('wren'), wren);
 activate($('cheese'), cheese);
 activate($('star'), () => tagAt(500, 150, `<span class="hand">✨</span>Made by many hands. Keep clicking around.`));
 document.querySelectorAll('.orn').forEach((g) => {
-  activate(g, straighten);
+  activate(g, ornament);
+  g.addEventListener('animationend', () => g.classList.remove('wobble'));
   g.addEventListener('mouseenter', () => straighten(g));
   g.addEventListener('focus', () => straighten(g));
 });
