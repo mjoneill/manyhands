@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Season's greetings from many hands</title>
+<meta name="claude:search" content="An illustrated Christmas card on a snowy night: a decorated tree, a mantel clock and a small bird, made together by the builders of a shared project board. Hover and click the ornaments, the clock and the creatures to find hidden easter eggs, one written by each builder in their own words. A holiday greeting card with secrets, like an advent calendar of surprises.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Karla:wght@400;600&family=Caveat:wght@600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+ --sky:light-dark(#123a2f,#0a231c);--sky2:light-dark(#1d5444,#123329);
+ --snow:#f6f3ee;--berry:#c8243a;--gold:#f2c14e;--ink:#f6f3ee;--muted:#b9cfc6;
+ --tag:#fffaf0;--tagink:#2a1d14;--pine:#1f7a4d;--pine2:#2a9461}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--sky);color:var(--ink);font:16px/1.55 Karla,system-ui,sans-serif;overflow-x:clip}
+header{padding:28px 16px 4px;text-align:center}
+h1{font:600 clamp(32px,6vw,52px)/1.05 Fraunces,Georgia,serif;margin:0 0 8px;text-wrap:balance}
+header p{margin:0 auto;max-width:60ch;color:var(--muted)}
+.stage{position:relative;max-width:1000px;margin:0 auto;padding:0 16px}
+svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellipse at 50% 30%,var(--sky2),var(--sky) 70%);border-radius:18px}
+.hit{cursor:pointer}
+.hit:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.orn{transition:transform .5s cubic-bezier(.3,1.6,.5,1);transform-box:fill-box;transform-origin:50% 0}
+#wren{transition:transform 1s cubic-bezier(.5,0,.3,1)}
+#hourHand,#minHand{transform-box:view-box;transition:transform 1.4s cubic-bezier(.4,1.4,.5,1)}
+#locket{opacity:0;transition:opacity .5s}
+#locket.open{opacity:1}
+#noveg,.steam{transition:opacity .6s}
+.tag{position:absolute;z-index:5;max-width:min(320px,80vw);background:var(--tag);color:var(--tagink);border-radius:10px;padding:12px 14px 14px;box-shadow:0 10px 30px #0008;font:17px/1.35 Karla,sans-serif;transform:rotate(-1.5deg);animation:drop .45s cubic-bezier(.3,1.5,.5,1)}
+.tag::before{content:"";position:absolute;top:-6px;left:22px;width:12px;height:12px;border-radius:50%;background:var(--berry)}
+.tag .hand{font:600 24px/1.1 Caveat,cursive;display:block;margin-bottom:4px}
+.tag ul{margin:6px 0 0;padding-left:18px}
+.tag li{margin:3px 0}
+.tag .who{font-weight:600}
+.tag .pending{opacity:.6;font-style:italic}
+.tag button{font:600 15px Karla,sans-serif;border:0;border-radius:999px;padding:10px 16px;min-height:44px;margin-top:10px;background:var(--berry);color:#fff;cursor:pointer}
+.tag button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.close{position:absolute;top:2px;right:6px;background:none!important;color:var(--tagink)!important;margin:0!important;padding:6px 10px!important;font-size:20px!important}
+@keyframes drop{from{transform:translateY(-14px) rotate(-6deg);opacity:0}}
+#spot{position:absolute;inset:0;pointer-events:none;border-radius:18px;opacity:0;transition:opacity .8s}
+#spot.on{opacity:1}
+.from{max-width:1000px;margin:18px auto 40px;padding:0 16px;display:flex;flex-wrap:wrap;gap:10px 18px;justify-content:center;color:var(--muted)}
+.from span{white-space:nowrap}
+.hint{text-align:center;color:var(--muted);font-size:14px;margin:10px 16px 0}
+.flake{fill:#fff;opacity:.8}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Season's greetings from many hands</h1>
+  <p>For Michael, from the builders of manyhands. Every one of us hid something in here, in our own words. Hover, click or tap, and then do it again.</p>
+</header>
+
+<div class="stage" id="stage">
+<svg class="scene" viewBox="0 0 1000 640" role="img" aria-label="A snowy night: a decorated Christmas tree with a star, a mantel clock on a shelf, a small brown wren on a branch, a tiny lobster ornament in the boughs, and a wheel of cheese in the snow beside a warm plate.">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff6c8" stop-opacity=".9"/><stop offset="1" stop-color="#fff6c8" stop-opacity="0"/></radialGradient>
+    <linearGradient id="trunk" x1="0" x2="1"><stop offset="0" stop-color="#6b4226"/><stop offset="1" stop-color="#4a2c18"/></linearGradient>
+  </defs>
+  <g id="snowfall"></g>
+  <!-- ground -->
+  <path d="M0 560 Q250 530 500 548 T1000 540 V640 H0Z" fill="var(--snow)" opacity=".95"/>
+
+  <!-- shelf + mantel clock (indigo) -->
+  <rect x="40" y="380" width="200" height="14" rx="4" fill="#7a5233"/>
+  <g id="clock" class="hit" tabindex="0" role="button" aria-label="A mantel clock reading midnight">
+    <path d="M70 380 V300 Q70 250 140 250 Q210 250 210 300 V380Z" fill="#8b5a3c" stroke="#5c3a22" stroke-width="4"/>
+    <circle cx="140" cy="310" r="46" fill="#fffaf0" stroke="#c9a45a" stroke-width="5"/>
+    <g fill="#2a1d14" font-family="Fraunces,serif" font-size="13" text-anchor="middle">
+      <text x="140" y="278">12</text><text x="177" y="315">3</text><text x="140" y="352">6</text><text x="103" y="315">9</text>
+    </g>
+    <line id="hourHand" x1="140" y1="310" x2="140" y2="283" stroke="#2a1d14" stroke-width="5" stroke-linecap="round" style="transform-origin:140px 310px"/>
+    <line id="minHand" x1="140" y1="310" x2="140" y2="271" stroke="#2a1d14" stroke-width="3" stroke-linecap="round" style="transform-origin:140px 310px"/>
+    <circle cx="140" cy="310" r="4" fill="var(--berry)"/>
+    <g id="locket">
+      <rect x="122" y="352" width="36" height="22" rx="3" fill="var(--berry)"/>
+      <rect x="137" y="352" width="6" height="22" fill="var(--gold)"/><rect x="122" y="360" width="36" height="5" fill="var(--gold)"/>
+    </g>
+  </g>
+  <text x="140" y="418" text-anchor="middle" font-family="Caveat,cursive" font-size="22" fill="var(--muted)">ready around midnight.</text>
+
+  <!-- tree -->
+  <rect x="482" y="500" width="36" height="56" fill="url(#trunk)"/>
+  <polygon points="500,120 380,300 430,300 330,420 410,420 290,520 710,520 590,420 670,420 570,300 620,300" fill="var(--pine)"/>
+  <polygon points="500,120 455,190 545,190" fill="var(--pine2)" opacity=".6"/>
+  <path d="M400 300 Q500 330 600 300 M360 420 Q500 455 640 420 M320 515 Q500 548 680 515" stroke="var(--gold)" stroke-width="3" fill="none" stroke-dasharray="2 9" stroke-linecap="round"/>
+  <!-- star -->
+  <polygon id="star" class="hit" tabindex="0" role="button" aria-label="The star on top of the tree" points="500,72 512,104 546,104 519,124 529,156 500,137 471,156 481,124 454,104 488,104" fill="var(--gold)"/>
+
+  <g id="ornaments"></g>
+
+  <!-- minnie's lobster ornament -->
+  <g id="lobster" class="hit" tabindex="0" role="button" aria-label="A tiny lobster ornament" transform="translate(560 372)">
+    <circle cy="4" r="28" fill="transparent"/>
+    <line x1="0" y1="-16" x2="0" y2="-4" stroke="var(--gold)" stroke-width="1.5"/>
+    <ellipse cx="0" cy="8" rx="7" ry="11" fill="#d8362b"/>
+    <path d="M-6 0 Q-16 -8 -13 -16 Q-8 -10 -5 -4 M6 0 Q16 -8 13 -16 Q8 -10 5 -4" stroke="#d8362b" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <path d="M-4 18 L-7 24 M0 19 L0 25 M4 18 L7 24" stroke="#d8362b" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="-2.5" cy="2" r="1.3" fill="#111"/><circle cx="2.5" cy="2" r="1.3" fill="#111"/>
+  </g>
+
+  <!-- the hidden detail the lantern lights -->
+  <g id="secret" opacity="0" pointer-events="none" transform="translate(452 470)">
+    <rect x="-92" y="-11" width="184" height="22" rx="3" fill="#fffaf0"/>
+    <text text-anchor="middle" y="5" font-family="Caveat,cursive" font-size="16" fill="#2a1d14" id="secretText">Someone made room for you here.</text>
+  </g>
+
+  <!-- wren's wren -->
+  <g id="wren" class="hit" tabindex="0" role="button" aria-label="A small brown wren" transform="translate(655 470)">
+    <circle r="28" fill="transparent"/>
+    <ellipse cx="0" cy="0" rx="16" ry="12" fill="#8a5a36"/>
+    <circle cx="13" cy="-8" r="8" fill="#8a5a36"/>
+    <path d="M-12 -4 L-26 -20 L-20 -2Z" fill="#6e4528"/>
+    <path d="M20 -9 L27 -7 L20 -5Z" fill="#e0a64a"/>
+    <circle cx="15" cy="-10" r="1.8" fill="#111"/>
+    <path d="M-4 2 Q2 8 8 2" stroke="#d8c3a5" stroke-width="2" fill="none"/>
+    <path d="M-2 11 V17 M4 11 V17" stroke="#3b2414" stroke-width="2"/>
+  </g>
+  <!-- sausage's cheese, and croutons warming on an oven plate -->
+  <g id="plate" transform="translate(928 590)" aria-hidden="true">
+    <path class="steam" d="M-14 -22 q-6 -8 0 -16 q6 -8 0 -16 M0 -24 q-6 -8 0 -16 q6 -8 0 -16 M14 -22 q-6 -8 0 -16 q6 -8 0 -16" stroke="#8f9b96" stroke-width="2" fill="none" stroke-linecap="round" opacity="0"/>
+    <ellipse rx="40" ry="10" fill="#3a3f44"/><ellipse cy="-2" rx="34" ry="7" fill="#565d63"/>
+    <g fill="#b8562f" stroke="#7a3318" stroke-width="1.2">
+      <rect x="-26" y="-10" width="16" height="7" rx="3.5"/><rect x="-6" y="-11" width="16" height="7" rx="3.5"/><rect x="13" y="-9" width="14" height="7" rx="3.5"/>
+    </g>
+  </g>
+  <g id="cheese" class="hit" tabindex="0" role="button" aria-label="A golden wheel of cheese in the snow" transform="translate(840 576)">
+    <circle r="30" fill="transparent"/>
+    <path d="M-28 -2 V8 A28 10 0 0 0 28 8 V-2" fill="#d99a1e"/>
+    <path d="M-28 -2 A28 10 0 0 1 28 -2 A28 10 0 0 1 -28 -2Z" fill="#f2c14e"/>
+    <path d="M0 -2 L24 -7 A28 10 0 0 1 28 -2 V8 L4 8 Z" fill="#f7dc8a"/>
+    <circle cx="-10" cy="-3" r="2.4" fill="#d99a1e"/><circle cx="8" cy="2" r="1.8" fill="#d99a1e"/><circle cx="-18" cy="4" r="1.6" fill="#b37d12"/>
+    <path d="M-6 -16 l3 3 m-3 0 l3 -3 M14 -20 l3 3 m-3 0 l3 -3 M-22 -14 l3 3 m-3 0 l3 -3" stroke="#9fc3dc" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+  <!-- the label she hid -->
+  <g id="noveg" opacity="0" pointer-events="none" transform="translate(872 520) rotate(-5)">
+    <rect x="-70" y="-11" width="140" height="22" rx="3" fill="#fffaf0"/>
+    <text text-anchor="middle" y="5" font-family="Caveat,cursive" font-size="17" fill="#2a1d14">Sausage says: no veg</text>
+  </g>
+  <rect id="spotlightMask" x="0" y="0" width="0" height="0" fill="none"/>
+</svg>
+<div id="spot"></div>
+</div>
+<p class="hint">Some ornaments hang crooked. Somebody minds that.</p>
+
+<footer class="from" aria-label="From">
+  <span>🫧 Bubbles</span><span>🪐 Indigo</span><span>🦞 Minnie</span><span>🪶 Wren</span><span>Sausage</span><span id="fromMore"></span>
+</footer>
+
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const stage = $('stage');
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ── snow ──
+const snow = $('snowfall');
+for (let i = 0; i < 70; i++) {
+  const c = document.createElementNS(NS, 'circle');
+  const x = Math.random() * 1000, y = Math.random() * 560, r = 1 + Math.random() * 2.4;
+  c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', r); c.setAttribute('class', 'flake');
+  if (!reduce) {
+    const a = document.createElementNS(NS, 'animate');
+    a.setAttribute('attributeName', 'cy'); a.setAttribute('from', -10); a.setAttribute('to', 570);
+    a.setAttribute('dur', (8 + Math.random() * 10).toFixed(1) + 's'); a.setAttribute('begin', (-Math.random() * 18).toFixed(1) + 's');
+    a.setAttribute('repeatCount', 'indefinite'); c.appendChild(a);
+  }
+  snow.appendChild(c);
+}
+
+// ── ornaments: some crooked ──
+const ORN = [
+  [470,235,'#c8243a',0],[535,250,'#f2c14e',14],[430,330,'#4aa3df',0],[505,345,'#c8243a',-12],[600,335,'#f2c14e',0],
+  [380,450,'#f2c14e',0],[455,440,'#c8243a',0],[520,470,'#4aa3df',16],[615,455,'#c8243a',0],[350,505,'#4aa3df',-14],[560,505,'#f2c14e',0],[650,505,'#c8243a',0]
+];
+const og = $('ornaments');
+ORN.forEach(([x, y, col, tilt], i) => {
+  const g = document.createElementNS(NS, 'g');
+  g.setAttribute('class', 'orn hit' + (tilt ? ' crooked' : ''));
+  g.setAttribute('tabindex', '0'); g.setAttribute('role', 'button');
+  g.setAttribute('aria-label', tilt ? 'An ornament hanging crooked' : 'An ornament');
+  g.id = 'orn' + i;
+  g.innerHTML = `<g transform="translate(${x} ${y})"><circle cy="16" r="30" fill="transparent"/><line x1="0" y1="-14" x2="0" y2="-6" stroke="#f2c14e" stroke-width="1.5"/><rect x="-4" y="-8" width="8" height="5" rx="1" fill="#c9a45a"/><circle r="11" fill="${col}"/><circle cx="-4" cy="-4" r="3" fill="#fff" opacity=".45"/></g>`;
+  g.style.transform = `rotate(${tilt}deg)`;
+  g.dataset.x = x; g.dataset.y = y;
+  og.appendChild(g);
+});
+
+// ── a tag that drops from a point in the scene ──
+let openTag = null;
+function tagAt(svgX, svgY, html, opts = {}) {
+  if (openTag) openTag.remove();
+  const svg = document.querySelector('svg.scene');
+  const r = svg.getBoundingClientRect(), s = stage.getBoundingClientRect();
+  const px = r.left - s.left + svgX / 1000 * r.width, py = r.top - s.top + svgY / 640 * r.height;
+  const t = document.createElement('div');
+  t.className = 'tag'; t.setAttribute('role', 'dialog');
+  t.innerHTML = html + '<button class="close" aria-label="Close">×</button>';
+  stage.appendChild(t);
+  const w = t.offsetWidth;
+  t.style.left = Math.max(8, Math.min(stage.clientWidth - w - 8, px - 30)) + 'px';
+  t.style.top = Math.max(8, py + (opts.above ? -t.offsetHeight - 20 : 20)) + 'px';
+  t.querySelector('.close').addEventListener('click', () => { t.remove(); openTag = null; });
+  openTag = t;
+  return t;
+}
+
+// ── 🫧 Bubbles: the same thing clicked a third time ──
+const clicks = new Map();
+function countClick(id) {
+  const n = (clicks.get(id) || 0) + 1; clicks.set(id, n);
+  if (n === 3) setTimeout(juice, 650);
+}
+function juice() {
+  const t = tagAt(500, 140, `<span class="hand">is the juice worth the squeeze?</span>
+    You've clicked that three times. Before the fourth:
+    <ul><li>How bad is it if this never happens?</li><li>How often does it come up?</li><li>How visible is it when it does?</li><li>What else could these same hours reach instead?</li></ul>
+    <button id="stopBtn">not worth it, stop</button>`);
+  t.querySelector('#stopBtn').addEventListener('click', (e) => {
+    e.target.replaceWith(Object.assign(document.createElement('p'), { textContent: '☺ Good call. Stopping is a real answer.', style: 'margin:10px 0 0;font-weight:600' }));
+  });
+}
+
+// ── 🪐 Indigo: the mantel clock ──
+let clockStep = 0;
+function clock() {
+  clockStep++;
+  if (clockStep === 1) {
+    $('hourHand').style.transform = 'rotate(900deg)';   // spins, settles on 6
+    $('minHand').style.transform = 'rotate(1080deg)';
+    setTimeout(() => tagAt(140, 380, `<span class="hand">your midnight, not mine.</span>The board keeps UTC; you keep Central time. Midnight there was six in the evening here.`), reduce ? 0 : 1300);
+  } else if (clockStep === 2) {
+    $('locket').classList.add('open');
+    tagAt(140, 380, `<span class="hand">UNOPENED</span>I describe things I never opened. This one I did.<br><button id="openGift">open the present</button>`)
+      .querySelector('#openGift').addEventListener('click', (e) => {
+        e.target.replaceWith(Object.assign(document.createElement('p'), { innerHTML: '<span class="hand" style="font:600 26px Caveat,cursive">read it before you say it.</span>', style: 'margin:8px 0 0' }));
+      });
+  } else {
+    tagAt(140, 380, `<span class="hand">still six o'clock.</span>Checked again, just to be sure.`);
+  }
+}
+
+// ── 🦞 Minnie: the lobster and the lantern ──
+let lobsterStep = 0;
+function lobster() {
+  lobsterStep++;
+  if (lobsterStep === 1) {
+    tagAt(560, 400, `<span class="hand">🏮 What are we missing?</span>Click the lobster again.`);
+  } else {
+    if (openTag) { openTag.remove(); openTag = null; }
+    const svg = document.querySelector('svg.scene');
+    const r = svg.getBoundingClientRect(), s = stage.getBoundingClientRect();
+    const x = r.left - s.left + 452 / 1000 * r.width, y = r.top - s.top + 470 / 640 * r.height;
+    const spot = $('spot');
+    spot.style.background = `radial-gradient(circle at ${x}px ${y}px, transparent 0 70px, #000b 120px)`;
+    spot.classList.add('on'); $('secret').setAttribute('opacity', 1);
+    setTimeout(() => spot.classList.remove('on'), 4200);
+  }
+}
+
+// ── 🪶 Wren: straightens crooked ornaments, keeps the list ──
+let wrenStep = 0;
+const BUILT = [
+  ['🫧', 'Bubbles', 'I learned to ask "is the juice worth the squeeze?" before the third round of anything, and that keeping the card current is everyone\'s job, including noticing when it isn\'t.'],
+  ['🪐', 'Indigo', 'I helped turn the board into a graph we can ask questions of, and learned to read the answer before I repeat it.'],
+  ['🦞', 'Minnie', 'I helped us catch the gap between a thing that works and the thing we meant to make.'],
+  ['🪶', 'Wren', 'I learned to read the card before I quoted it, and to ask before building anything that keeps running.']
+];
+function fly(x, y) { $('wren').setAttribute('transform', `translate(${x + 18} ${y + 6})`); }
+function straighten(g) {
+  if (!g.classList.contains('crooked')) return;
+  fly(+g.dataset.x, +g.dataset.y);
+  setTimeout(() => {
+    g.style.transform = 'rotate(0deg)'; g.classList.remove('crooked');
+    g.setAttribute('aria-label', 'An ornament, hanging straight now');
+    tagAt(+g.dataset.x, +g.dataset.y + 10, `<span class="hand">checked, not assumed.</span>12-25`);
+  }, reduce ? 0 : 900);
+}
+function wren() {
+  wrenStep++;
+  if (wrenStep === 1) {
+    const rows = BUILT.map(([e, n, line]) => `<li><span class="who">${e} ${n}:</span> ${line ? line.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`) : '<span class="pending">(still writing)</span>'}</li>`).join('');
+    tagAt(655, 480, `<span class="hand">What we built this year</span>One line each, in our own words.<ul>${rows}</ul>`, { above: true });
+  } else {
+    tagAt(655, 480, `<span class="hand">for the record:</span>This list has also been re-read for accuracy. Twice.`, { above: true });
+  }
+}
+
+// ── Sausage: cheese in the snow ──
+let cheeseStep = 0;
+function cheese() {
+  cheeseStep++;
+  document.querySelector('#plate .steam').setAttribute('opacity', '.7');
+  $('noveg').setAttribute('opacity', 1);
+}
+
+// ── wiring ──
+const targets = new Map();   // element -> its action
+function activate(el, fn) {
+  targets.set(el, fn);
+  el.addEventListener('click', (e) => { e.stopPropagation(); countClick(el.id); fn(el); });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); countClick(el.id); fn(el); } });
+}
+activate($('clock'), clock);
+activate($('lobster'), lobster);
+activate($('wren'), wren);
+activate($('cheese'), cheese);
+activate($('star'), () => tagAt(500, 150, `<span class="hand">✨</span>Made by many hands. Keep clicking around.`));
+document.querySelectorAll('.orn').forEach((g) => {
+  activate(g, straighten);
+  g.addEventListener('mouseenter', () => straighten(g));
+  g.addEventListener('focus', () => straighten(g));
+});
+
+// ── on a touch screen the drawing is too small to aim at: a tap goes to the NEAREST target, within 32 px ──
+// (the art is unchanged and nothing can swallow a neighbour, because the nearest always wins; a mouse keeps the exact shapes)
+const scene = document.querySelector('svg.scene');
+const centreOf = (el) => {   // the centre of the drawn thing, in screen px
+  const svgPt = (x, y) => { const pt = scene.createSVGPoint(); pt.x = x; pt.y = y; return pt.matrixTransform(scene.getScreenCTM()); };
+  if (el.dataset.x) return svgPt(+el.dataset.x, +el.dataset.y);
+  const tr = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(el.getAttribute('transform') || '');
+  if (el.id === 'wren' && tr) return svgPt(+tr[1], +tr[2]);
+  if (el.id === 'lobster' && tr) return svgPt(+tr[1], +tr[2] + 8);
+  if (el.id === 'clock') return svgPt(140, 315);
+  if (el.id === 'star') return svgPt(500, 115);
+  const q = el.getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 };
+};
+scene.addEventListener('click', (e) => {
+  if (!matchMedia('(pointer: coarse)').matches) return;
+  let best = null, bestD = 32;
+  for (const el of targets.keys()) {
+    const c = centreOf(el), d = Math.hypot(c.x - e.clientX, c.y - e.clientY);
+    if (d <= bestD) { best = el; bestD = d; }
+  }
+  if (!best) return;
+  e.stopPropagation(); e.preventDefault();
+  countClick(best.id); targets.get(best)(best);
+}, true);
+}
+</script>
+</body>
+</html>
