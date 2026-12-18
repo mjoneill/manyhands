@@ -531,7 +531,7 @@ export function staticCheck(sparql, opId) {
 export const RECORD_V = 2;   // 2: memory.revise records the identity it replaces (a MemoryRevision node)
 /** #1905 — a hand link's reason is one line: the line the claim would add to the card. */
 export const ATTACH_REASON_MAX = 300;
-export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen']);
+export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen']);
 
 const RS = 'https://scrumboard.local/ns#';
 const RSC = 'https://schema.org/';
@@ -586,6 +586,9 @@ export const LOGBORN_TERMS = Object.freeze({
   // #1810 — the knowledge-extraction service (core/knowledge-extraction.mjs). An Assertion is an RDF 1.2 REIFIER: the
   // quoted triple is a term under rdf:reifies, never a fact; ASK on the bare triple stays false by construction.
   Assertion: `${RS}Assertion`, SourceVersion: `${RS}SourceVersion`, RejectedProposal: `${RS}RejectedProposal`, ExtractionReport: `${RS}ExtractionReport`,
+  // #2396 — a large run's parts write their claims and rejections under these types; the run's finalising publish retypes
+  // them to Assertion / RejectedProposal together with the report, so every reader keyed on `a Assertion` sees a run whole or not at all
+  PendingAssertion: `${RS}PendingAssertion`, PendingRejectedProposal: `${RS}PendingRejectedProposal`,
   reifies: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies', wasDerivedFrom: 'http://www.w3.org/ns/prov#wasDerivedFrom',
   contentHash: `${RS}contentHash`, contentUrl: `${RSC}contentUrl`, retrievedAt: `${RS}retrievedAt`, retrievedFrom: `${RS}retrievedFrom`, url: `${RSC}url`, abstract: `${RSC}abstract`,
   assertionType: `${RS}assertionType`, assertedBy: `${RS}assertedBy`, expressedIn: `${RS}expressedIn`, anchorText: `${RS}anchorText`,
@@ -643,7 +646,8 @@ const RECORD_FIELDS = {
   'entity.put': ['entity'],                 // #1624 — one generic storage primitive; the `kind` field selects the projection
   'origin.prepare': ['origin', 'plan'],     // #1629 s2 — the Prepared record of one origin: its descriptor and its frozen business plan
   'refusal.record': ['refusal'],            // #1762 S2 — one content-free refusal, fresh at the IRI its opId derives; never history
-  'extraction.publish': ['run', 'source', 'assertions', 'rejected', 'report'],   // #1810 — one run's whole output (source, reifiers, rejected, report) in ONE guarded update
+  'extraction.publish': ['run', 'source', 'assertions', 'rejected', 'report', 'promote'],   // #1810 — one run's whole output (source, reifiers, rejected, report) in ONE guarded update; #2396 — or, with `promote`, a large run's report and the retype of its parts
+  'extraction.part': ['run', 'source', 'assertions', 'rejected', 'part', 'parts', 'at'],   // #2396 — one part of a large run: its claims and rejections, PENDING until the run's finalising publish
   'link.propose': ['links', 'at'],          // #1851 — one linking run's proposed BearsOn links, every claim and card checked, in ONE update
   'link.attach': ['link', 'at'],            // #1905 — one claim attached to one card BY HAND: the same BearsOn node, with who and why, and no search fields
   'link.decide': ['link', 'verdict', 'decision', 'workingOn', 'retiresWith', 'at'],   // #1851 — a seat's verdict on one link: one LinkDecision appended; #1852 — the status replaced by a confirm, or by a dismiss that names another seat's
@@ -877,7 +881,7 @@ function canonicalizeRecord(i) {
     } };
     const D = record.decision;
     if ([...D.supersedes, ...D.duplicateOf].includes(D.iri)) fail('a decision cannot relate to itself');
-  } else if (i.kind === 'extraction.publish') {
+  } else if (i.kind === 'extraction.publish' || i.kind === 'extraction.part') {
     // #1810 — one run's whole output. The WRITER (core/knowledge-extraction.mjs) has already refused any quoted predicate
     // outside the registered set; the compiler checks shape only. Assertion and rejected IRIs are fresh (uuids, or
     // <run>/rejected/<n>); the SourceVersion's IRI is derived from its hash and is deliberately NOT fresh, so the same
@@ -907,14 +911,45 @@ function canonicalizeRecord(i) {
       return { iri: checkIri(x.iri, `rejected[${k}].iri`), reason: rStr(x.reason, `rejected[${k}].reason`), passage: rOptIri(x.passage, `rejected[${k}].passage`),
         span: rOpt(x.span, `rejected[${k}].span`), type: rOpt(x.type, `rejected[${k}].type`), detail: rOpt(x.detail, `rejected[${k}].detail`) };
     });
-    const rp = obj(i.report, ['iri', 'outcome', 'proposals', 'spanInventions', 'providerFailures', 'published', 'at'], 'report');
     const num = (v, what) => { if (!Number.isInteger(v) || v < 0) fail(`${what} must be a non-negative integer`); return String(v); };
-    const report = { iri: checkIri(rp.iri, 'report.iri'), outcome: rStr(rp.outcome, 'report.outcome'), proposals: num(rp.proposals, 'report.proposals'),
-      spanInventions: num(rp.spanInventions, 'report.spanInventions'), providerFailures: num(rp.providerFailures, 'report.providerFailures'),
-      published: num(rp.published, 'report.published'), at: rStr(rp.at, 'report.at') };
-    if (!['complete', 'partial', 'failed'].includes(report.outcome)) fail('report.outcome must be complete, partial or failed');
-    if (report.outcome === 'complete' && assertions.length === 0) fail('a run that published nothing is never complete');
-    record = { run, source, assertions, rejected, report };
+    if (i.kind === 'extraction.part') {
+      // #2396 — one part of a large run. Its claims and rejections are written PENDING (planRecord), so no reader keyed on
+      // `a Assertion` sees a run until its finalising publish retypes them with the report. A part never names the source:
+      // a run that is never finished must not label it (R10b). It carries no report: the report is written last, alone.
+      const pos = (v, what) => { if (!Number.isInteger(v) || v < 1) fail(`${what} must be a positive integer`); return v; };
+      const parts = pos(i.parts, 'parts'); const part = pos(i.part, 'part');
+      if (parts < 2) fail('parts must be at least 2: a run that fits one update is an extraction.publish');
+      if (part >= parts) fail(`part ${part} of ${parts}: the last part is the run's finalising extraction.publish, so a part is numbered below parts`);
+      if (assertions.length + rejected.length === 0) fail('an extraction.part carries at least one assertion or rejected proposal');
+      if (source.name != null || source.abstract != null) fail('an extraction.part never names the source: only the run\'s finalising extraction.publish may (R10b)');
+      record = { run, source, assertions, rejected, part: String(part), parts: String(parts), at: rStr(i.at, 'at') };
+    } else {
+      const rp = obj(i.report, ['iri', 'outcome', 'proposals', 'spanInventions', 'providerFailures', 'published', 'at'], 'report');
+      const report = { iri: checkIri(rp.iri, 'report.iri'), outcome: rStr(rp.outcome, 'report.outcome'), proposals: num(rp.proposals, 'report.proposals'),
+        spanInventions: num(rp.spanInventions, 'report.spanInventions'), providerFailures: num(rp.providerFailures, 'report.providerFailures'),
+        published: num(rp.published, 'report.published'), at: rStr(rp.at, 'report.at') };
+      if (!['complete', 'partial', 'failed'].includes(report.outcome)) fail('report.outcome must be complete, partial or failed');
+      if (report.outcome === 'complete' && report.published === '0') fail('a run that published nothing is never complete');
+      if (i.promote == null) {
+        if (report.published !== String(assertions.length)) fail(`report.published (${report.published}) must count this update's ${assertions.length} assertions`);
+        record = { run, source, assertions, rejected, report };
+      } else {
+        // #2396 — the finalising publish of a large run: the report, and the retype of the run's pending parts, guarded on
+        // their counts. NOTHING else rides in it: SPARQL Update instantiates the template once per retyped row, so a constant
+        // beside the retype is paid N times (measured 12-18: 3,173 rows, 10 constants 164 ms, 300 constants 4.4 s, 1,400 30.4 s)
+        // the EXPECTED ids, not counts: a missing claim plus an unexpected one in its place has the same count (review 03:32Z)
+        const pr = obj(i.promote, ['assertions', 'rejected'], 'promote');
+        const ids = (v, what) => {
+          // checked on the array as given: rList canonicalises to a sorted SET, which would fold a repeat away silently
+          if (Array.isArray(v) && new Set(v).size !== v.length) fail(`${what} names each id once`);
+          return rList(v, what, (x, k) => checkIri(x, `${what}[${k}]`));
+        };
+        const promote = { assertions: ids(pr.assertions, 'promote.assertions'), rejected: ids(pr.rejected, 'promote.rejected') };
+        if (assertions.length || rejected.length) fail('a finalising extraction.publish (promote) carries no assertions or rejected proposals: its parts wrote them');
+        if (report.published !== String(promote.assertions.length)) fail(`report.published (${report.published}) must equal the ${promote.assertions.length} assertions it promotes: the report counts what the retype publishes`);
+        record = { run, source, assertions, rejected, report, promote };
+      }
+    }
   } else if (i.kind === 'consolidation.publish' || i.kind === 'consolidation.withdraw') {
     record = canonConsolidation(i);
   } else if (i.kind === 'link.propose') {
@@ -1305,6 +1340,7 @@ function planRecord(c) {
   const delMatched = [];   // #1689 [{patterns}]: every triple of every node ?NODE one of the patterns proves, and its recordedBy in the bk graph
   const condIns = [];      // #1582 [{s, p, o, unless:[node, type]}]: inserted only where `node` is NOT of `type` when the update runs
   const insAt = [];        // #1762 S2 [[s, p]]: s p ?n_at, the receipt's own NOW(), ok-guarded through its subject
+  const retype = [];       // #2396 [{arms:[{link, owner, from, to}]}]: every node that `link`s to owner with type `from` is retyped `to`, ONE UNION so rows are the sum
   let verGuard = null;
   let target;
   let dispatchHold = null;   // #1749 A8: the obligationId a dispatch intention settles or publishes
@@ -1366,9 +1402,12 @@ function planRecord(c) {
     for (const t of [R.target, ...R.supersedes, ...R.duplicateOf]) pre.push(`    ${I(t)} ${I(TM.type)} ${I(TM.Decision)} .`);
     for (const t of R.supersedes) add(R.target, TM.supersedes, I(t));
     for (const t of R.duplicateOf) add(R.target, TM.duplicateOf, I(t));
-  } else if (c.kind === 'extraction.publish') {
+  } else if (c.kind === 'extraction.publish' || c.kind === 'extraction.part') {
     const X = R; target = null;
     const S = X.source.iri;
+    // #2396 — a part's claims and rejections are PENDING; the finalising publish retypes them (below)
+    const isPart = c.kind === 'extraction.part';
+    const AT = isPart ? X.at : X.report.at;
     add(S, TM.type, I(TM.SourceVersion)); add(S, TM.contentHash, L(X.source.contentHash)); add(S, TM.contentUrl, L(X.source.contentUrl));
     add(S, TM.encodingFormat, X.source.encodingFormat == null ? null : L(X.source.encodingFormat));
     add(S, TM.retrievedAt, X.source.retrievedAt == null ? null : L(X.source.retrievedAt));
@@ -1381,27 +1420,44 @@ function planRecord(c) {
     for (const a of X.assertions) {
       fresh.push(a.iri);
       const t = a.triple;
-      add(a.iri, TM.type, I(TM.Assertion));
+      add(a.iri, TM.type, I(isPart ? TM.PendingAssertion : TM.Assertion));
       // the quoted triple as a TERM: `<<( s p o )>>` rides the ok-guarded BIND like any other object text (probed on
       // pyoxigraph 0.5.11: accepted inside IF(BOUND(?ok), …, ?u); the bare triple is never asserted)
       add(a.iri, TM.reifies, `<<( ${I(t.subject)} ${I(t.predicate)} ${t.object != null ? I(t.object) : L(t.literal)} )>>`);
       add(a.iri, TM.assertionType, L(a.type)); add(a.iri, TM.status, L('machine-extracted')); add(a.iri, TM.assertedBy, I(c.actor));
       add(a.iri, TM.expressedIn, I(a.passage)); add(a.iri, TM.anchorText, L(a.span)); add(a.iri, TM.ofRun, I(X.run));
       add(a.iri, TM.gist, a.gist == null ? null : L(a.gist)); add(a.iri, TM.proposedPredicate, a.proposedPredicate == null ? null : L(a.proposedPredicate));
-      add(a.iri, TM.dateCreated, L(X.report.at)); add(a.iri, TM.recordedBy, ref(c.opId));
+      add(a.iri, TM.dateCreated, L(AT)); add(a.iri, TM.recordedBy, ref(c.opId));
     }
     for (const r of X.rejected) {
       fresh.push(r.iri);
-      add(r.iri, TM.type, I(TM.RejectedProposal)); add(r.iri, TM.rejectedOf, I(X.run)); add(r.iri, TM.reason, L(r.reason));
+      add(r.iri, TM.type, I(isPart ? TM.PendingRejectedProposal : TM.RejectedProposal)); add(r.iri, TM.rejectedOf, I(X.run)); add(r.iri, TM.reason, L(r.reason));
       add(r.iri, TM.expressedIn, r.passage && I(r.passage)); add(r.iri, TM.anchorText, r.span == null ? null : L(r.span));
       add(r.iri, TM.assertionType, r.type == null ? null : L(r.type)); add(r.iri, TM.note, r.detail == null ? null : L(r.detail));
       add(r.iri, TM.recordedBy, ref(c.opId));
     }
-    const P = X.report;
-    fresh.push(P.iri);
-    add(P.iri, TM.type, I(TM.ExtractionReport)); add(P.iri, TM.ofRun, I(X.run)); add(P.iri, TM.outcome, L(P.outcome));
-    add(P.iri, TM.proposals, L(P.proposals)); add(P.iri, TM.spanInventions, L(P.spanInventions)); add(P.iri, TM.providerFailures, L(P.providerFailures));
-    add(P.iri, TM.publishedCount, L(P.published)); add(P.iri, TM.at, L(P.at)); add(P.iri, TM.recordedBy, ref(c.opId));
+    // a part writes no report: the report is written last, by the finalising publish
+    const P = isPart ? null : X.report;
+    if (!isPart && X.promote) {
+      // #2396 — applies only if the run's pending claims (and rejections) are EXACTLY the expected ids: every expected id is
+      // pending on this run, and the run holds no other pending one. So a report never certifies a run with a part missing,
+      // substituted or extra. The ids ride in a flat VALUES (no nesting, so no stack depth); then ONE UNION retypes them
+      const exact = (link, type, list, k) => {
+        const all = `    { SELECT (COUNT(DISTINCT ?pg${k}) AS ?pgn${k}) WHERE { ?pg${k} ${I(link)} ${I(X.run)} ; ${I(TM.type)} ${I(type)} } }`;
+        const mine = list.length === 0 ? `    BIND(0 AS ?pge${k})`
+          : `    { SELECT (COUNT(DISTINCT ?pe${k}) AS ?pge${k}) WHERE { VALUES ?pe${k} { ${list.map(I).join(' ')} } ?pe${k} ${I(link)} ${I(X.run)} ; ${I(TM.type)} ${I(type)} } }`;
+        return [all, mine, `    FILTER(?pgn${k} = ${list.length} && ?pge${k} = ${list.length})`];
+      };
+      pre.push(...exact(TM.ofRun, TM.PendingAssertion, X.promote.assertions, 0), ...exact(TM.rejectedOf, TM.PendingRejectedProposal, X.promote.rejected, 1));
+      retype.push({ arms: [{ link: TM.ofRun, owner: X.run, from: TM.PendingAssertion, to: TM.Assertion },
+        { link: TM.rejectedOf, owner: X.run, from: TM.PendingRejectedProposal, to: TM.RejectedProposal }] });
+    }
+    if (P) {
+      fresh.push(P.iri);
+      add(P.iri, TM.type, I(TM.ExtractionReport)); add(P.iri, TM.ofRun, I(X.run)); add(P.iri, TM.outcome, L(P.outcome));
+      add(P.iri, TM.proposals, L(P.proposals)); add(P.iri, TM.spanInventions, L(P.spanInventions)); add(P.iri, TM.providerFailures, L(P.providerFailures));
+      add(P.iri, TM.publishedCount, L(P.published)); add(P.iri, TM.at, L(P.at)); add(P.iri, TM.recordedBy, ref(c.opId));
+    }
   } else if (c.kind === 'consolidation.publish') {
     // #2278 — every assertion and the report are fresh; the quoted triple rides rdf:reifies exactly as extraction's does
     target = null;
@@ -1795,7 +1851,7 @@ function planRecord(c) {
     for (const a of P.aliases) add(P.iri, TM.aliases, L(a));
     add(P.iri, TM.recordedBy, ref(c.opId));
   }
-  return { target, pre, fresh, freshSubject, ins, delAll, delAny, delOwned, delLinked, delMatched, delEdges, condIns, insAt, verGuard, dispatchHold };
+  return { target, pre, fresh, freshSubject, ins, delAll, delAny, delOwned, delLinked, delMatched, delEdges, condIns, insAt, retype, verGuard, dispatchHold };
 }
 
 function compileRecord(c) {
@@ -1872,6 +1928,15 @@ function compileRecord(c) {
     top.push(`  OPTIONAL { ${arms.map((a) => `{ ${sub(a)} }`).join(' UNION ')} }`);
     dBinds.push(ok(`?xe${k}`, `xe${k}`), ok(`?xep${k}`, `xep${k}`), ok(`?xeo${k}`, `xeo${k}`));
     del.push(`  ?d_xe${k} ?d_xep${k} ?d_xeo${k} .`);
+  });
+  (plan.retype || []).forEach(({ arms }, k) => {
+    // #2396 — ONE optional over a UNION, so a node of either arm is one row, never a product; each arm binds the type it
+    // leaves and the type it takes, so one DELETE and one INSERT template serve every arm
+    const n = `?xt${k}`, T = ref(LOGBORN_TERMS.type);
+    top.push(`  OPTIONAL { ${arms.map((a) => `{ ${n} ${ref(a.link)} ${ref(a.owner)} ; ${T} ${ref(a.from)} . BIND(${ref(a.from)} AS ?xtf${k}) BIND(${ref(a.to)} AS ?xtt${k}) }`).join(' UNION ')} }`);
+    dBinds.push(ok(n, `xt${k}`), ok(`?xtf${k}`, `xtf${k}`), ok(`?xtt${k}`, `xtt${k}`));
+    del.push(`  ?d_xt${k} ${T} ?d_xtf${k} .`);
+    dIns.push(`  ?d_xt${k} ${T} ?d_xtt${k} .`);
   });
   (plan.condIns || []).forEach(({ s, p, o, unless }, k) => {
     // ?xcn is never bound, so IF(...) yields an UNBOUND ?xc (no triple) when the node IS of the type, else the literal

@@ -239,11 +239,12 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
   async function datasetIdentity() {
     const r = await readJson('/health');
     if (!r.ok) return r;
-    const { datasetId, epoch } = r.json || {};
+    const { datasetId, epoch, updateBodyLimitBytes } = r.json || {};
     if (expectedDatasetId != null && datasetId !== expectedDatasetId) {
       return { ok: false, status: 'REFUSED', reason: `dataset identity mismatch: ${datasetId} != ${expectedDatasetId}` };
     }
-    return { ok: true, datasetId, epoch };
+    // #2396: the /update limit the executor states (#2397), so a writer sizes its parts by it; null when it states none
+    return { ok: true, datasetId, epoch, updateBodyLimitBytes: Number.isInteger(updateBodyLimitBytes) ? updateBodyLimitBytes : null };
   }
 
   return { query, ask, update, reconcile, datasetIdentity, refreshEpoch };

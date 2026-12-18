@@ -33,6 +33,7 @@ import crypto from 'node:crypto';
 import { StateGraph, Annotation, START, END } from '@langchain/langgraph';
 import { blocksOf } from './knowledge-blocks.mjs';
 import { OxigraphSaver } from './langgraph-saver.mjs';
+import { compile } from './graph-compiler.mjs';
 
 export const ALLOWED_TYPES = Object.freeze(['definition', 'empirical', 'analogy', 'recommendation']);
 export const ZDR_PROVIDER = Object.freeze({ zdr: true, data_collection: 'deny' });
@@ -43,6 +44,16 @@ export const GENERIC_RELATION = 'scrum:relatedTo';
 export const SPAN_MIN_WORDS = 3;
 /** The saver scope every extraction job's checkpoints live in. */
 export const SAVER_SCOPE = 'knowledge-extraction';
+/**
+ * #2396 — the most assertions (and rejected proposals) one publish update carries. A larger run is written in PARTS. Sized by
+ * TIME under the executor's store lock, which an update holds for its whole run, and whose cost grows faster than its size:
+ * measured 12-18 on the real extraction.publish shape, one throwaway executor, fresh run each: 100 → 63 ms, 200 → 157 ms,
+ * 400 → 651 ms, 800 → 2.8 s, 1,200 → 6.6 s (CI runs about 3.4× slower). A starting point, not a time guarantee on a busy store.
+ * Set by the product owner on #2396 (post 0614c971); the executor does not advise it.
+ */
+export const PART_MAX_ASSERTIONS = 400;
+/** #2396 — the executor's /update limit when /health does not state one (graph-executor UPDATE_BODY_LIMIT_BYTES, #2397). */
+const DEFAULT_UPDATE_LIMIT_BYTES = 8 * 1024 * 1024;
 
 const ENTITY = 'https://scrumboard.local/';
 const PREFIXES = Object.freeze({
@@ -283,13 +294,16 @@ export function createLimiter(n) {
 export const systemPrompt = (prompt, registry) => SYSTEM_PROMPT(prompt, registry);
 
 export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS, maxCalls = MAX_CALLS,
-  windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS, reasoning = null, gapMaxCalls = GAP_MAX_CALLS, gapMinChars = GAP_MIN_CHARS } = {}) {
+  windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS, reasoning = null, gapMaxCalls = GAP_MAX_CALLS, gapMinChars = GAP_MIN_CHARS,
+  partMaxAssertions = PART_MAX_ASSERTIONS, partBudgetBytes = null } = {}) {
   for (const [k, v] of Object.entries({ graphClient, runs, model, registry })) if (!v) throw new Error(`createExtractor needs ${k}`);
   if (!Number.isInteger(windowChars) || windowChars < 1) throw new Error(`createExtractor: windowChars must be a positive integer, got ${JSON.stringify(windowChars)}`);
   if (!Number.isInteger(windowConcurrency) || windowConcurrency < 1) throw new Error(`createExtractor: windowConcurrency must be a positive integer, got ${JSON.stringify(windowConcurrency)}`);
   if (!Number.isInteger(backoffMs) || backoffMs < 0) throw new Error(`createExtractor: backoffMs must be a whole number of milliseconds, got ${JSON.stringify(backoffMs)}`);
   if (!Number.isInteger(gapMaxCalls) || gapMaxCalls < 0) throw new Error(`createExtractor: gapMaxCalls must be a whole number, got ${JSON.stringify(gapMaxCalls)}`);
   if (!Number.isInteger(gapMinChars) || gapMinChars < 1) throw new Error(`createExtractor: gapMinChars must be a positive integer, got ${JSON.stringify(gapMinChars)}`);
+  if (!Number.isInteger(partMaxAssertions) || partMaxAssertions < 1) throw new Error(`createExtractor: partMaxAssertions must be a positive integer, got ${JSON.stringify(partMaxAssertions)}`);
+  if (partBudgetBytes != null && (!Number.isInteger(partBudgetBytes) || partBudgetBytes < 1)) throw new Error(`createExtractor: partBudgetBytes must be a positive integer, got ${JSON.stringify(partBudgetBytes)}`);
   const reasoningSet = checkReasoning(reasoning);   // #2276: refused here, before any call
   const actorIri = `${ENTITY}person/${actor}`;
   const opId = () => `urn:ex:op/${crypto.randomUUID()}`;
@@ -548,21 +562,110 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     return st.items.map((it) => ({ iri: it.iri, block: it.block, type: it.type, predicate: it.predicate, subject: it.subject, object: it.object, ...(it.proposedPredicate ? { proposedPredicate: it.proposedPredicate } : {}) }));
   }
 
+  /** #2396 — the byte budget for one publish update: half the executor's /update limit, as /health states it. */
+  async function budgetBytes() {
+    if (partBudgetBytes != null) return partBudgetBytes;
+    const id = await graphClient.datasetIdentity?.().catch(() => null);
+    const limit = Number.isInteger(id?.updateBodyLimitBytes) && id.updateBodyLimitBytes > 0 ? id.updateBodyLimitBytes : DEFAULT_UPDATE_LIMIT_BYTES;
+    return Math.floor(limit / 2);
+  }
+  const bodyBytes = (intention) => Buffer.byteLength(compile(intention).sparql);   // the request body graph-client sends for it
+  const RS_ = PREFIXES.scrum, RDF_ = PREFIXES.rdf;
+  /** #2396 — the IRIs of this run's claims and rejections the graph holds, pending or final. Counted as well as listed: a
+   *  listing a store cut short must never read as "these are missing" (it would re-send them, and the fresh guard refuse). */
+  async function heldOf(run) {
+    const where = `{ ?x <${RS_}ofRun> <${run}> ; <${RDF_}type> ?t FILTER(?t IN (<${RS_}PendingAssertion>, <${RS_}Assertion>)) } `
+      + `UNION { ?x <${RS_}rejectedOf> <${run}> ; <${RDF_}type> ?t FILTER(?t IN (<${RS_}PendingRejectedProposal>, <${RS_}RejectedProposal>)) }`;
+    const n = await graphClient.query(`SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ${where} }`);
+    if (!n.ok) throw new Error(`publish: could not count what run ${run} already holds: ${n.reason}`);
+    const r = await graphClient.query(`SELECT DISTINCT ?x WHERE { ${where} }`);
+    if (!r.ok) throw new Error(`publish: could not list what run ${run} already holds: ${r.reason}`);
+    const want = Number(n.rows[0]?.n?.value ?? 0);
+    if (r.rows.length !== want) throw new Error(`publish: the listing of run ${run} returned ${r.rows.length} rows but it holds ${want}: refusing to guess what is missing`);
+    return new Set(r.rows.map((x) => x.x.value));
+  }
+  /** #2396 — how many of these IRIs the graph holds now, pending or final */
+  async function presentOf(iris) {
+    const r = await graphClient.query(`SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { VALUES ?x { ${iris.map((i) => `<${i}>`).join(' ')} } ?x <${RDF_}type> ?t `
+      + `FILTER(?t IN (<${RS_}PendingAssertion>, <${RS_}Assertion>, <${RS_}PendingRejectedProposal>, <${RS_}RejectedProposal>)) }`);
+    if (!r.ok) throw new Error(`publish: could not re-read a part: ${r.reason}`);
+    return Number(r.rows[0]?.n?.value ?? 0);
+  }
+
+  /**
+   * #2396 — a run too large for one update. Every claim and rejection goes out in `extraction.part` updates, PENDING, then ONE
+   * finalising `extraction.publish` writes the report and retypes them, guarded on their counts, so a reader keyed on
+   * `a Assertion` sees the run whole or not at all. A resume writes only what the graph does not hold yet, so a part is never
+   * sent twice and chunk boundaries may differ between attempts. A part that fails is re-read: if the graph holds all of it a
+   * concurrent publisher wrote it, so this one carries on; otherwise the job stops here, naming what is missing, and resumes later.
+   */
+  async function publishInParts(st, whole, budget) {
+    const run = st.runId;
+    const { name: _n, abstract: _a, ...bareSource } = whole.source;   // a part never names the source (R10b)
+    const held = await heldOf(run);
+    const rows = [...whole.assertions.map((a) => ({ a })), ...whole.rejected.map((r) => ({ r }))].filter((x) => !held.has((x.a ?? x.r).iri));
+    const partOf = (chunk, k, n) => ({ kind: 'extraction.part', opId: opId(), actor: actorIri, run, source: bareSource,
+      assertions: chunk.filter((x) => x.a).map((x) => x.a), rejected: chunk.filter((x) => x.r).map((x) => x.r), part: k, parts: n, at: whole.report.at });
+    // by count first, then the byte backstop on the compiled body: an oversized chunk is halved until it fits
+    const queue = [];
+    for (let i = 0; i < rows.length; i += partMaxAssertions) queue.push(rows.slice(i, i + partMaxAssertions));
+    const chunks = [];
+    while (queue.length) {
+      const c = queue.shift();
+      const bytes = bodyBytes(partOf(c, 1, 2));
+      if (bytes <= budget) { chunks.push(c); continue; }
+      if (c.length === 1) throw new Error(`publish: one ${c[0].a ? 'assertion' : 'rejected proposal'} of run ${run} compiles to ${bytes} bytes, over the part budget of ${budget}: it cannot be split further`);
+      const h = Math.ceil(c.length / 2);
+      queue.unshift(c.slice(0, h), c.slice(h));
+    }
+    const parts = chunks.length + 1;   // the finalising publish is the last part
+    for (const [k, c] of chunks.entries()) {
+      const w = await graphClient.update(partOf(c, k + 1, parts));
+      if (w.outcome === 'APPLIED') continue;
+      const present = await presentOf(c.map((x) => (x.a ?? x.r).iri));
+      if (present === c.length) continue;   // a concurrent publisher wrote this part
+      throw new Error(`publish: part ${k + 1} of ${parts} of run ${run} was not applied (${w.outcome}${w.reason ? `: ${w.reason}` : ''}): `
+        + `${present} of ${c.length} of its assertions and rejections are in the graph (pending: the next tick resumes it)`);
+    }
+    // bound to the EXPECTED ids, so a part missing, substituted or extra refuses it (the compiler's exact-set guard)
+    const fin = { ...whole, opId: opId(), assertions: [], rejected: [], promote: { assertions: whole.assertions.map((a) => a.iri), rejected: whole.rejected.map((r) => r.iri) } };
+    const finBytes = bodyBytes(fin);
+    if (finBytes > budget) throw new Error(`publish: run ${run}'s finalising update lists ${whole.assertions.length + whole.rejected.length} ids in ${finBytes} bytes, over the budget of ${budget}`);
+    const w = await graphClient.update(fin);
+    if (w.outcome === 'APPLIED') return null;
+    const prior = await alreadyPublished(st);   // a concurrent publisher finalised it
+    if (prior) return prior;
+    throw new Error(`publish: the finalising update of run ${run} was not applied (${w.outcome}${w.reason ? `: ${w.reason}` : ''}); it needs the run's pending `
+      + `nodes to be exactly its ${whole.assertions.length} assertions and ${whole.rejected.length} rejections (pending: the next tick resumes it)`);
+  }
+
   async function publish(st) {
     // 51171 finding 1: a death AFTER the write (the run record blipped) must not re-publish — the fresh report
     // precondition would refuse it forever. If the graph already holds this run's report, finish the record instead.
-    const prior = await alreadyPublished(st);
-    if (prior) {
+    const finishRecord = async (prior) => {
       await runs.generated({ run: st.runId, iris: prior.map((p) => p.iri) });
       return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null, gaps: st.gaps ?? null, calls: st.calls ?? null,
         rejected: st.rejected.map((r, k) => ({ iri: `${st.runId}/rejected/${k + 1}`, reason: r.reason, item: r.item, detail: r.detail })) } };
-    }
+    };
+    const prior = await alreadyPublished(st);
+    if (prior) return finishRecord(prior);
     const intention = await intentionFor({
       source: st.source, run: st.runId, items: st.items, rejected: st.rejected, title: st.title ?? null, synopsis: st.synopsis ?? null,
       report: { outcome: st.outcome, proposals: st.proposals, ...st.counters, at: now() },
     });
-    const w = await graphClient.update(intention);
-    if (w.outcome !== 'APPLIED') throw new Error(`publish failed: ${w.outcome} ${w.reason ?? ''}`.trim());
+    // #2396: a run that fits one update is written exactly as before; a larger one in parts, its report last
+    const budget = await budgetBytes();
+    if (intention.assertions.length + intention.rejected.length <= partMaxAssertions && bodyBytes(intention) <= budget) {
+      const w = await graphClient.update(intention);
+      if (w.outcome !== 'APPLIED') {
+        const won = w.outcome === 'PRECONDITION_FAILED' ? await alreadyPublished(st) : null;   // a concurrent publisher wrote it
+        if (won) return finishRecord(won);
+        throw new Error(`publish failed: ${w.outcome} ${w.reason ?? ''}`.trim());
+      }
+    } else {
+      const won = await publishInParts(st, intention, budget);
+      if (won) return finishRecord(won);
+    }
     const published = intention.assertions.map((a, k) => ({ iri: a.iri, block: st.items[k].block, type: a.type, predicate: st.items[k].predicate,
       subject: st.items[k].subject, object: st.items[k].object,   // #1862: the names, so a report can show the edge
       ...(a.proposedPredicate ? { proposedPredicate: a.proposedPredicate } : {}) }));

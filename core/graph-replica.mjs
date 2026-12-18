@@ -2886,6 +2886,9 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   // SourceVersion (pointer + hash), what it could not publish a RejectedProposal on the run, and the run's numbers an
   // ExtractionReport. Executor-only: the old in-process copy never projects them.
   'scrum:Assertion', 'scrum:SourceVersion', 'scrum:RejectedProposal', 'scrum:ExtractionReport',
+  // #2396 — a large run's claims and rejections before its finalising publish: labelled partial data, which a seat must be
+  // able to NAME in graph_query (the orphan-run count on #2396 does), and which the vocabulary census must not call drift
+  'scrum:PendingAssertion', 'scrum:PendingRejectedProposal',
   'scrum:contentHash', 'schema:contentUrl', 'schema:encodingFormat', 'scrum:retrievedAt', 'scrum:retrievedFrom', 'schema:url', 'schema:abstract',
   'scrum:assertionType', 'scrum:assertedBy', 'scrum:expressedIn', 'scrum:anchorText', 'scrum:ofRun', 'scrum:rejectedOf',
   'scrum:proposedPredicate', 'scrum:gist', 'scrum:proposals', 'scrum:spanInventions', 'scrum:providerFailures', 'scrum:publishedCount',

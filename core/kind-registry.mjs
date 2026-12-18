@@ -132,11 +132,12 @@ export const KIND_DECLARATIONS = Object.freeze([
       + 'and never sent by the caller. Every successful update appends one; none is ever rewritten. It keeps '
       + 'the history the event log used to keep. Executor-only: the old in-process copy never projects it.',
   },
-  // #1810 — the knowledge-extraction service (core/knowledge-extraction.mjs). Written by ONE compiler kind,
-  // `extraction.publish`, as a run's whole output in one guarded update. Executor-only: the old copy never projects them.
+  // #1810 — the knowledge-extraction service (core/knowledge-extraction.mjs). Written by the compiler kind
+  // `extraction.publish`, as a run's whole output in one guarded update; #2396 — a large run's parts by `extraction.part`,
+  // pending until its finalising publish. Executor-only: the old copy never projects them.
   {
     name: 'scrum:Assertion', eventKind: null, collection: null,
-    createdBy: 'the knowledge-extraction service, one per item it publishes (compiler kind extraction.publish)',
+    createdBy: 'the knowledge-extraction service, one per item it publishes (compiler kind extraction.publish; for a large run, retyped from scrum:PendingAssertion by its finalising publish, #2396)',
     definition: 'A MACHINE-EXTRACTED CLAIM, kept as an RDF 1.2 REIFIER: `rdf:reifies` holds the quoted triple as a TERM, so '
       + 'the claim is recorded without being asserted — ASK on the bare triple stays false, and nothing a model said '
       + 'becomes a fact of the graph by being extracted. It carries `scrum:assertionType` (definition · empirical · analogy · '
@@ -148,7 +149,7 @@ export const KIND_DECLARATIONS = Object.freeze([
   },
   {
     name: 'scrum:SourceVersion', eventKind: null, collection: null,
-    createdBy: 'the knowledge-extraction service, when it ingests a source (compiler kind extraction.publish)',
+    createdBy: 'the knowledge-extraction service, when it ingests a source (compiler kinds extraction.publish and extraction.part)',
     definition: 'OUR COPY of a source as the service read it: POINTER AND HASH, never payload — `scrum:contentHash` '
       + '(sha256), `schema:contentUrl` (where the bytes live, under research/), `schema:encodingFormat`, `scrum:retrievedAt`, '
       + '`schema:url` (the link as shared), `scrum:retrievedFrom` (the URL actually read, only when it differs: an arXiv /abs/ link is read from the paper, #2181), '
@@ -158,11 +159,26 @@ export const KIND_DECLARATIONS = Object.freeze([
   },
   {
     name: 'scrum:RejectedProposal', eventKind: null, collection: null,
-    createdBy: 'the knowledge-extraction service, for each item it could not publish (compiler kind extraction.publish)',
+    createdBy: 'the knowledge-extraction service, for each item it could not publish (compiler kind extraction.publish; for a large run, retyped from scrum:PendingRejectedProposal by its finalising publish, #2396)',
     definition: 'An item the model proposed that the writer REFUSED, kept on its Run at `<run>/rejected/<n>` with '
       + '`scrum:reason` (span-mismatch · bad-type · bad-block · bad-shape) and what it tried to anchor to. Kept rather than '
       + 'dropped so a run\'s invention rate is a count over nodes, never a log grep; outside the published knowledge view '
       + '(no rdf:reifies). A refused item got ONE bounded repair before landing here, never a loop.',
+  },
+  {
+    name: 'scrum:PendingAssertion', eventKind: null, collection: null,
+    createdBy: 'the knowledge-extraction service, for each claim of a large run, one part at a time (compiler kind extraction.part, #2396)',
+    definition: 'A claim of an extraction Run that is NOT PUBLISHED YET: written by one of the run\'s parts, with every property a '
+      + 'scrum:Assertion has. The run\'s finalising publish retypes every one of them to scrum:Assertion in the same update '
+      + 'that writes its ExtractionReport, and only if the run holds exactly as many as its parts wrote. So no reader keyed on '
+      + 'scrum:Assertion sees a run until it is whole. One that is still pending long after is a run that stopped between its '
+      + 'parts and its report: PARTIAL DATA, labelled as such, never a claim the room has.',
+  },
+  {
+    name: 'scrum:PendingRejectedProposal', eventKind: null, collection: null,
+    createdBy: 'the knowledge-extraction service, for each refused item of a large run, one part at a time (compiler kind extraction.part, #2396)',
+    definition: 'A scrum:RejectedProposal of an extraction Run that is not published yet: retyped to RejectedProposal by the '
+      + 'run\'s finalising publish, with its report, as its claims are.',
   },
   {
     name: 'scrum:ExtractionReport', eventKind: null, collection: null,

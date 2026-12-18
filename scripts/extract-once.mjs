@@ -18,6 +18,11 @@
  * post, its links or one line saying they were not made. The JSON line carries `linkRetries` and `pendingLinks`.
  * scripts/link-run.mjs links a run by hand.
  *
+ * #2396: `--resume <jobId>` resumes ONE job by hand instead of running a tick: a pending or dropped job (or one in neither
+ * list that has a checkpoint) whose checkpoint stops before `publish`. It makes NO model call, and refuses a job whose
+ * checkpoint is earlier or that already finished. Stop the launchd job first, so a tick does not resume the same job at once
+ * (the publish survives that, #2396 C5, but two finish posts would follow).
+ *
  * A link is extracted once. If its job FAILED, a sharer re-posts it with the word "re-run" in the same post, and the
  * next tick makes one fresh attempt (job id `.r1`, then `.r2`, at most 3) whose summary names the failed run (#1841).
  * A PARTIAL job is re-run the same way, ONCE: that re-run closes the chain whatever it ends, failed included (#1900).
@@ -126,6 +131,16 @@ async function main() {
   // proposed (or why it could not) is on the job's entry in the JSON line below and in the run's finish post.
   const link = createRunLinker({ graphClient, boardUrl: BOARD, token, actor: ACTOR });
   const intake = createIntake({ boardUrl: BOARD, token, stateFile: STATE_FILE, sourcesDir: SOURCES_DIR, fetchSource, extractor, modelKey: MODEL_KEY, prompt: PROMPT, sharers: SHARERS, allowHttp: ALLOW_HTTP, link, ...(report ? { report } : {}) });
+  // #2396 item 6: `--resume <jobId>` resumes ONE named job from its checkpoint, with no model call, instead of a tick
+  const at = process.argv.indexOf('--resume');
+  if (at !== -1) {
+    const jobId = process.argv[at + 1];
+    if (!jobId || jobId.startsWith('--')) { console.error('extract-once: --resume needs the job id (as the state file or a run report names it)'); process.exit(2); }
+    const r = await intake.resumeByHand(jobId);
+    console.log(JSON.stringify({ at: new Date().toISOString(), modelKey: MODEL_KEY, resumeByHand: r }));
+    if (!r.ok) process.exitCode = 1;
+    return;
+  }
   const summary = await intake.tick();
   console.log(JSON.stringify({ at: new Date().toISOString(), modelKey: MODEL_KEY, model: entry.model, ...summary }));
   // #2396: a board read that failed after the resumes still prints the summary above, then fails the launch

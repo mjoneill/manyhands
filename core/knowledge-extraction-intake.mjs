@@ -417,5 +417,43 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: next, mode: st.mode, read: conversations.length, announced }, linkRetries));
   }
 
-  return { tick, readState };
+  /**
+   * #2396 item 6 — resume ONE named job by hand (scripts/extract-once.mjs --resume <jobId>), from its checkpoint, with NO
+   * model call: refused unless the checkpoint stops before `publish`, i.e. after the model's answers were kept. A job may be
+   * pending, dropped, or in neither list (12-17's .r1 was dropped before `dropped` existed): the checkpoint is what makes it
+   * resumable, and its url is read from the list or else from the checkpointed source. Announced like a tick's resume. On
+   * success the job leaves `pending`, and a `dropped` record is kept and marked with when it was resumed and the run it became.
+   * Returns { ok, ... } and never throws for a refusal; a failed resume leaves the state file as it was.
+   */
+  async function resumeByHand(jobId) {
+    if (typeof jobId !== 'string' || !jobId) throw new Error('resumeByHand needs a jobId');
+    const st = readState();
+    reportErrors = 0;
+    linkQueue = st.pendingLinks;
+    droppedLog = st.dropped;
+    lastWritten = { cursor: st.cursor, mode: st.mode, pending: st.pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt };
+    const snap = await extractor.state({ jobId });
+    if (!snap?.runId) return { ok: false, jobId, reason: 'no checkpoint for this job: it never reached the model, so there is nothing to resume (sharing the link runs it)' };
+    const next = Array.isArray(snap.next) ? [...snap.next] : [];
+    if (next.length === 0) return { ok: false, jobId, runId: snap.runId, reason: 'this job already finished: there is nothing to resume' };
+    if (next.length !== 1 || next[0] !== 'publish') {
+      return { ok: false, jobId, runId: snap.runId, reason: `this job's checkpoint is before the model's answers (next: ${next.join(', ')}): resuming it would ask the model again, which a hand resume never does` };
+    }
+    const queued = st.pending.find((p) => p.jobId === jobId) ?? null;
+    const gaveUp = st.dropped.find((d) => d.jobId === jobId) ?? null;
+    const url = queued?.url ?? gaveUp?.url ?? snap.values?.source?.url ?? null;
+    await tell({ kind: 'start', url, modelKey, jobId, resumed: true });
+    let r;
+    try { r = await extractor.resume({ jobId }); } catch (e) {
+      const reason = `hand resume: ${e?.message ?? e}`;
+      await tell({ kind: 'fail', url, reason, retry: false });
+      return withReports({ ok: false, jobId, url, runId: snap.runId, reason });
+    }
+    const linked = await finished(url, r, queued?.chars ?? null);
+    droppedLog = droppedLog.map((d) => (d.jobId === jobId ? { ...d, resumedAt: now(), runId: r.runId } : d));
+    writeState({ cursor: st.cursor, mode: st.mode, pending: st.pending.filter((p) => p.jobId !== jobId), resyncs: st.resyncs, lastReadAt: st.lastReadAt });
+    return withReports({ ok: true, jobId, url, runId: r.runId, outcome: r.outcome, published: r.published.length, rejected: r.rejected.length, ...linked });
+  }
+
+  return { tick, readState, resumeByHand };
 }
