@@ -81,12 +81,15 @@ say() { printf '%s\n' "$*"; }
 # known, single-quoted so any path survives a paste; otherwise an instruction, never a command-shaped placeholder.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 restart_mcp_hint() {
+  # #2286 — the hint is pasted where the deploy ran (the clone), so a command names the serve tree its --settle checks
+  # against; the script's own default would be the clone, which the live cwds can never match
+  _hint_serve=""; [ -n "${SERVE:-}" ] && _hint_serve="RESTART_MCP_SERVE=$(shq "$SERVE") "
   if [ -n "${DEPLOY_SHA_STAMP:-}" ]; then
-    printf 'DEPLOY_SHA_STAMP=%s sh scripts/restart-mcp.sh %s' "$(shq "$DEPLOY_SHA_STAMP")" "$(shq 'MCP off .previous')"
+    printf '%sDEPLOY_SHA_STAMP=%s sh scripts/restart-mcp.sh %s' "$_hint_serve" "$(shq "$DEPLOY_SHA_STAMP")" "$(shq 'MCP off .previous')"
     # #2271 — a gated deploy's run is settled by the restart, after it checks what is served
     [ -n "${YES_RUN:-}" ] && [ -n "${YES_AS:-}" ] && printf ' --settle %s --as %s' "$(shq "$YES_RUN")" "$(shq "$YES_AS")"
   elif [ -n "${DEPLOY_LOCK:-}" ]; then
-    printf 'DEPLOY_LOCK=%s sh scripts/restart-mcp.sh %s' "$(shq "$DEPLOY_LOCK")" "$(shq 'MCP off .previous')"
+    printf '%sDEPLOY_LOCK=%s sh scripts/restart-mcp.sh %s' "$_hint_serve" "$(shq "$DEPLOY_LOCK")" "$(shq 'MCP off .previous')"
     [ -n "${YES_RUN:-}" ] && [ -n "${YES_AS:-}" ] && printf ' --settle %s --as %s' "$(shq "$YES_RUN")" "$(shq "$YES_AS")"
   else
     printf 'scripts/restart-mcp.sh, after setting DEPLOY_SHA_STAMP to the board'"'"'s sha-integrity.json (it refuses to restart without a lock location)'

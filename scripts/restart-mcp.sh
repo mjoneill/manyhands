@@ -29,7 +29,7 @@
 #   RESTART_MCP_INTERVAL     [10]   seconds between re-check polls
 #   RESTART_MCP_HOLDER       [$USER-restart-mcp]
 #   RESTART_MCP_BOARD_API    [http://127.0.0.1:3141]  where --settle reads /api/version and the run
-#   RESTART_MCP_SERVE        [the tree this script lives in]  the serve tree REST and MCP must run from
+#   RESTART_MCP_SERVE        [$DEPLOY_SERVE, else the tree this script lives in]  the serve tree REST and MCP must run from
 #   RESTART_MCP_CWD_CMD      [launchctl + lsof]  a command printing the working directory of "$1" (rest|mcp)
 #
 # #2271 — `--settle <run id> --as <seat>` (deploy.sh prints both at exit 4): after the restart, the deploy's run, left
@@ -84,7 +84,9 @@ cwd_of() {
 }
 settle_run() {
   [ -n "$SETTLE_RUN" ] && [ -n "$RESTARTED" ] || return 0
-  _serve="${RESTART_MCP_SERVE:-$(cd "$HERE/.." && pwd)}"
+  # #2286 — the tree this script lives in is only the last resort: pasted where the deploy ran, that is the deploy
+  # clone, and the live cwds can never match it. DEPLOY_SERVE is the serve tree the deploy itself was told.
+  _serve="${RESTART_MCP_SERVE:-${DEPLOY_SERVE:-$(cd "$HERE/.." && pwd)}}"
   if node "$HERE/deploy-yes-gate.mjs" settle-checked --api "${RESTART_MCP_BOARD_API:-http://127.0.0.1:3141}" --run "$SETTLE_RUN" --by "$SETTLE_AS" \
        --serve "$_serve" --rest-cwd "$(cwd_of rest)" --mcp-cwd "$(cwd_of mcp)" >/dev/null; then
     say "✋ deploy run $SETTLE_RUN → succeeded: the board serves its sha and REST and MCP run from $_serve (#2271)"
