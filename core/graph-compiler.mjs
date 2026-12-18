@@ -1478,6 +1478,9 @@ function planRecord(c) {
     target = null;
     const quote = (t) => `<<( ${I(t.subject)} ${I(t.predicate)} ${t.object != null ? I(t.object) : L(t.literal)} )>>`;
     const [from, to] = R.direction === 'withdraw' ? [TM.reifies, TM.withdrawnReifies] : [TM.withdrawnReifies, TM.reifies];
+    // #2409 — and the run must BE a consolidation run (it has a ConsolidationReport): an extraction run's claims are Assertions
+    // of their run too, and a restore would relabel them machine-consolidated. EXISTS, so a match never multiplies the row.
+    pre.push(`    FILTER EXISTS { ?cr2409 ${I(TM.type)} ${I(TM.ConsolidationReport)} ; ${I(TM.ofRun)} ${I(R.run)} . }`);
     for (const a of R.assertions) {
       pre.push(`    ${I(a.iri)} ${I(TM.type)} ${I(TM.Assertion)} .`, `    ${I(a.iri)} ${I(TM.ofRun)} ${I(R.run)} .`, `    ${I(a.iri)} ${I(from)} ${quote(a.triple)} .`);
       delAll.push({ s: a.iri, p: from }, { s: a.iri, p: TM.status });

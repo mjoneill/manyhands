@@ -24,7 +24,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createGraphClient } from '../core/graph-client.mjs';
+import { createGraphClient, WRITE_PROTOCOL, WRITE_PROTOCOL_HEADER } from '../core/graph-client.mjs';
 import { canonicalize, RECORD_KINDS } from '../core/graph-compiler.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 
@@ -163,4 +163,32 @@ test('#2278 C6 a run\'s assertions can be LISTED and withdrawn from the list (th
   assert.equal((await client.update(withdrawFromRows({ run, rows: back, actor: ACTOR, direction: 'restore', at: '2026-12-07T21:40:00.000Z', opId: op() }))).outcome, 'APPLIED');
   assert.equal((await q(RAW('list-a', 'broader', 'list-b'))).length, 1);
   assert.equal((await q(`SELECT ?x WHERE { ?x <${RDF}reifies> <<( <${C('list-a')}> <${SKOS}definition> "List A is the first of two." )>> }`)).length, 1, 'the literal round-trips');
+});
+
+test('#2409 C7 withdraw and restore are refused for a run that is not a consolidation run: an extraction run\'s claims stay where they are, with their own status', { skip: SKIP }, async () => {
+  // an extraction run, written raw in the shape the extractor leaves: Assertions of the run quoting a triple, labelled
+  // machine-extracted, and an ExtractionReport, never a ConsolidationReport. One claim on reifies, one already on withdrawnReifies.
+  const run = `${E}activity/run-${uuid()}`;
+  const on = relation('ex-a', 'broader', 'ex-b'); const off = relation('ex-c', 'broader', 'ex-d');
+  const q3 = (t) => `<<( <${t.subject}> <${t.predicate}> <${t.object}> )>>`;
+  const body = `INSERT DATA { <${on.iri}> <${RDF}type> <${RS}Assertion> ; <${RS}ofRun> <${run}> ; <${RS}status> "machine-extracted" ; <${RDF}reifies> ${q3(on.triple)} .
+    <${off.iri}> <${RDF}type> <${RS}Assertion> ; <${RS}ofRun> <${run}> ; <${RS}status> "machine-extracted" ; <${RS}withdrawnReifies> ${q3(off.triple)} .
+    <${run}/extraction> <${RDF}type> <${RS}ExtractionReport> ; <${RS}ofRun> <${run}> . }`;
+  const ins = await fetch(`${exec.baseUrl}/update`, { method: 'POST', body, headers: { 'x-op-id': `urn:ex:op/raw-${uuid()}`, 'content-type': 'application/sparql-update', [WRITE_PROTOCOL_HEADER]: WRITE_PROTOCOL } });
+  assert.ok(ins.ok, `raw insert: ${ins.status}`);
+
+  const w = await client.update(withdraw(run, [on]));
+  assert.equal(w.outcome, 'PRECONDITION_FAILED', `withdraw of an extraction run is refused (${JSON.stringify(w)})`);
+  const r = await client.update(withdraw(run, [off], 'restore'));
+  assert.equal(r.outcome, 'PRECONDITION_FAILED', `restore of an extraction run is refused (${JSON.stringify(r)})`);
+
+  assert.equal((await q(RAW('ex-a', 'broader', 'ex-b'))).length, 1, 'the claim on reifies did not move');
+  assert.equal(await ask(`ASK { <${off.iri}> <${RS}withdrawnReifies> ${q3(off.triple)} }`), true, 'the withdrawn one did not move back');
+  assert.equal(await ask(`ASK { ?x <${RS}ofRun> <${run}> ; <${RS}status> ?s FILTER(?s != "machine-extracted") }`), false, 'no claim relabelled machine-consolidated or withdrawn');
+  assert.equal(await ask(`ASK { <${run}> <${RS}withdrawnAt> ?at }`), false, 'the run is not marked withdrawn');
+
+  // the control: a consolidation run still withdraws (C3 holds the whole behaviour; this pins it in the same store state)
+  const crun = `${E}run/${uuid()}`; const c1 = relation('cx-a', 'broader', 'cx-b');
+  assert.equal((await client.update(publish(crun, [c1]))).outcome, 'APPLIED');
+  assert.equal((await client.update(withdraw(crun, [c1]))).outcome, 'APPLIED');
 });
