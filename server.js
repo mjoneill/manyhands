@@ -2227,6 +2227,25 @@ async function searchableSources() {
   } catch (e) { return { sources: [], note: `sources not indexed: ${e?.message ?? e}`, unavailable: true }; }
 }
 const isSourceRowId = (id) => typeof id === 'string' && id.startsWith('https://scrumboard.local/source/');
+// #2412 — THE INDEX IS READ ONCE AND KEPT. Measured 12-18 on the live file (121.9 MB, 2,333 rows × 4,096 dims): reading
+// it took 173 ms and parsing 345 ms, on every search, so a 3,173-claim run's linking held REST at 95% CPU for an hour.
+// The parsed index is kept in memory and served while the file is the one it was read from. "The one it was read from"
+// is the file's inode, size, mtime AND ctime, to the nanosecond: a rebuild that renames a new file in changes the inode;
+// a rewrite in place at the same size with its mtime set back still moves ctime, which no user call can set. Any other
+// change to the file reads it again. Resident cost, measured on the live file: 77 MB of heap (V8 keeps the parsed vectors
+// as packed doubles; a Float64Array measured the same 76 MB), against the ~350 MB a search used to allocate and drop.
+let _searchIndexKept = null;   // { key, model, index: { generation, rows } }
+function searchIndexKey() {
+  try { const s = fs.statSync(SEARCH_INDEX_FILE, { bigint: true }); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; } catch { return null; }
+}
+function readSearchIndex(S) {
+  const key = searchIndexKey();
+  if (key && _searchIndexKept && _searchIndexKept.key === key && _searchIndexKept.model === SEARCH_EMBED_MODEL) return _searchIndexKept.index;
+  const text = key ? fs.readFileSync(SEARCH_INDEX_FILE, 'utf8') : '';
+  const index = S.parseIndex(text, { model: SEARCH_EMBED_MODEL, dims: null });   // a mismatch throws, and nothing is kept
+  _searchIndexKept = key ? { key, model: SEARCH_EMBED_MODEL, index } : null;
+  return index;
+}
 async function denseCardSearch(q, k, S, thresholds) {
   if (!SEARCH_EMBED_URL || !SEARCH_EMBED_MODEL) {
     return {
@@ -2243,8 +2262,7 @@ async function denseCardSearch(q, k, S, thresholds) {
     // is refused with the remedy rather than silently mixed.
     let index;
     try {
-      const text = fs.existsSync(SEARCH_INDEX_FILE) ? fs.readFileSync(SEARCH_INDEX_FILE, 'utf8') : '';
-      index = S.parseIndex(text, { model: SEARCH_EMBED_MODEL, dims: null });
+      index = readSearchIndex(S);
     } catch (e) {
       return { available: false, reason: e.message, ...thresholds, k };
     }
@@ -2268,9 +2286,13 @@ async function denseCardSearch(q, k, S, thresholds) {
     const retainedSourceRows = sourcesUnavailable ? index.rows.filter((r) => isSourceRowId(r.id)) : [];
     const rows = [...plan.keep, ...fresh, ...retainedSourceRows];
     const rankable = sourcesUnavailable ? rows.filter((r) => !isSourceRowId(r.id)) : rows;
-    try {
-      fs.writeFileSync(SEARCH_INDEX_FILE, S.serializeIndex(generation, rows));
-    } catch { /* the index is a cache of the model; failing to persist it costs re-embedding, not correctness */ }
+    // #2412 — written back only when the row set changed: something was embedded, or a row was dropped. A search that
+    // embedded nothing used to rewrite all 122 MB anyway (serialize 501 ms + write), on every call from every seat.
+    if (fresh.length > 0 || rows.length !== index.rows.length) {
+      try {
+        fs.writeFileSync(SEARCH_INDEX_FILE, S.serializeIndex(generation, rows));   // the next search reads it back once
+      } catch { /* the index is a cache of the model; failing to persist it costs re-embedding, not correctness */ }
+    }
     const coverage = { indexed: rankable.length, total: plan.coverage.total, stale: plan.coverage.stale - fresh.length };   // the pinned shape; sources ride beside it
     const embeddedSourceRows = rows.filter((r) => isSourceRowId(r.id) && !retainedSourceRows.includes(r)).length;
     // stale PER KIND (51219): a doc with no row after this batch is stale; Sources count their own, never into the cards' number
