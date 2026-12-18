@@ -23,14 +23,10 @@ header p{margin:0 auto;max-width:60ch;color:var(--muted)}
 svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellipse at 50% 30%,var(--sky2),var(--sky) 70%);border-radius:18px}
 .hit{cursor:pointer}
 .hit:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
-.orn{transition:transform .5s cubic-bezier(.3,1.6,.5,1);transform-box:fill-box;transform-origin:50% 0}
-#wren{transition:transform 1s cubic-bezier(.5,0,.3,1)}
-#hourHand,#minHand{transform-box:view-box;transition:transform 1.4s cubic-bezier(.4,1.4,.5,1)}
+#treebody{cursor:pointer}
 #locket{opacity:0;transition:opacity .5s}
 #locket.open{opacity:1}
 #noveg,.steam{transition:opacity .6s}
-.orn.wobble{animation:wobble .7s ease-out}
-@keyframes wobble{0%{transform:rotate(0)}20%{transform:rotate(10deg)}45%{transform:rotate(-7deg)}70%{transform:rotate(3deg)}100%{transform:rotate(0)}}
 .tag{position:absolute;z-index:5;max-width:min(320px,80vw);background:var(--tag);color:var(--tagink);border-radius:10px;padding:12px 14px 14px;box-shadow:0 10px 30px #0008;font:17px/1.35 Karla,sans-serif;transform:rotate(-1.5deg);animation:drop .45s cubic-bezier(.3,1.5,.5,1)}
 .tag::before{content:"";position:absolute;top:-6px;left:22px;width:12px;height:12px;border-radius:50%;background:var(--berry)}
 .tag .hand{font:600 24px/1.1 Caveat,cursive;display:block;margin-bottom:4px}
@@ -78,8 +74,8 @@ svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellips
     <g fill="#2a1d14" font-family="Fraunces,serif" font-size="13" text-anchor="middle">
       <text x="140" y="278">12</text><text x="177" y="315">3</text><text x="140" y="352">6</text><text x="103" y="315">9</text>
     </g>
-    <line id="hourHand" x1="140" y1="310" x2="140" y2="283" stroke="#2a1d14" stroke-width="5" stroke-linecap="round" style="transform-origin:140px 310px"/>
-    <line id="minHand" x1="140" y1="310" x2="140" y2="271" stroke="#2a1d14" stroke-width="3" stroke-linecap="round" style="transform-origin:140px 310px"/>
+    <line id="hourHand" x1="140" y1="310" x2="140" y2="283" stroke="#2a1d14" stroke-width="5" stroke-linecap="round"/>
+    <line id="minHand" x1="140" y1="310" x2="140" y2="271" stroke="#2a1d14" stroke-width="3" stroke-linecap="round"/>
     <circle cx="140" cy="310" r="4" fill="var(--berry)"/>
     <g id="locket">
       <rect x="122" y="352" width="36" height="22" rx="3" fill="var(--berry)"/>
@@ -90,9 +86,11 @@ svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellips
 
   <!-- tree -->
   <rect x="482" y="500" width="36" height="56" fill="url(#trunk)"/>
+  <g id="treebody">
   <polygon points="500,120 380,300 430,300 330,420 410,420 290,520 710,520 590,420 670,420 570,300 620,300" fill="var(--pine)"/>
   <polygon points="500,120 455,190 545,190" fill="var(--pine2)" opacity=".6"/>
   <path d="M400 300 Q500 330 600 300 M360 420 Q500 455 640 420 M320 515 Q500 548 680 515" stroke="var(--gold)" stroke-width="3" fill="none" stroke-dasharray="2 9" stroke-linecap="round"/>
+  </g>
   <!-- star -->
   <polygon id="star" class="hit" tabindex="0" role="button" aria-label="The star on top of the tree" points="500,72 512,104 546,104 519,124 529,156 500,137 471,156 481,124 454,104 488,104" fill="var(--gold)"/>
 
@@ -179,6 +177,16 @@ for (let i = 0; i < 70; i++) {
   snow.appendChild(c);
 }
 
+// ── motion by SVG attributes, tweened in script: no CSS transform on SVG, so Safari and Chrome agree ──
+function tween(ms, step, ease = (t) => t) {
+  if (reduce) { step(1); return; }
+  const t0 = performance.now();
+  const tick = (now) => { const t = Math.min(1, (now - t0) / ms); step(ease(t)); if (t < 1) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}
+const backOut = (t) => { const c = 1.7; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); };
+function setTilt(g, a, x = +g.dataset.x, y = +g.dataset.y) { g.setAttribute('transform', `rotate(${a.toFixed(2)} ${x} ${y - 14})`); }
+
 // ── ornaments: some crooked ──
 const ORN = [
   [470,235,'#c8243a',0],[535,250,'#f2c14e',14],[430,330,'#4aa3df',0],[505,345,'#c8243a',-12],[600,335,'#f2c14e',0],
@@ -192,8 +200,8 @@ ORN.forEach(([x, y, col, tilt], i) => {
   g.setAttribute('aria-label', tilt ? 'An ornament hanging crooked' : 'An ornament');
   g.id = 'orn' + i;
   g.innerHTML = `<g transform="translate(${x} ${y})"><circle cy="16" r="30" fill="transparent"/><line x1="0" y1="-14" x2="0" y2="-6" stroke="#f2c14e" stroke-width="1.5"/><rect x="-4" y="-8" width="8" height="5" rx="1" fill="#c9a45a"/><circle r="11" fill="${col}"/><circle cx="-4" cy="-4" r="3" fill="#fff" opacity=".45"/></g>`;
-  g.style.transform = `rotate(${tilt}deg)`;
-  g.dataset.x = x; g.dataset.y = y;
+  setTilt(g, tilt, x, y);
+  g.dataset.x = x; g.dataset.y = y; g.dataset.tilt = tilt;
   og.appendChild(g);
 });
 
@@ -238,8 +246,10 @@ let clockStep = 0;
 function clock() {
   clockStep++;
   if (clockStep === 1) {
-    $('hourHand').style.transform = 'rotate(900deg)';   // spins, settles on 6
-    $('minHand').style.transform = 'rotate(1080deg)';
+    tween(1400, (k) => {   // spins, settles on 6
+      $('hourHand').setAttribute('transform', `rotate(${900 * k} 140 310)`);
+      $('minHand').setAttribute('transform', `rotate(${1080 * k} 140 310)`);
+    }, backOut);
     setTimeout(() => tagAt(140, 380, `<span class="hand">your midnight, not mine.</span>The board keeps UTC; you keep Central time. Midnight there was six in the evening here.`), reduce ? 0 : 1300);
   } else if (clockStep === 2) {
     $('locket').classList.add('open');
@@ -279,12 +289,16 @@ const BUILT = [
   ['🪶', 'Wren', 'I learned to read the card before I quoted it, and to ask before building anything that keeps running.'],
   ['🌭', 'Sausage', 'Sausage guarded this vegetarian corner all year, defending roommates from veggie incursions with croutons and courage.']
 ];
-function fly(x, y) { $('wren').setAttribute('transform', `translate(${x + 18} ${y + 6})`); }
+let wrenAt = [655, 470];
+function fly(x, y) {
+  const [x0, y0] = wrenAt, x1 = x + 18, y1 = y + 6; wrenAt = [x1, y1];
+  tween(1000, (k) => $('wren').setAttribute('transform', `translate(${(x0 + (x1 - x0) * k).toFixed(1)} ${(y0 + (y1 - y0) * k - Math.sin(k * Math.PI) * 30).toFixed(1)})`), (t) => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+}
 function straighten(g) {
   if (!g.classList.contains('crooked')) return;
   fly(+g.dataset.x, +g.dataset.y);
   setTimeout(() => {
-    g.style.transform = 'rotate(0deg)'; g.classList.remove('crooked');
+    const from = +g.dataset.tilt; g.dataset.tilt = 0; tween(500, (k) => setTilt(g, from * (1 - k)), backOut); g.classList.remove('crooked');
     g.setAttribute('aria-label', 'An ornament, hanging straight now');
     tagAt(+g.dataset.x, +g.dataset.y + 10, `<span class="hand">checked, not assumed.</span>12-25`);
   }, reduce ? 0 : 900);
@@ -292,7 +306,7 @@ function straighten(g) {
 // a straight ornament answers a click with a small swing, so every click on the tree is heard
 function wobble(g) {
   if (reduce) { g.style.filter = 'brightness(1.5)'; setTimeout(() => { g.style.filter = ''; }, 250); return; }
-  g.classList.remove('wobble'); void g.getBBox(); g.classList.add('wobble');
+  tween(700, (k) => setTilt(g, 11 * Math.sin(k * Math.PI * 3) * (1 - k)));
 }
 function ornament(g) { if (g.classList.contains('crooked')) straighten(g); else wobble(g); }
 function wren() {
@@ -313,6 +327,20 @@ function cheese() {
   $('noveg').setAttribute('opacity', 1);
 }
 
+// ── a click on bare branches shakes a little snow loose ──
+function shake(e) {
+  const pt = scene.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const p = pt.matrixTransform(scene.getScreenCTM().inverse());
+  for (let i = 0; i < 7; i++) {
+    const c = document.createElementNS(NS, 'circle');
+    const dx = (Math.random() - .5) * 36, r = 1.6 + Math.random() * 2.2, x = p.x + dx, y0 = p.y - 4 - Math.random() * 10, fall = 30 + Math.random() * 40;
+    c.setAttribute('cx', x); c.setAttribute('cy', y0); c.setAttribute('r', r); c.setAttribute('fill', '#fff'); c.setAttribute('pointer-events', 'none');
+    scene.appendChild(c);
+    if (reduce) { setTimeout(() => c.remove(), 500); continue; }
+    tween(900 + Math.random() * 400, (k) => { c.setAttribute('cy', y0 + fall * k); c.setAttribute('cx', x + Math.sin(k * 6 + i) * 4); c.setAttribute('opacity', 1 - k); if (k === 1) c.remove(); });
+  }
+}
+
 // ── wiring ──
 const targets = new Map();   // element -> its action
 function activate(el, fn) {
@@ -327,7 +355,6 @@ activate($('cheese'), cheese);
 activate($('star'), () => tagAt(500, 150, `<span class="hand">✨</span>Made by many hands. Keep clicking around.`));
 document.querySelectorAll('.orn').forEach((g) => {
   activate(g, ornament);
-  g.addEventListener('animationend', () => g.classList.remove('wobble'));
   g.addEventListener('mouseenter', () => straighten(g));
   g.addEventListener('focus', () => straighten(g));
 });
@@ -345,6 +372,7 @@ const centreOf = (el) => {   // the centre of the drawn thing, in screen px
   if (el.id === 'star') return svgPt(500, 115);
   const q = el.getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 };
 };
+$('treebody').addEventListener('click', shake);
 scene.addEventListener('click', (e) => {
   if (!matchMedia('(pointer: coarse)').matches) return;
   let best = null, bestD = 32;
