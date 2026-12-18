@@ -576,13 +576,25 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
   async function heldOf(run) {
     const where = `{ ?x <${RS_}ofRun> <${run}> ; <${RDF_}type> ?t FILTER(?t IN (<${RS_}PendingAssertion>, <${RS_}Assertion>)) } `
       + `UNION { ?x <${RS_}rejectedOf> <${run}> ; <${RDF_}type> ?t FILTER(?t IN (<${RS_}PendingRejectedProposal>, <${RS_}RejectedProposal>)) }`;
-    const n = await graphClient.query(`SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ${where} }`);
-    if (!n.ok) throw new Error(`publish: could not count what run ${run} already holds: ${n.reason}`);
-    const r = await graphClient.query(`SELECT DISTINCT ?x WHERE { ${where} }`);
-    if (!r.ok) throw new Error(`publish: could not list what run ${run} already holds: ${r.reason}`);
-    const want = Number(n.rows[0]?.n?.value ?? 0);
-    if (r.rows.length !== want) throw new Error(`publish: the listing of run ${run} returned ${r.rows.length} rows but it holds ${want}: refusing to guess what is missing`);
-    return new Set(r.rows.map((x) => x.x.value));
+    const count = async () => {
+      const c = await graphClient.query(`SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ${where} }`);
+      if (!c.ok) throw new Error(`publish: could not count what run ${run} already holds: ${c.reason}`);
+      return Number(c.rows[0]?.n?.value ?? 0);
+    };
+    // #2412 (CI 50304511409): the count and the listing are two reads, and a concurrent publisher's part can land between them
+    // (a count of 0, then a listing of 3). A listing is taken when a count agrees with it: the one before it, or one after it
+    // (the writes landed before the listing, none since). A listing SHORTER than both counts was cut short; it is refused.
+    let want = await count();
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const r = await graphClient.query(`SELECT DISTINCT ?x WHERE { ${where} }`);
+      if (!r.ok) throw new Error(`publish: could not list what run ${run} already holds: ${r.reason}`);
+      if (r.rows.length === want) return new Set(r.rows.map((x) => x.x.value));
+      const after = await count();
+      if (r.rows.length === after) return new Set(r.rows.map((x) => x.x.value));
+      if (attempt === 3) throw new Error(`publish: the listing of run ${run} returned ${r.rows.length} rows but it holds ${after}: refusing to guess what is missing`);
+      want = after;
+    }
+    throw new Error('unreachable');
   }
   /** #2396 — how many of these IRIs the graph holds now, pending or final */
   async function presentOf(iris) {

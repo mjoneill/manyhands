@@ -274,6 +274,53 @@ test('#2396 C5 — two publishers resuming the same run at once: one copy of eve
   assert.deepEqual(await held(runId), { assertions: 8, reifies: 8, reports: 1, published: [8] });
 });
 
+// #2412 (CI run 50304511409): C5 failed once with "the listing of run … returned 3 rows but it holds 0". heldOf counted, then
+// listed, in two reads; a concurrent publisher's part landed between them. C5b puts that interleaving on purpose: publisher
+// b counts, then a finishes the whole run, then b lists. b must carry on from what it read, not refuse a listing that grew.
+test('#2396 C5b — a publisher whose count and listing straddle another publisher\'s writes carries on, and the run is published once', { skip: SKIP }, async () => {
+  const jobId = `job-2396-c5b-${crypto.randomUUID()}`;
+  const dying = recording(client, { dieAt: 1 });
+  const { x } = extractor(dying.client, fakeModel(items(8)), { partMaxAssertions: 3 });
+  await assert.rejects(() => x.run({ source: source(), modelKey: 'fake', prompt: 'p', jobId }), /injected/);
+  const runId = (await x.state({ jobId })).runId;
+  let release; const aDone = new Promise((r) => { release = r; });
+  let paused = false;
+  const straddling = { ...client, async query(sparql, opts) {
+    const r = await client.query(sparql, opts);
+    if (!paused && /COUNT\(DISTINCT \?x\)/.test(sparql) && sparql.includes(runId)) { paused = true; await aDone; }   // b has counted; a runs now
+    return r;
+  } };
+  const a = extractor(client, fakeModel([]), { partMaxAssertions: 3 });
+  const b = extractor(straddling, fakeModel([]), { partMaxAssertions: 3 });
+  const pb = b.x.resume({ jobId });
+  while (!paused) await new Promise((r) => setTimeout(r, 10));
+  const ra = await a.x.resume({ jobId }).then(() => ({ ok: true }), (e) => ({ ok: false, e }));
+  release();
+  const rb = await pb.then(() => ({ ok: true }), (e) => ({ ok: false, e }));
+  assert.equal(ra.ok, true, `a ends clean (${ra.e?.message ?? ''})`);
+  assert.equal(rb.ok, true, `b ends clean (${rb.e?.message ?? ''})`);
+  assert.deepEqual(await held(runId), { assertions: 8, reifies: 8, reports: 1, published: [8] });
+});
+
+// #2412 — and the guard C5b loosens still holds: a listing SHORTER than every count was cut short by the store, and is
+// refused rather than read as "these are missing" (re-sending them would be refused as not fresh, and burn the try).
+test('#2396 C5c — a listing the store cuts short is refused: the resume fails naming it, and nothing is re-sent', { skip: SKIP }, async () => {
+  const jobId = `job-2396-c5c-${crypto.randomUUID()}`;
+  const first = recording(client, { dieAt: 2 });   // part 1 lands, then the tick dies
+  const { x } = extractor(first.client, fakeModel(items(8)), { partMaxAssertions: 3 });
+  await assert.rejects(() => x.run({ source: source(), modelKey: 'fake', prompt: 'p', jobId }), /injected/);
+  const runId = (await x.state({ jobId })).runId;
+  assert.equal((await held(runId)).assertions, 0, 'part 1 is pending, nothing final');
+  const short = { ...client, async query(sparql, opts) {
+    const r = await client.query(sparql, opts);
+    return /SELECT DISTINCT \?x WHERE/.test(sparql) && sparql.includes(runId) && r.ok ? { ...r, rows: r.rows.slice(1) } : r;   // one row dropped
+  } };
+  const rec = recording(short);
+  const y = extractor(rec.client, fakeModel([]), { partMaxAssertions: 3 });
+  await assert.rejects(() => y.x.resume({ jobId }), /returned 2 rows but it holds 3: refusing to guess/);
+  assert.deepEqual(rec.writes, [], 'nothing was sent');
+});
+
 test('#2396 C6 — the byte backstop splits a part whose compiled body is over the budget; one assertion over it alone is refused and nothing is written', { skip: SKIP }, async () => {
   const { x: probe } = extractor(client, fakeModel([]));
   const { pub } = await partFrom(probe, { n: 2 });
