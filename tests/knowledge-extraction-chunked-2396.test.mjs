@@ -55,6 +55,9 @@
  *   search sources (searchableSources: named SourceVersions) .. C9    graph_query, graph_neighbors (labelled) .... C10
  *   the writer's own resume (alreadyPublished, heldOf) ........ C3, C5
  *   consolidation --withdraw selects by run with no type check: #2409, filed separately
+ *   C13 the recovery path end to end: a real extractor dies between parts; a hand resume through the real intake
+ *       (resumeByHand), from the real checkpoint, with a model that fails if called, writes only the missing rows, lands
+ *       every claim and one report once, marks the drop resumed, and a second hand resume is refused with nothing written
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -71,6 +74,9 @@ import { linkRun, attachIntention, linkIntention, spanKey } from '../core/knowle
 import { offerIntention } from '../core/knowledge-recall.mjs';
 import { queryGraphExecutor } from '../core/graph-replica.mjs';
 import { graphNeighborsFromExecutor } from '../core/graph-neighbors.mjs';
+import { createIntake } from '../core/knowledge-extraction-intake.mjs';
+import os from 'node:os';
+import path from 'node:path';
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY} (a skip is not a pass)`;
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
@@ -424,4 +430,46 @@ test('#2396 C12 — the reading page\'s link queries join the claim\'s type them
   assert.equal(row.name, undefined, 'no source name');
   const [ctl] = await q(runsQuery(runIdOf(F.part.run)));
   assert.equal(ctl.out?.value, 'complete', 'CONTROL: the finalised run reads complete');
+});
+
+test('#2396 C13 — the recovery path end to end: a real extractor dies between parts, and a hand resume through the real intake, from the real checkpoint, with a model that fails if called, lands every claim and one report, once', { skip: SKIP }, async () => {
+  const jobId = `job-2396-c13-${crypto.randomUUID()}`;
+  const src = source();
+  const dying = recording(client, { dieAt: 2 });
+  const { x } = extractor(dying.client, fakeModel(items(8)), { partMaxAssertions: 3 });
+  await assert.rejects(() => x.run({ source: src, modelKey: 'fake', prompt: 'p', jobId }), /injected: the tick died at extraction write 2/);
+  const runId = (await x.state({ jobId })).runId;
+  assert.equal(await pending(runId), 3, 'part 1 landed pending before the death');
+
+  // a fresh process: its own extractor over the same graph, and a model that refuses to be asked
+  let asked = 0;
+  const refuses = { async send() { asked += 1; throw new Error('a hand resume asked the model'); } };
+  const again = recording(client);
+  const { x: y } = extractor(again.client, refuses, { partMaxAssertions: 3 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kx-c13-2396-'));
+  const stateFile = path.join(dir, 'state.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ cursor: 'ps1.c', mode: 'seq', pending: [], dropped: [{ jobId, url: src.url, postId: 'p1', reason: 'resume gave up after 3 failed resumes: 503', at: '2026-12-18T03:00:00.000Z' }] }));
+  const told = [];
+  const intake = createIntake({ boardUrl: 'http://board.invalid', stateFile, sourcesDir: path.join(dir, 'sources'), fetchSource: async () => { throw new Error('a hand resume fetches nothing'); },
+    extractor: y, modelKey: 'fake', prompt: 'p', sharers: new Set(['gizmo']), fetchImpl: async () => { throw new Error('a hand resume reads no posts'); },
+    log: () => {}, report: async (e) => { told.push(e); return { ok: true }; }, now: () => '2026-12-18T06:00:00.000Z' });
+  try {
+    const r = await intake.resumeByHand(jobId);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual([r.runId, r.published, r.url], [runId, 8, src.url]);
+    assert.equal(asked, 0, 'the model was never asked');
+    assert.deepEqual(again.writes.map((w) => [w.kind, w.n]), [['extraction.part', 3], ['extraction.part', 2], ['extraction.publish', 0]], 'only the 5 missing were sent, then the finaliser');
+    assert.equal(await pending(runId), 0, 'nothing is left pending');
+    assert.deepEqual(await held(runId), { assertions: 8, reifies: 8, reports: 1, published: [8] }, 'every assertion once, one report');
+    assert.deepEqual(told.map((e) => e.kind), ['start', 'finish']);
+    const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.deepEqual([st.dropped.length, st.dropped[0].resumedAt, st.dropped[0].runId], [1, '2026-12-18T06:00:00.000Z', runId], 'the drop stays on record, marked resumed');
+
+    // and a second hand resume is refused: the job is finished, nothing more is written
+    const before = again.writes.length;
+    const r2 = await intake.resumeByHand(jobId);
+    assert.equal(r2.ok, false); assert.match(r2.reason, /already finished/);
+    assert.equal(again.writes.length, before, 'nothing written by the refused resume');
+    assert.deepEqual(await held(runId), { assertions: 8, reifies: 8, reports: 1, published: [8] });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
