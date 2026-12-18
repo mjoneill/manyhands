@@ -210,6 +210,37 @@ test('P2 the next tick retries and succeeds: one follow-up post, the links on th
   assert.equal(await linksOfRun(job.runId), 2);
 });
 
+test('P8 #2412 a PARTIAL link run stays on the retry queue: its found links stand, its finish post says the rest are retried, and the next tick finishes them', { skip: SKIP }, async () => {
+  const w = await cardsAndFlakySearch();
+  w.search.down = false;
+  // GIST1's search fails until the second tick; SPAN2's answers: the first try finds one link of two
+  let flaky = true;
+  const search = async (text) => (flaky && text === GIST1 ? (w.search.asked += 1, { ok: false, reason: 'search answered 503' }) : w.search(text));
+  const t = await intakeWith({ link: linkerFor({ search }) });
+  const s1 = await t.intake.tick();
+  const job = s1.started[0];
+  assert.equal(job.links.made, true, JSON.stringify(job.links));
+  assert.equal(job.links.partial, true); assert.equal(job.links.unsearched, 1); assert.equal(job.links.willRetry, true);
+  assert.equal(s1.pendingLinks, 1, 'the partial run is owed a retry');
+  assert.equal(t.stateNow().pendingLinks[0].tries, 1);
+  assert.equal(await linksOfRun(job.runId), 1, 'the link it found is written now');
+  const fin = t.events.find((e) => e.kind === 'finish');
+  const body = finishBody(fin);
+  assert.ok(body.split('\n').includes('1 claim was not searched (search answered 503); the next ticks retry, up to 3 tries'), body);
+  // try 2 is partial again: it stays queued, posts nothing, and the try is counted
+  t.events.length = 0;
+  const s2 = await t.intake.tick();
+  assert.equal(s2.linkRetries.length, 1);
+  assert.deepEqual({ ...s2.linkRetries[0], reason: null }, { runId: job.runId, url: t.url, try: 2, made: true, partial: true, unsearched: 1, reason: null, gaveUp: false });
+  assert.equal(s2.pendingLinks, 1); assert.equal(t.stateNow().pendingLinks[0].tries, 2); assert.deepEqual(t.events, []);
+  // try 3, with the search healthy, finishes it
+  flaky = false;
+  const s3 = await t.intake.tick();
+  assert.equal(s3.linkRetries.length, 1); assert.equal(s3.linkRetries[0].made, true); assert.equal(s3.pendingLinks, 0);
+  assert.equal(await linksOfRun(job.runId), 2, 'the retry found the rest, and wrote nothing twice');
+  assert.deepEqual(t.events.map((e) => e.kind), ['links']);
+});
+
 test('P3 three refusals: nothing is posted on try 2, one final line on try 3, the entry gone, and no fourth try', { skip: SKIP }, async () => {
   const w = await cardsAndFlakySearch();
   const t = await intakeWith({ link: linkerFor(w) });

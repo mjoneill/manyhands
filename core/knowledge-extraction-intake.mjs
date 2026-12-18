@@ -110,8 +110,9 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       // of the same entry, never a second entry. Anything else (made, or a refused config) owes nothing.
       const had = linkQueue.find((e) => e.runId === r.runId);
       const tries = (had?.tries ?? 0) + 1;
-      const owed = links.made !== true && links.retryable === true && tries < MAX_LINK_TRIES;
-      const entry = owed ? { runId: r.runId, url, tries, lastReason: links.reason, firstRefusedAt: had?.firstRefusedAt ?? now() } : null;
+      // #2412: a PARTIAL run (made, but some claims unsearched) is owed too: what it found is written, the rest is retried
+      const owed = (links.made !== true || links.partial === true) && links.retryable === true && tries < MAX_LINK_TRIES;
+      const entry = owed ? { runId: r.runId, url, tries, lastReason: links.reason ?? links.unsearchedReason, firstRefusedAt: had?.firstRefusedAt ?? now() } : null;
       if (had || entry) saveLinkQueue(had ? linkQueue.flatMap((e) => (e.runId === r.runId ? (entry ? [entry] : []) : [e])) : [...linkQueue, entry]);
       if (entry) links = { ...links, retry: { max: MAX_LINK_TRIES } };
     }
@@ -144,7 +145,8 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       const tries = e.tries + 1;
       saveLinkQueue(linkQueue.map((x) => (x.runId === e.runId ? { ...x, tries, trying: true } : x)));
       const r = await linkAgain(link, e.runId);
-      if (r.made === true) {
+      // #2412: a partial retry is finished only on its last try; before that it stays queued, like a refusal, and says nothing
+      if (r.made === true && (r.partial !== true || tries >= MAX_LINK_TRIES)) {
         saveLinkQueue(without(e.runId));
         await tell({ kind: 'links', url: e.url, runId: e.runId, links: r, tries, max: MAX_LINK_TRIES });
         out.push({ runId: e.runId, url: e.url, try: tries, ...linkSummary(r) });
@@ -153,8 +155,9 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         await tell({ kind: 'links-gave-up', url: e.url, runId: e.runId, reason: r.reason, tries, ...(typeof r.minScore === 'number' ? { minScore: r.minScore } : {}) });
         out.push({ runId: e.runId, url: e.url, try: tries, made: false, reason: r.reason, gaveUp: true });
       } else {
-        saveLinkQueue(linkQueue.map((x) => (x.runId === e.runId ? { runId: x.runId, url: x.url, tries, lastReason: r.reason, firstRefusedAt: x.firstRefusedAt } : x)));
-        out.push({ runId: e.runId, url: e.url, try: tries, made: false, reason: r.reason, gaveUp: false });
+        const reason = r.reason ?? r.unsearchedReason;
+        saveLinkQueue(linkQueue.map((x) => (x.runId === e.runId ? { runId: x.runId, url: x.url, tries, lastReason: reason, firstRefusedAt: x.firstRefusedAt } : x)));
+        out.push({ runId: e.runId, url: e.url, try: tries, made: r.made === true, ...(r.partial === true ? { partial: true, unsearched: r.unsearched } : {}), reason, gaveUp: false });
       }
     }
     return out;

@@ -133,3 +133,18 @@ test('#2412 K5 the finish report says how many claims were not searched, and nev
   assert.match(partialSome, /2 claims were not searched \(timeout\)/);
   assert.match(partialSome, /1 proposed link/);
 });
+
+test('#2412 K6 the linker takes an answer whose only gap is the Sources it never uses; any gap in the cards is still refused', async () => {
+  const { createRestSearch } = await import('../core/knowledge-linking.mjs');
+  const answer = (over) => ({ available: true, model: 'm', partial: true, coverage: { indexed: 2272, total: 2272, stale: 0 },
+    sources: { documents: 0, embeddedRows: 0, retainedRows: 61, stale: 0, unsearched: true }, results: [{ id: 'c1', shortId: 1, title: 't', score: 0.9 }], ...over });
+  const searchWith = (j) => createRestSearch({ base: 'http://board.test', by: 'linker', fetchImpl: async () => ({ status: 200, json: async () => j }) });
+  // today's answer, byte for byte in shape (the .r1 finish post, 12-18 13:12:34Z): every card searched, the Sources not asked
+  const ok = await searchWith(answer({}))('q');
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(ok.hits.map((h) => h.id), ['c1']);
+  // a gap in the cards is a gap in what the linker reads: refused, as before
+  assert.equal((await searchWith(answer({ coverage: { indexed: 2272, total: 2272, stale: 3 } }))('q')).ok, false, 'stale cards');
+  assert.equal((await searchWith(answer({ coverage: { indexed: 2000, total: 2272, stale: 0 } }))('q')).ok, false, 'unindexed cards');
+  assert.equal((await searchWith(answer({ sources: { unsearched: false } }))('q')).ok, false, 'partial for a reason that is not the Sources');
+});

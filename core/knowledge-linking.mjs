@@ -244,7 +244,11 @@ export function createRestSearch({ base, token, by, k = 8, fetchImpl = fetch, ti
     if (res.status !== 200) return { ok: false, reason: `search answered ${res.status}` };
     let j; try { j = await res.json(); } catch { return { ok: false, reason: 'search answer is not JSON' }; }
     if (j?.available !== true) return { ok: false, reason: `search unavailable: ${j?.reason ?? 'no reason given'}` };
-    if (j.partial === true) return { ok: false, reason: `search was partial (${JSON.stringify(j.coverage ?? {})}): it could not search everything` };
+    // #2412 — partial ONLY because the Sources could not be asked, with every card searched, is whole for the linker: it
+    // never proposes a Source (proposeLinks drops kind 'source'). On 12-18 that one gap cost a 3,173-claim run its links.
+    const onlySourcesMissing = j.sources?.unsearched === true && Number.isInteger(j.coverage?.indexed)
+      && j.coverage.indexed === j.coverage.total && j.coverage.stale === 0;
+    if (j.partial === true && !onlySourcesMissing) return { ok: false, reason: `search was partial (${JSON.stringify(j.coverage ?? {})}): it could not search everything` };
     if (typeof j.model === 'string' && j.model) model = j.model;
     const hits = (j.results ?? []).map((r) => ({ id: r.id, shortId: r.shortId ?? null, title: typeof r.title === 'string' ? r.title : null, score: r.score, kind: r.kind === 'source' ? 'source' : 'card' }));   // #1852: the title, for the finish post
     return { ok: true, hits };
