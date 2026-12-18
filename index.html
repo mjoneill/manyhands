@@ -27,7 +27,7 @@ svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellips
 #locket{opacity:0;transition:opacity .5s}
 #locket.open{opacity:1}
 #noveg,.steam{transition:opacity .6s}
-.tag{position:absolute;z-index:5;max-width:min(320px,80vw);background:var(--tag);color:var(--tagink);border-radius:10px;padding:12px 14px 14px;box-shadow:0 10px 30px #0008;font:17px/1.35 Karla,sans-serif;transform:rotate(-1.5deg);animation:drop .45s cubic-bezier(.3,1.5,.5,1)}
+.tag{scroll-margin:16px;position:absolute;z-index:5;max-width:min(320px,80vw);background:var(--tag);color:var(--tagink);border-radius:10px;padding:12px 14px 14px;box-shadow:0 10px 30px #0008;font:17px/1.35 Karla,sans-serif;transform:rotate(-1.5deg);animation:drop .45s cubic-bezier(.3,1.5,.5,1)}
 .tag::before{content:"";position:absolute;top:-6px;left:22px;width:12px;height:12px;border-radius:50%;background:var(--berry)}
 .tag .hand{font:600 24px/1.1 Caveat,cursive;display:block;margin-bottom:4px}
 .tag ul{margin:6px 0 0;padding-left:18px}
@@ -106,11 +106,6 @@ svg.scene{display:block;width:100%;height:auto;background:radial-gradient(ellips
     <circle cx="-2.5" cy="2" r="1.3" fill="#111"/><circle cx="2.5" cy="2" r="1.3" fill="#111"/>
   </g>
 
-  <!-- the hidden detail the lantern lights -->
-  <g id="secret" opacity="0" pointer-events="none" transform="translate(452 470)">
-    <rect x="-92" y="-11" width="184" height="22" rx="3" fill="#fffaf0"/>
-    <text text-anchor="middle" y="5" font-family="Caveat,cursive" font-size="16" fill="#2a1d14" id="secretText">Someone made room for you here.</text>
-  </g>
 
   <!-- wren's wren -->
   <g id="wren" class="hit" tabindex="0" role="button" aria-label="A small brown wren" transform="translate(655 470)">
@@ -207,8 +202,9 @@ ORN.forEach(([x, y, col, tilt], i) => {
 
 // ── a tag that drops from a point in the scene ──
 let openTag = null;
+function closeTag() { if (!openTag) return; const t = openTag; openTag = null; t.remove(); if (t.onClose) t.onClose(); }
 function tagAt(svgX, svgY, html, opts = {}) {
-  if (openTag) openTag.remove();
+  closeTag();
   const svg = document.querySelector('svg.scene');
   const r = svg.getBoundingClientRect(), s = stage.getBoundingClientRect();
   const px = r.left - s.left + svgX / 1000 * r.width, py = r.top - s.top + svgY / 640 * r.height;
@@ -216,18 +212,23 @@ function tagAt(svgX, svgY, html, opts = {}) {
   t.className = 'tag'; t.setAttribute('role', 'dialog');
   t.innerHTML = html + '<button class="close" aria-label="Close">×</button>';
   stage.appendChild(t);
+  if (t.offsetHeight > innerHeight - 32) { t.style.maxHeight = (innerHeight - 32) + 'px'; t.style.overflow = 'auto'; }   // taller than the window: scroll inside the note
   const w = t.offsetWidth;
   t.style.left = Math.max(8, Math.min(stage.clientWidth - w - 8, px - 30)) + 'px';
   t.style.top = Math.max(8, py + (opts.above ? -t.offsetHeight - 20 : 20)) + 'px';
-  t.querySelector('.close').addEventListener('click', () => { t.remove(); openTag = null; });
+  t.querySelector('.close').addEventListener('click', closeTag);
+  t.onClose = opts.onClose;
   openTag = t;
+  // a note that opens below the fold of a short window is brought into view (again once its drop-in settles)
+  const show = () => t.isConnected && t.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+  show(); t.addEventListener('animationend', show, { once: true });
   return t;
 }
 
 // ── 🫧 Bubbles: the same thing clicked a third time ──
 const clicks = new Map();
 function countClick(id) {
-  if (id === 'clock') return;   // the clock has its own third click; the two shouldn't stack
+  if (id === 'clock' || id === 'lobster') return;   // these have their own repeat clicks; the juice question shouldn't stack on them
   const n = (clicks.get(id) || 0) + 1; clicks.set(id, n);
   if (n === 3) setTimeout(juice, 650);
 }
@@ -269,14 +270,16 @@ function lobster() {
   if (lobsterStep === 1) {
     tagAt(560, 400, `<span class="hand">🏮 What are we missing?</span>Click the lobster again.`);
   } else {
-    if (openTag) { openTag.remove(); openTag = null; }
+    // the lantern lights one spot, and the note stays until the reader closes it: it is the whole message
+    closeTag();
     const svg = document.querySelector('svg.scene');
     const r = svg.getBoundingClientRect(), s = stage.getBoundingClientRect();
     const x = r.left - s.left + 452 / 1000 * r.width, y = r.top - s.top + 470 / 640 * r.height;
     const spot = $('spot');
     spot.style.background = `radial-gradient(circle at ${x}px ${y}px, transparent 0 70px, #000b 120px)`;
-    spot.classList.add('on'); $('secret').setAttribute('opacity', 1);
-    setTimeout(() => spot.classList.remove('on'), 4200);
+    spot.classList.add('on');
+    const t = tagAt(452, 470, `<span class="hand">🏮 Someone made room for you here.</span>`, { onClose: () => spot.classList.remove('on') });
+    t.querySelector('.close').focus({ preventScroll: true });
   }
 }
 
