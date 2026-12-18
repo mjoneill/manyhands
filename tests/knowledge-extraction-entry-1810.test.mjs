@@ -246,6 +246,12 @@ test('#2256 R14p — a shared link to a PDF is read: the entry converts it here 
     + page(3, ['A harness is the layer between a model and the world.', ...Array.from({ length: 10 }, (_, i) => `Line ${i} of the first page goes on about tools.`)])
     + page(5, ['The second page makes a different claim.', ...Array.from({ length: 10 }, (_, i) => `Line ${i} of the second page is about the loop.`)])
     + '9 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n', 'latin1');
+  // #2410: the Mac leg runs this row ALONE, by name; a first launch begins at the head and reads nothing older (R14), so with no
+  // state file yet the PDF post below would never be read. Seed the cursor the way R14 does, only when no earlier row has
+  if (!fs.existsSync(path.join(DIR, 'extract-state.json'))) {
+    const seed = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });
+    assert.equal(seed.status, 0, `the seeding launch exits 0 (stderr: ${seed.stderr.slice(0, 400)})`);
+  }
   const pdfSite = http.createServer((req, res) => { res.setHeader('content-type', 'application/pdf'); res.end(pdf); });
   await new Promise((r) => pdfSite.listen(0, '127.0.0.1', r));
   try {
