@@ -39,7 +39,9 @@ export function createRunLinker({ graphClient, boardUrl, token = null, actor = '
     if (!r.ok) return refused(r.reason);
     // The run published claims and the graph returned none of them: nothing was searched, so this is not "no card matched".
     if (!r.assertions) return refused('the graph returned no claims for this run, so nothing was searched');
-    return { made: true, minScore: config.minScore, perAssertion: config.perAssertion, k: config.k, assertions: r.assertions, proposed: r.proposed, skipped: r.skipped,
+    // #2412: some claims could not be searched. What was found is written and said; the rest are counted, with the first reason
+    const partial = r.partial ? { partial: true, unsearched: r.unsearched.length, unsearchedReason: r.unsearched[0]?.reason ?? null } : {};
+    return { made: true, ...partial, minScore: config.minScore, perAssertion: config.perAssertion, k: config.k, assertions: r.assertions, proposed: r.proposed, skipped: r.skipped,
       // `gist` is the text the claim was searched by: its gist, or its verbatim span when the model gave none
       links: (r.links ?? []).map((l) => ({ card: l.card, shortId: l.shortId ?? null, title: l.title ?? null, score: l.score, gist: l.query, assertion: l.assertion })) };
   };

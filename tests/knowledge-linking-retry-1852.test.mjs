@@ -232,7 +232,9 @@ test('P3 three refusals: nothing is posted on try 2, one final line on try 3, th
   t.events.length = 0; const asked = w.search.asked;
   const s4 = await t.intake.tick();
   assert.deepEqual(s4.linkRetries, []); assert.deepEqual(t.events, []); assert.equal(w.search.asked, asked, 'no fourth try');
-  assert.equal(asked, 3, 'three tries, each stopped at its first refused search');
+  // #2412: one refused search no longer ends a try (it costs that claim alone); three refusals IN A ROW do. This run has two
+  // claims, so each try asks both, and three tries ask six times: still bounded, never every claim's timeout on a big run
+  assert.equal(asked, 6, 'three tries, each stopped once its claims were refused (at most 3 in a row)');
   assert.equal(await linksOfRun(job.runId), 0);
 });
 

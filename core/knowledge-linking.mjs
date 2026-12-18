@@ -28,19 +28,41 @@ export const linkKey = (assertion, card) => `${assertion}|${card}`;
  */
 export const spanKey = (span, card) => `span:${crypto.createHash('sha256').update(String(span ?? '').trim().replace(/\s+/g, ' ').toLowerCase()).digest('hex')}|${card}`;
 
-export async function proposeLinks({ assertions, search, existing = [], minScore, perAssertion } = {}) {
+/**
+ * #2412 — `tolerateUnavailable`: a search that fails records THAT claim as unsearched (with the reason) and the loop goes
+ * on, so one 503 no longer throws away every search before it. `maxConsecutiveUnavailable` failures in a row stop it (a
+ * search that is down would otherwise cost every remaining claim its full timeout), and the rest are unsearched too.
+ * `consecutiveUnavailable` carries a streak across calls, so a caller searching in batches stops at the same place.
+ * Without the option, the first failure still answers ok:false with nothing (the #1851 contract its direct callers rely on).
+ */
+export async function proposeLinks({ assertions, search, existing = [], minScore, perAssertion, tolerateUnavailable = false, maxConsecutiveUnavailable = 3, consecutiveUnavailable = 0 } = {}) {
   if (!Array.isArray(assertions)) throw new Error('proposeLinks needs the assertions');
   if (typeof search !== 'function') throw new Error('proposeLinks needs a search function');
   if (!Number.isFinite(minScore)) throw new Error('proposeLinks needs minScore: the threshold is config, never a hidden default');
   if (!Number.isInteger(perAssertion) || perAssertion < 1) throw new Error('proposeLinks needs perAssertion >= 1');
   const have = new Set(existing);
   const proposals = [];
+  const unsearched = [];
   let skipped = 0;
-  for (const a of assertions) {
+  let streak = consecutiveUnavailable;
+  let stopped = null;
+  for (const [i, a] of assertions.entries()) {
     const query = queryOf(a);
     if (!query) continue;
     const r = await search(query);
-    if (!r?.ok) return { ok: false, reason: `search unavailable for ${a.iri}: ${r?.reason ?? 'no answer'}`, proposals: [], skipped: 0 };
+    if (!r?.ok) {
+      const reason = `search unavailable for ${a.iri}: ${r?.reason ?? 'no answer'}`;
+      if (!tolerateUnavailable) return { ok: false, reason, proposals: [], skipped: 0 };
+      unsearched.push({ assertion: a.iri, reason: r?.reason ?? 'no answer' });
+      streak += 1;
+      if (streak >= maxConsecutiveUnavailable) {
+        stopped = `the search failed ${streak} times in a row (last: ${r?.reason ?? 'no answer'}), so the rest were not searched`;
+        for (const b of assertions.slice(i + 1)) if (queryOf(b)) unsearched.push({ assertion: b.iri, reason: stopped });
+        break;
+      }
+      continue;
+    }
+    streak = 0;
     const hits = (r.hits ?? [])
       .filter((h) => h && h.kind !== 'source' && typeof h.id === 'string' && Number.isFinite(h.score) && h.score >= minScore)
       .sort((x, y) => y.score - x.score);
@@ -55,7 +77,7 @@ export async function proposeLinks({ assertions, search, existing = [], minScore
       taken += 1;
     }
   }
-  return { ok: true, proposals, skipped };
+  return { ok: true, proposals, skipped, unsearched, consecutiveUnavailable: streak, stopped };
 }
 
 const ENTITY = 'https://scrumboard.local/';
@@ -95,12 +117,31 @@ export function attachIntention({ assertion, card, span, reason, actor, at = new
 const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 const RS = 'https://scrumboard.local/ns#';
 
+/** #2412 — claims searched before their links are written: a run killed partway keeps every batch before this one. */
+export const LINK_BATCH = 100;
+/** #2412 — a write's budget, well under the executor's 8 MiB body bound (#2397): its JSON grows ~1.2× in the update. */
+export const LINK_WRITE_MAX_BYTES = 4 * 1024 * 1024;
+const chunkByBytes = (items, max) => {
+  const out = []; let cur = []; let size = 0;
+  for (const it of items) {
+    const n = Buffer.byteLength(JSON.stringify(it)) + 512;   // + the link's minted IRIs and model, which the proposal lacks
+    if (cur.length && size + n > max) { out.push(cur); cur = []; size = 0; }
+    cur.push(it); size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+};
+
 /**
  * One linking run over one extraction Run: read its published claims, read EVERY existing link's span key (no status filter,
- * so a dismissed pair stays out), search, and write what is new as ONE link.propose. Nothing new ⇒ no update is sent.
- * Search or graph unavailable ⇒ ok:false and nothing written: a run that could not look never reports "no links".
+ * so a dismissed pair stays out), search, and write what is new as link.propose updates. Nothing new ⇒ no update is sent.
+ * Nothing could be searched, or the graph unavailable ⇒ ok:false and nothing written: a run that could not look never
+ * reports "no links".
+ * #2412 — searched in batches of `batchSize`, each batch's links written before the next is searched, in updates of at most
+ * `writeMaxBytes`. A claim whose search failed is `unsearched` (with the reason) and the run goes on: ok:true, partial:true.
+ * A write the executor refuses stops the run with ok:false; `written` counts the links already on the graph.
  */
-export async function linkRun({ graphClient, search, run, minScore, perAssertion, model, actor, at = new Date().toISOString(), dryRun = false } = {}) {
+export async function linkRun({ graphClient, search, run, minScore, perAssertion, model, actor, at = new Date().toISOString(), dryRun = false, batchSize = LINK_BATCH, writeMaxBytes = LINK_WRITE_MAX_BYTES, maxConsecutiveUnavailable = 3 } = {}) {
   if (!graphClient || typeof run !== 'string' || !run) throw new Error('linkRun needs a graphClient and the run IRI');
   const claims = await graphClient.query(`SELECT ?a ?span ?gist WHERE { ?a <${RDF_TYPE}> <${RS}Assertion> ; <${RS}ofRun> <${run}> ; `
     + `<${RS}anchorText> ?span OPTIONAL { ?a <${RS}gist> ?gist } } ORDER BY ?a`);
@@ -108,14 +149,42 @@ export async function linkRun({ graphClient, search, run, minScore, perAssertion
   const assertions = claims.rows.map((r) => ({ iri: r.a.value, span: r.span.value, ...(r.gist ? { gist: r.gist.value } : {}) }));
   const have = await graphClient.query(`SELECT ?k WHERE { ?l <${RDF_TYPE}> <${RS}BearsOn> ; <${RS}spanKey> ?k }`);
   if (!have.ok) return { ok: false, reason: `the existing links could not be read: ${have.reason}`, proposed: 0 };
-  const p = await proposeLinks({ assertions, search, existing: have.rows.map((r) => r.k.value), minScore, perAssertion });
-  if (!p.ok) return { ok: false, reason: p.reason, proposed: 0 };
-  if (p.proposals.length === 0) return { ok: true, assertions: assertions.length, proposed: 0, skipped: p.skipped, outcome: 'nothing-to-write' };
-  if (dryRun) return { ok: true, assertions: assertions.length, proposed: p.proposals.length, skipped: p.skipped, outcome: 'dry-run', links: p.proposals };
-  const m = typeof model === 'function' ? model() : model;   // the live search learns the model from its first answer
-  const w = await graphClient.update(linkIntention({ proposals: p.proposals, minScore, model: m, at, actor }));
-  if (w.outcome !== 'APPLIED') return { ok: false, reason: `the links were not written: ${w.outcome} ${w.reason ?? ''}`.trim(), proposed: 0 };
-  return { ok: true, assertions: assertions.length, proposed: p.proposals.length, skipped: p.skipped, outcome: w.outcome, links: p.proposals };
+  const seen = have.rows.map((r) => r.k.value);
+  const proposals = [];
+  const unsearched = [];
+  let skipped = 0;
+  let streak = 0;
+  let written = 0;
+  for (let i = 0; i < assertions.length; i += batchSize) {
+    const p = await proposeLinks({ assertions: assertions.slice(i, i + batchSize), search, existing: seen, minScore, perAssertion,
+      tolerateUnavailable: true, maxConsecutiveUnavailable, consecutiveUnavailable: streak });
+    skipped += p.skipped; streak = p.consecutiveUnavailable; unsearched.push(...p.unsearched);
+    for (const x of p.proposals) { seen.push(x.spanKey); proposals.push(x); }
+    if (!dryRun) {
+      for (const chunk of chunkByBytes(p.proposals, writeMaxBytes)) {
+        const m = typeof model === 'function' ? model() : model;   // the live search learns the model from its first answer
+        const w = await graphClient.update(linkIntention({ proposals: chunk, minScore, model: m, at, actor }));
+        if (w.outcome !== 'APPLIED') {
+          return { ok: false, reason: `the links were not written: ${w.outcome} ${w.reason ?? ''}`.trim(), proposed: written, written, unsearched };
+        }
+        written += chunk.length;
+      }
+    }
+    if (p.stopped) {
+      for (const b of assertions.slice(i + batchSize)) if (queryOf(b)) unsearched.push({ assertion: b.iri, reason: p.stopped });
+      break;
+    }
+  }
+  const searchable = assertions.filter((a) => queryOf(a)).length;
+  // nothing could be searched at all: the run could not look, so it says so rather than reporting "no links"
+  if (searchable > 0 && unsearched.length === searchable) {
+    const last = unsearched.find((u) => !u.reason.startsWith('the search failed')) ?? unsearched[0];
+    return { ok: false, reason: `search unavailable for ${last.assertion}: ${last.reason}`, proposed: 0, unsearched };   // #1851's wording, which the retry rows read
+  }
+  const partial = unsearched.length > 0 ? { partial: true, unsearched } : {};
+  if (proposals.length === 0) return { ok: true, assertions: assertions.length, proposed: 0, skipped, outcome: 'nothing-to-write', ...partial };
+  if (dryRun) return { ok: true, assertions: assertions.length, proposed: proposals.length, skipped, outcome: 'dry-run', links: proposals, ...partial };
+  return { ok: true, assertions: assertions.length, proposed: proposals.length, skipped, outcome: 'APPLIED', links: proposals, ...partial };
 }
 
 /**

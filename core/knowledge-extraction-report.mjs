@@ -91,9 +91,14 @@ function linkLines(links, runId = null) {
     return [`links: not made (${why})`];
   }
   const all = Array.isArray(links.links) ? links.links : [];
+  // #2412 — a run that could not search every claim says how many it missed and how to finish, so "none matched" can never
+  // be read off a run that did not look at everything
+  const missed = Number.isInteger(links.unsearched) && links.unsearched > 0 ? links.unsearched : 0;
+  const missedLine = missed ? [`${plural(missed, 'claim')} ${missed === 1 ? 'was' : 'were'} not searched (${cut(links.unsearchedReason, REASON_MAX) || 'no reason given'})${runId ? `; finish them with ${byHand(runId, links.minScore)} (it skips links that exist)` : ''}`] : [];
   if (all.length === 0) {
     const at = `at or above ${links.minScore}`;
-    if (links.skipped > 0) return [`links: no new ones; ${plural(links.skipped, 'match', 'matches')} ${at} already had a link (proposed, confirmed or dismissed)`];
+    if (links.skipped > 0) return [`links: no new ones; ${plural(links.skipped, 'match', 'matches')} ${at} already had a link (proposed, confirmed or dismissed)`, ...missedLine];
+    if (missed) return [`links: none of the ${plural((links.assertions ?? 0) - missed, 'searched claim')} matched a card ${at}`, ...missedLine];
     return [`links: none of the ${plural(links.assertions ?? 0, 'claim')} matched a card ${at} (every claim was searched)`];
   }
   const out = [];
@@ -106,7 +111,7 @@ function linkLines(links, runId = null) {
     out.push(`🔗 may bear on ${what || 'a card'}: "${cut(l.gist, GIST_MAX)}"`);
   }
   out.push(`${plural(all.length, 'proposed link')} to ${plural(cards.size, 'card')} (machine guesses; answer them with link_decide)`);
-  return out;
+  return [...out, ...missedLine];
 }
 
 /**
