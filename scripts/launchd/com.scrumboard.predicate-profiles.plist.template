@@ -13,9 +13,10 @@
     __PYTHON__   the python with pyoxigraph (the executor venv's python)
     __LOGS__     a folder for stdout/stderr
 
-  StartInterval: the walk takes ~50 s read-only; every 30 min keeps the served
+  StartInterval: the walk takes ~50 s read-only; every 6 hours keeps the served
   profile fresh without loading the host (the #885 hot-path rule is about per-
-  query cost; this is a schedule, never a request-time census).
+  query cost; this is a schedule, never a request-time census). /api/checks
+  flags the summary stale once it is older than 24 hours.
 -->
 <plist version="1.0">
 <dict>
@@ -42,7 +43,7 @@
   <key>WorkingDirectory</key>
   <string>__SERVE__</string>
   <key>StartInterval</key>
-  <integer>1800</integer>
+  <integer>21600</integer>
   <key>RunAtLoad</key>
   <false/>
   <key>StandardOutPath</key>

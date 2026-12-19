@@ -8715,6 +8715,27 @@ const STANDING_CHECKS = [
     },
   },
   {
+    // #2362 — THE PRECOMPUTED PROFILE'S AGE. The zero-explainer and shape
+    // warnings read the snapshot the scheduled producer writes
+    // (scripts/predicate-profiles-once.mjs); one that quietly stopped
+    // refreshing would describe the graph as of a past date and never
+    // complain. This row flags a snapshot older than 24 h, or one that was
+    // never written, so a dead job is visible on /api/checks.
+    id: 'predicate-profiles-fresh',
+    claim: 'the precomputed predicate-profile summary is no older than 24 h — the scheduled producer '
+      + 'is still refreshing it, so shape answers describe the graph as of a recent date',
+    run: () => {
+      const staleAfterHours = 24;
+      const snap = readPredicateProfiles();   // throws on unreadable/malformed → error row, never empty
+      if (!snap) return [{ status: 'missing', staleAfterHours, means: 'the producer has never written the summary' }];
+      const t = Date.parse(snap.measuredAt);
+      if (!Number.isFinite(t)) return [{ status: 'undated', measuredAt: snap.measuredAt ?? null, means: 'the summary carries no readable measuredAt, so its age cannot be known' }];
+      const ageHours = Math.round((Date.now() - t) / 36000) / 100;
+      if (ageHours <= staleAfterHours) return [];
+      return [{ status: 'stale', measuredAt: snap.measuredAt, ageHours, staleAfterHours }];
+    },
+  },
+  {
     // #455 — a claim whose holder has written nothing on the card for N hours.
     // A claim is the only record that a seat is mid-something, and a dead or
     // idle holder's looks identical to a live one; on 2026-09-14 a card was
