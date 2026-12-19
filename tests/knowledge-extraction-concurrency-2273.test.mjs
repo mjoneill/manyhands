@@ -4,8 +4,9 @@
  * inside model calls (median 23.5 s, mean 42.1 s); the gap between one call's end and the next's start was 0.08 s. So the
  * time is model latency, not page pacing or graph writes, and overlapping calls is the lever.
  *
- *   C1  N windows at concurrency 4: up to 4 calls are in flight at once (never more), the run takes a fraction of the
- *       serial time, and what is published is identical, in the same order, to a run at concurrency 1
+ *   C1  N windows at concurrency 4: up to 4 calls are in flight at once (never more), the MODEL is busy for a fraction
+ *       of the serial run's model time (#2433: not the whole run, whose graph writes concurrency does not overlap),
+ *       and what is published is identical, in the same order, to a run at concurrency 1
  *   C2  CONTROL: concurrency 1 (the default) never overlaps, as today
  *   C3  the call limit still bounds the run: at concurrency 4, no more calls than the limit are made
  *   C4  a 429 from the provider halves the concurrency and waits before that window's ONE retry; the retry publishes
@@ -28,16 +29,16 @@ const isRepair = (b) => /^Block \[\d+\]:/.test(b.messages[1].content);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** A model that takes `delayMs` per call and answers each window with one claim on its last line. Counts what is in flight. */
 function slowModel({ delayMs = 120, answer = null } = {}) {
-  const m = { calls: 0, inFlight: 0, maxInFlight: 0, starts: [], async send(body) {
+  const m = { calls: 0, inFlight: 0, maxInFlight: 0, starts: [], spans: [], async send(body) {
     if (isSummary(body)) return { status: 200, stopReason: 'stop', finished: true, json: { title: 'W', synopsis: 'w', items: [] } };
-    m.calls += 1; m.inFlight += 1; m.maxInFlight = Math.max(m.maxInFlight, m.inFlight); m.starts.push({ at: Date.now(), inFlight: m.inFlight, body });
+    m.calls += 1; m.inFlight += 1; m.maxInFlight = Math.max(m.maxInFlight, m.inFlight); const startedAt = Date.now(); m.starts.push({ at: startedAt, inFlight: m.inFlight, body });
     try {
       await sleep(delayMs);
       if (answer) { const a = answer(body, m); if (a) return a; }
       const last = body.messages[1].content.split('\n').at(-1).match(/^\[(\d+)\] (.*)$/);
       return { status: 200, stopReason: 'stop', finished: true, json: { title: 't', synopsis: 's',
         items: [{ block: Number(last[1]), type: 'empirical', span: last[2], subject: `state-${last[1]}`, predicate: 'scrum:relatedTo', object: 'harness' }] } };
-    } finally { m.inFlight -= 1; }
+    } finally { m.inFlight -= 1; m.spans.push([startedAt, Date.now()]); }
   } };
   return m;
 }
@@ -55,18 +56,27 @@ after(async () => { await killExecutor(exec); if (storeDir) fs.rmSync(storeDir, 
 const runOn = (model, n, opts = {}) => createExtractor({ graphClient: client, runs: runs(), model, registry: REGISTRY, actor: 'extractor', windowChars: 300, ...opts })
   .run({ source: ingestSource({ text: text(n), url: `https://example.test/c/${crypto.randomUUID()}` }), modelKey: 'fake', prompt: 'p' });
 const blocksOf = (r) => r.published.map((a) => a.block);
+/** #2433 — the time the MODEL was busy: the union of the calls' [start, end] intervals. Graph writes happen in the gaps
+ *  between calls, so they are not in it; a whole-run clock counted them and failed on a slow host (3 CI sightings). */
+const modelBusyMs = (m) => {
+  const xs = [...m.spans].sort((a, b) => a[0] - b[0]); let total = 0; let cur = null;
+  for (const [s0, e0] of xs) { if (!cur || s0 > cur[1]) { if (cur) total += cur[1] - cur[0]; cur = [s0, e0]; } else cur[1] = Math.max(cur[1], e0); }
+  return cur ? total + cur[1] - cur[0] : 0;
+};
 
 test('#2273 C1 windows overlap up to the bound, faster, and publish exactly what a serial run does, in order', { skip: SKIP }, async () => {
-  const serial = slowModel(); let t = Date.now();
-  const a = await runOn(serial, 16, { windowConcurrency: 1 }); const serialMs = Date.now() - t;
-  const par = slowModel(); t = Date.now();
-  const b = await runOn(par, 16, { windowConcurrency: 4 }); const parMs = Date.now() - t;
+  const serial = slowModel();
+  const a = await runOn(serial, 16, { windowConcurrency: 1 });
+  const par = slowModel();
+  const b = await runOn(par, 16, { windowConcurrency: 4 });
   assert.ok(par.calls >= 8, `enough windows to overlap (${par.calls})`);
   assert.equal(par.maxInFlight, 4, 'four in flight at once, never more');
   assert.deepEqual(blocksOf(b), blocksOf(a), 'the same claims as a serial run');
   assert.deepEqual(blocksOf(b), [...blocksOf(b)].sort((x, y) => x - y), 'in window order, whichever call finished first');
   assert.equal(b.outcome, a.outcome);
-  assert.ok(parMs < serialMs * 0.6, `concurrency 4 took ${parMs} ms against ${serialMs} ms serial`);
+  // #2433 — "faster" is measured where concurrency acts: model busy time, not the whole run (which includes graph writes).
+  const parBusy = modelBusyMs(par); const serialBusy = modelBusyMs(serial);
+  assert.ok(parBusy < serialBusy * 0.6, `the model was busy ${parBusy} ms at concurrency 4 against ${serialBusy} ms serial`);
 });
 
 test('#2273 C2 CONTROL: the default is one window at a time, as today', { skip: SKIP }, async () => {
