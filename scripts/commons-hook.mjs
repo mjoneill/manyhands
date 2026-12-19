@@ -83,10 +83,17 @@ const inert = (text) => String(text ?? '').replace(/<(\/?)commons-update/gi, '<$
 // turn still prints nothing). A hand-made goal card is not one of them. A failed read leaves them out, never the posts.
 async function openGoals() {
   try {
-    const r = await fetch(`${BOARD}/api/cards?type=goal&limit=all`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(10_000) });
-    if (!r.ok) return [];
-    const j = await r.json();
-    const cards = Array.isArray(j) ? j : (j.cards || []);
+    // Every page: the list serves the newest 500 at most and drops the oldest, so one read can cut an old goal.
+    let cards = []; let before = null; let total = Infinity;
+    for (let i = 0; i < 1000 && cards.length < total; i++) {
+      const r = await fetch(`${BOARD}/api/cards?type=goal&limit=500${before != null ? `&before=${before}` : ''}`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(10_000) });
+      if (!r.ok) return [];
+      const j = await r.json();
+      const page = Array.isArray(j) ? j : (j.cards || []);
+      total = Array.isArray(j) ? page.length : (j.cardsTotal ?? page.length);
+      if (!page.length || page[0].shortId === before) break;
+      cards = page.concat(cards); before = page[0].shortId;
+    }
     return cards.filter((c) => c && c.type === 'goal' && c.column !== 'done' && String(c.createRequestId || '').startsWith('goal-post-'))
       .sort((a, b) => (a.shortId ?? 0) - (b.shortId ?? 0));
   } catch { return []; }

@@ -94,3 +94,21 @@ export function openGoalsText(goals) {
   if (!goals || !goals.length) return '';
   return ['Open goals (set with `/goal`, not Done):', ...goals.map((g) => `- #${g.shortId} ${g.title} [${g.column}]`)].join('\n');
 }
+
+/** Every goal card, read page by page: the card list serves the newest `limit` (ceiling 500) and drops the OLDEST, so a
+ *  single read can cut a long-standing goal (#2448 G10). `get(path)` returns the parsed JSON or throws. Throws when a
+ *  page does not move, rather than looping or answering short. */
+export async function allGoalCards(get) {
+  let out = []; let before = null; let total = Infinity;
+  for (let guard = 0; guard < 1000 && out.length < total; guard++) {
+    const page = await get(`/api/cards?type=goal&limit=500${before != null ? `&before=${before}` : ''}`);
+    const cards = Array.isArray(page) ? page : (page?.cards ?? []);
+    total = Array.isArray(page) ? cards.length : (page?.cardsTotal ?? cards.length);
+    if (!cards.length) break;
+    out = cards.concat(out);
+    const next = cards[0].shortId;
+    if (next === before) throw new Error('the goal-card list did not page');
+    before = next;
+  }
+  return out;
+}

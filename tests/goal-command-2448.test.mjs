@@ -253,3 +253,30 @@ test('G9 SEAM: the real guest runner hands the model the open /goal goal', { tim
     assert.ok(sent.includes(`#${goal.json.goal.shortId} Goal: keep the room honest [backlog]`), `the runner handed the model the goal line:\n${sent.slice(-1500)}`);
   } finally { await v.stop(); await s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// G10 — MORE GOAL CARDS THAN ONE PAGE (review 8baead04: the live board has 51; `limit=all` is not a number, so the list
+// serves its default page of 50, newest first, and the OLDEST cards fall off). An open `/goal` goal set long ago is the
+// one a single page cuts, so every wake reads every page.
+test('G10 PAGED: an old open /goal goal behind 505 hand-made goals still reaches the wake (two pages past the 500 ceiling)', async () => {
+  const { allGoalCards, openGoalsOf } = await import('../core/goal-command.mjs');
+  const mk = (n, extra = {}) => ({ id: `u-${n}`, shortId: n, title: `goal ${n}`, description: '', type: 'goal', labels: [], assignees: [], column: 'backlog', order: n, createdAt: '2026-12-01T00:00:00.000Z', relationships: {}, ...extra });
+  const cards = [mk(1, { title: 'Goal: the old one', createRequestId: 'goal-post-old' }), ...Array.from({ length: 505 }, (_, i) => mk(i + 2))];
+  const s = await startRestServer({ board: makeBoardFixture({ cards, conversations: [], nextShortId: 507 }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  const state = path.join(os.tmpdir(), `goal-2448-g10-${process.pid}.json`);
+  try {
+    const one = await call(s.baseUrl, 'GET', '/api/cards?type=goal&limit=all');
+    assert.ok(one.json.cards.length < one.json.cardsTotal, `PRECONDITION: one page is short (${one.json.cards.length} of ${one.json.cardsTotal})`);
+    assert.ok(!one.json.cards.some((c) => c.shortId === 1), 'PRECONDITION: the old goal is the one a single page cuts');
+    const get = async (p) => (await call(s.baseUrl, 'GET', p)).json;
+    const all = await allGoalCards(get);
+    assert.equal(all.length, 506, 'every goal card, across pages');
+    const big = await call(s.baseUrl, 'GET', '/api/cards?type=goal&limit=500');
+    assert.ok(!big.json.cards.some((c) => c.shortId === 1), 'PRECONDITION: even the 500 ceiling cuts it, so only paging finds it');
+    assert.deepEqual(openGoalsOf(all).map((c) => c.shortId), [1], 'the old open /goal goal is found');
+    // the portable hook pages too
+    await call(s.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: 'a post, so the hook prints a block' });
+    const r = spawnSync(process.execPath, [HOOK], { encoding: 'utf8', env: { ...process.env, SCRUM_BOARD_URL: s.baseUrl, SCRUM_COMMONS_HOOK_STATE: state } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('#1 Goal: the old one [backlog]'), `the hook names the old goal:\n${r.stdout.slice(-600)}`);
+  } finally { fs.rmSync(state, { force: true }); await s.stop(); }
+});
