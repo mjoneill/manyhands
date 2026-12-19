@@ -704,12 +704,26 @@ if [ -f "$PLAN_SCRIPT" ]; then
 else
   PLAN="rest=1 mcp=1 reason.rest=no-plan-script reason.mcp=no-plan-script prev=unknown"
 fi
-say "↻ restart plan: $PLAN"
+# #2465 — what the swap has already left stale: the plan line says so, and REST is not kicked by
+# deploy.sh as well when restart-stale will restart it (one restart per job per deploy).
+STALE_LABELS=""
+if [ -f "$CLONE/scripts/serve-cwd-check.mjs" ]; then
+  STALE_OUT="$(node "$CLONE/scripts/serve-cwd-check.mjs" --serve "$SERVE" 2>/dev/null || true)"
+  STALE_LABELS="$(printf '%s\n' "$STALE_OUT" | awk '$1=="previous"||$1=="GONE"{print $2}' | sed 's/^com\.scrumboard\.//' | tr '\n' ' ' | sed 's/ *$//')"
+fi
+STALE_WILL="$(printf '%s\n' $STALE_LABELS | tr ' ' '\n' | grep -E '^(rest|graph-executor|activity-projector)$' | tr '\n' ' ' | sed 's/ *$//')"
+PLAN_LINE="↻ restart plan: $PLAN"
+[ -n "$STALE_WILL" ] && PLAN_LINE="$PLAN_LINE · restart-stale will restart: $STALE_WILL (cwd is the previous release)"
+say "$PLAN_LINE"
 DO_REST=0; DO_MCP=0
 case "$PLAN" in *"rest=1"*) DO_REST=1 ;; esac
 case "$PLAN" in *"mcp=1"*) DO_MCP=1 ;; esac
 uid="$(id -u)"
-if [ "$DO_REST" = 1 ]; then
+DO_REST_KICKED=0
+# #2465 — restart-stale owns the single REST restart (after the executor, so a readGate.lost it
+# causes is cleared by that same restart). Only a clone with no restart-stale script still gets
+# deploy.sh's own kick; a clone with the script always goes through restart-stale.
+if [ "$DO_REST" = 1 ] && [ ! -f "$CLONE/scripts/restart-stale.mjs" ]; then
   # #1273 — DECLARE THE MAINTENANCE BEFORE CAUSING IT. A restart drops every
   # stream and the fanout watch alarms 85 s later; that alarm was correct and
   # still noise, because the room had been told in prose the watch cannot read.
@@ -726,6 +740,9 @@ if [ "$DO_REST" = 1 ]; then
     >/dev/null 2>&1 || say "   (maintenance declaration not posted — the watch will alarm normally)"
   say "   ↻ com.scrumboard.rest"
   launchctl kickstart -k "gui/$uid/com.scrumboard.rest" || die "rest restart failed"
+  DO_REST_KICKED=1
+elif [ "$DO_REST" = 1 ]; then
+  say "   rest: restart-stale will do the single REST restart after the executor (#2465)"
 fi
 SEATS_BEFORE=""; MCP_RESTART_AT=""
 if [ "$DO_MCP" = 1 ]; then
@@ -800,7 +817,6 @@ i=0
 until curl -fsS --max-time 3 http://127.0.0.1:3141/api/health 2>/dev/null | grep -q '"ready":true'; do
   i=$((i + 1)); [ "$i" -gt 40 ] && die "rest did not return ready within 80s"; sleep 2
 done
-say "   mcp 200 · rest 200 · serving $(cat "$SERVE/DEPLOYED-SHA" | cut -c1-7) · restarted: rest=$DO_REST mcp=$DO_MCP"
 
 # #1847 slice 2 — RESTART WHAT THE SWAP LEFT BEHIND, under THIS deploy's lock
 # (restart-stale proves the lock names us with `operation-lock.sh holds`; a free
@@ -811,8 +827,10 @@ say "   mcp 200 · rest 200 · serving $(cat "$SERVE/DEPLOYED-SHA" | cut -c1-7) 
 # the lock check refused: fall back to slice 1's report, which names the jobs.
 RESTART_STALE_RC=0
 RS_SCRIPT="$CLONE/scripts/restart-stale.mjs"
+RS_SUMMARY=""
 if [ -f "$RS_SCRIPT" ]; then
-  node "$RS_SCRIPT" --serve "$SERVE" --under-lock deploy --holder "$OP_HOLDER" || RESTART_STALE_RC=$?
+  RS_SUMMARY="$(mktemp -t rs-summary)"
+  RESTART_STALE_FORCE_REST="$DO_REST" RESTART_STALE_SUMMARY_FILE="$RS_SUMMARY" node "$RS_SCRIPT" --serve "$SERVE" --under-lock deploy --holder "$OP_HOLDER" || RESTART_STALE_RC=$?
   [ "$RESTART_STALE_RC" = 3 ] && report_serve_cwd
   # 4 = everything restarted except MCP: ACTION NEEDED, not FAILED (the exit stays 4)
   [ "$RESTART_STALE_RC" = 4 ] && say "👉 ACTION NEEDED (not a failure): MCP is still on the old tree — restart it with: $(restart_mcp_hint) (it takes the operation lock and names any seat the restart drops, #2159; a bare launchctl kickstart checks nobody)"
@@ -820,6 +838,15 @@ else
   say "⚠️ no $RS_SCRIPT in the clone — nothing the swap left behind is restarted"
   report_serve_cwd
 fi
+# #2465 — the verify line reports what ACTUALLY restarted, after restart-stale (its summary), not the plan's word.
+REST_ACTUAL=$DO_REST_KICKED; REST_DETAIL=""
+if [ -n "$RS_SUMMARY" ] && [ -s "$RS_SUMMARY" ]; then
+  REST_VIEW="$(node -e 'try{const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const m=(s.moved||[]).find(x=>x.label==="rest");if(m)console.log((m.note&&m.note.trim())?m.note.trim():"cwd was the previous release");}catch{}' "$RS_SUMMARY" 2>/dev/null || true)"
+  if [ -n "$REST_VIEW" ]; then REST_ACTUAL=1; REST_DETAIL=" (restart-stale: $REST_VIEW)"; fi
+fi
+[ "$REST_ACTUAL" = 1 ] && [ -z "$REST_DETAIL" ] && REST_DETAIL=" (plan kickstart)"
+say "   mcp 200 · rest 200 · serving $(cat "$SERVE/DEPLOYED-SHA" | cut -c1-7) · restarted: rest=$REST_ACTUAL$REST_DETAIL mcp=$DO_MCP"
+[ -n "$RS_SUMMARY" ] && rm -f "$RS_SUMMARY"
 
 # #1324 — VERIFY AT THE SEATS, NOT ONLY AT THE SERVER. Only when MCP actually
 # restarted (acceptance 5: a check that fires on every deploy is one nobody

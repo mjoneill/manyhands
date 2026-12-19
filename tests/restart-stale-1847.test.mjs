@@ -367,3 +367,50 @@ test('S14 #2177 CONTROL: no REST restart → no declaration (it is written for t
     assert.equal(existsSync(w.decl), false, 'nothing declared for a restart that does not take REST down');
   } finally { await svc.close(); }
 });
+
+// ── #2465 — the deploy ordering: one REST restart per deploy, after the executor ──────────────────────────
+test('S17 #2465 a plan rest=1 deploy (FORCE_REST), REST + executor stale, readGate lost 2 → executor, readiness, lost read, then REST ONCE; summary names the moved jobs', async () => {
+  const w = world({ 'graph-executor': { pid: 12, cwd: 'previous' }, rest: { pid: 11, cwd: 'previous' } });
+  const svc = await services(w, { lost: 2 });
+  const sum = join(w.dir, 'summary.json');
+  try {
+    const r = await restart(w, svc, ['--holder', 'alpha'], { RESTART_STALE_FORCE_REST: '1', RESTART_STALE_SUMMARY_FILE: sum });
+    const calls = w.calls();
+    assert.equal(r.status, 0, `executor and REST are both on serve afterwards\n${r.out}`);
+    assert.deepEqual(kicks(calls), ['graph-executor', 'rest'], `REST is restarted ONCE, after the executor, not pre-kicked and then again\n${calls.join('\n')}`);
+    const iExec = calls.findIndex((c) => c.startsWith('kickstart graph-executor'));
+    const iReady = calls.findIndex((c, i) => i > iExec && c === 'executor-health');
+    const iLost = calls.findIndex((c, i) => i > iReady && c === 'rest-health');   // the readGate read that sees lost
+    const iRest = calls.findIndex((c) => c.startsWith('kickstart rest'));
+    assert.ok(iExec >= 0 && iExec < iReady && iReady < iLost && iLost < iRest, `executor restart → readiness → the readGate.lost read → REST restart, in that order\n${calls.join('\n')}`);
+    assert.equal(kicks(calls).filter((k) => k === 'rest').length, 1, 'exactly one REST kickstart');
+    const s = JSON.parse(readFileSync(sum, 'utf8'));
+    assert.deepEqual(s.moved.map((m) => m.label), ['graph-executor', 'rest'], 'the deploy summary names what actually moved');
+    assert.match(s.moved.find((m) => m.label === 'rest').note, /lost 2/, 'and REST moved for the lost slot(s) the executor restart created');
+  } finally { await svc.close(); }
+});
+
+test('S18 #2465 FORCE_REST with REST already on serve (no stale cwd) still moves it once, note says the plan changed its code — deploy.sh never pre-kicks REST', async () => {
+  const w = world({ 'graph-executor': { pid: 12, cwd: 'previous' }, rest: { pid: 11, cwd: 'serve' } });
+  const svc = await services(w, { lost: 0 });
+  const sum = join(w.dir, 'summary.json');
+  try {
+    const r = await restart(w, svc, ['--holder', 'alpha'], { RESTART_STALE_FORCE_REST: '1', RESTART_STALE_SUMMARY_FILE: sum });
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(kicks(w.calls()), ['graph-executor', 'rest'], 'forced by the plan; one REST restart');
+    const s = JSON.parse(readFileSync(sum, 'utf8'));
+    assert.match(s.moved.find((m) => m.label === 'rest').note, /plan: REST code changed/);
+  } finally { await svc.close(); }
+});
+
+test('S19 #2465 the deploy seam is pinned: deploy.sh no longer kicks REST when restart-stale exists, hands the plan flag over, and reports the actual restarts', () => {
+  const deploy = readFileSync(fileURLToPath(new URL('../scripts/deploy.sh', import.meta.url)), 'utf8');
+  assert.match(deploy,
+    /if \[ "\$DO_REST" = 1 \] && \[ ! -f "\$CLONE\/scripts\/restart-stale\.mjs" \]; then/,
+    'the old planned REST kick may run only when restart-stale is missing');
+  assert.match(deploy,
+    /RESTART_STALE_FORCE_REST="\$DO_REST" RESTART_STALE_SUMMARY_FILE="\$RS_SUMMARY" node "\$RS_SCRIPT"/,
+    'the plan rest=1 flag rides into the restart-stale call');
+  assert.match(deploy, /restarted: rest=\$REST_ACTUAL\$REST_DETAIL mcp=\$DO_MCP/, 'the verify line is built after restart-stale from what actually moved');
+  assert.ok(!/restarted: rest=\$DO_REST mcp=\$DO_MCP/.test(deploy), 'the plan rest flag is no longer printed as the verify line');
+});

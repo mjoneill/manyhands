@@ -50,6 +50,11 @@ import { parseLaunchctl } from './serve-cwd-check.mjs';
 import { declareMaintenance } from './maintenance-declaration.mjs';   // #2177
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+// #2465 — a deploy's plan says REST's code changed: restart-stale owns the single REST restart (after the executor).
+const FORCE_REST = process.env.RESTART_STALE_FORCE_REST === '1';
+// #2465 — machine-readable summary for deploy.sh's verify line (the jobs actually moved and why).
+const SUMMARY_FILE = process.env.RESTART_STALE_SUMMARY_FILE || '';
+const SUM = { startedAt: new Date().toISOString(), finishedAt: null, moved: [], notes: {}, stale: [], exit: null };
 const LOCK_SCRIPT = path.join(HERE, 'operation-lock.sh');
 const CHECK = path.join(HERE, 'serve-cwd-check.mjs');
 const P = 'com.scrumboard.';
@@ -177,12 +182,13 @@ async function main() {
   const before = snapshot();
   if (!before.ok) { say(`⛔ restart-stale: no baseline (${before.why}) — an action with no before-state cannot be diffed; restarting nothing`); return 2; }
   const stale = Object.keys(before.cls).filter((l) => isStale(before.cls[l]));
-  if (!stale.length) { say('✓ restart-stale: every running job is on the served tree — nothing to restart'); return 0; }
+  SUM.stale = stale.map(short);
+  if (!stale.length && !FORCE_REST) { say('✓ restart-stale: every running job is on the served tree — nothing to restart'); return 0; }
   say(`↻ restart-stale: before —\n${before.table.split('\n').map((l) => `   ${l}`).join('\n')}`);
 
   const notes = {};   // label → why, for the diff
   let failed = null;
-  let restartRest = stale.includes(`${P}rest`);
+  let restartRest = stale.includes(`${P}rest`) || FORCE_REST;
 
   // 2. graph-executor: backup → kickstart → readiness → readGate.lost
   const EX = `${P}graph-executor`;
@@ -231,7 +237,7 @@ async function main() {
     else {
       const w = await waitReady(RS, before.pids[RS], async () => ((await getJson(`${REST}/api/health`))?.graph?.ready === true ? true : 'graph not ready'));
       if (!w.ok) failed = `rest not ready within ${READY_MS} ms (${w.why})`;
-      notes[RS] = [notes[RS], before.cls[RS] && isStale(before.cls[RS]) ? 'was stale' : null].filter(Boolean).join(', ');
+      notes[RS] = [notes[RS], FORCE_REST && !stale.includes(RS) ? 'plan: REST code changed' : null, before.cls[RS] && isStale(before.cls[RS]) ? 'was stale' : null].filter(Boolean).join(', ');
     }
   }
 
@@ -255,6 +261,7 @@ async function main() {
     const c0 = before.cls[label]; const c1 = after.cls[label] ?? '?';
     if (p0 === p1 && c0 === c1) continue;
     lines.push(`${short(label)}: pid ${p0} → ${p1 ?? 'none'} (${c0} → ${c1})${notes[label] ? ` — ${notes[label]}` : ''}`);
+    SUM.moved.push({ label: short(label), from: c0, to: c1, note: notes[label] || '' });
   }
   const staleAfter = Object.keys(after.cls).filter((l) => isStale(after.cls[l]));
   const periodic = staleAfter.filter((l) => l !== `${P}mcp` && isPeriodic(l));
@@ -263,6 +270,7 @@ async function main() {
     ? `mcp — a restart drops every Claude Code seat's stream. Restart it with scripts/restart-mcp.sh, with DEPLOY_SHA_STAMP set: it takes the operation lock and names any seat that does not come back, and a Claude Code seat recovers on its own next MCP tool call (#624) and hears nothing until then; if one is still deaf after its own call, /mcp reconnect scrum-board at its terminal is the fallback (#2159, #2177). A bare launchctl kickstart checks nobody`
     : `${short(l)} — no readiness check is written down for it; restart it by hand and confirm it`));
   const head = failed ? `⛔ restart-stale STOPPED: ${failed.split('\n')[0]}` : '↻ restart-stale (#1847)';
+  SUM.notes = { ...notes };
   const body = [head, ...lines, ...(left.length ? ['NOT restarted (still on an older tree):', ...leftLines.map((l) => `- ${l}`)] : []),
     ...(periodic.length ? ['Periodic, caught mid-tick (no restart needed):', ...periodic.map((l) => `- ${short(l)} — periodic (no KeepAlive): picks up the served tree at its next start`)] : []),
     ...(afterSnap.ok ? [] : [`⚠️ after-state UNMEASURED (${afterSnap.why})`])].join('\n');
@@ -276,5 +284,9 @@ async function main() {
 }
 
 let code = 1;
-try { code = await main(); } catch (e) { console.error(`restart-stale: ${e?.message ?? e}`); code = 1; } finally { release(); }
+try { code = await main(); } catch (e) { console.error(`restart-stale: ${e?.message ?? e}`); code = 1; } finally {
+  release();
+  SUM.exit = code; SUM.finishedAt = new Date().toISOString();
+  if (SUMMARY_FILE) { try { fs.writeFileSync(SUMMARY_FILE, JSON.stringify(SUM)); } catch { /* the deploy's verify line falls back to the plan */ } }
+}
 process.exit(code);
