@@ -185,6 +185,7 @@
   "tests/postseq-reserve-literal-1791.test.mjs",
   "tests/postseq-reserve-review-1629.test.mjs",
   "tests/postseq-reserve-supplemental-1629.test.mjs",
+  "tests/predicate-profiles-snapshot-2362.test.mjs",
   "tests/procedure-order-graph-po1.test.mjs",
   "tests/procedure-version-order-1624.test.mjs",
   "tests/ready-executor-1644-snapshot.test.mjs",
