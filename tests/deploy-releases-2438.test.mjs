@@ -199,3 +199,15 @@ test('#2438 `deploy.sh unlock` unlocks the RELEASE through the link (BSD chmod -
   const w = spawnSync('sh', ['-c', `echo x > "${join(fx.serve, 'release.txt')}"`], { encoding: 'utf8' });
   assert.equal(w.status, 0, 'after unlock, the served release is writable: ' + w.stderr);
 });
+
+test('#2438 PORTABLE — the swap and adopt work with an `mv` that has no `-h` (GNU mv, as on CI\'s ubuntu)', () => {
+  const fx = realDirServed();
+  const bin = join(fx.dir, 'gnu-mv'); mkdirSync(bin);
+  writeFileSync(join(bin, 'mv'), '#!/bin/sh\nfor a in "$@"; do [ "$a" = "-h" ] && { echo "mv: invalid option -- \'h\'" >&2; exit 1; }; done\nexec /bin/mv "$@"\n');
+  chmodSync(join(bin, 'mv'), 0o755);
+  const a = adopt(fx, bin); assert.equal(a.status, 0, a.stderr + a.stdout);
+  assert.ok(lstatSync(fx.serve).isSymbolicLink(), 'adopted');
+  const r2 = deploy(fx, 2, bin); assert.equal(r2.status, 0, r2.stderr + r2.stdout);
+  assert.ok(lstatSync(fx.serve).isSymbolicLink(), 'still a link after the swap');
+  assert.equal(servedSha(fx.serve), head(fx.clone));
+});

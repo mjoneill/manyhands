@@ -140,6 +140,9 @@ on_exit() {
 # (#1831) unchanged; `deploy.sh adopt-releases` converts one to the other, once.
 RELEASES="${SERVE}.releases"
 is_releases() { [ -L "$SERVE" ]; }
+# Replace the link at $2 with the link at $1 in ONE rename(2): it replaces the link itself, never what it points at.
+# Portable on purpose: BSD `mv -h` and GNU `mv -T` differ, and CI runs on Linux.
+relink() { node -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$1" "$2"; }
 # An export uses the releases layout when the served path is a link, or when nothing is served yet (a bootstrap starts
 # in it). A real directory is refused before any export (refuse_real_dir); only `adopt-releases` converts one.
 use_releases() { is_releases || [ ! -e "$SERVE" ]; }
@@ -283,7 +286,7 @@ export_swap() {
   say "   exported $(printf '%s' "$sha" | cut -c1-7) → $SERVE"
 }
 
-# #2438 — the releases swap: the staged export becomes `$RELEASES/<sha>`, the link moves to it in one rename (`mv -h`
+# #2438 — the releases swap: the staged export becomes `$RELEASES/<sha>`, the link moves to it in one rename (`relink`
 # replaces the link itself, never what it points at), and only then are older releases pruned.
 swap_release() {
   target="$RELEASES/$sha"
@@ -291,7 +294,7 @@ swap_release() {
   mv "$staging" "$target"
   chmod -R a-w "$target" 2>/dev/null || true
   ln -s "$target" "$SERVE.link.$$"
-  mv -h "$SERVE.link.$$" "$SERVE"
+  relink "$SERVE.link.$$" "$SERVE"
   say "   exported $(printf '%s' "$sha" | cut -c1-7) → $target (via $SERVE)"
   prune_releases "$target"
 }
@@ -333,7 +336,7 @@ adopt_releases() {
   ln -s "$_t" "$SERVE.link.$$"                       # made first, so the gap below is two renames
   chmod u+w "$SERVE" 2>/dev/null || true             # renaming a folder to a new parent rewrites its `..`
   mv "$SERVE" "$_t"
-  mv -h "$SERVE.link.$$" "$SERVE"
+  relink "$SERVE.link.$$" "$SERVE"
   chmod a-w "$_t" 2>/dev/null || true
   say "✓ adopted: $SERVE → $_t"
   say "   rollback: rm \"$SERVE\" && mv \"$_t\" \"$SERVE\""
