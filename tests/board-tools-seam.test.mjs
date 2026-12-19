@@ -61,6 +61,13 @@ test('#1196B SEAM: every declared tool reaches a real route — no tool 404s', a
     assert.equal(cv.status, 201);
     ARGS.conversation_get = { id: (await cv.json()).id };
     ARGS.reaction_add = { id: ARGS.conversation_get.id, emoji: '👍' };   // #2029
+    // #2456 — witness_record clears a REAL open witness blocker, one the executor's seat (ada) may clear: it waits on anyone but otto.
+    const wc = await fetch(`${srv.baseUrl}/api/cards`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'a card to witness', by: 'ada' }) });
+    assert.equal(wc.status, 201);
+    const wn = (await wc.json()).shortId;
+    const wb = await fetch(`${srv.baseUrl}/api/cards/${wn}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ blockersUpsert: [{ anyoneBut: 'otto', kind: 'witness', status: 'open' }], by: 'ada' }) });
+    assert.equal(wb.status, 200);
+    ARGS.witness_record = { card: wn, kind: 'witness', object: 'a'.repeat(40) };
 
     // The real transport: no fakes, no injected shapes, no path strings in the
     // test. Whatever the executor asks for is what the server is asked for.

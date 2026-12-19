@@ -281,6 +281,36 @@ export const BOARD_TOOLS = Object.freeze([
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      // #2456 - a non-builder witness RECORDS what she saw: one narrow write, decided by the PO (decision 7b94f008) under
+      // the owner's /goal. The same class as link_decide: no seat parameter, the recorder is the wake's own seat. Only a
+      // witness or review blocker; permission and decision are refused by name, so this is never the hand that says yes
+      // to a deploy. The Done move goes through the server's unchanged gate.
+      name: 'witness_record',
+      description: 'Record that you checked something on a card: clear ONE open witness or review blocker, naming the object you checked, '
+        + 'and if you choose, move the card to Done in the same write. '
+        + 'card is the card number. kind is "witness" (you saw it work) or "review" (you read it). '
+        + 'object is REQUIRED: what you checked, either a full 40-character commit sha or a card number. note is one optional line. '
+        + 'Set moveToDone to true to move the card to Done with the same write; the board\'s Done gate still applies, and refuses a seat that built the card. '
+        + 'If the card has two open blockers of that kind, give index: the position of the one you mean in the card\'s blockers list, counting from 0. '
+        + 'It will NOT clear a permission or a decision blocker, and only clears a blocker that waits on you or on anyone but someone else. '
+        + 'It is recorded under YOUR own seat; you cannot record for another seat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          card: { type: 'integer', description: 'the card number, e.g. 2442' },
+          kind: { type: 'string', enum: ['witness', 'review'], description: 'witness = you saw it work; review = you read it' },
+          object: { type: 'string', description: 'what you checked: a full 40-character commit sha, or a card number' },
+          note: { type: 'string', description: 'optional: one line on what you saw' },
+          moveToDone: { type: 'boolean', description: 'true = also move the card to Done in the same write' },
+          index: { type: 'integer', description: 'only when the card has two open blockers of this kind: the one you mean, counting from 0' },
+        },
+        required: ['card', 'kind', 'object'],
+      },
+    },
+  },
 ]);
 
 /** The opening sentence of a definition — orientation, not the whole register. */
@@ -387,6 +417,50 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         const emoji = typeof args?.emoji === 'string' ? args.emoji.trim() : '';
         if (!emoji) throw new Error('reaction_add needs an emoji: exactly one, such as 👍');
         return post(`/api/conversations/${encodeURIComponent(id)}/reactions`, { emoji, on: true, by });
+      }
+      // #2456 - the seat's OWN record of a check. Every refusal happens BEFORE a write, in a sentence: the kind first (permission
+      // and decision by name), then the card is READ and the one open blocker of that kind is matched, then the seat must be
+      // one that blocker can be cleared by. The body is built from that blocker's own key and `by`, the seat the runner
+      // binds; a smuggled by or seat never reaches the wire. The server stamps recordedBy from `by` and runs its Done gate.
+      case 'witness_record': {
+        if (typeof patch !== 'function') throw new Error('witness_record is not wired here: this executor was built without patch');
+        const kind = args?.kind;
+        if (kind === 'permission' || kind === 'decision') throw new Error(`witness_record will not clear a ${kind} blocker: only a witness or review blocker. A ${kind} is someone else's yes, never a witness's.`);
+        if (kind !== 'witness' && kind !== 'review') throw new Error('witness_record kind is "witness" (you saw it work) or "review" (you read it)');
+        if (!Number.isInteger(args?.card)) throw new Error('witness_record needs card: the card number, a whole number such as 2442');
+        const object = (typeof args?.object === 'number' && Number.isInteger(args.object)) ? String(args.object) : (typeof args?.object === 'string' ? args.object.trim() : '');
+        if (!object) throw new Error('witness_record needs an object: what you checked, a full 40-character commit sha or a card number. A clearing that names nothing proves nothing.');
+        const n = args.card;
+        const stored = await get(`/api/cards/${n}`);
+        const list = Array.isArray(stored?.blockers) ? stored.blockers : [];
+        const open = list.map((b, i) => [b, i]).filter(([b]) => b && b.kind === kind && b.status !== 'cleared');
+        let pick;
+        if (args?.index !== undefined && args?.index !== null) {
+          if (!Number.isInteger(args.index)) throw new Error('witness_record index is a whole number: the blocker\'s position in the card\'s blockers list, counting from 0');
+          pick = open.find(([, i]) => i === args.index);
+          if (!pick) throw new Error(`witness_record: blocker ${args.index} on #${n} is not an open ${kind} blocker`);
+        } else {
+          if (!open.length) throw new Error(`witness_record: there is no open ${kind} blocker on #${n}, so there is nothing to clear`);
+          if (open.length > 1) throw new Error(`witness_record: #${n} has ${open.length} open ${kind} blockers (at positions ${open.map(([, i]) => i).join(', ')}); give index to say which one you mean`);
+          pick = open[0];
+        }
+        const [b] = pick;
+        let key;
+        if (typeof b.person === 'string' && b.person) {
+          if (b.person !== by) throw new Error(`witness_record: that ${kind} blocker on #${n} waits on ${b.person}, not on you`);
+          key = { person: b.person };
+        } else if (typeof b.anyoneBut === 'string' && b.anyoneBut) {
+          if (b.anyoneBut === by) throw new Error(`witness_record: that ${kind} blocker on #${n} waits on anyone but you, so it is not yours to clear`);
+          key = { anyoneBut: b.anyoneBut };
+        } else if (b.anyHuman === true) {
+          throw new Error(`witness_record: that ${kind} blocker on #${n} waits on a human seat`);
+        } else {
+          throw new Error(`witness_record: that ${kind} blocker on #${n} waits on a card, not on a seat`);
+        }
+        const entry = { ...key, kind, status: 'cleared', object };
+        const note = typeof args?.note === 'string' ? args.note.trim() : '';
+        if (note) entry.note = note;
+        return patch(`/api/cards/${n}`, { blockersUpsert: [entry], ...(args?.moveToDone === true ? { column: 'done' } : {}), by });
       }
       case 'conversation_get': {
         const id = typeof args?.id === 'string' ? args.id.trim() : '';

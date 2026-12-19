@@ -668,6 +668,8 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
     if ((agent.toolGrants || []).includes('link_decide')) lines.push('If you are shown a "bears on" link, answer it with link_decide: confirmed (with the number of the card you were working on) only if the claim mattered to it, dismissed if it does not bear on it. A confirm counts as use, so never confirm on looks alone.');
     // #1905 - named only to a seat granted link_attach.
     if ((agent.toolGrants || []).includes('link_attach')) lines.push('If you can see that a claim from something the room read bears on a card and the board has not linked them, attach it with link_attach, with one line saying what it would add to the card. Attaching is not a confirm.');
+    // #2456 - named only to a seat granted witness_record.
+    if ((agent.toolGrants || []).includes('witness_record')) lines.push('When you have checked something a card is waiting on (you saw it work, or you read it), record it with witness_record: the card, witness or review, and the object you checked (a full commit sha or a card number). Record only what you checked yourself; it is recorded under your seat. Set moveToDone only when the card\'s work is finished; the board still refuses a Done move from the seat that built it.');
   }
   const system = lines.join('\n\n');
   const ctx = [];
