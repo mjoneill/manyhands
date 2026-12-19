@@ -613,6 +613,7 @@ test('#2427 a pointer row unfolds the full post in place; clicking again folds i
     assert.equal(open.bold, 'thread', 'the expanded body goes through the same markdown renderer as room posts');
     assert.equal(open.expanded, 'true');
     assert.equal(open.href, 'commons.html?node=k', 'the card link stays a secondary action');
+    assert.equal(await page.$('.cv-pointer-full .cv-card-on'), null, 'the inline view needs no extra card line: the pointer row above names the card');
 
     await page.evaluate(() => document.querySelector('.cv-pointer').click());
     await page.waitForFunction(() => !document.querySelector('.cv-pointer-full'), { timeout: 3000 });
@@ -689,6 +690,9 @@ test('#2427 the room-level "show card posts in full" toggle persists across relo
       { timeout: 3000 },
     );
     assert.equal((await page.$$('.cv-pointer')).length, 0, 'pointers are replaced by full posts when the toggle is on');
+    const onCard = await page.$eval('.cv-card-on', (e) => ({ text: e.textContent, href: e.getAttribute('href') }));
+    assert.ok(onCard.text.includes('#5') && onCard.text.includes('The Card'), 'a full card post still says which card it is on: ' + onCard.text);
+    assert.equal(onCard.href, 'commons.html?node=k');
 
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForFunction(

@@ -60,6 +60,8 @@
 .cv-msg-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; background: var(--mind, var(--muted)); box-shadow: 0 0 8px var(--mind, transparent); }
 .cv-msg-author { color: var(--mind, var(--accent)); font-weight: 600; font-size: 13px; }
 .cv-msg-ts { color: var(--muted); font-size: 11px; }
+.cv-card-on { color: var(--muted); font-size: 11px; text-decoration: none; }
+.cv-card-on:hover { color: var(--link); text-decoration: underline; }
 .cv-msg-body { color: var(--ink); white-space: pre-wrap; word-break: break-word; }
 
 .cv-msg-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 7px; }

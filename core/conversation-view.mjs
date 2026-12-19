@@ -383,10 +383,10 @@ export function mountConversationView(opts = {}) {
     // is provided AND this message is attached to something.
     // #2427 — an opened pointer (inline) or the room-level "show in full"
     // switch renders the same full node a room post gets.
-    if (!inline && !showFullCardPosts && attachedPointer && c.attachedTo) {
-      const info = attachedPointer(c);
-      if (info) return pointerNode(c, info);
-    }
+    // In "show in full" mode the post keeps a small "on #NNN «title» →" line
+    // in its meta, so the reader still sees which card it belongs to.
+    const pointerInfo = (!inline && attachedPointer && c.attachedTo) ? attachedPointer(c) : null;
+    if (!inline && !showFullCardPosts && pointerInfo) return pointerNode(c, pointerInfo);
     const msg = el('div', 'cv-msg cv-msg-lit');
     msg.dataset.id = c.id;
     // each mind carries its signature light (core/identity.mjs): the author name
@@ -417,6 +417,15 @@ export function mountConversationView(opts = {}) {
       const ts = el('span', 'cv-msg-ts', formatTs(c.createdAt));
       ts.title = c.createdAt;
       meta.append(ts);
+    }
+    if (pointerInfo) {
+      const on = doc.createElement('a');
+      on.className = 'cv-card-on';
+      on.href = pointerInfo.href || '#';
+      on.dataset.cardId = c.attachedTo || '';
+      on.textContent = 'on ' + (pointerInfo.cardLabel || pointerInfo.label || 'card conversation') + ' →';
+      on.title = 'Open this card\'s thread';
+      meta.append(on);
     }
     // #1368 — "make my response durable" is one affordance, not a re-ask: a
     // comment becomes a Decision constraining this card. Any reader may press

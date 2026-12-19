@@ -957,7 +957,8 @@
           cardIndex = new Map(cards.map((c) => [c.id, c]));
         } catch (_) { /* keep last */ }
       }
-      const pointerLabel = (c) => `#${c.shortId} «${c.title}» — conversation updated`;
+      const cardName = (c) => `#${c.shortId} «${c.title}»`;
+      const pointerLabel = (c) => `${cardName(c)} — conversation updated`;
       // #2427 — a card filed after this page loaded is missing from the load-time
       // index, so every pointer for it says a bare "card conversation updated".
       // Fetch that one card once, cache it, and re-label any pointer rows in place.
@@ -968,6 +969,10 @@
           if (row.dataset.cardId !== cardId) continue;
           const link = row.querySelector('.cv-pointer-link');
           if (link) link.textContent = '💬 ' + pointerLabel(c);
+        }
+        for (const on of viewEl.querySelectorAll('.cv-card-on')) {
+          if (on.dataset.cardId !== cardId) continue;
+          on.textContent = 'on ' + cardName(c) + ' →';
         }
       }
       function ensureCardSummary(cardId) {
@@ -986,7 +991,7 @@
         const c = cardIndex.get(msg.attachedTo);
         if (!c) ensureCardSummary(msg.attachedTo);
         const label = c ? pointerLabel(c) : 'card conversation updated';
-        return { label, href: 'commons.html?node=' + encodeURIComponent(msg.attachedTo) };
+        return { label, cardLabel: c ? cardName(c) : null, href: 'commons.html?node=' + encodeURIComponent(msg.attachedTo) };
       };
       if (!node) await buildCardIndex();
 
