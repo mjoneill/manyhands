@@ -2623,9 +2623,13 @@ async function readExecutorPosition(executorUrl, { timeoutMs = 10_000 } = {}) {
 // #2443 — the served tree's regression list, which the Done gate's regressionRow check reads: a proof counts only if
 // its row is listed (the rows push-main keeps running). Read per Done move, re-parsed only when the file changes.
 // REGRESSION_ROWS_FILE overrides the path for tests. Unreadable fails CLOSED: `listed` is null with the reason.
+// #2461 — read from STATIC_DIR (in prod the `manyhands-serve` symlink), NOT PROJECT_DIR: the process's own directory is
+// the release it STARTED in, so a deploy that changes only this list (the restart plan sees no import change, rest=0)
+// would leave the gate reading the OLD list and refusing the row that deploy just registered. Through the symlink, the
+// next Done move reads the new release's list, exactly as a static page is served per request.
 let _regressionRowsCache = { key: null, value: null };
 function servedRegressionRows() {
-  const file = process.env.REGRESSION_ROWS_FILE || path.join(PROJECT_DIR, 'scripts', 'regression-rows.json');
+  const file = process.env.REGRESSION_ROWS_FILE || path.join(STATIC_DIR, 'scripts', 'regression-rows.json');
   try {
     const st = fs.statSync(file);
     const key = `${file}:${st.mtimeMs}:${st.size}`;

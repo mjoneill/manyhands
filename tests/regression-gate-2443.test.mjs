@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { patchWithVersion } from './helpers/versioned-patch.mjs';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after } from 'node:test';
@@ -143,5 +143,21 @@ test('#2443 S8 CONTROL: by default the server reads its OWN tree\'s scripts/regr
     const r = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: PROVEN });
     assert.equal(r.status, 409, 'PROVEN\'s fixture row is not in the repo list, so it is held');
     assert.match(r.body.missing[0].why, /not listed/);
+  } finally { await s.stop(); }
+});
+
+test('#2461 S9 the list is read from the SERVED tree (SCRUM_STATIC_DIR, the serve symlink), so a list-only deploy takes effect at the next Done move with no restart', async () => {
+  const served = path.join(LIST_DIR, 'served');
+  fs.mkdirSync(path.join(served, 'scripts'), { recursive: true });
+  const listAt = path.join(served, 'scripts', 'regression-rows.json');
+  fs.writeFileSync(listAt, JSON.stringify({ rows: [] }));
+  const s = await startRestServer({ board: board(), staticDir: served });
+  try {
+    const before = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: PROVEN });
+    assert.equal(before.status, 409, 'not yet listed in the served tree');
+    // the deploy: the served tree's list now holds the row (as a symlink flip to a new release would), same process
+    fs.writeFileSync(listAt, JSON.stringify({ rows: [{ file: PROVEN.file, rows: [PROVEN.row], cards: { [PROVEN.row]: 1 } }] }));
+    const after = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: PROVEN });
+    assert.equal(after.status, 200, `the same server, no restart, now reads the new list: ${JSON.stringify(after.body)}`);
   } finally { await s.stop(); }
 });
