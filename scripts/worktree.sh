@@ -19,6 +19,7 @@
 #   scripts/worktree.sh adopt <path> <card> [slug]   move a worktree from OUTSIDE the home into it, re-linking node_modules
 #   scripts/worktree.sh list                 every worktree on this machine, explained
 #   scripts/worktree.sh sweep [--dry-run|--deploy]  remove trees whose card is done and work is on main (#2426)
+#   scripts/worktree.sh executor <dir>       link a tree's graph-executor/.venv to the host's venv (#2458)
 #   scripts/worktree.sh home                 print the home directory
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && git rev-parse --path-format=absolute --git-common-dir | sed 's|/\.git$||')
@@ -26,6 +27,33 @@ HOME_DIR="${MANYHANDS_WORKTREES:-$(dirname "$REPO")/$(basename "$REPO").worktree
 BOARD="${SCRUM_BOARD_URL:-http://localhost:3141}"
 say() { printf '%s\n' "$*"; }
 die() { printf '⛔ %s\n' "$*" >&2; exit 1; }
+
+# #2458 — link <tree>/graph-executor/.venv to the host's graph-executor venv, so executor-backed test rows RUN in a
+# worktree instead of skipping ("skipped locally, ran on CI": 40 surprise failures on 2026-12-19). The python is
+# resolved as the leak check resolves it (scripts/leak-check-push.mjs, #2436): GRAPH_EXECUTOR_PYTHON, then the local
+# git config key manyhands.graphExecutorPython. The link names the venv ROOT, the python's grandparent, because the
+# tests look for graph-executor/.venv/bin/python. With no usable python it WARNS and links nothing: never silent.
+link_executor() {
+  tree=$1
+  [ -d "$tree/graph-executor" ] || return 0
+  if [ -e "$tree/graph-executor/.venv" ] || [ -L "$tree/graph-executor/.venv" ]; then
+    say "  graph executor: $tree/graph-executor/.venv already there"; return 0
+  fi
+  py="${GRAPH_EXECUTOR_PYTHON:-}"; from=GRAPH_EXECUTOR_PYTHON
+  if [ -z "$py" ]; then py=$(git -C "$REPO" config --get manyhands.graphExecutorPython 2>/dev/null || true); from=manyhands.graphExecutorPython; fi
+  if [ -z "$py" ]; then
+    say "⚠️  no graph executor named on this host: every executor-backed test row will SKIP in this tree, and only CI will run it."
+    say "   fix: git -C $REPO config manyhands.graphExecutorPython <venv>/bin/python   then: scripts/worktree.sh executor $tree"
+    return 0
+  fi
+  if [ ! -f "$py" ]; then
+    say "⚠️  $from names $py, which does not exist: executor-backed rows will SKIP in this tree. Nothing linked."
+    return 0
+  fi
+  root=$(dirname "$(dirname "$py")")
+  ln -s "$root" "$tree/graph-executor/.venv"
+  say "  graph executor: linked graph-executor/.venv -> $root  (from $from)"
+}
 
 card_line() {   # <shortId> → "title · column · holder" from the board; says so when it cannot
   json=$(curl -fsS --max-time 3 "$BOARD/api/cards/$1" 2>/dev/null) || { echo "(board unreachable)"; return 0; }
@@ -94,6 +122,7 @@ case "${1:-}" in
     fi
     [ -d "$REPO/node_modules" ] && ln -s "$REPO/node_modules" "$dest/node_modules"
     say "✓ $dest  on $branch  (from ${base:-$branch} @ $(git -C "$dest" rev-parse --short HEAD))"
+    link_executor "$dest"
     say "  card: $(card_line "$card")"
     # The push gate clones by BRANCH NAME to build its snapshot, so `HEAD:main`
     # is refused with "Remote branch HEAD not found" — name the branch.
@@ -135,6 +164,8 @@ case "${1:-}" in
     # under `set -e` that stopped `done` before it removed anything. A real
     # directory is gitignored residue, which the --force remove below deletes.
     [ -L "$found/node_modules" ] && rm -f "$found/node_modules"
+    # #2458 — the venv link points at the HOST's venv: unlink it, so nothing below can reach through it
+    [ -L "$found/graph-executor/.venv" ] && rm -f "$found/graph-executor/.venv"
     # The suite leaves READ-ONLY export dirs inside the tree (.scratch-tests/
     # deploy-*/serve, locked by the deploy-drift fixture), and `worktree remove`
     # dies on them with "Permission denied" after unregistering nothing. Unlock
@@ -316,5 +347,9 @@ case "${1:-}" in
       [ "$deploy" = 1 ] && say "   sweeping is off for deploys; to turn it on: git -C $REPO config manyhands.worktreeSweep live"
     else say "🧹 removed $removed of $total"; fi
     [ "$stopped" = 0 ] || exit 1 ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  executor)
+    [ -n "${2:-}" ] || die "usage: worktree.sh executor <dir>"
+    t=$(cd "$2" 2>/dev/null && pwd -P) || die "no such directory: $2"
+    link_executor "$t" ;;
+  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

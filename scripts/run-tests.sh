@@ -198,6 +198,12 @@ rm -f "$rcfile" "$pidfile"
 # matching every `# tests|pass|fail N` in the output, so a duplicate reads as
 # "# tests 749 · # pass 749 · # fail 0 · # tests 749 · ...". Banner only.
 echo "── $scope ──"
+# #2458 — rows that SKIPPED because this tree has no graph executor were not verified here; CI runs them. Counted, so a
+# skip-heavy local run cannot read as a full verdict (40 such rows failed on CI on 2026-12-19, green locally).
+noexec=$(grep -cE '^ok .* # SKIP .*(pyoxigraph|no executor python)' "$out" || true)
+if [ "${noexec:-0}" -gt 0 ]; then
+  echo "── ⚠️ $noexec rows SKIPPED for a missing graph executor: NOT verified in this tree (CI runs them). Link it: scripts/worktree.sh executor . ──"
+fi
 if [ "$rc" -ne 0 ]; then
   echo "── FAILURES ──"
   grep -B1 -A12 "^not ok" "$out" | head -80

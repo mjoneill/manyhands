@@ -348,3 +348,38 @@ test('#998 the runner reaps its detached children when SIGTERMed', async () => {
     `SIGTERM to the runner must reap its children's process groups; grandchild pid ${gcPid} survived. `
     + 'This is the leak #998 fixed: one orphaned group per run, oldest specimen measured at 7h40m.');
 });
+
+test('#2458 rows skipped for a missing graph executor are COUNTED in the banner; other skips are not', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt2458-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'tests'));
+    copyHelper(dir);
+    fs.writeFileSync(path.join(dir, 'tests', 'exec.test.mjs'), `
+      import { test } from 'node:test';
+      test('needs the executor A', { skip: 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)' }, () => {});
+      test('needs the executor B', { skip: 'UNAVAILABLE: no python with pyoxigraph at /x/graph-executor/.venv/bin/python' }, () => {});
+      test('needs the executor C', { skip: 'no executor python' }, () => {});
+      test('skipped for another reason', { skip: 'platform: linux only' }, () => {});
+      test('green', () => {});
+    `);
+    const { stdout } = await run('sh', [path.join(dir, 'scripts', 'run-tests.sh')], { env: cleanEnv() });
+    assert.match(stdout, /── ⚠️ 3 rows SKIPPED for a missing graph executor/, 'the three executor skips are counted, the platform skip is not');
+    assert.match(stdout, /worktree\.sh executor/, 'and the banner names the fix');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2458 CONTROL: a run with no executor skips prints no executor banner', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt2458c-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'tests'));
+    copyHelper(dir);
+    fs.writeFileSync(path.join(dir, 'tests', 'plain.test.mjs'), `
+      import { test } from 'node:test';
+      test('skipped for another reason', { skip: 'platform: linux only' }, () => {});
+      test('green', () => {});
+    `);
+    const { stdout } = await run('sh', [path.join(dir, 'scripts', 'run-tests.sh')], { env: cleanEnv() });
+    assert.match(stdout, /FULL SUITE/);
+    assert.doesNotMatch(stdout, /missing graph executor/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

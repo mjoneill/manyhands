@@ -112,7 +112,7 @@ agents/*.json
 .env.*
 *.env
 digest-state.json
-graph-executor/.venv/
+graph-executor/.venv
 
 # ── RUNTIME STORES (#1339) ───────────────────────────────────────────────────
 # Every store the runtime may write (core/persistent-stores.mjs) is ignored at
