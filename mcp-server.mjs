@@ -1286,7 +1286,7 @@ function buildMcpServer() {
     }
     let res;
     try {
-      res = await fetch(`${REST_API_BASE}/api/attachments/${encodeURIComponent(id)}`);
+      res = await authedFetch(`${REST_API_BASE}/api/attachments/${encodeURIComponent(id)}`);
     } catch (e) {
       return { content: [{ type: 'text', text: `cannot reach the attachment store: ${e.message}` }], isError: true };
     }
@@ -2577,6 +2577,14 @@ function bearerHeaders() {
   const store = requestAuth.getStore();
   const b = store ? store.bearer : SERVICE_BEARER;
   return b ? { Authorization: `Bearer ${b}` } : {};
+}
+
+// #310 — a bare `fetch` wrapper carrying the same bearer as apiCall, for the REST
+// helpers that run with no session (the ceremony bell's store, recorder and opener
+// read) and for attachment_get. Without it those go out anonymous and `required`
+// refuses them; the per-request session bearer still wins inside a request store.
+function authedFetch(url, opts = {}) {
+  return fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...bearerHeaders() } });
 }
 
 // Heartbeats: a per-stream server-initiated notification on the seat's own

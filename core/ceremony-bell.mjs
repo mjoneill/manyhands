@@ -19,6 +19,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { seatBearerHeaders } from './seat-bearer.mjs';   // #310
 
 export const BELL_TOLERANCE_MS = 5 * 60 * 1000;
 // #2312 — how long the seat the bell names has to open the ceremony before the bell writes the miss (decision 845f5f5c).
@@ -369,7 +370,16 @@ async function checkOpener({ entry, slotMs, key, base, prior, nowMs, tickAt, sto
  * first. Filters again on this side, so the answer does not depend on whether REST's bounds are inclusive. Anything but a
  * 200 with an array throws, so a refused read is never mistaken for "posted nothing".
  */
-export function restOpenerPosts({ base, fetch: f = globalThis.fetch, timeoutMs = 30000 }) {
+/**
+ * #310 — the default fetch for the bell's REST helpers: carries the seat key when SCRUM_SEAT_TOKEN_FILE is set.
+ * The MCP tick has no session, so it used to call REST anonymously; under `required` those calls would be refused.
+ * A caller passing its own fetch keeps it, and with no key file this is plain fetch (unchanged behaviour).
+ */
+function boardFetch(url, opts = {}) {
+  return globalThis.fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...seatBearerHeaders() } });
+}
+
+export function restOpenerPosts({ base, fetch: f = boardFetch, timeoutMs = 30000 }) {
   return async ({ seat, after, before }) => {
     const u = new URL('/api/conversations', base);
     u.searchParams.set('author', seat);
@@ -392,7 +402,7 @@ export function restOpenerPosts({ base, fetch: f = globalThis.fetch, timeoutMs =
  * write lock, so two processes' stores racing one key get one true and one false. Any answer other than the expected ones
  * throws, so a refused write is never mistaken for a taken bell.
  */
-export function restBellStore({ base, fetch: f = globalThis.fetch, by = 'board', timeoutMs = 30000 }) {
+export function restBellStore({ base, fetch: f = boardFetch, by = 'board', timeoutMs = 30000 }) {
   const call = async (method, route, body) => {
     const r = await f(`${base}${route}`, { method, signal: AbortSignal.timeout(timeoutMs),
       ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) });
@@ -428,7 +438,7 @@ export function restBellStore({ base, fetch: f = globalThis.fetch, by = 'board',
  * Limit: the count lives in memory, so a restart before the next landed write loses it; the new boot's bootAt bounds that.
  * `record.flush()` resolves when every write queued so far has settled.
  */
-export function restRecorder({ base, bootId, bootAt, fetch: f = globalThis.fetch, by = 'board', log = (m) => console.error(m), timeoutMs = 30000 }) {
+export function restRecorder({ base, bootId, bootAt, fetch: f = boardFetch, by = 'board', log = (m) => console.error(m), timeoutMs = 30000 }) {
   let chain = Promise.resolve();
   let dropped = 0, firstDropAt = null;
   const send = async (event) => {
