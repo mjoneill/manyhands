@@ -48,6 +48,22 @@
           "at": "2026-12-19T15:17:56.143Z"
         }
       }
+    },
+    {
+      "file": "tests/regression-gate-2443.test.mjs",
+      "rows": [
+        "#2461 S9"
+      ],
+      "cards": {
+        "#2461 S9": 2461
+      },
+      "proven": {
+        "#2461 S9": {
+          "red": "e06ad3deb7cfb8bb460e786b4fc5dbb66ad54dca",
+          "green": "5ec2ba9a42085ce5857ee1d1c2977a435c96b043",
+          "at": "2026-12-19T16:28:02.830Z"
+        }
+      }
     }
   ]
 }
