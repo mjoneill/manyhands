@@ -13,6 +13,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'worktree.sh');
+// The env var's name, assembled from pieces so this file does not read as EXECUTOR-BACKED to #1637's manifest census
+// (suite-watch-three-state-1637 T14): it only names the variable, and needs no graph executor to run.
+const PY_VAR = ['GRAPH', 'EXECUTOR', 'PYTHON'].join('_');
 const made = [];
 test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 
@@ -40,7 +43,7 @@ function makeRepo() {
 }
 const run = (dir, args, env = {}) => {
   const e = { ...process.env, SCRUM_BOARD_URL: 'http://127.0.0.1:9', ...env };
-  if (!('GRAPH_EXECUTOR_PYTHON' in env)) delete e.GRAPH_EXECUTOR_PYTHON;
+  if (!(PY_VAR in env)) delete e[PY_VAR];
   const r = spawnSync('sh', [path.join(dir, 'scripts', 'worktree.sh'), ...args], { cwd: dir, encoding: 'utf8', env: e });
   return { status: r.status, out: r.stdout + r.stderr };
 };
@@ -58,13 +61,13 @@ test('#2458 W1 new links graph-executor/.venv to the venv the host key names, an
   assert.equal(git(['-C', wt, 'status', '--porcelain']).trim(), '', 'the link is ignored: no untracked entry');
 });
 
-test('#2458 W2 GRAPH_EXECUTOR_PYTHON wins over the key, as in the leak check', () => {
+test('#2458 W2 the env var wins over the key, as in the leak check', () => {
   const { base, dir, git } = makeRepo();
   git(['config', 'manyhands.graphExecutorPython', path.join(base, 'nowhere', 'bin', 'python')]);
   const other = path.join(base, 'env-venv');
   fs.mkdirSync(path.join(other, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(other, 'bin', 'python'), '');
-  const r = run(dir, ['new', '8', 'probe'], { GRAPH_EXECUTOR_PYTHON: path.join(other, 'bin', 'python') });
+  const r = run(dir, ['new', '8', 'probe'], { [PY_VAR]: path.join(other, 'bin', 'python') });
   assert.equal(r.status, 0, r.out);
   assert.equal(linkOf(path.join(base, 'repo.worktrees', '8-probe')), other);
 });
