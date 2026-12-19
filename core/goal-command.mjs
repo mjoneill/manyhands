@@ -7,6 +7,8 @@
  *   /goal <text>     set a goal: the server creates a `goal` card holding <text> verbatim, linked to the post
  *   /goal status     read only: the server answers with the open goals this command set
  *   /goal            (nothing after it) a usage note, nothing written
+ *   /goal clear [#N] [reason]   (also `drop`, `withdraw`; #2466) withdraw an open goal the owner no longer wants: its
+ *                    card goes to Done labelled `withdrawn` with his words, and is counted as withdrawn, never as met
  *
  * WHO MAY SET A GOAL: a seat the roster marks `kind: "human"` (the same test as browser sign-in, #1906). The owner
  * scoped it that way at first (12-19 12:57Z), and today exactly one roster seat is human.
@@ -33,6 +35,7 @@ const COMMAND = /^\/goal(?=\s|$)/i;
  * @returns null when the post is not a `/goal` command at all;
  *          { kind: 'set', text }           a goal to create, text verbatim (the command and the spacing after it removed)
  *          { kind: 'status' }              a read-only status request
+ *          { kind: 'clear', shortId, reason }  withdraw goal #shortId (null: the only open one), reason verbatim or ''
  *          { kind: 'note', note }          the post stays plain text; `note` says why, in one line
  */
 export function parseGoalCommand({ author, body, roster }) {
@@ -46,6 +49,8 @@ export function parseGoalCommand({ author, body, roster }) {
   }
   if (!text) return { kind: 'note', note: '`/goal` needs the goal after it: `/goal <text>`, or `/goal status` to see the open ones. Nothing was created.' };
   if (/^status$/i.test(text)) return { kind: 'status' };
+  const clr = /^(?:clear|drop|withdraw)(?=\s|$)\s*(?:#(\d+)(?=\s|$))?\s*([\s\S]*)$/i.exec(text);
+  if (clr) return { kind: 'clear', shortId: clr[1] ? Number(clr[1]) : null, reason: clr[2].trim() };
   return { kind: 'set', text };
 }
 
@@ -63,13 +68,35 @@ export function goalCardPayload({ text, author, postId, createdAt }) {
   };
 }
 
-/** The read-only answer to `/goal status`: one line per open command goal, oldest first. */
+/** #2466 — a command goal the owner withdrew: Done, but not met. The record is the server's, stamped at the move. */
+export const isWithdrawnGoal = (card) => isCommandGoal(card) && card.column === 'done' && !!card.goalWithdrawn && typeof card.goalWithdrawn === 'object';
+
+/** The read-only answer to `/goal status`: one line per open command goal, oldest first, then how the closed ones
+ *  closed. "Met" is Done and NOT withdrawn (#2466): a withdrawn goal is its own outcome. */
 export function goalStatusBody(cards) {
-  const open = (cards || []).filter((c) => isCommandGoal(c) && c.column !== 'done')
-    .sort((a, b) => (a.shortId ?? 0) - (b.shortId ?? 0));
-  if (!open.length) return '**Open goals:** none. `/goal <text>` sets one.';
+  const mine = (cards || []).filter(isCommandGoal);
+  const open = mine.filter((c) => c.column !== 'done').sort((a, b) => (a.shortId ?? 0) - (b.shortId ?? 0));
+  const withdrawn = mine.filter(isWithdrawnGoal).length;
+  const met = mine.filter((c) => c.column === 'done').length - withdrawn;
+  const closed = `Closed: ${met} met, ${withdrawn} withdrawn (met means Done and not withdrawn).`;
+  if (!open.length) return `**Open goals:** none. \`/goal <text>\` sets one.\n${closed}`;
   return ['**Open goals** (set with `/goal`, not Done):',
-    ...open.map((c) => { const b = openBlockersOf(c); return `- #${c.shortId} ${c.title} [${c.column}]${b.length ? `, blocked on ${b.join(', ')}` : ''}`; })].join('\n');
+    ...open.map((c) => { const b = openBlockersOf(c); return `- #${c.shortId} ${c.title} [${c.column}]${b.length ? `, blocked on ${b.join(', ')}` : ''}`; }),
+    closed].join('\n');
+}
+
+/** #2466 — which goal a `clear` means, from the board's cards: { target } to withdraw, or { reply } to post instead and
+ *  change nothing. A bare clear means the only open goal; with several it asks; a number must be an OPEN command goal. */
+export function goalClearTarget(cards, { shortId }) {
+  const open = openGoalsOf(cards);
+  if (shortId != null) {
+    const t = open.find((c) => c.shortId === shortId);
+    return t ? { target: t } : { reply: `#${shortId} is not an open \`/goal\` goal, so nothing was withdrawn. \`/goal status\` lists the open ones.` };
+  }
+  if (open.length === 1) return { target: open[0] };
+  if (!open.length) return { reply: 'There is no open `/goal` goal to withdraw.' };
+  return { reply: ['Which goal? Nothing was withdrawn. Say `/goal clear #N` for one of these:',
+    ...open.map((c) => `- #${c.shortId} ${c.title}`)].join('\n') };
 }
 
 /** What a card is waiting on, open entries only: `blockers` (a card or a person, #881/#2112) and `relationships.blockedBy`. */

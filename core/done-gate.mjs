@@ -22,6 +22,7 @@
  */
 
 import { regressionRow } from './regression-row.mjs';   // #2443 — a fixed bug stays fixed
+import { isWithdrawnGoal } from './goal-command.mjs';   // #2466
 
 const who = (b) => (b.anyHuman === true ? 'any human'
   : (typeof b.anyoneBut === 'string' && b.anyoneBut) ? `anyone but ${b.anyoneBut}`
@@ -82,7 +83,9 @@ function demonstration(card, ctx = {}) {
   }
   const escaped = card?.doneWithout && typeof card.doneWithout === 'object'
     && typeof card.doneWithout.demonstration === 'string' && card.doneWithout.demonstration.trim();
-  if (!hasRecordedDemonstration(card, ctx) && !escaped) {
+  // #2466 — a `/goal` its owner WITHDREW is not a claim that it was met, so there is nothing to demonstrate. The
+  // server writes this record only on a `/goal` card, only by a human seat, and only with the move (server.js).
+  if (!hasRecordedDemonstration(card, ctx) && !escaped && !isWithdrawnGoal(card)) {
     const builders = buildersOf(card);
     missing.push({
       check: 'demonstration',

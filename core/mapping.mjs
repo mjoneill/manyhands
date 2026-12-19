@@ -90,6 +90,8 @@ const BOARD_KEYS = new Set(['column', 'order', 'assignees', 'priority', 'labels'
   'doneWithout',
   // #2443 — the proven regression row, or the recorded reason a fixed bug has none.
   'regression',
+  // #2466 — a `/goal` its owner withdrew: Done, not met. Validated and projected, like doneWithout.
+  'goalWithdrawn',
   // #2382 — append-only builder history, written by the claim path.
   'builtBy',
   // #1471 — the seats that DEPEND ON this card's substrate (`person:X

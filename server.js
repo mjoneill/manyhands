@@ -28,7 +28,7 @@
  * Port:  3141
  */
 
-import { parseGoalCommand, goalCardPayload, goalStatusBody } from './core/goal-command.mjs';   // #2448
+import { parseGoalCommand, goalCardPayload, goalStatusBody, goalClearTarget, isCommandGoal } from './core/goal-command.mjs';   // #2448, #2466
 import { collectionFamilies } from './core/collection-families.mjs';   // #1624
 import http from 'node:http';
 import os from 'node:os';
@@ -10642,6 +10642,14 @@ function validateCardFields(body, { checkId = true, surface = 'patch', current =
       return 'doneWithout.recordedAt must be a string';
     }
   }
+  // #2466 — the SHAPE only; who may withdraw, and what, is checked against the card inside the write.
+  if (body.goalWithdrawn !== undefined && body.goalWithdrawn !== null) {
+    const w = body.goalWithdrawn;
+    if (typeof w !== 'object' || Array.isArray(w)) return 'goalWithdrawn must be an object such as { reason: "<his words>", post: "<post id>" }';
+    const extra = Object.keys(w).filter((k) => !['reason', 'post', 'by', 'at'].includes(k));
+    if (extra.length) return `goalWithdrawn: unknown key(s) ${extra.join(', ')}; only reason and post are sent (by and at are stamped)`;
+    for (const k of ['reason', 'post', 'by', 'at']) if (w[k] !== undefined && typeof w[k] !== 'string') return `goalWithdrawn.${k} must be a string`;
+  }
   // #2443 — the SHAPE is checked here; whether it proves the fix is the Done gate's (core/regression-row.mjs).
   if (body.regression !== undefined && body.regression !== null) {
     const r = body.regression;
@@ -11105,6 +11113,20 @@ async function createCardInProcess(payload) {
   return { status, json };
 }
 
+/** #2466 — the PATCH twin of createCardInProcess: the ordinary update handler, in-process, so a withdrawal takes every
+ *  guard a REST caller would (the field's own checks, the Done gate). Returns { status, json }. */
+async function updateCardInProcess(idOrShortId, patch) {
+  const req = new EventEmitter();
+  Object.assign(req, { method: 'PATCH', url: `/api/cards/${idOrShortId}`, headers: {}, _prebuffered: Buffer.from(JSON.stringify(patch)) });
+  let status = 0;
+  let out = '';
+  const res = { req, writeHead: (code) => { status = code; return res; }, setHeader() {}, end: (b) => { out = b == null ? '' : String(b); } };
+  await requestContext.run({ method: 'PATCH', shares: false, read: null }, () => handleUpdateCard(req, res, String(idOrShortId)));
+  let json = null;
+  try { json = JSON.parse(out); } catch { /* not JSON: reported by status */ }
+  return { status, json };
+}
+
 /**
  * #2448 — what a committed post does when it is a `/goal` command (core/goal-command.mjs). Run after the post is
  * written and before its answer is sent; returns the fields that answer carries (none for an ordinary post). A failure
@@ -11118,6 +11140,24 @@ async function goalAfterPost(post) {
   if (cmd.kind === 'status') {
     postAsBoardAfterWrite({ author: 'board', body: goalStatusBody(readBoard().cards) }, `#2448 /goal status for post ${post.id}`);
     return {};
+  }
+  if (cmd.kind === 'clear') {   // #2466 — withdraw: Done + labelled + his words, never counted as met
+    const pick = goalClearTarget(readBoard().cards, cmd);
+    if (pick.reply) { postAsBoardAfterWrite({ author: 'board', body: pick.reply }, `#2466 /goal clear for post ${post.id}`); return {}; }
+    try {
+      const r = await updateCardInProcess(pick.target.shortId, { by: post.author, column: 'done', goalWithdrawn: { reason: cmd.reason, post: post.id } });
+      if (r.status === 200) {
+        postAsBoardAfterWrite({ author: 'board', body: `Goal #${pick.target.shortId} withdrawn${cmd.reason ? `: ${cmd.reason}` : ''}. `
+          + `Its card stays on the board, in Done with the \`withdrawn\` label: counted as withdrawn, not as met. (${pick.target.title})` },
+          `#2466 /goal clear for post ${post.id}`);
+        return { goalWithdrawn: { shortId: pick.target.shortId } };
+      }
+      console.error(`#2466: /goal clear post ${post.id} did not withdraw #${pick.target.shortId} (${r.status}): ${JSON.stringify(r.json).slice(0, 300)}`);
+      return { goalError: `goal #${pick.target.shortId} was not withdrawn (${r.status}${r.json?.error ? `: ${r.json.error}` : ''})` };
+    } catch (e) {
+      console.error(`#2466: /goal clear post ${post.id} failed: ${e.message}`);
+      return { goalError: `the goal was not withdrawn: ${e.message}` };
+    }
   }
   try {
     const r = await createCardInProcess(goalCardPayload({ text: cmd.text, author: post.author, postId: post.id, createdAt: post.createdAt }));
@@ -11189,6 +11229,7 @@ const PATCHABLE_CARD_FIELDS = new Set([
   'acceptance', // #814 — which durable result discharged which release condition
   'doneWithout', // #2382 — recorded escape for the demonstration gate
   'regression', // #2443 — the proven regression row, or the recorded reason a fixed bug has none
+  'goalWithdrawn', // #2466 — a `/goal` the owner withdrew; only with its move to Done, only by a human seat
 ]);
 
 // ── /api/changes — the returning-agent catch-up (#643) ──
@@ -13067,6 +13108,26 @@ async function handleUpdateCard(req, res, idOrShortId) {
         const roster = currentRoster(data);
         waitAsks = humanWaitsOpened(card.blockers, prevBlockers, roster).map((b) => waitAskPost(card, b, roster));
       }
+      // #2466 — a WITHDRAWN `/goal`: Done, but not met. Written only WITH its move into Done, only on a `/goal` card,
+      // only by a human seat (the same key as setting one), or "withdrawn" would be a way past the Done gate for any
+      // card. The server stamps who and when and adds the `withdrawn` label, so the board shows it at a glance. It
+      // goes with the card when the card leaves Done, so a reopened goal cannot re-enter Done on a stale withdrawal.
+      // ⚠️ `by` is DECLARED, not authenticated, until #310 runs `required` (see core/goal-command.mjs).
+      if (patch.goalWithdrawn !== undefined && patch.goalWithdrawn !== null) {
+        const wBy = typeof patch.by === 'string' ? patch.by.trim().toLowerCase() : '';
+        if (!isCommandGoal(card)) return { goalError: 'goalWithdrawn applies only to a card a `/goal` post created; withdraw another card by moving it, not by this field' };
+        if (!isHumanSeat(currentRoster(data), wBy)) return { goalError: 'only a human seat may withdraw a `/goal` (the same rule as setting one); pass your seat as `by`' };
+        if (wasDone || card.column !== 'done') return { goalError: 'goalWithdrawn is written only with the move into Done (column: "done")' };
+        card.goalWithdrawn = { reason: String(patch.goalWithdrawn.reason ?? ''), post: patch.goalWithdrawn.post ?? null,
+          by: wBy, at: new Date().toISOString() };
+        if (card.goalWithdrawn.post == null) delete card.goalWithdrawn.post;
+        const labels = Array.isArray(card.labels) ? card.labels : [];
+        if (!labels.includes('withdrawn')) card.labels = [...labels, 'withdrawn'];
+      }
+      if (wasDone && card.column !== 'done' && card.goalWithdrawn) {
+        delete card.goalWithdrawn;
+        if (Array.isArray(card.labels)) card.labels = card.labels.filter((l) => l !== 'withdrawn');
+      }
       // #2382 — doneWithout is stamped by the server on entering Done and cleared when the card leaves Done.
       // It is not a permanent escape: a reopened card must record a fresh reason to use it again.
       // #2444 — builtByAtMove is the builder list AT THE MOVE (append-only builtBy ∪ claimedBy): a claim made
@@ -13167,6 +13228,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
     // response is written. 409 carries the CURRENT version: a refusal that says
     // "no" without saying "no, and here is where we are" forces a blind retry.
     if (updated.blockerError) return sendJSON(res, 400, { error: updated.blockerError });   // #2112 slice 3
+    if (updated.goalError) return sendJSON(res, 400, { error: updated.goalError });   // #2466
     if (updated.doneHeld) return sendJSON(res, 409, { error: updated.doneHeld.message, code: updated.doneHeld.code, missing: updated.doneHeld.missing });   // #2112/#2382
     if (updated.moveFenced) {
       return sendJSON(res, 409, {

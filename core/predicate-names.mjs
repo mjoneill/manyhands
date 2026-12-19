@@ -268,6 +268,10 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:doneWithoutRecordedAt': 'doneWithout.recordedAt',
   'scrum:doneWithoutBuiltByAtMove': 'doneWithout.builtByAtMove',   // #2444
   'scrum:doneWithoutBuiltByAtMoveStamped': 'doneWithout.builtByAtMove',   // #2444 — presence marker
+  'scrum:goalWithdrawnBy': 'goalWithdrawn.by',   // #2466
+  'scrum:goalWithdrawnAt': 'goalWithdrawn.at',
+  'scrum:goalWithdrawnReason': 'goalWithdrawn.reason',
+  'scrum:goalWithdrawnPost': 'goalWithdrawn.post',
   'scrum:implementedBy': 'implementedBy',
   // #1471 — emitted with the PERSON as subject, but STORED on the OBJECT card:
   // grep the store for `dependsOn` and you find nothing; the field is the

@@ -145,6 +145,7 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:doneWithoutBuiltByAtMove',   // #2444 — the builder list stamped at the Done move (empty = builder unknown at the move)
   'scrum:doneWithoutBuiltByAtMoveStamped',   // #2444 — presence marker: stamped-empty and pre-stamp (unknown) are different
   'scrum:builtBy',   // #2382 — every seat that ever held a claim on the card
+  'scrum:goalWithdrawnBy', 'scrum:goalWithdrawnAt', 'scrum:goalWithdrawnReason', 'scrum:goalWithdrawnPost',   // #2466 — a /goal withdrawn, not met
   'scrum:regressionFile', 'scrum:regressionRow', 'scrum:regressionRed', 'scrum:regressionGreen',   // #2443 — the proven row
   'scrum:regressionNone', 'scrum:regressionRecordedBy', 'scrum:regressionRecordedAt',              // #2443 — or the escape, and who chose
   'scrum:regressionBuiltByAtMove',   // #2444 — the builder list stamped at the Done move
@@ -1703,6 +1704,14 @@ export function projectEntity(store, e) {
           add(s, nn(S + 'doneWithoutBuiltByAtMoveStamped'), lit('true'));
           for (const seat of e['scrum:doneWithout'].builtByAtMove) if (typeof seat === 'string' && seat) add(s, nn(S + 'doneWithoutBuiltByAtMove'), personRef(seat));
         }
+      }
+      // #2466 — a `/goal` its owner withdrew: Done, but not met, so "goals met" is a query that can leave it out.
+      const gw = e['scrum:goalWithdrawn'];
+      if (gw && typeof gw === 'object' && typeof gw.by === 'string' && gw.by) {
+        add(s, nn(S + 'goalWithdrawnBy'), personRef(gw.by));
+        if (gw.at) add(s, nn(S + 'goalWithdrawnAt'), lit(gw.at));
+        if (typeof gw.reason === 'string') add(s, nn(S + 'goalWithdrawnReason'), lit(gw.reason));
+        if (gw.post) add(s, nn(S + 'goalWithdrawnPost'), lit(gw.post));
       }
       // #2443 — a proven regression row (red at the fix's parent, green at the fix), or the recorded reason there is none.
       const reg = e['scrum:regression'];
