@@ -8,6 +8,7 @@
     { "file": "tests/freeport-executor-guard-2295.test.mjs", "rows": ["#2295 F1", "#2295 F2 CONTROL:"] },
     { "file": "tests/harness-spawn-retry-1833.test.mjs", "rows": ["#1833 GUARD —", "#1833 GUARD self-check —"] },
     { "file": "tests/l1-step-1693.test.mjs", "rows": ["#1693 (F3)", "#1693 (F4b)"] },
-    { "file": "tests/maintenance-isolation-2176.test.mjs", "rows": ["I3 POPULATION:"] }
+    { "file": "tests/maintenance-isolation-2176.test.mjs", "rows": ["I3 POPULATION:"] },
+    { "file": "tests/persistent-store-registry.test.mjs", "rows": ["#1152 ⭐ THE GATE", "#1152 ⛔ POSITIVE CONTROL", "#1152 ⛔ NEGATIVE CONTROL"] }
   ]
 }
