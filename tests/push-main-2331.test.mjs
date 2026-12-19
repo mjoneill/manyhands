@@ -14,7 +14,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +43,12 @@ function fixture() {
   git(root, 'init', '-q', '--bare', '-b', 'main', remote);
   git(root, 'clone', '-q', remote, pusher);
   git(pusher, 'checkout', '-q', '-b', 'main');
+  // #2401: push-main runs the census rows in scripts/inventory-tests.json before pushing, so the base carries one that passes.
+  mkdirSync(path.join(pusher, 'scripts'), { recursive: true });
+  mkdirSync(path.join(pusher, 'tests'), { recursive: true });
+  writeFileSync(path.join(pusher, 'tests', 'census.test.mjs'), "import { test } from 'node:test';\ntest('C1 the census', () => {});\n");
+  writeFileSync(path.join(pusher, 'scripts', 'inventory-tests.json'), JSON.stringify({ rows: [{ file: 'tests/census.test.mjs', rows: ['C1'] }] }));
+  git(pusher, 'add', 'scripts', 'tests');
   const base = commit(pusher, 'a.txt', 'one\n', 'base');
   git(pusher, 'push', '-q', 'origin', 'main');
   git(root, 'clone', '-q', remote, local);

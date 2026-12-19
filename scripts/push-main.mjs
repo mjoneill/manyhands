@@ -10,6 +10,9 @@
  *   1. Fetch, then refuse unless <remote>/main is an ancestor of the target ("rebase first"). Never force.
  *   2. Partial-range guard: refuse if a local branch contains the target and continues past it with commits that are
  *      not on <remote>/main. It names the branch and the count. --partial overrides it when that IS what you mean.
+ *   2b. Census rows (#2401): run the rows listed in scripts/inventory-tests.json against the target's own tree, and
+ *      refuse on any that does not pass. A feature can break a registry or manifest census by NOT touching it, so its own
+ *      tests stay green and CI goes red; twice in 36 h (12-17, 12-19). See inventory-check.mjs.
  *   3. Push through a NAMED temporary branch (refs/heads/push-main/<short>), so the pre-push gate receives a ref it
  *      can clone and scan. Local main is not touched until the remote has accepted.
  *   4. On success, fast-forward local main (in whichever worktree has it checked out), then read back with #2332.
@@ -23,6 +26,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contains } from './shipped.mjs';
+import { runInventory, summaryLine } from './inventory-check.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -88,6 +92,14 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
     }
   }
 
+  const inv = runInventory({ repo, target: res.target });
+  res.inventory = { ok: inv.ok, ms: inv.ms, summary: summaryLine(inv), files: inv.files };
+  if (!inv.ok) {
+    return refuse(inv.code, inv.code === 4
+      ? `the census check could not run, so nothing was pushed: ${inv.why}`
+      : `the census rows refused ${short(res.target)}, so nothing was pushed:\n${inv.why}`);
+  }
+
   const temp = `push-main/${short(res.target)}`;
   git('branch', '-f', temp, res.target);
   let push;
@@ -133,7 +145,7 @@ export function humanLine(r) {
   if (r.code !== 0) return `push-main refused (${r.code}): ${r.why}`;
   if (!r.pushed) return r.why;
   const as = r.onMain.startsWith?.('as:') ? ` as ${short(r.onMain.slice(3))}` : '';
-  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}`;
+  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}${r.inventory ? `\n  inventory: ${r.inventory.summary}` : ''}`;
 }
 
 function parseArgs(argv) {

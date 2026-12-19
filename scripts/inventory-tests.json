@@ -1,0 +1,13 @@
+{
+  "_readme": "Census rows push-main runs against the pushed commit's tree before every push (#2401; scripts/inventory-check.mjs). A census row checks the whole repo (a registry, a manifest, a count), not one file's behaviour. Whoever writes one adds its file and row name here. A listed row passes only if it runs and passes.",
+  "rows": [
+    { "file": "tests/refusal-record-1762.test.mjs", "rows": ["#1762 G1", "#1762 G5"] },
+    { "file": "tests/suite-watch-three-state-1637.test.mjs", "rows": ["T14"] },
+    { "file": "tests/platform-skips-1690.test.mjs", "rows": ["#1690 (W1)"] },
+    { "file": "tests/attachments-fence-1648.test.mjs", "rows": ["#1648 (F6b)", "#1648 (F6c)"] },
+    { "file": "tests/freeport-executor-guard-2295.test.mjs", "rows": ["#2295 F1", "#2295 F2 CONTROL:"] },
+    { "file": "tests/harness-spawn-retry-1833.test.mjs", "rows": ["#1833 GUARD —", "#1833 GUARD self-check —"] },
+    { "file": "tests/l1-step-1693.test.mjs", "rows": ["#1693 (F3)", "#1693 (F4b)"] },
+    { "file": "tests/maintenance-isolation-2176.test.mjs", "rows": ["I3 POPULATION:"] }
+  ]
+}
