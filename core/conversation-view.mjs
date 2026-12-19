@@ -188,6 +188,7 @@ export function mountConversationView(opts = {}) {
     card = null,       // { id, shortId } of the card this thread belongs to — enables the ruling affordance
     onRuling,          // optional (decision) => void after a ruling is recorded
     leading = null,    // #1391 — an element kept at the TOP of the feed across renders (the card above its thread); it scrolls with the conversation
+    compactComposer = false,   // #536 — an empty, unfocused composer folds to one line, so the feed gets the window; a draft never folds
   } = opts;
   let watch = null;   // #1366 — this composer's draft watch (declared here: buildForm is hoisted and may run before any later `let`)
   if (!mount) throw new Error('mountConversationView: opts.mount is required');
@@ -973,6 +974,26 @@ export function mountConversationView(opts = {}) {
     const win = doc.defaultView;
     const maxHeight = () => Math.max(120, Math.min(480, Math.round(((win && win.innerHeight) || 900) * 0.33)));   // a function: follows the window (#1431)
     const editor = mountEditor(ta, { doc, render: renderChatMarkdown, onSubmit: () => fm.requestSubmit(), maxHeight });
+    // #536 — the owner read the commons "about 12 lines at once": an always-open composer took 173 px of a 900 px window.
+    // Folded, it is one line; it opens on focus, and it stays open while it holds anything (text or an attachment), so
+    // a half-written post never folds away when its writer clicks into the feed to check something.
+    if (compactComposer) {
+      const busy = () => fm.contains(doc.activeElement) || ta.value.trim() !== '' || chips.children.length > 0;
+      // Opening re-measures the box: the editor's own focus re-measure ran while it was still folded to one line.
+      const fold = (on) => { const was = fm.classList.contains('cv-compact'); fm.classList.toggle('cv-compact', on); if (was && !on && editor && editor.grow) editor.grow(); };
+      const sync = () => fold(!busy());
+      fm.addEventListener('focusin', sync);
+      // Focus leaving the form: decide from where it is going (relatedTarget), not from activeElement, which still names
+      // the textarea while focusout runs. Checked again a tick later, for a target the event could not name.
+      fm.addEventListener('focusout', (e) => {
+        const staying = e.relatedTarget && fm.contains(e.relatedTarget);
+        const holds = ta.value.trim() !== '' || chips.children.length > 0;
+        fold(!staying && !holds);
+        setTimeout(sync, 0);
+      });
+      ta.addEventListener('input', sync);
+      sync(); setTimeout(sync, 0);   // a restored draft arrives without an input event
+    }
     // #1366 — the draft is keyed by THREAD (`card:<id>` or the whole commons),
     // so a misclick to a #NNN and back restores this box and no other; the
     // leaving guard names it. Released only after the post is confirmed.

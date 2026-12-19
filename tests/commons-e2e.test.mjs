@@ -51,7 +51,9 @@ test('commons.html (unscoped) renders the whole feed and posts a message', async
     const pointerText = await page.$eval('.cv-pointer', (e) => e.textContent);
     assert.ok(/conversation updated/.test(pointerText), 'homed post shows as a pointer: ' + pointerText);
 
-    // Post through the form → it appears.
+    // Post through the form → it appears. #536: an empty, unfocused composer is folded with its Post row hidden, so the
+    // writer clicks into it first, as a person does.
+    await page.focus('.cv-input');
     await page.evaluate(() => { document.querySelector('.cv-input').value = 'posted from the full page'; });
     await page.click('.cv-send');
     await page.waitForFunction(
@@ -62,6 +64,7 @@ test('commons.html (unscoped) renders the whole feed and posts a message', async
     assert.ok(after.some((b) => b.includes('posted from the full page')), 'posted message rendered: ' + after.join(' | '));
 
     // #2026 — /shrug: typed in the composer and sent, the room shows the shrug, not the command
+    await page.focus('.cv-input');
     await page.evaluate(() => { document.querySelector('.cv-input').value = '/shrug no idea'; });
     await page.click('.cv-send');
     const shrug = 'no idea ¯\\_(ツ)_/¯';
@@ -90,6 +93,7 @@ test('commons.html?node= promotes a single thread to full page (scoped + titled 
     assert.ok(back.shown && back.href === '/wiki.html?node=p', 'back-to-page link present: ' + JSON.stringify(back));
 
     // A post in this scope attaches to the node (lands in the thread, not the floating commons).
+    await page.focus('.cv-input');   // #536: the folded composer opens on focus, as a writer's click does
     await page.evaluate(() => { document.querySelector('.cv-input').value = 'reply in the thread'; });
     await page.click('.cv-send');
     await page.waitForFunction(

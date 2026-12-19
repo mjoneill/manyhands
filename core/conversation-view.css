@@ -220,3 +220,12 @@ a.cv-recall-item:hover .cv-recall-title { text-decoration: underline; text-under
 .cv-reaction-grid .cv-reaction-pick[hidden] { display: none; }
 .cv-reaction-pick { background: none; border: 0; border-radius: 6px; font-size: 18px; line-height: 1; padding: 4px 6px; cursor: pointer; }
 .cv-reaction-pick:hover, .cv-reaction-pick:focus-visible { background: color-mix(in srgb, var(--accent) 18%, transparent); outline: none; }
+
+/* #536 — the folded composer: one line until it is used (see compactComposer in conversation-view.mjs). */
+.cv-form.cv-compact { margin-top: 6px; padding-top: 8px; gap: 0; }
+.cv-form.cv-compact .mh-editor-bar,
+.cv-form.cv-compact .cv-form-row { display: none; }
+.cv-form.cv-compact .cv-input { min-height: 0; height: 2.4em !important; overflow: hidden; resize: none; }
+/* #536 (the July half) — 95% of the room's posts are taller than the pane, so reading one scrolled its author and time
+   off the screen. The author line sticks to the top of the feed while you are inside that post, and leaves with it. */
+.cv-feed .cv-msg-meta { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-block: 2px; }

@@ -42,6 +42,10 @@ function assertBackAtRest({ resting, grown, after }) {
 
 async function growThenSend(page, tag, send) {
   await page.waitForSelector('.cv-input', { timeout: 5000 });
+  // #536: unfocused and empty, the commons composer folds to one line; "resting" here is the open, empty box a writer is
+  // typing into, so measure it with focus in it, as it is during and after a post.
+  await page.focus('.cv-input');
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
   const resting = await boxHeight(page);
 
   // typing: the value is set and the real `input` event fires, as a keystroke would

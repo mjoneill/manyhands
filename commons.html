@@ -18,6 +18,8 @@
   .groom-note { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
   .talk-toggle { margin-left: 8px; }
   .talk-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 0; font-size: 13px; }
+  /* #536 — `display:flex` above beat the browser's [hidden] rule, so the closed form's "with / about" row showed on every load. */
+  .talk-form[hidden] { display: none; }
   .talk-form label { display: flex; gap: 6px; align-items: center; }
   .talk-form input[type=text] { min-width: 18em; }
   .talk-error { color: #b00020; }
@@ -43,7 +45,7 @@
   /* #496: body SIZE from core/theme.css so all four surfaces agree. */
   body { margin:0; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column;
     background-image:radial-gradient(1100px 480px at 82% -14%, rgba(124,108,240,.05), transparent 62%); }
-  header { padding-bottom:14px; border-bottom:1px solid var(--line); }
+  header { padding-bottom:8px; border-bottom:1px solid var(--line); }   /* #536: 14 → 8, the feed gets the window */
   /* #496: the four repeated 860px container widths are gone — [data-page-shell]
      owns page width, and the nav's placement is the shell's, not this page's. */
   .head-row { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; row-gap:6px; }
@@ -52,7 +54,7 @@
 
   /* the presence constellation — the room, as light. Each mind glows by how
      recently it's spoken; the freshest pulses. This is the hero. */
-  .constellation { margin:14px 0 2px; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+  .constellation { margin:6px 0 0; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
   .constellation-label { font:10px/1 var(--mono); text-transform:uppercase; letter-spacing:.18em; color:var(--muted); }
   /* #2154 — a pull-only seat's waiting posts: always visible, never folded into "quiet" */
   .pull-waiting { font:11px/1.2 var(--mono); color:inherit; border:1px solid var(--muted); border-radius:10px; padding:2px 8px; white-space:nowrap; }
@@ -71,7 +73,11 @@
   @media (prefers-reduced-motion:reduce) { .mind.freshest .mind-light { animation:none; } .mind { transition:none; } }
   .scope-back { color:var(--link); text-decoration:none; font-size:13px; }
   .scope-back:hover { text-decoration:underline; }
-  #view { flex:1; min-height:0; width:100%; margin:0; padding:18px 0 24px; display:flex; }
+  #view { flex:1; min-height:0; width:100%; margin:0; padding:8px 0 10px; display:flex; }   /* #536: 18/24 → 8/10 */
+  /* #536: the search row in the room's own size, not the body's reading size */
+  #view .cv-toolbar { margin-bottom:6px; }
+  #view .cv-search { font-size:14px; padding:6px 10px; }
+  #view .cv-load-older { padding:6px 12px; }
   /* #496: this page is a full-height column, so the shell carries that here.
      Width itself stays the shell's in core/theme.css — this is layout, not width. */
   [data-page-shell] { flex:1; min-height:0; display:flex; flex-direction:column; }
@@ -1118,6 +1124,8 @@
         cardPostsInFull,                 // #2427 — remembered "show card posts in full" switch
         onMessages: (msgs) => { _lastMessages = msgs; updateConstellation(msgs); anchorToPlace(); }, // presence pulse · #517 arrive where the reader was
         onSolo: reflectSolo,             // presence — sync the constellation to the soloed mind
+        // #536: the feed gets the window (an empty, unfocused composer folds to one line).
+        compactComposer: true,
       });
       // #2427 — the room-level "show card posts in full" switch, remembered per browser.
       const fullPostsToggle = document.getElementById('full-posts-toggle');
