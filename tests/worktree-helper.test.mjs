@@ -515,3 +515,37 @@ test('#2430 done leaves a tree git cannot read (git refuses the removal), and li
     assert.match(l.out, /9-broken .*dirty:\? .*⚠️ git can't read this tree/, 'unknown, never dirty:0');
   } finally { board.close(); }
 });
+
+// #2431 — removing a tree that another tree's node_modules links INTO leaves
+// that link dangling, and the survivor's next suite ERRORs as if the code broke.
+test('#2431 sweep keeps a tree another registered tree\'s node_modules links into, and names the linker', async () => {
+  const f = await sweepFixture();
+  try {
+    f.board.setColumns({ 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'planned', 6: 'done' });
+    // A real node_modules in 1-landed (done, clean, landed: otherwise swept), and 5-open's link into it.
+    fs.mkdirSync(path.join(f.t.landed, 'node_modules', 'x'), { recursive: true });
+    fs.symlinkSync(path.join(f.t.landed, 'node_modules'), path.join(f.t.open, 'node_modules'));
+    const dry = await sweepRun(f.dir, ['sweep', '--dry-run'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(dry.status, 0, dry.out);
+    assert.match(dry.out, /keep .*1-landed .*linked into by .*5-open/, 'kept, and the linker is named');
+    assert.match(dry.out, /would remove 1 of 7/, 'only 2-rebased is still removable');
+    const live = await sweepRun(f.dir, ['sweep'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(live.status, 0, live.out);
+    assert.ok(fs.existsSync(path.join(f.t.open, 'node_modules', 'x')), 'the survivor\'s link still resolves');
+    assert.ok(!fs.existsSync(f.t.rebased), 'the unlinked eligible tree is still swept');
+  } finally { f.board.close(); }
+});
+
+test('#2431 a link into a SIBLING whose name merely starts the same (1-landed-x) does not keep 1-landed', async () => {
+  const f = await sweepFixture();
+  try {
+    f.board.setColumns({ 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'planned', 6: 'done' });
+    const sib = f.t.landed + '-x';
+    fs.mkdirSync(path.join(sib, 'node_modules'), { recursive: true });
+    fs.symlinkSync(path.join(sib, 'node_modules'), path.join(f.t.open, 'node_modules'));
+    const dry = await sweepRun(f.dir, ['sweep', '--dry-run'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(dry.status, 0, dry.out);
+    assert.match(dry.out, /would remove .*1-landed /, 'a name prefix is not containment');
+    assert.match(dry.out, /would remove 2 of 7/);
+  } finally { f.board.close(); }
+});

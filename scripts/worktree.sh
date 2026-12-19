@@ -262,6 +262,18 @@ case "${1:-}" in
       /^branch /{ b = substr($0, 8); sub("^refs/heads/", "", b) }
       /^locked/{ l = "locked" }
       END{ out() }' > "$trees"
+    # #2431 — "<resolved target>\t<linker>" for every registered tree whose
+    # node_modules is a symlink that still resolves. A tree something links
+    # INTO is kept: removing it leaves the linker dangling, and the linker's
+    # next suite ERRORs as if its code broke. `new` links only to the primary,
+    # so this shape comes from hand-made links.
+    inbound=$(mktemp "${TMPDIR:-/tmp}/wt-links.XXXXXX")
+    trap 'rm -f "$table" "$trees" "$inbound"' EXIT
+    cut -f1 "$trees" | while IFS= read -r w; do
+      [ -L "$w/node_modules" ] || continue
+      t=$(cd "$w/node_modules" 2>/dev/null && pwd -P) || continue
+      printf '%s\t%s\n' "$t" "$w"
+    done > "$inbound"
     tab=$(printf '\t'); eligible=0; removed=0; stopped=0
     # Counted up front, so a run that stops early still says "of <all of them>".
     total=$(awk -F'\t' -v r="$REPO" '$1 != r' "$trees" | wc -l | tr -d ' ')
@@ -273,7 +285,10 @@ case "${1:-}" in
       elif [ -n "$lk" ]; then why="locked (its owner's keep)"
       else
         col=$(awk -F'\t' -v c="$card" '$1==c{print $2; exit}' "$table")
+        real=$(cd "$wt" 2>/dev/null && pwd -P)
+        linker=$(awk -F'\t' -v r="$real/" -v me="$wt" 'index($1 "/", r) == 1 && $2 != me { print $2; exit }' "$inbound")
         if [ "$col" != "done" ]; then why="card #$card is ${col:-not on the board}"
+        elif [ -n "$linker" ]; then why="linked into by $linker (its node_modules resolves inside this tree)"
         # An unreadable tree is UNKNOWN, never clean: porcelain prints nothing
         # when git fails, which reads exactly like "no changes" (#2430).
         elif ! git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1; then why="git can't read this tree (state unknown)"
