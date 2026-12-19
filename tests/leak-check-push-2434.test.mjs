@@ -54,6 +54,8 @@ function seed(dir) {
   write(dir, 'tests/census.test.mjs', "import { test } from 'node:test';\ntest('C1 the census', () => {});\n");
   write(dir, 'tests/clean.test.mjs', CLEAN);
   write(dir, 'tests/old-leak.test.mjs', LEAKY);
+  write(dir, 'tests/exec.test.mjs', CLEAN);
+  write(dir, 'scripts/suite-watch-required.json', JSON.stringify(['tests/exec.test.mjs']));   // #2435: the executor-backed list
   write(dir, 'notes.txt', 'one\n');
 }
 function repo() {
@@ -114,6 +116,7 @@ test('#2434 K4 a MODIFIED test that now leaks is refused', () => {
 test('#2434 K5 a changed file that is on the leak baseline is exempt, and says so', () => {
   const f = repo();
   write(f.dir, 'scripts/tmp-leak-baseline.json', JSON.stringify(['tests/old-leak.test.mjs']));
+  f.base = commitAll(f.dir, 'the baseline entry lands on its own (its own card, another reviewer)');
   write(f.dir, 'tests/old-leak.test.mjs', LEAKY + '// touched\n');
   const r = check(f, commitAll(f.dir, 'touch a known leaker'));
   assert.equal(r.code, 0, r.out);
@@ -165,6 +168,61 @@ test('#2434 K10 the whole PUSHED RANGE counts: a leak added two commits back, un
   const r = check(f, commitAll(f.dir, 'a docs-only tip'));
   assert.equal(r.code, 2, r.out);
   assert.deepEqual(verdicts(r.json), [['tests/new.test.mjs', 'leak']]);
+});
+
+test('#2435 K11 an executor-backed file with NO executor is refused, with the remedy, and the receipt says NOT SET', () => {
+  const f = repo();
+  write(f.dir, 'tests/exec.test.mjs', CLEAN + '// touched\n');
+  const r = check(f, commitAll(f.dir, 'touch an executor-backed test'));
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(verdicts(r.json), [['tests/exec.test.mjs', 'no executor']]);
+  assert.match(r.json.why, new RegExp(`set ${EXEC_VAR}`), 'the message carries the remedy');
+  assert.equal(r.json.executor, null);
+  const human = spawnSync(process.execPath, [CHECK, 'HEAD', '--upstream', f.base, '--repo', f.dir], { env: ENV, encoding: 'utf8' });
+  assert.match(human.stdout, /executor: NOT SET/);
+  const gone = check(f, 'HEAD', { ...ENV, [EXEC_VAR]: path.join(f.root, 'no-such-python') });
+  assert.equal(gone.code, 2, 'a variable naming a missing file is not an executor');
+  assert.equal(gone.json.executor, null);
+});
+
+test('#2435 K12 the same file WITH an executor is measured, and the receipt names it', () => {
+  const f = repo();
+  const py = path.join(f.root, 'fake-python');
+  writeFileSync(py, '#!/bin/sh\n');
+  write(f.dir, 'tests/exec.test.mjs', CLEAN + '// touched\n');
+  const r = check(f, commitAll(f.dir, 'touch an executor-backed test'), { ...ENV, [EXEC_VAR]: py });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(verdicts(r.json), [['tests/exec.test.mjs', 'clean']]);
+  assert.equal(r.json.executor, py);
+});
+
+test('#2435 K13 CONTROL: a non-executor file is unaffected by a missing executor, and the receipt still names it', () => {
+  const f = repo();
+  write(f.dir, 'tests/new.test.mjs', FIXED);
+  const r = check(f, commitAll(f.dir, 'a plain test'));
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(verdicts(r.json), [['tests/new.test.mjs', 'clean']]);
+  assert.ok('executor' in r.json, 'named either way');
+});
+
+test('#2435 K14 a push that adds its OWN changed test file to the leak baseline is refused, naming the entry', () => {
+  const f = repo();
+  write(f.dir, 'tests/new.test.mjs', LEAKY);
+  write(f.dir, 'scripts/tmp-leak-baseline.json', JSON.stringify(['tests/new.test.mjs']));
+  const r = check(f, commitAll(f.dir, 'a leak that exempts itself'));
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(verdicts(r.json), [['tests/new.test.mjs', 'self-exempted']]);
+  assert.match(r.json.why, /tests\/new\.test\.mjs/);
+  assert.match(r.json.why, /baseline/);
+});
+
+test('#2435 K15 CONTROL: a baseline entry for a file the push does NOT touch is not this check\'s refusal', () => {
+  const f = repo();
+  write(f.dir, 'scripts/tmp-leak-baseline.json', JSON.stringify(['tests/old-leak.test.mjs']));
+  write(f.dir, 'tests/new.test.mjs', FIXED);
+  const r = check(f, commitAll(f.dir, 'an entry for an untouched file, plus an unrelated clean test'));
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(verdicts(r.json), [['tests/new.test.mjs', 'clean']]);
 });
 
 // push-main runs the check after #2401's census and before it pushes. A bare remote and a clone with main checked out.

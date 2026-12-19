@@ -16,6 +16,16 @@
  * nothing. A file that ran and also skipped rows is measured: its skips are reported, not refused. Executor-backed files
  * get GRAPH_EXECUTOR_PYTHON from the environment, or else the repo's own graph-executor/.venv.
  *
+ * #2435 closes two silent passes:
+ *   - An executor-backed file (one listed in the tree's scripts/suite-watch-required.json, the manifest #1637 T14 holds
+ *     equal to discovery) is refused as "no executor" when no executor is found. Its executor rows would only skip, and
+ *     a file whose executor path never ran is not measured. The receipt names the executor either way.
+ *   - A push whose range ADDS a baseline entry for a test file the same range changes is refused as "self-exempted". A
+ *     baseline entry needs its own card and a reviewer other than its author; an entry for an untouched file is that
+ *     rule's business, not this check's.
+ * A clean green measures an environment as well as the code: the check needs the tree's own installed modules and, for
+ * executor-backed files, an executor. Expect "could not run (4)" from a tree with no install of its own.
+ *
  * Known limits:
  *   1. The cost is the changed files' own run time, which has no upper bound: one heavy file adds minutes.
  *   2. It misses a leak that comes in through a changed helper used by a test file the push did not touch.
@@ -32,6 +42,8 @@ import { extractTree } from './inventory-check.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DETECTOR = 'scripts/tmp-leak-check-1672.mjs';
 const BASELINE = 'scripts/tmp-leak-baseline.json';
+const EXECUTOR_MANIFEST = 'scripts/suite-watch-required.json';
+const readJsonList = (text) => { try { const v = JSON.parse(text); return Array.isArray(v) ? v : []; } catch { return []; } };
 const SUITE_FILE = /^tests\/[^/]+\.test\.mjs$/;   // what the suite runs
 const short = (s) => (s ? s.slice(0, 8) : s);
 const secs = (ms) => `${(ms / 1000).toFixed(2)}s`;
@@ -57,7 +69,13 @@ export function parseDetector(text, file) {
 }
 
 export function runLeakCheck({ repo, target = 'HEAD', upstream = 'refs/remotes/origin/main', boundMs = 600000 }) {
-  const res = { ok: false, code: 4, target, upstream, files: [], ms: 0, why: '' };
+  const res = { ok: false, code: 4, target, upstream, files: [], ms: 0, why: '', executor: null };
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const venv = path.join(repo, 'graph-executor', '.venv', 'bin', 'python');
+  const named = env.GRAPH_EXECUTOR_PYTHON;
+  res.executor = named && existsSync(named) ? named : existsSync(venv) ? venv : null;
+  if (res.executor) env.GRAPH_EXECUTOR_PYTHON = res.executor;
   const sha = gitOut(repo, 'rev-parse', '--verify', '--quiet', `${target}^{commit}`);
   const up = gitOut(repo, 'rev-parse', '--verify', '--quiet', `${upstream}^{commit}`);
   if (!sha) return { ...res, why: `${target} does not resolve to a commit in ${repo}` };
@@ -74,15 +92,14 @@ export function runLeakCheck({ repo, target = 'HEAD', upstream = 'refs/remotes/o
   try {
     if (!x.ok) return { ...res, why: x.why };
     if (!existsSync(path.join(x.tree, DETECTOR))) return { ...res, why: `${DETECTOR} is not in ${short(sha)}'s tree, so no leak was measured` };
-    let baseline = [];
-    try { baseline = JSON.parse(readFileSync(path.join(x.tree, BASELINE), 'utf8')); } catch { /* absent or unreadable: nothing is exempt */ }
-    if (!Array.isArray(baseline)) baseline = [];
-    const env = { ...process.env };
-    delete env.NODE_TEST_CONTEXT;
-    const venv = path.join(repo, 'graph-executor', '.venv', 'bin', 'python');
-    if (!env.GRAPH_EXECUTOR_PYTHON && existsSync(venv)) env.GRAPH_EXECUTOR_PYTHON = venv;
+    const read = (f) => { try { return readFileSync(path.join(x.tree, f), 'utf8'); } catch { return ''; } };
+    const baseline = readJsonList(read(BASELINE));
+    const before = new Set(readJsonList(gitOut(repo, 'show', `${up}:${BASELINE}`) || ''));
+    const executorBacked = new Set(readJsonList(read(EXECUTOR_MANIFEST)));
     for (const file of files) {
+      if (baseline.includes(file) && !before.has(file)) { res.files.push({ file, status: 'self-exempted', ms: 0, left: [] }); continue; }
       if (baseline.includes(file)) { res.files.push({ file, status: 'baseline', ms: 0, left: [] }); continue; }
+      if (executorBacked.has(file) && !res.executor) { res.files.push({ file, status: 'no executor', ms: 0, left: [] }); continue; }
       const t0 = Date.now();
       const r = spawnSync(process.execPath, [DETECTOR, '--bound-ms', String(boundMs), file],
         { cwd: x.tree, env, encoding: 'utf8', timeout: boundMs + 30000, maxBuffer: 16 * 1024 * 1024 });
@@ -96,27 +113,33 @@ export function runLeakCheck({ repo, target = 'HEAD', upstream = 'refs/remotes/o
     res.ms = Date.now() - started;
     rmSync(x.tree, { recursive: true, force: true });
   }
-  const bad = res.files.filter((f) => f.status === 'leak' || f.status === 'not measured');
+  const bad = res.files.filter((f) => REFUSES.has(f.status));
   if (bad.length) {
     res.code = 2;
-    res.why = bad.map((b) => (b.status === 'leak'
-      ? `${b.file} left ${b.entries} entr${b.entries === 1 ? 'y' : 'ies'}, ${b.bytes} bytes (not on ${BASELINE}): ${b.left.join(', ')}`
-      : `${b.file}: not measured (pass ${b.pass}, skipped ${b.skipped}${b.ms ? `, ${secs(b.ms)}` : ''}): nothing ran, so "left nothing" proves nothing`)).join('\n');
+    res.why = bad.map((b) => {
+      if (b.status === 'leak') return `${b.file} left ${b.entries} entr${b.entries === 1 ? 'y' : 'ies'}, ${b.bytes} bytes (not on ${BASELINE}): ${b.left.join(', ')}`;
+      if (b.status === 'self-exempted') return `${b.file}: this push adds it to ${BASELINE} while changing it. A baseline entry needs its own card and a reviewer other than its author; land the entry separately`;
+      if (b.status === 'no executor') return `${b.file} is executor-backed (${EXECUTOR_MANIFEST}) and no executor was found, so its executor rows would only skip: set GRAPH_EXECUTOR_PYTHON to the host's graph-executor python (the same one the server uses) and push again`;
+      return `${b.file}: not measured (pass ${b.pass}, skipped ${b.skipped}${b.ms ? `, ${secs(b.ms)}` : ''}): nothing ran, so "left nothing" proves nothing`;
+    }).join('\n');
     return res;
   }
   return { ...res, ok: true, code: 0 };
 }
 
-/** One line for push-main's receipt. */
+const REFUSES = new Set(['leak', 'not measured', 'self-exempted', 'no executor']);
+
+/** One line for push-main's receipt. It names the executor either way (#2435). */
 export function summaryLine(r) {
-  if (r.code === 0 && !r.files.length) return `no test file added or modified in ${short(r.upstream)}..${short(r.target)}`;
+  const executor = `executor: ${r.executor || 'NOT SET'}`;
+  if (r.code === 0 && !r.files.length) return `no test file added or modified in ${short(r.upstream)}..${short(r.target)}; ${executor}`;
   const run = r.files.filter((f) => f.status !== 'baseline').length;
-  return `${run} changed test file${run === 1 ? '' : 's'} checked${r.ok ? ', no new leak' : ', refused'} (${secs(r.ms)})`;
+  return `${run} changed test file${run === 1 ? '' : 's'} checked${r.ok ? ', no new leak' : ', refused'} (${secs(r.ms)}); ${executor}`;
 }
 
 export function humanReport(r) {
   if (r.code === 4) return `leak-check could not run (4): ${r.why}`;
-  const lines = r.files.map((f) => `  ${f.status === 'leak' || f.status === 'not measured' ? '✘' : '✔'} ${secs(f.ms).padStart(6)}  ${f.file}  ${f.status}${f.left.length ? `: ${f.left.join(', ')}` : ''}${f.skipped ? ` (${f.skipped} skipped)` : ''}`);
+  const lines = r.files.map((f) => `  ${REFUSES.has(f.status) ? '✘' : '✔'} ${secs(f.ms).padStart(6)}  ${f.file}  ${f.status}${f.left.length ? `: ${f.left.join(', ')}` : ''}${f.skipped ? ` (${f.skipped} skipped)` : ''}`);
   return [...lines, `leaks: ${summaryLine(r)}`, ...(r.ok ? [] : [`refused (2):\n  ${r.why.replace(/\n/g, '\n  ')}`])].join('\n');
 }
 
