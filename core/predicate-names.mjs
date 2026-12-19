@@ -303,6 +303,12 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:blockedByAnyHuman': 'blockers',
   // #2112 — what clearing the blocker takes: review | decision | permission | witness.
   // Its own name, not `scrum:kind`, which already means a seat's kind (#1764).
+  // #2443 — the proven regression row (red at the fix's parent, green at the fix), or the recorded reason there is none,
+  // and who recorded it (server-stamped on entering Done).
+  'scrum:regressionFile': 'regression', 'scrum:regressionRow': 'regression',
+  'scrum:regressionRed': 'regression', 'scrum:regressionGreen': 'regression',
+  'scrum:regressionNone': 'regression',
+  'scrum:regressionRecordedBy': 'regression', 'scrum:regressionRecordedAt': 'regression',
   'scrum:blockerKind': 'blockers',
   // #2112 — who CANNOT clear the blocker (usually the builder); anyone else can.
   'scrum:blockedByAnyoneBut': 'blockers',

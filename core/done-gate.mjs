@@ -11,7 +11,7 @@
  *   kindedBlockers  #2112 — an open blocker carrying a `kind` holds Done.
  *   demonstration   #2382 — no Done without a recorded non-builder sighting,
  *                   and no structured acceptance condition left without evidence.
- *   (#2443 will add the bug-card regression row here.)
+ *   regressionRow   #2443 — a bug card with a landed fix needs a row proven red-then-green, or a recorded reason.
  *
  * Builders are recorded at claim time: a successful claim appends the claimer to
  * the card's append-only `builtBy`, which no release clears. The gate reads
@@ -20,6 +20,8 @@
  * "builder unknown" rather than refusing on the unknown alone. A cleared
  * blocker's `anyoneBut` target is already refused by #2112's clearing path.
  */
+
+import { regressionRow } from './regression-row.mjs';   // #2443 — a fixed bug stays fixed
 
 const who = (b) => (b.anyHuman === true ? 'any human'
   : (typeof b.anyoneBut === 'string' && b.anyoneBut) ? `anyone but ${b.anyoneBut}`
@@ -95,7 +97,7 @@ function demonstration(card, ctx = {}) {
   return missing;
 }
 
-export const DONE_GATE_CHECKS = [kindedBlockers, demonstration];
+export const DONE_GATE_CHECKS = [kindedBlockers, demonstration, regressionRow];
 
 /** null, or the refusal object. `code` stays DONE_HELD_BY_BLOCKER for #2112 alone. */
 export function doneGateRefusal(card, ctx = {}) {

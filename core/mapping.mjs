@@ -88,6 +88,8 @@ const BOARD_KEYS = new Set(['column', 'order', 'assignees', 'priority', 'labels'
   // #2382 — the recorded escape from the Done demonstration gate. First-class
   // for the same reason as blockers and acceptance: validated, projected.
   'doneWithout',
+  // #2443 — the proven regression row, or the recorded reason a fixed bug has none.
+  'regression',
   // #2382 — append-only builder history, written by the claim path.
   'builtBy',
   // #1471 — the seats that DEPEND ON this card's substrate (`person:X
