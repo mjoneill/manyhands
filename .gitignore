@@ -132,6 +132,7 @@ cursors.json
 graph-snapshot.json
 graph-snapshot.nq
 sha-integrity.json
+predicate-profiles.json
 recall-index.jsonl
 recall-queue.json
 recall-offers.json

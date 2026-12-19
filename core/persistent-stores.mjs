@@ -80,6 +80,8 @@ export const PERSISTENT_STORES = [
     why: 'The replica itself as N-Quads, #884. Same rebuild rule as its sidecar: delete both and the boot is cold.' },
   { match: 'sha-integrity.json', example: 'sha-integrity.json', kind: 'PROJECTION', env: 'SCRUM_SHA_INTEGRITY_FILE',
     why: 'The deploy-time sha stamp (#1008, ancestry added #1020). Rebuilt by every deploy from the board plus the git roots; the live server serves an export with no .git, which is why it is a file at all.' },
+  { match: 'predicate-profiles.json', example: 'predicate-profiles.json', kind: 'PROJECTION', env: 'SCRUM_PREDICATE_PROFILES_FILE',
+    why: '#2362\'s precomputed predicate profile: how each scrum: predicate is used per subject class (counts, object kinds, samples, query counts), with measuredAt + commitSeq. Computed from the graph by the scheduled producer (scripts/predicate-profiles-once.mjs) and regenerable by re-running it; never the authority for anything.' },
   { match: 'search-index.jsonl', example: 'search-index.jsonl', kind: 'PROJECTION', env: null,
     why: 'Semantic search embeddings. Rebuildable from card text at the cost of an embedding pass.' },
   { match: 'recall-index.jsonl', example: 'recall-index.jsonl', kind: 'PROJECTION', env: null,
