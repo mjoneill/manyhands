@@ -55,7 +55,7 @@ async function world({ conversations }, body) {
 /** The fixture, made through the API on a flag-unset REST: two cards blocked by a done card (so the phantom-block standing check returns two rows) and a watcher card with a broken tripwire. */
 async function seed(A) {
   const blocker = await mkCard(A.baseUrl, { title: 'cc blocker, shipped' });
-  assert.equal((await api(A.baseUrl, 'PATCH', `/api/cards/${blocker.id}`, { by: 'ada', column: 'done' })).status, 200);
+  assert.equal((await api(A.baseUrl, 'PATCH', `/api/cards/${blocker.id}`, { by: 'ada', column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } })).status, 200);
   await sleep(15); await mkCard(A.baseUrl, { title: 'cc blocked by a done card', relationships: { blockedBy: [blocker.shortId] } });
   await sleep(15); await mkCard(A.baseUrl, { title: 'cc also blocked by the done card', relationships: { blockedBy: [blocker.shortId] } });
   await sleep(15); await mkCard(A.baseUrl, { title: 'cc watcher', checks: [{ claim: 'cc broken ASK', ask: 'ASK { ?c schema:identifier "1"', expect: true }, { claim: 'cc holds', ask: 'ASK { ?c a schema:CreativeWork }', expect: true }] });

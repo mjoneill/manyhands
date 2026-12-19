@@ -289,7 +289,7 @@ test('C8 REFERENTIAL: after the script no card in the executor references a colu
   await serve({ columns: true, cards: true }, async ({ base, exec }) => {
     const tag = ALNUM();
     await columnScript(base, tag);
-    for (const column of ['backlog', 'planned', 'done']) await api(base, 'POST', '/api/cards', { title: `${tag} in ${column}`, description: 'x', createdBy: 'ada', column });
+    for (const column of ['backlog', 'planned', 'done']) await api(base, 'POST', '/api/cards', { title: `${tag} in ${column}`, description: 'x', createdBy: 'ada', column, ...(column === 'done' ? { doneWithout: { demonstration: 'test fixture: Done gate not under test here' } } : {}) });
     const dangling = await select(exec.baseUrl, `SELECT DISTINCT ?col WHERE { ?c <https://scrumboard.local/ns#column> ?col FILTER NOT EXISTS { ?col a <https://scrumboard.local/ns#Column> } }`);
     assert.deepEqual(dangling.map((b) => b.col.value), [], 'every column a card points at is a scrum:Column node in the executor');
     const control = await select(exec.baseUrl, `SELECT DISTINCT ?col WHERE { ?c <https://scrumboard.local/ns#column> ?col }`);

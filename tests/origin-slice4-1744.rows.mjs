@@ -1082,7 +1082,7 @@ async function doneColumn(s, orders) {
   for (const [k, ord] of orders.entries()) {
     const c = await s.call('POST', '/api/cards', { title: `sib ${k}`, createdBy: 'ada', requestId: `sib-${k}-${process.pid}` });
     assert.ok(ok2xx(c.status), `PRECONDITION: sibling ${k} created (${c.status} ${c.text.slice(0, 200)})`);
-    const m = await s.call('PATCH', `/api/cards/${c.json.id}`, { column: 'done', order: ord, ifVersion: c.json.version, by: 'ada' });
+    const m = await s.call('PATCH', `/api/cards/${c.json.id}`, { column: 'done', order: ord, ifVersion: c.json.version, by: 'ada', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
     assert.equal(m.status, 200, `PRECONDITION: sibling ${k} moved into done at ${ord} (${m.status} ${m.text.slice(0, 200)})`);
     ids.push(c.json.id);
     shorts.push(c.json.shortId);
@@ -1119,7 +1119,7 @@ async function doneMoveRow(s, { orders, at, after, label }) {
   assert.ok(want.length > 0, `${label}: PRECONDITION: this move shifts at least one sibling`);
   const o0 = (await committedOrigins(s)).length;
   const c1 = (await s.call('GET', '/api/cards/uuid-1')).json;
-  const m = await s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: at, makeRoom: true, ...(after !== undefined ? { after } : {}), ifVersion: c1.version, by: 'ada' });
+  const m = await s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: at, makeRoom: true, ...(after !== undefined ? { after } : {}), ifVersion: c1.version, by: 'ada', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
   assert.equal(m.status, 200, `${label}: the done-move is applied (${m.status} ${m.text.slice(0, 300)})`);
   const now = new Map((await liveCards(s)).map((c) => [c.card.id, c]));
   for (const { id, order } of want) {
@@ -1154,7 +1154,7 @@ test('#1744 (E3, mode off) an ANCHORED move (after the first of a tied pair) shi
     const want = expectedWalk([...before.values()], 'uuid-1', 5, sibs[0]);
     assert.deepEqual(want.map((x) => x.id), [sibs[1]], 'PRECONDITION: the walk after the anchor holds only the second of the pair');
     const c1 = (await s.call('GET', '/api/cards/uuid-1')).json;
-    const m = await s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: 5, makeRoom: true, after: sibs[0], ifVersion: c1.version, by: 'ada' });
+    const m = await s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: 5, makeRoom: true, after: sibs[0], ifVersion: c1.version, by: 'ada', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
     assert.equal(m.status, 200, `applied (${m.status} ${m.text.slice(0, 200)})`);
     assert.equal((await cardRow(s, sibs[0])).card.order, 4, 'the anchor stays');
     assert.equal((await cardRow(s, sibs[1])).card.order, 6, 'the card after the anchor moves to 6');
@@ -1168,7 +1168,7 @@ test('#1744 (E5, mode off) a sibling changed between prepare and commit → the 
     await s.start();
     const sibs = await doneColumn(s, [4]);
     const c1 = (await s.call('GET', '/api/cards/uuid-1')).json;
-    const held = await s.holdAt(BARRIER, () => s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: 3, makeRoom: true, ifVersion: c1.version, by: 'ada' }));
+    const held = await s.holdAt(BARRIER, () => s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: 3, makeRoom: true, ifVersion: c1.version, by: 'ada', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } }));
     let res, mid;
     try {
       assert.equal(held.reached, true, `PRECONDITION: the move reached ${BARRIER}`);

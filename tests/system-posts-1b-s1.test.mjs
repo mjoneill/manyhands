@@ -128,7 +128,7 @@ test('G2 EVERY DRIVABLE SLOT, WITH TODAY\'S NOTIFY POLICY: release (two posts, t
   await stackOn(async (ctx) => {
     assert.equal((await api(ctx.base, 'POST', '/api/cards/c1/claim', { by: 'ada' })).status, 200);
     assert.equal((await api(ctx.base, 'DELETE', '/api/cards/c1/claim', { by: 'ada' })).status, 200);
-    assert.equal((await api(ctx.base, 'PATCH', '/api/cards/c2', { column: 'done', by: 'ada' })).status, 200);
+    assert.equal((await api(ctx.base, 'PATCH', '/api/cards/c2', { column: 'done', by: 'ada', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } })).status, 200);
     assert.ok([200, 201].includes((await api(ctx.base, 'POST', '/api/nodes', { title: 'a page g2-marker', body: 'x', createdBy: 'ada' })).status));
     const want = [[/ada claimed #1/, 1], [/ada released #1/, 1], [/#2 done — what's the next pull/, 1], [/page created: \*\*a page g2-marker\*\*/, 1]];
     for (const [rx, n] of want) assert.ok(await until(async () => (await announcements(ctx.base, rx)).length >= n, 20000), `${rx} is readable within 20 s`);

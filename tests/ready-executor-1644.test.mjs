@@ -86,7 +86,7 @@ test('R2 the queue is live with the switch on: closing the blocker admits the wa
   await world(smallBoard(), async (w) => {
     await w.start({ ready: true });
     const first = await readyCounted(w); assert.ok(first.queries >= 1, 'CONTROL: this call reads the executor'); assert.deepEqual(verdicts(first.json).ready, [1, 4]);
-    assert.equal(await w.patch(4, { column: 'done' }), 200);
+    assert.equal(await w.patch(4, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } }), 200);
     const r = await readyCounted(w); assert.ok(r.queries >= 1);
     assert.deepEqual(verdicts(r.json).ready, [3, 1], 'hand-derived: #3 (p1) now leads; #4 left the queue'); assert.equal(verdicts(r.json).excluded[4], 'column:done');
   });

@@ -99,7 +99,7 @@ async function world(body) {
     const A = await start();   // the flag UNSET: today's behaviour, the replica answers
     const anchor = await mkCard(A.baseUrl, { title: 'v anchor card' }); await sleep(15);
     const newer = await mkCard(A.baseUrl, { title: 'v newer card' }); await sleep(15);
-    const blocker = await mkCard(A.baseUrl, { title: 'v blocker, shipped' }); assert.equal((await api(A.baseUrl, 'PATCH', `/api/cards/${blocker.id}`, { by: 'ada', column: 'done' })).status, 200);
+    const blocker = await mkCard(A.baseUrl, { title: 'v blocker, shipped' }); assert.equal((await api(A.baseUrl, 'PATCH', `/api/cards/${blocker.id}`, { by: 'ada', column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } })).status, 200);
     await sleep(15); await mkCard(A.baseUrl, { title: 'v blocked by a done card', relationships: { blockedBy: [blocker.shortId] } });
     await sleep(15); await mkCard(A.baseUrl, { title: 'v also blocked by the done card', relationships: { blockedBy: [blocker.shortId] } });   // TWO rows, so a truncated or collapsed row set differs
     const D = (s) => `<${XSD}dateTime>(${s})`;

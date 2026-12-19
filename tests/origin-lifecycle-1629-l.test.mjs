@@ -505,7 +505,7 @@ test('#1629 D1 CONTROL (mode on, today): a page create answers 2xx and the page 
     assert.ok((await cardsNow(s)).some((c) => c.title === 'a D1 control page'), 'read-back: the page exists');
     const c1 = await cardNow(s, 'uuid-1'), c3 = await cardNow(s, 'uuid-3');
     assert.equal(c3.column, 'done', 'PRECONDITION: card 3 is in done');
-    const m = await s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: c3.order, makeRoom: true, ifVersion: c1.version, by: 'ada' });
+    const m = await s.call('PATCH', '/api/cards/uuid-1', { column: 'done', order: c3.order, makeRoom: true, ifVersion: c1.version, by: 'ada', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
     assert.equal(m.status, 200, `the done-move is applied (${m.status} ${m.text.slice(0, 200)})`);
     assert.equal((await cardNow(s, 'uuid-1')).column, 'done', 'read-back: card 1 is in done');
     assert.notEqual((await cardNow(s, 'uuid-3')).order, c3.order, 'read-back: the sibling was shifted');

@@ -72,6 +72,9 @@ const DECLARED_SINCE_GOLDEN = [
   'scrum:openerOutcome', 'scrum:openerCheckedAt', 'scrum:openedAt',   // #2312 — the bell's check at slot + 45: did the named opener open?
   'scrum:quietAfterMinutes', 'scrum:claimKey',   // #2361 — projected all along, refused by the guard until declared
   'scrum:headers',   // #2385 — static model request headers (User-Agent only; validated, no secrets)
+  'scrum:builtBy', 'scrum:doneWithoutDemonstration', 'scrum:doneWithoutRecordedBy', 'scrum:doneWithoutRecordedAt',   // #2382 — append-only claim history and the recorded escape
+  'scrum:regressionFile', 'scrum:regressionRow', 'scrum:regressionRed', 'scrum:regressionGreen', 'scrum:regressionNone',
+  'scrum:regressionRecordedBy', 'scrum:regressionRecordedAt',   // #2443 — a bug's regression proof and its recorded escape
 ];
 const PREFIX = { scrum: 'https://scrumboard.local/ns#', schema: 'https://schema.org/', entity: 'https://scrumboard.local/entity/', column: 'https://scrumboard.local/column/' };
 const iri = (pfx) => { const [p, l] = pfx.split(':'); return PREFIX[p] ? `<${PREFIX[p]}${l}>` : null; };

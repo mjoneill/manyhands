@@ -160,7 +160,7 @@ test('#1698 production-shaped board, one world: PS1 and PS2 parity, PS2-CONTROL,
         await w.start({ ready: true, env: stampEnv }); const beforeOn = (await w.get(FULL)).json;
         assert.deepEqual(noWm(beforeOn), noWm(before), 'PRECONDITION: the two paths agreed before the change');
         const target = noWm(before).ready.find((c) => !c.context?.relatedTo?.total)?.shortId ?? before.ready[0].shortId; closedByPS4 = target;
-        const p = await w.patch(target, { column: 'done' }); assert.ok(p.status === 200, `the state change applied (${p.status}): ${p.text.slice(0, 200)}`);
+        const p = await w.patch(target, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } }); assert.ok(p.status === 200, `the state change applied (${p.status}): ${p.text.slice(0, 200)}`);
         const afterOn = (await w.get(FULL)).json;
         await w.start({ env: stampEnv }); const afterOracle = (await w.get(FULL)).json;
         assert.notDeepEqual(noWm(afterOn), noWm(beforeOn), 'CONTROL: closing a ready card changes the executor path\'s answer');
@@ -182,7 +182,7 @@ test('#1698 production-shaped board, one world: PS1 and PS2 parity, PS2-CONTROL,
         for (const [i, v] of victims.entries()) {
           const edges = v.relationships.relatedTo.length + v.relationships.derivedFrom.length + v.relationships.supersedes.length + v.relationships.supersededBy.length;
           const t0 = performance.now(); const reading = run(slow); await new Promise((r) => setTimeout(r, 200));
-          const w0 = performance.now(); const p = await w.patch(v.shortId, { column: 'done' }); const got = await reading;
+          const w0 = performance.now(); const p = await w.patch(v.shortId, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } }); const got = await reading;
           assert.equal(p.status, 200, `PRECONDITION: the move to done is accepted (${p.status}) ${p.text.slice(0, 120)}`);
           assert.ok(w0 - t0 < got.ms, `PRECONDITION: the write started while the read was in flight (it started ${Math.round(w0 - t0)} ms in, the read took ${Math.round(got.ms)} ms)`);
           const im = impliedBy(got.rows, v.shortId);
