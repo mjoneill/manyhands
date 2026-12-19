@@ -27,16 +27,21 @@ export const LIST = 'scripts/inventory-tests.json';
 const short = (s) => (s ? s.slice(0, 8) : s);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The list, read from the tree being judged. Anything but a non-empty list of {file, rows[]} is unreadable. */
-export function readList(treeDir) {
-  const p = path.join(treeDir, LIST);
-  if (!existsSync(p)) return { ok: false, why: `${LIST} is not in the tree, so no census was checked` };
+/**
+ * The list, read from the tree being judged. Anything but a non-empty list of {file, rows[]} is unreadable.
+ * #2443: the regression list (scripts/regression-rows.json) reuses this with `optional`: a tree with no list, or an
+ * empty one, has no proven rows yet. Its deletion is caught by regression-rows.mjs's retired-row check, not here.
+ */
+export function readList(treeDir, list = LIST, { optional = false } = {}) {
+  const p = path.join(treeDir, list);
+  if (!existsSync(p)) return optional ? { ok: true, entries: [] } : { ok: false, why: `${list} is not in the tree, so no census was checked` };
   let parsed;
-  try { parsed = JSON.parse(readFileSync(p, 'utf8')); } catch (e) { return { ok: false, why: `${LIST} does not parse: ${e.message}` }; }
+  try { parsed = JSON.parse(readFileSync(p, 'utf8')); } catch (e) { return { ok: false, why: `${list} does not parse: ${e.message}` }; }
   const entries = parsed?.rows;
+  if (optional && Array.isArray(entries) && entries.length === 0) return { ok: true, entries: [] };
   const wellFormed = Array.isArray(entries) && entries.length > 0 && entries.every((e) =>
     typeof e?.file === 'string' && Array.isArray(e.rows) && e.rows.length > 0 && e.rows.every((r) => typeof r === 'string' && r));
-  if (!wellFormed) return { ok: false, why: `${LIST} must hold a non-empty "rows" list of {file, rows: [names]}` };
+  if (!wellFormed) return { ok: false, why: `${list} must hold a non-empty "rows" list of {file, rows: [names]}` };
   return { ok: true, entries };
 }
 
@@ -93,7 +98,7 @@ export function extractTree(repo, sha) {
   return { ok: true, tree };
 }
 
-export function runInventory({ repo, target = 'HEAD', nodeBin = process.execPath, timeoutMs = 120000 }) {
+export function runInventory({ repo, target = 'HEAD', nodeBin = process.execPath, timeoutMs = 120000, list: listPath = LIST, optional = false }) {
   const res = { ok: false, code: 4, target, files: [], ms: 0, why: '' };
   let sha;
   try { sha = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${target}^{commit}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* below */ }
@@ -104,7 +109,7 @@ export function runInventory({ repo, target = 'HEAD', nodeBin = process.execPath
   const tree = x.tree;
   try {
     if (!x.ok) return { ...res, why: x.why };
-    const list = readList(tree);
+    const list = readList(tree, listPath, { optional });
     if (!list.ok) return { ...res, why: list.why };
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;   // a child of a test run would otherwise report to the parent, not as TAP

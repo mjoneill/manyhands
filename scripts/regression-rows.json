@@ -1,0 +1,21 @@
+{
+  "_readme": "Regression rows push-main runs at the pushed commit before every push (#2443; scripts/regression-rows.mjs). Each was proven by scripts/regression-proof.mjs: red at its fix's parent, green at the fix. A row leaves this list only with a `regression-retired: #<card> <reason>` line in a commit of the push.",
+  "rows": [
+    {
+      "file": "tests/extract-tree-git-2439.test.mjs",
+      "rows": [
+        "#2439 E1 the extracted tree has HISTORY: HEAD is the sha, and merge-base reaches its parent"
+      ],
+      "cards": {
+        "#2439 E1 the extracted tree has HISTORY: HEAD is the sha, and merge-base reaches its parent": 2439
+      },
+      "proven": {
+        "#2439 E1 the extracted tree has HISTORY: HEAD is the sha, and merge-base reaches its parent": {
+          "red": "e01c776378fe6a3269aa8edad90e973658beb885",
+          "green": "c57946ad22538da4ea90b43a98bd1d5e88bdd6d7",
+          "at": "2026-12-19T13:16Z"
+        }
+      }
+    }
+  ]
+}

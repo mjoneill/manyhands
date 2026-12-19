@@ -15,6 +15,9 @@
  *      tests stay green and CI goes red; twice in 36 h (12-17, 12-19). See inventory-check.mjs.
  *   2c. Temp leaks (#2434): run the #1672 detector on each test file the push adds or modifies, in the target's own tree,
  *      and refuse a new leak (one not on scripts/tmp-leak-baseline.json). See leak-check-push.mjs for its limits.
+ *   2d. Regression rows (#2443): run the rows scripts/regression-proof.mjs proved (scripts/regression-rows.json) at the
+ *      target, and refuse a row that fails, no longer runs, or left the list without a `regression-retired: #N <why>`
+ *      line in the range. A fixed bug stays fixed only while its test keeps running. See regression-rows.mjs.
  *   3. Push through a NAMED temporary branch (refs/heads/push-main/<short>), so the pre-push gate receives a ref it
  *      can clone and scan. Local main is not touched until the remote has accepted.
  *   4. On success, fast-forward local main (in whichever worktree has it checked out), then read back with #2332.
@@ -30,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { contains } from './shipped.mjs';
 import { runInventory, summaryLine } from './inventory-check.mjs';
 import { runLeakCheck, summaryLine as leakLine } from './leak-check-push.mjs';
+import { runRegressionRows, retiredWithoutTrace } from './regression-rows.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -102,6 +106,16 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
       ? `the census check could not run, so nothing was pushed: ${inv.why}`
       : `the census rows refused ${short(res.target)}, so nothing was pushed:\n${inv.why}`);
   }
+  // #2443 — proven regression rows keep running: each listed row passes at the target, and none left the list untraced.
+  const reg = runRegressionRows({ repo, target: res.target });
+  const gone = retiredWithoutTrace({ repo, upstream: up, target: res.target });
+  res.regression = { ok: reg.ok && gone.ok, ms: reg.ms, summary: summaryLine(reg), files: reg.files, retired: gone.retired };
+  if (!reg.ok) {
+    return refuse(reg.code, reg.code === 4
+      ? `the regression-row check could not run, so nothing was pushed: ${reg.why}`
+      : `a proven regression row refused ${short(res.target)}, so nothing was pushed (a fixed bug came back?):\n${reg.why}`);
+  }
+  if (!gone.ok) return refuse(2, `a regression row was removed, so nothing was pushed:\n${gone.why}`);
   const leaks = runLeakCheck({ repo, target: res.target, upstream: up });
   res.leaks = { ok: leaks.ok, ms: leaks.ms, summary: leakLine(leaks), files: leaks.files };
   if (!leaks.ok) {
