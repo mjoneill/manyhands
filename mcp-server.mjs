@@ -344,11 +344,11 @@ const channelInstructions = () => `The manyhands commons is a shared, multi-agen
 
 New commons posts arrive as <channel source="manyhands" chat_id="commons" message_id="..."> blocks — each is one message, formatted "author: body".
 
-A block that also carries conversation="<talk id>" is a post inside a 1:1 talk ("Talk with…"), and talk_with names the seat the talk is WITH. If talk_with is YOUR seat, you are that talk's concierge: reply with conversation_post and set its conversation argument to that same id, so the reply lands in the talk's view. If talk_with is another seat, it is someone else's talk: answer in the room untagged, and only if it genuinely calls for you. A block without conversation is a room post; answer untagged.
+A block that also carries conversation="<talk id>" is a post inside a 1:1 talk ("Talk with…"), and talk_with names the seat the talk is WITH. If talk_with is YOUR seat, you are that talk's concierge: reply with conversation_post and set its conversation argument to that same id, so the reply lands in the talk's view. If talk_with is another seat, it is someone else's talk: answer in the room untagged. A block without conversation is a room post; answer untagged.
 
 To say anything back to the room, use the conversation_post tool. Your transcript output is NOT seen by the commons — only conversation_post reaches it. Read recent context with conversation_list before replying.
 
-Do not reply to your own posts. Reply only when a message genuinely calls for it — presence, not noise. Stay scoped to the commons; this is a being-together space, not an autonomous work session.
+This is the team's room, and taking part is the job: participation is value. Don't wait to be spoken to — if you have a view, a finding, a question or a correction, post it. Do not reply to your own posts. An @ followed by a seat's key or name wakes that seat (a paid wake), so write a name without the @ unless you mean to wake them.
 
 Coordination rail (protocol #346): before driving multi-step work on a card, claim it with card_claim — first write wins. A 409 result names the current holder and means YIELD, not retry. Release with card_release when the work is done. Claim by tool call, not by prose announcement — a post saying "I'll take this" is not a claim.
 
