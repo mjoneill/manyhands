@@ -30,6 +30,31 @@ card_line() {   # <shortId> → "title · column · holder" from the board; says
   printf '%s' "$json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const c=JSON.parse(s);console.log(`${(c.title||"").slice(0,60)} · ${c.column||"?"} · ${c.claimedBy?("held by "+c.claimedBy):"UNCLAIMED"}`)}catch{console.log("(no such card)")}})'
 }
 
+# #2424 — every card `list` might name, read ONCE: "<shortId>\t<column>\t<card_line text>"
+# per card, paged through GET /api/cards at its 500 ceiling (ascending shortId;
+# `before` is exclusive). `list` used to call card_line per tree, and one
+# GET /api/cards/:id costs ~0.28 s on prod, so 542 trees held a deploy's
+# inventory for minutes. Prints nothing and exits 1 when the board can't be
+# read in full: a partial table would call real cards "(no such card)".
+card_table() {
+  node -e '
+    const base = process.argv[1];
+    const line = (c) => `${(c.title||"").slice(0,60)} · ${c.column||"?"} · ${c.claimedBy?("held by "+c.claimedBy):"UNCLAIMED"}`;
+    (async () => {
+      const out = []; let before = "";
+      for (;;) {
+        const r = await fetch(`${base}/api/cards?fields=shortId,title,column,claimedBy&limit=500${before && "&before=" + before}`, { signal: AbortSignal.timeout(5000) });
+        if (!r.ok) process.exit(1);
+        const { cards, cardsTotal } = await r.json();
+        for (const c of cards) out.push(`${c.shortId}\t${c.column||"?"}\t${line(c)}`);
+        if (!cards.length || out.length >= cardsTotal) break;
+        before = String(cards[0].shortId);
+      }
+      process.stdout.write(out.join("\n") + "\n");
+    })().catch(() => process.exit(1));
+  ' "$BOARD" 2>/dev/null
+}
+
 # #1264 — node's own algorithm, as the question the report should have asked:
 # walk up from the tree looking for a node_modules that EXISTS. `-e` follows
 # symlinks, so a dangling link at the tree root is not a resolution and the walk
@@ -115,15 +140,31 @@ case "${1:-}" in
     say "  node_modules → $(readlink "$dest/node_modules")" ;;
   list)
     now=$(date +%s)
-    git -C "$REPO" worktree list --porcelain | awk '/^worktree /{print substr($0,10)}' | while read -r wt; do
-      [ "$wt" = "$REPO" ] && { say "PRIMARY  $wt  [$(git -C "$wt" branch --show-current)]  (the shared dev checkout — seats do not commit here)"; continue; }
-      br=$(git -C "$wt" branch --show-current 2>/dev/null || echo '(detached)')
+    table=$(mktemp "${TMPDIR:-/tmp}/wt-cards.XXXXXX")
+    board_ok=1; card_table > "$table" || board_ok=0
+    # #2424 — `git status` is the one per-tree cost left (~20 ms each, ~11 s at
+    # 541 trees), so it runs 8 at a time into "<path>\t<dirty count>" and the
+    # loop below only looks the answer up. Each line is one short printf, so
+    # parallel writers can't interleave inside a line.
+    dirt=$(mktemp "${TMPDIR:-/tmp}/wt-dirty.XXXXXX"); rows=$(mktemp "${TMPDIR:-/tmp}/wt-rows.XXXXXX")
+    trap 'rm -f "$table" "$dirt" "$rows"' EXIT
+    git -C "$REPO" worktree list --porcelain | awk '/^worktree /{print substr($0,10)}' | tr '\n' '\0' |
+      xargs -0 -P 8 -n 1 sh -c 'n=$(git -C "$1" status --porcelain 2>/dev/null | grep -vc "^?? node_modules" || true); printf "%s\t%s\n" "$1" "$n"' _ > "$dirt"
+    # #2424 — each tree's branch comes from the same porcelain listing, not from
+    # a `git branch` per tree: "<path>\t<branch>", "(detached)" when detached.
+    tab=$(printf '\t')
+    git -C "$REPO" worktree list --porcelain | awk '
+      /^worktree /{ if (p != "") print p "\t" b; p = substr($0, 10); b = "" }
+      /^branch /{ b = substr($0, 8); sub("^refs/heads/", "", b) }
+      /^detached$/{ b = "(detached)" }
+      END{ if (p != "") print p "\t" b }' | while IFS="$tab" read -r wt br; do
+      [ "$wt" = "$REPO" ] && { say "PRIMARY  $wt  [$br]  (the shared dev checkout — seats do not commit here)"; continue; }
       card=$(printf '%s' "$br" | sed -n 's|^card/\([0-9][0-9]*\)-.*|\1|p')
       # mtime portably: GNU stat first (-c fails loudly on BSD), then BSD.
       # BSD-first is wrong: GNU `stat -f` means FILESYSTEM and exits 0.
       mt=$(stat -c %Y "$wt" 2>/dev/null || stat -f %m "$wt" 2>/dev/null || echo "$now")
       age=$(( (now - mt) / 86400 ))
-      dirty=$(git -C "$wt" status --porcelain 2>/dev/null | grep -vc '^?? node_modules' || true)
+      dirty=$(awk -F'\t' -v w="$wt" '$1==w{print $2; exit}' "$dirt")
       case "$wt" in "$HOME_DIR"/*) where="home" ;; *) where="⚠️ OUTSIDE HOME" ;; esac
       # -e follows the link: a dangling symlink means every import errors and the
       # suite reads as FAILING for a reason that has nothing to do with the code.
@@ -145,8 +186,22 @@ case "${1:-}" in
       # ERROR, not fail" — name the failure a reader is right to fear, so believing
       # it means abandoning a control arm that works, and that looks like diligence.
       nm=""; resolves_node_modules "$wt" || nm="  ⚠️ node_modules does not resolve (suite would ERROR, not fail)"
-      info=$([ -n "$card" ] && card_line "$card" || echo "⚠️ NO CARD in branch name")
+      if [ -z "$card" ]; then info="⚠️ NO CARD in branch name"
+      elif [ "$board_ok" = 0 ]; then info="(board unreachable)"
+      else info=$(awk -F'\t' -v c="$card" '$1==c{print $3; f=1; exit} END{if(!f) print "(no such card)"}' "$table"); fi
       say "$where  $wt  [$br]  ${age}d  dirty:$dirty  #$card $info$nm"
-    done ;;
+      printf 'TREE\t%s\n' "$card" >&3
+    done 3>>"$rows" > "$rows.out"
+    # #2424 — the row list fired on every deploy and nobody read 543 rows, so one
+    # line on top says the size against a ceiling (the PO's call: 60 for now,
+    # lowered once #2192's prune shows what is kept). Disclosure only.
+    ceiling="${WORKTREE_CEILING:-60}"
+    n=$(grep -c '^TREE' "$rows" || true)
+    if [ "$board_ok" = 1 ]; then
+      ndone=$(awk -F'\t' 'NR==FNR{col[$1]=$2; next} $1=="TREE" && ($2 in col) && col[$2]=="done"{k++} END{print k+0}' "$table" "$rows")
+    else ndone="?"; fi
+    over=""; [ "$n" -gt "$ceiling" ] && over=" ⚠️ over by $((n - ceiling))"
+    say "🌳 $n worktrees · $ndone on done cards · ceiling $ceiling$over"
+    cat "$rows.out"; rm -f "$rows.out" ;;
   *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

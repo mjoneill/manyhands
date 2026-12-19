@@ -227,3 +227,74 @@ test('#877 new cuts from origin/main when there is a remote, and names the fallb
   assert.equal(local.status, 0, local.out);
   assert.match(local.out, /LOCAL main/, 'the fallback is named, not silent');
 });
+
+// #2424 — `list` asked the board about each worktree with its own GET
+// /api/cards/:id (~0.28 s each on prod), so a deploy's inventory grew by a
+// quarter-second per tree: 542 trees held a deploy for minutes. The list
+// endpoint returns 500 projected cards per page in milliseconds, so `list`
+// pages through it once and looks every tree up in that. The fake board below
+// pages exactly as core/cards-query.mjs does (ascending shortId, `before` is
+// exclusive, ceiling 500), and counts which endpoint each request hit.
+async function fakeBoard(n) {
+  const http = await import('node:http');
+  const cards = Array.from({ length: n }, (_, i) => ({
+    id: `id-${i + 1}`, shortId: i + 1, title: `Card number ${i + 1}`,
+    column: i % 2 ? 'done' : 'in-progress', claimedBy: i % 2 ? null : 'someone',
+  }));
+  const hits = { list: 0, single: 0 };
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/api/cards') {
+      hits.list++;
+      const limit = Math.min(Number(u.searchParams.get('limit')) || 50, 500);
+      const before = u.searchParams.get('before');
+      const end = before ? cards.findIndex((c) => String(c.shortId) === before) : cards.length;
+      const page = cards.slice(Math.max(0, end - limit), end);
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({ cards: page, cardsTotal: cards.length }));
+    }
+    if (/^\/api\/cards\/\d+$/.test(u.pathname)) { hits.single++; res.statusCode = 404; return res.end('{}'); }
+    res.statusCode = 404; res.end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}`, hits, close: () => server.close() };
+}
+
+test('#2424 list looks up every tree in one paged read of the board, never one request per tree', async () => {
+  const { base, dir, git } = makeRepo();
+  const board = await fakeBoard(1200);   // 3 pages at the 500 ceiling
+  try {
+    // Cards on the first, middle and last page, plus one the board doesn't have.
+    for (const c of [3, 700, 1199, 5000]) git(['worktree', 'add', '-q', '-b', `card/${c}-t`, path.join(base, 'repo.worktrees', `${c}-t`)]);
+    // The dirty count now comes from a parallel pass, so pin it: one modified
+    // file + one untracked file = 2, and a node_modules entry is not counted.
+    const t3 = path.join(base, 'repo.worktrees', '3-t');
+    fs.writeFileSync(path.join(t3, 'a.txt'), 'changed'); fs.writeFileSync(path.join(t3, 'new.txt'), 'n');
+    fs.mkdirSync(path.join(t3, 'node_modules'));  fs.writeFileSync(path.join(t3, 'node_modules', 'x'), 'x');
+    git(['worktree', 'add', '-q', '--detach', path.join(base, 'repo.worktrees', 'loose')]);
+    const { spawn } = await import('node:child_process');
+    const list = (env = {}) => new Promise((resolve) => {
+      const p = spawn('sh', [path.join(dir, 'scripts', 'worktree.sh'), 'list'], { cwd: dir, env: { ...process.env, SCRUM_BOARD_URL: board.url, ...env } });
+      let s = ''; p.stdout.on('data', (d) => (s += d)); p.stderr.on('data', (d) => (s += d));
+      p.on('close', (status) => resolve({ status, s }));
+    });
+    const out = await list();
+    assert.equal(out.status, 0, out.s);
+    // The 543-row list fired every deploy and nobody read it. One line on top
+    // says the size: 5 worktrees besides the primary, 1 on a done card (#700).
+    assert.match(out.s.split('\n')[0], /^🌳 5 worktrees · 1 on done cards · ceiling 60$/, 'under the ceiling: the count, no warning');
+    const over = await list({ WORKTREE_CEILING: '4' });
+    assert.match(over.s.split('\n')[0], /^🌳 5 worktrees · 1 on done cards · ceiling 4 ⚠️ over by 1$/, 'over the ceiling: says by how much');
+    board.hits.list = 0; board.hits.single = 0;
+    const again = await list();   // the counters below describe ONE run
+    assert.match(out.s, /3-t\s.*dirty:2\s+#3 Card number 3 · in-progress · held by someone/, 'a card on the oldest page, and its dirty count');
+    assert.match(out.s, /700-t\s.*dirty:0\s/, 'a clean tree reads dirty:0');
+    assert.match(out.s, /loose\s+\[\(detached\)\]/, 'a detached tree is labelled, not shown as []');
+    assert.match(out.s, /700-t\s.*#700 Card number 700 · done · UNCLAIMED/, 'a card on a middle page');
+    assert.match(out.s, /1199-t\s.*#1199 Card number 1199 · in-progress · held by someone/, 'a card on the newest page');
+    assert.match(out.s, /5000-t\s.*#5000 \(no such card\)/, 'a card the board does not have still says so');
+    assert.equal(board.hits.single, 0, `no per-tree GET /api/cards/:id (got ${board.hits.single})`);
+    assert.equal(again.status, 0, again.s);
+    assert.ok(board.hits.list <= 3, `the board is read in pages, not per tree (got ${board.hits.list} list requests)`);
+  } finally { board.close(); }
+});
