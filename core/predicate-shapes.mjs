@@ -180,3 +180,302 @@ export function withSnapshotShapes(registry = [], snapshot = null, { includeUnre
   // the registry keeps its order; unregistered snapshot predicates sort after it
   return [...registry.map((e) => out.find((o) => o.name === e.name)), ...byPredicate.filter(([n]) => !known.has(n)).map(([n, e]) => out.find((o) => o.name === n))];
 }
+
+// ── #2362 slice 3 — A ZERO EXPLAINED FROM THE PROFILE, NEVER FROM A QUERY ────
+//
+// A zero-row graph_query is byte-identical to a wrong pattern. The profile
+// already records which subject classes and object kinds each predicate
+// occurs with, so a zero can be read against that snapshot in memory: no
+// store query, no census, nothing on the hot path (#885). The snapshot is the
+// only source; a missing or malformed one explains nothing rather than guessing.
+//
+// The parser below is deliberately small: it reads the triple patterns and
+// property lists a seat writes in a flat WHERE block, ignores FILTER/BIND and
+// property paths, and reports only mismatches the profile can prove. A pattern
+// it cannot parse is skipped, never guessed at.
+
+const _TOK = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|<[^>]*>|[?$][A-Za-z_]\w*|[A-Za-z][\w-]*:[A-Za-z0-9_-]+|[{}.;,()\[\]]|\^\^|[A-Za-z_]\w*|\d+(?:\.\d+)?/g;
+
+function _tokens(s) {
+  _TOK.lastIndex = 0;
+  const out = [];
+  let m;
+  while ((m = _TOK.exec(s))) out.push(m[0]);
+  return out;
+}
+
+function _matchingBrace(s, start) {
+  let depth = 0;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      const q = c;
+      i++;
+      while (i < s.length) { if (s[i] === '\\') { i += 2; continue; } if (s[i] === q) break; i++; }
+      continue;
+    }
+    if (c === '<') { const j = s.indexOf('>', i); if (j >= 0) { i = j; continue; } }
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+
+const _SKIP_CHUNK = /^(FILTER|BIND|VALUES|MINUS|SERVICE|GRAPH|UNION|OPTIONAL)\b/i;
+const _SKIP_GROUP_BEFORE = /^(?:OPTIONAL|MINUS|FILTER\s+NOT\s+EXISTS|FILTER\s+EXISTS|NOT\s+EXISTS|EXISTS)\b/i;
+const _SUBJECT_KINDS = { var: /^[?$]/, pref: /^[A-Za-z][\w-]*:[A-Za-z0-9_-]+$/, iri: /^<[^>]*>$/, lit: /^["']/ };
+const _OK_TOKEN = (t, pred = false) => (_SUBJECT_KINDS.var.test(t) || _SUBJECT_KINDS.pref.test(t) || _SUBJECT_KINDS.iri.test(t) || _SUBJECT_KINDS.lit.test(t) || /^\d+(?:\.\d+)?$/.test(t) || (pred && t === 'a'));
+
+function _splitTokens(tokens, sep) {
+  const out = []; let cur = []; let depth = 0;
+  for (const t of tokens) {
+    if (t === '(' || t === '[') depth++;
+    if (t === ')' || t === ']') depth = Math.max(0, depth - 1);
+    if (t === sep && depth === 0) { out.push(cur); cur = []; } else cur.push(t);
+  }
+  out.push(cur);
+  return out;
+}
+
+function _kindOf(raw) {
+  if (_SUBJECT_KINDS.var.test(raw)) return 'var';
+  if (_SUBJECT_KINDS.pref.test(raw) || _SUBJECT_KINDS.iri.test(raw)) return 'iri';
+  if (_SUBJECT_KINDS.lit.test(raw) || /^\d/.test(raw)) return 'literal';
+  return null;
+}
+
+function _literalValue(raw) {
+  if (!/^["']/.test(raw)) return raw;
+  return raw.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+}
+
+function _sampleObject(o) {
+  if (typeof o !== 'string') return null;
+  const i = o.indexOf('/');
+  return i > 0 && !o.startsWith('http') ? `${o.slice(0, i)}:${o.slice(i + 1)}` : o;
+}
+
+function _parseChunk(chunk, triples) {
+  const toks = _tokens(chunk);
+  if (!toks.length) return;
+  let subject = null;
+  const semi = _splitTokens(toks, ';');
+  for (let gi = 0; gi < semi.length; gi++) {
+    const parts = _splitTokens(semi[gi], ',');
+    let pred = null;
+    for (let pi = 0; pi < parts.length; pi++) {
+      const g = parts[pi];
+      if (!g.length) continue;
+      if (gi === 0 && pi === 0) {
+        if (g.length !== 3) return;
+        if (!_OK_TOKEN(g[0]) || !(g[1] === 'a' || _OK_TOKEN(g[1], true)) || !_OK_TOKEN(g[2])) return;
+        subject = g[0]; pred = g[1];
+        triples.push({ s: subject, p: pred, o: g[2] });
+      } else if (gi === 0 && pi > 0) {
+        if (g.length !== 1 || !_OK_TOKEN(g[0]) || !pred) return;
+        triples.push({ s: subject, p: pred, o: g[0] });
+      } else {
+        if (pi === 0) {
+          if (g.length !== 2) return;
+          if (!_OK_TOKEN(g[0], true) || !_OK_TOKEN(g[1])) return;
+          pred = g[0];
+          triples.push({ s: subject, p: pred, o: g[1] });
+        } else {
+          if (g.length !== 1 || !_OK_TOKEN(g[0]) || !pred) return;
+          triples.push({ s: subject, p: pred, o: g[0] });
+        }
+      }
+    }
+  }
+}
+
+function _splitUnion(text) {
+  const parts = []; let start = 0; let i = 0;
+  const isWord = (c) => /[A-Za-z0-9_]/.test(c);
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      const q = c; i++;
+      while (i < text.length) { if (text[i] === '\\') { i += 2; continue; } if (text[i] === q) { i++; break; } i++; }
+      continue;
+    }
+    if (c === '<') { const j = text.indexOf('>', i); if (j >= 0) { i = j + 1; continue; } }
+    if (c === '{') { const e = _matchingBrace(text, i); i = e < 0 ? text.length : e + 1; continue; }
+    if (text.slice(i, i + 5).toUpperCase() === 'UNION' && !isWord(text[i - 1] ?? ' ') && !isWord(text[i + 5] ?? ' ')) {
+      parts.push(text.slice(start, i));
+      i += 5; start = i; continue;
+    }
+    i++;
+  }
+  parts.push(text.slice(start));
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+function _parseExpr(text) {
+  const out = [];
+  for (const part of _splitUnion(text)) out.push(..._parsePart(part));
+  return out;
+}
+
+function _parsePart(text) {
+  // One UNION branch: the class map for this branch is built later from its own
+  // triples only. Braces under OPTIONAL / MINUS / FILTER NOT EXISTS are skipped
+  // outright — those patterns may legitimately match nothing and cannot be the
+  // reason a required pattern returned zero.
+  let branches = [[]];
+  let cur = ''; let i = 0;
+  const flush = () => {
+    const t = cur.trim(); cur = '';
+    if (!t || _SKIP_CHUNK.test(t)) return;
+    for (const b of branches) _parseChunk(t, b);
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      const q = c; let j = i + 1;
+      while (j < text.length) { if (text[j] === '\\') { j += 2; continue; } if (text[j] === q) { j++; break; } j++; }
+      cur += text.slice(i, j); i = j; continue;
+    }
+    if (c === '<') { const j = text.indexOf('>', i); if (j >= 0) { cur += text.slice(i, j + 1); i = j + 1; continue; } }
+    if (c === '{') {
+      const e = _matchingBrace(text, i);
+      const inner = text.slice(i + 1, e < 0 ? text.length : e);
+      const before = cur.trim();
+      const skip = _SKIP_GROUP_BEFORE.test(before);
+      cur = '';
+      if (!skip) {
+        flush();                                          // e.g. a pattern ending right before a bare group
+        const innerBranches = _parseExpr(inner);
+        const next = [];
+        for (const b of branches) for (const ib of innerBranches) next.push([...b, ...ib]);
+        branches = next;
+      }
+      i = e < 0 ? text.length : e + 1; continue;
+    }
+    if (c === '.') { flush(); i++; continue; }
+    cur += c; i++;
+  }
+  flush();
+  return branches;
+}
+
+/** The simple triple patterns in a SELECT's WHERE block. Exported for tests. */
+function _branchesOf(sparql) {
+  if (typeof sparql !== 'string') return [];
+  const start = sparql.indexOf('{');
+  if (start < 0) return [];
+  const end = _matchingBrace(sparql, start);
+  const body = sparql.slice(start + 1, end < 0 ? sparql.length : end);
+  return _parseExpr(body).filter((b) => b.length);
+}
+
+export function triplePatternsOf(sparql) {
+  return _branchesOf(sparql).flat();
+}
+
+function _aggregateShape(classes) {
+  let n = 0; let iris = 0; let literal = 0; let triple = 0; const samples = [];
+  for (const row of Object.values(classes ?? {})) {
+    n += Number(row.triples ?? 0);
+    iris += Number(row.kinds?.iri ?? 0);
+    literal += Number(row.kinds?.literal ?? 0);
+    triple += Number(row.kinds?.triple ?? 0);
+    for (const s of (row.samples ?? [])) if (s?.o != null) samples.push(s.o);
+  }
+  return { shape: shapeOf({ n, iris, triples: triple }), literal, iris, triple, n, samples };
+}
+
+function _objectMismatch(pred, okind, shape, sample) {
+  if (!okind || okind === 'var' || shape === 'none' || shape === 'mixed' || shape === 'unknown') return null;
+  if (okind === 'literal' && (shape === 'iri' || shape === 'triple')) {
+    const sug = _sampleObject(sample);
+    return shape === 'iri'
+      ? `${pred} takes an IRI${sug ? ` (e.g. ${sug})` : ''}, not a quoted string — filter against the prefixed form.`
+      : `${pred} takes an RDF 1.2 triple term, not a quoted string.`;
+  }
+  if (okind === 'iri' && shape === 'literal') return `${pred} takes a quoted literal, not an IRI — filter against a quoted string.`;
+  if (okind === 'iri' && shape === 'triple') return `${pred} takes an RDF 1.2 triple term, not an IRI.`;
+  return null;
+}
+
+function _alternativeOnClass(prof, cls, value) {
+  const needle = String(value).toLowerCase();
+  let best = null;
+  for (const [pred, classes] of Object.entries(prof ?? {})) {
+    const row = classes?.[cls];
+    if (!row || Number(row.kinds?.iri ?? 0) === 0) continue;
+    for (const s of (row.samples ?? [])) {
+      const obj = _sampleObject(s?.o);
+      if (!obj) continue;
+      const tail = obj.slice(Math.max(obj.lastIndexOf('/'), obj.lastIndexOf(':')) + 1).toLowerCase();
+      if (tail !== needle) continue;
+      const score = Number(row.triples ?? 0);
+      if (!best || score > best.score) best = { pred, object: obj, score };
+    }
+  }
+  return best;
+}
+
+function _explainBranch(triples, prof) {
+  const classesByVar = new Map();
+  for (const t of triples) {
+    if ((t.p === 'a' || t.p === 'rdf:type') && _SUBJECT_KINDS.var.test(t.s) && _SUBJECT_KINDS.pref.test(t.o)) {
+      if (!classesByVar.has(t.s)) classesByVar.set(t.s, []);
+      classesByVar.get(t.s).push(t.o);
+    }
+  }
+  const lines = [];
+  const seen = new Set();
+  const add = (line) => { if (line && !seen.has(line)) { seen.add(line); lines.push(line); } };
+
+  for (const t of triples) {
+    if (t.p === 'a' || t.p === 'rdf:type') continue;
+    const classes = prof[t.p];
+    if (!classes) continue;
+    const declared = classesByVar.get(t.s) ?? null;
+    const cls = declared && declared.length ? declared[0] : null;
+    const okind = _kindOf(t.o);
+
+    if (cls) {
+      const row = classes[cls];
+      if (!row) {
+        const others = Object.entries(classes)
+          .sort((a, b) => Number(b[1].triples ?? 0) - Number(a[1].triples ?? 0))
+          .map(([c]) => c);
+        let line = `no ${cls} has ever had ${t.p} — it occurs on ${others.join(', ')}.`;
+        if (okind === 'literal') {
+          const alt = _alternativeOnClass(prof, cls, _literalValue(t.o));
+          if (alt) line += ` For a ${cls}, use ${alt.pred} ${alt.object} (an IRI, not a quoted string).`;
+        }
+        add(line);
+      } else {
+        const shape = shapeOf({ n: Number(row.triples ?? 0), iris: Number(row.kinds?.iri ?? 0), triples: Number(row.kinds?.triple ?? 0) });
+        add(_objectMismatch(t.p, okind, shape, (row.samples ?? [])[0]?.o));
+      }
+    } else {
+      const agg = _aggregateShape(classes);
+      add(_objectMismatch(t.p, okind, agg.shape, agg.samples[0]));
+    }
+  }
+  return lines;
+}
+
+/**
+ * Explain a zero-row SELECT from the profile snapshot. Returns a string or null.
+ * Never queries a store: the snapshot already holds every fact it cites.
+ * Every UNION branch must carry a proven mismatch; one clean branch means the
+ * zero may come from a valid pattern, so nothing is claimed.
+ */
+export function explainZero(sparql, snapshot) {
+  const prof = snapshot?.predicates;
+  if (!prof || typeof prof !== 'object') return null;
+  const branches = _branchesOf(sparql);
+  if (!branches.length) return null;
+  const out = []; const seen = new Set();
+  for (const triples of branches) {
+    const lines = _explainBranch(triples, prof);
+    if (!lines.length) return null;
+    for (const line of lines) if (!seen.has(line)) { seen.add(line); out.push(line); }
+  }
+  return out.length ? out.join(' ') : null;
+}

@@ -67,7 +67,7 @@ import { applyApexLabels, APEX_PREFIX, descendantIds as apexDescendantIds } from
 import { inFlight } from './core/in-flight.mjs';
 import { appendEvent, ENTITY_KINDS, EVENT_OPS } from './core/event-log.mjs';
 import { KIND_DECLARATIONS, PROJECTED_TYPES, divergence } from './core/kind-registry.mjs';
-import { SHAPE_QUERY, withObjectShapes, withSnapshotShapes } from './core/predicate-shapes.mjs';
+import { SHAPE_QUERY, withObjectShapes, withSnapshotShapes, explainZero } from './core/predicate-shapes.mjs';
 import { shortenTypeIri, PERSON_IRI_BASE } from './core/jsonld.mjs';
 // #805 — the boot migration's inputs (the live flat sources) and its builder.
 import { readPool, recentWhispers, DEFAULT_POOL, poolFilePath, whisperStateFilePath } from './whisper-store.mjs';
@@ -2658,6 +2658,21 @@ async function handleGraphQuery(req, res) {
       // the #931 window, and it must widen the gap rather than disappear into it.
       result.watermark = graphWatermark(view.projectedThrough);
       result.source = 'replica';   // #1658 — every answer names the store that answered
+    }
+    // #2362 slice 3 — A ZERO-ROW ANSWER SAYS WHY, FROM THE PRECOMPUTED PROFILE.
+    // Read the snapshot in memory (never a store query, #885) and name any
+    // pattern the profile proves cannot match, plus the form that does occur.
+    // A broken or absent snapshot explains nothing; it never turns this answer
+    // into an error.
+    if (result.returned === 0 && result.ask === undefined) {
+      try {
+        const snapshot = readPredicateProfiles();
+        const why = snapshot ? explainZero(body.query, snapshot) : null;
+        if (why) {
+          result.why = why;
+          result.whySource = { measuredAt: snapshot.measuredAt ?? null, commitSeq: snapshot.commitSeq ?? null };
+        }
+      } catch { /* the zero is still the answer */ }
     }
     const totalMs = Math.round(performance.now() - tCall);
     // #898 — WHAT THESE NUMBERS MEASURE, said beside them. Two production rows
