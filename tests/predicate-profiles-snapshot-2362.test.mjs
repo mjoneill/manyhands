@@ -88,6 +88,7 @@ async function snapshotWorld({ fileContent }) {
     env: { SCRUM_PREDICATE_PROFILES_FILE: snapFile },
   });
   w.snapFile = snapFile;
+  w.tmpDir = dir;
   return w;
 }
 
@@ -107,7 +108,7 @@ test('#2362 the endpoint serves the snapshot with stamps, never the census (no e
     assert.equal(j[0].measuredAt, '2026-12-13T18:52:45.979553+00:00');
     assert.equal(j[0].commitSeq, '3:306644');
     assert.deepEqual(j[0].subjectShapes['scrum:Card'], { shape: 'iri', observed: 2224, queryCount: 1398, sample: 'column:backlog' });
-  } finally { await w.stop(); }
+  } finally { await w.stop(); fs.rmSync(w.tmpDir, { recursive: true, force: true }); }
 });
 
 test('#2362 a corrupt snapshot FAILS LOUD (503), never silently falls back to the census', async () => {
@@ -119,7 +120,7 @@ test('#2362 a corrupt snapshot FAILS LOUD (503), never silently falls back to th
     assert.match(j.error, /unreadable/);
     assert.ok(j.code, 'a code is named');
     assert.match(j.means, /NOT returned/, 'a shapeless answer MUST not read as "no shape"');
-  } finally { await w.stop(); }
+  } finally { await w.stop(); fs.rmSync(w.tmpDir, { recursive: true, force: true }); }
 });
 
 test('#2362 no snapshot at all: the bootstrap census still fails loud rather than lie', async () => {
@@ -134,15 +135,16 @@ test('#2362 no snapshot at all: the bootstrap census still fails loud rather tha
     const j = await r.json();
     assert.ok(j.code, 'a code is named');
     assert.match(j.means, /NOT returned/, 'a shapeless answer MUST not read as "no shape"');
-  } finally { await w.stop(); }
+  } finally { await w.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 // ── #2362 review: the snapshot write must be atomic (no 503 window) ──
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-test('#2362 the snapshot write is atomic: a failed write leaves the previous snapshot intact (no 503 window)', () => {
+test('#2362 the snapshot write is atomic: a failed write leaves the previous snapshot intact (no 503 window)', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snap-atomic-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const out = path.join(dir, 'predicate-profiles.json');
   const py = process.env.GRAPH_EXECUTOR_PYTHON || 'python3';
   const scriptPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'predicate-profiles.py');
