@@ -76,14 +76,18 @@ const verdictOf = (results, row) => {
 };
 
 /**
- * Extract `sha`'s tree into a fresh temp dir (git archive, ~0.1 s for this repo), with the repo's installed modules
- * linked in. Shared with leak-check-push.mjs (#2434). The caller removes `tree`.
+ * Extract `sha`'s tree into a fresh temp dir, with the repo's installed modules linked in. Shared with
+ * leak-check-push.mjs (#2434). The caller removes `tree`.
+ * #2439: it is a `--shared` clone checked out DETACHED at the sha, not a `git archive`: a test that reads git history
+ * (merge-base, a clone of its own repo) needs a .git, and an archive tree had none, so every such row failed and the
+ * leak check read "nothing ran". `--shared` reads the source repo's objects through alternates, so an unpushed commit
+ * that no ref names still checks out, and removing the tree never touches the source's objects.
  */
 export function extractTree(repo, sha) {
   const tree = mkdtempSync(path.join(tmpdir(), 'inventory-check-'));
-  const archive = spawnSync('git', ['-C', repo, 'archive', sha], { maxBuffer: 1024 * 1024 * 1024 });
-  const untar = archive.status === 0 && spawnSync('tar', ['-x', '-C', tree], { input: archive.stdout });
-  if (!untar || untar.status !== 0) return { ok: false, tree, why: `could not extract ${short(sha)}'s tree: ${String(archive.stderr || untar?.stderr || '').trim()}` };
+  const clone = spawnSync('git', ['clone', '-q', '--shared', '--no-checkout', repo, tree], { encoding: 'utf8' });
+  const co = clone.status === 0 && spawnSync('git', ['-C', tree, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', sha], { encoding: 'utf8' });
+  if (!co || co.status !== 0) return { ok: false, tree, why: `could not extract ${short(sha)}'s tree: ${String(clone.stderr || co?.stderr || '').trim()}` };
   // Tests read the tree's own files; any package they import comes from the repo's installed modules.
   if (existsSync(path.join(repo, 'node_modules'))) symlinkSync(path.join(repo, 'node_modules'), path.join(tree, 'node_modules'));
   return { ok: true, tree };
