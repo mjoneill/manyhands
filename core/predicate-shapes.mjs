@@ -17,6 +17,13 @@
  * because string inspection cannot tell an IRI from a literal that contains a
  * colon — "2026-09-06T09:00:07.001Z" and "column:backlog" are indistinguishable
  * to a heuristic and trivially different to the store.
+ *
+ * #2362 — THE PRECOMPUTED PROFILE IS NOW THE PRODUCER (9f3f7c06, one
+ * fact one home). `/api/predicates?shapes=1` serves the snapshot written by the
+ * scheduled walk (scripts/predicate-profiles.py), stamped measuredAt + commitSeq;
+ * the live per-request census is the bootstrap path only and is never consulted
+ * once a snapshot exists. Objects come in THREE kinds: IRI, literal, and RDF 1.2
+ * triple term — the third is what broke the census for every predicate in #1846.
  */
 
 /**
@@ -102,4 +109,74 @@ export function withObjectShapes(registry = [], sampleRows = [], { includeUnregi
     out.push(shaped({ name, definition: null, registered: false }, row));
   }
   return out;
+}
+
+/**
+ * #2362 — serve the PRECOMPUTED PROFILE (one fact one home, 9f3f7c06).
+ * The profile is keyed by (subject class, predicate) — status on Assertion is a
+ * different shape than status on Blocker — so an entry carries BOTH the
+ * per-predicate aggregate `objectShape` (the #1244 contract, unchanged) and the
+ * class-keyed `subjectShapes` the zero-explainer will read. The stamps travel
+ * with it: `measuredAt` and `commitSeq` come from the snapshot, never invented.
+ */
+export function withSnapshotShapes(registry = [], snapshot = null, { includeUnregistered = false } = {}) {
+  const prof = snapshot?.predicates ?? {};
+  const known = new Set(registry.map((e) => e?.name));
+  const byPredicate = registry.map((entry) => [entry.name, entry]);
+  if (includeUnregistered) {
+    for (const name of Object.keys(prof)) {
+      if (!known.has(name)) byPredicate.push([name, { name, definition: null, registered: false }]);
+    }
+  }
+  const shaped = (entry, classes) => {
+    // aggregate the (class, predicate) rows into the #1244 per-predicate shape
+    // A subject with two rdf:types is counted under both classes, so this sum
+    // can exceed distinct subjects; the shape stays right because iris and
+    // triples scale together.
+    let n = 0; let iris = 0; let triples = 0;
+    const samples = [];
+    const subjectShapes = {};
+    const classesList = Object.entries(classes ?? {});
+    for (const [cls, row] of classesList) {
+      const rowN = Number(row.triples ?? 0);
+      const rowIris = Number(row.kinds?.iri ?? 0);
+      const rowTriples = Number(row.kinds?.triple ?? 0);
+      n += rowN; iris += rowIris; triples += rowTriples;
+      for (const s of (row.samples ?? []).slice(0, 2)) samples.push(s);
+      subjectShapes[cls] = {
+        shape: shapeOf({ n: rowN, iris: rowIris, triples: rowTriples }),
+        observed: rowN,
+        queryCount: Number(row.queryCount ?? 0),
+        sample: (row.samples ?? [])[0]?.o ?? null,
+      };
+    }
+    const shape = shapeOf({ n, iris, triples });
+    const sample = samples[0]?.o ?? null;
+    const means =
+      shape === 'mixed'
+        ? 'objects of MULTIPLE kinds occur for this predicate — check before filtering'
+        : shape === 'none'
+          ? 'not in the public graph: no shape to report, which is not the same as a literal'
+          : shape === 'triple'
+            ? 'the object is an RDF 1.2 triple term (a quoted reified triple): compare by term, not by string'
+            : shape === 'iri'
+              ? 'the object is an IRI: filter against the prefixed form, never a quoted string'
+              : 'the object is a literal: filter against a quoted string';
+    return {
+      ...entry,
+      objectShape: {
+        shape,
+        prefix: prefixOf(sample, shape),
+        sample: shape === 'none' ? null : sample,
+        observed: shape === 'none' ? 0 : n,
+        means,
+      },
+      subjectShapes,
+      measuredAt: snapshot?.measuredAt ?? null,
+      commitSeq: snapshot?.commitSeq ?? null,
+    };
+  };
+  const out = byPredicate.map(([name, entry]) => shaped(entry, prof[name]));
+  // the registry keeps its order; unregistered snapshot predicates sort after it
+  return [...registry.map((e) => out.find((o) => o.name === e.name)), ...byPredicate.filter(([n]) => !known.has(n)).map(([n, e]) => out.find((o) => o.name === n))];
 }

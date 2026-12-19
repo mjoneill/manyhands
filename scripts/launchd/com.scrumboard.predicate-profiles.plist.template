@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  #2362 — the predicate-profile producer, one tick per launch (scripts/predicate-profiles-once.mjs).
+  The snapshot is the PRODUCER for /api/predicates?shapes=1 (one fact one home, 9f3f7c06).
+
+  TEMPLATE: fill the placeholders, never a value for the key.
+    __NODE__     the node binary the board's jobs use (e.g. the same one com.scrumboard.rest runs)
+    __SERVE__    the served tree (the folder com.scrumboard.rest runs from)
+    __DATA__     the board's data folder (SCRUM_DATA_DIR; the snapshot lands at $DATA/predicate-profiles.json)
+    __STORE__    the pyoxigraph store path (the executor's store directory)
+    __QUERYLOG__ the graph-query log (jsonl) the walk counts
+    __PYTHON__   the python with pyoxigraph (the executor venv's python)
+    __LOGS__     a folder for stdout/stderr
+
+  StartInterval: the walk takes ~50 s read-only; every 30 min keeps the served
+  profile fresh without loading the host (the #885 hot-path rule is about per-
+  query cost; this is a schedule, never a request-time census).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.scrumboard.predicate-profiles</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__SERVE__/scripts/predicate-profiles-once.mjs</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
+    <key>SCRUM_GRAPH_STORE</key>
+    <string>__STORE__</string>
+    <key>SCRUM_GRAPH_QUERY_LOG</key>
+    <string>__QUERYLOG__</string>
+    <key>SCRUM_DATA_DIR</key>
+    <string>__DATA__</string>
+    <key>SCRUM_PREDICATE_PROFILES_PYTHON</key>
+    <string>__PYTHON__</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>__SERVE__</string>
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>__LOGS__/predicate-profiles.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOGS__/predicate-profiles.err.log</string>
+</dict>
+</plist>

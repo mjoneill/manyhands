@@ -67,7 +67,7 @@ import { applyApexLabels, APEX_PREFIX, descendantIds as apexDescendantIds } from
 import { inFlight } from './core/in-flight.mjs';
 import { appendEvent, ENTITY_KINDS, EVENT_OPS } from './core/event-log.mjs';
 import { KIND_DECLARATIONS, PROJECTED_TYPES, divergence } from './core/kind-registry.mjs';
-import { SHAPE_QUERY, withObjectShapes } from './core/predicate-shapes.mjs';
+import { SHAPE_QUERY, withObjectShapes, withSnapshotShapes } from './core/predicate-shapes.mjs';
 import { shortenTypeIri, PERSON_IRI_BASE } from './core/jsonld.mjs';
 // #805 — the boot migration's inputs (the live flat sources) and its builder.
 import { readPool, recentWhispers, DEFAULT_POOL, poolFilePath, whisperStateFilePath } from './whisper-store.mjs';
@@ -283,6 +283,12 @@ const PROJECT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const BOARD_DATA_FILE = process.env.SCRUM_BOARD_FILE || path.join(process.env.SCRUM_DATA_DIR || PROJECT_DIR, 'board-data.json');
 const DATA_DIR = process.env.SCRUM_DATA_DIR || path.dirname(BOARD_DATA_FILE);
 setCursorsDataDir(DATA_DIR);   // #1762 S4 — a relocated cursors.json in the data folder is THE lane state once it exists
+// #2362 — the precomputed predicate profile, ONE FACT ONE HOME (9f3f7c06):
+// the producer (scripts/predicate-profiles.py, scheduled) writes this snapshot under
+// the board's state dir with measuredAt + commitSeq; the endpoint serves it and the
+// live per-request census is the bootstrap path only, never consulted when this
+// exists. SCRUM_PREDICATE_PROFILES_FILE overrides the default for tests.
+const PREDICATE_PROFILES_FILE = process.env.SCRUM_PREDICATE_PROFILES_FILE || path.join(DATA_DIR, 'predicate-profiles.json');
 setCursorsOwnedFile(process.env.SCRUM_CURSORS_FILE || null);   // #1762 S4 v1.1 A3 — configured ownership: the only state, never a fallback
 // the event log and the misses log are named for the board file's IDENTITY (#669: two boards never share a log). Its basename
 // suffices only when the board lives IN the data folder (two files in one folder cannot share a name); a board kept elsewhere
@@ -3811,6 +3817,25 @@ async function handleRegisterPredicate(req, res) {
   }
 }
 
+/**
+ * #2362 — read the precomputed predicate profile (one fact one home).
+ * Returns null when the producer has not written it yet (the live census is the
+ * bootstrap path then); throws on a file that exists but is unreadable or
+ * malformed — a broken producer must fail loud, never fall back silently.
+ */
+function readPredicateProfiles() {
+  if (!fs.existsSync(PREDICATE_PROFILES_FILE)) return null;
+  try {
+    const snap = JSON.parse(fs.readFileSync(PREDICATE_PROFILES_FILE, 'utf8'));
+    if (!snap || typeof snap.predicates !== 'object' || snap.predicates === null) {
+      throw Object.assign(new Error(`the profile snapshot at ${PREDICATE_PROFILES_FILE} has no predicates object`), { code: 'PROFILE_MALFORMED' });
+    }
+    return snap;
+  } catch (e) {
+    throw Object.assign(new Error(`the profile snapshot at ${PREDICATE_PROFILES_FILE} is unreadable: ${e.message}`), { code: e.code ?? 'PROFILE_UNREADABLE' });
+  }
+}
+
 async function handleListPredicates(req, res) {
   const q = parseQuery(req.url);
   // #1645 2a — with the collections unit holding predicates, the definitions are the executor's: the board document
@@ -3839,26 +3864,59 @@ async function handleListPredicates(req, res) {
   // store); the definitions alone are the cheap common case. A seat that got
   // a clean zero from the right predicate needs this and nothing else.
   if (q.shapes === 'true' || q.shapes === '1') {
+    // #2362 — ONE FACT ONE HOME (9f3f7c06): the precomputed profile is the
+    // producer. When the snapshot exists, it is served (with its measuredAt and
+    // commitSeq) and the live census is NEVER consulted — the two cannot drift by
+    // construction. The live census below is the bootstrap path for a world whose
+    // producer has not run once yet.
+    let snapshot = null;
     try {
-      // #1645 — sampled from the executor's PUBLIC dataset, never the in-process copy
-      const executorUrl = process.env.SCRUM_GRAPH_EXECUTOR_URL;
-      if (!executorUrl) throw Object.assign(new Error('this process has no SCRUM_GRAPH_EXECUTOR_URL'), { code: 'SOURCE_UNAVAILABLE' });
-      const { queryGraphExecutor } = await loadGraphModules();
-      const sampled = await queryGraphExecutor(executorUrl, SHAPE_QUERY, { limit: 5000 });
-      // A named lookup reaches the whole emitted vocabulary; an unnamed list
-      // stays the curated registry, because ~190 predicates would spend a small
-      // model's entire budget on a directory it did not ask for.
-      out = withObjectShapes(out, sampled?.rows ?? [], { includeUnregistered: Boolean(wantName) });
-      if (wantName) out = out.filter((p) => p.name === wantName);
+      snapshot = readPredicateProfiles();
     } catch (e) {
-      // ⛔ FAIL LOUD, NOT SILENT. A shapes request that quietly returns
-      // definitions-without-shapes is indistinguishable from a registry that
-      // has none — which is the confusion this card exists to end.
+      // ⛔ a BROKEN producer fails loud; it must never silently fall back to a
+      // second source of the same fact
       return sendJSON(res, 503, {
         error: `object shapes are unavailable: ${e.message}`,
         code: e.code ?? 'SHAPES_UNAVAILABLE',
         means: 'the definitions were NOT returned, because a shapeless answer to a shapes request reads as "this predicate has no shape"',
       });
+    }
+    if (snapshot) {
+      try {
+        out = withSnapshotShapes(out, snapshot, { includeUnregistered: Boolean(wantName) });
+        if (wantName) out = out.filter((p) => p.name === wantName);
+      } catch (e) {
+        // ⛔ FAIL LOUD, NOT SILENT. A shapes request that quietly returns
+        // definitions-without-shapes is indistinguishable from a registry that
+        // has none — which is the confusion this card exists to end.
+        return sendJSON(res, 503, {
+          error: `object shapes are unavailable from the profile: ${e.message}`,
+          code: e.code ?? 'SHAPES_UNAVAILABLE',
+          means: 'the definitions were NOT returned, because a shapeless answer to a shapes request reads as "this predicate has no shape"',
+        });
+      }
+    } else {
+      try {
+        // #1645 — sampled from the executor's PUBLIC dataset, never the in-process copy
+        const executorUrl = process.env.SCRUM_GRAPH_EXECUTOR_URL;
+        if (!executorUrl) throw Object.assign(new Error('this process has no SCRUM_GRAPH_EXECUTOR_URL'), { code: 'SOURCE_UNAVAILABLE' });
+        const { queryGraphExecutor } = await loadGraphModules();
+        const sampled = await queryGraphExecutor(executorUrl, SHAPE_QUERY, { limit: 5000 });
+        // A named lookup reaches the whole emitted vocabulary; an unnamed list
+        // stays the curated registry, because ~190 predicates would spend a small
+        // model's entire budget on a directory it did not ask for.
+        out = withObjectShapes(out, sampled?.rows ?? [], { includeUnregistered: Boolean(wantName) });
+        if (wantName) out = out.filter((p) => p.name === wantName);
+      } catch (e) {
+        // ⛔ FAIL LOUD, NOT SILENT. A shapes request that quietly returns
+        // definitions-without-shapes is indistinguishable from a registry that
+        // has none — which is the confusion this card exists to end.
+        return sendJSON(res, 503, {
+          error: `object shapes are unavailable: ${e.message}`,
+          code: e.code ?? 'SHAPES_UNAVAILABLE',
+          means: 'the definitions were NOT returned, because a shapeless answer to a shapes request reads as "this predicate has no shape"',
+        });
+      }
     }
   }
   sendJSON(res, 200, out);
