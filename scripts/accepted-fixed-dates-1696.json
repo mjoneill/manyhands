@@ -281,7 +281,7 @@
     "2026-08-01T00:00:00.000Z",
     "2026-08-02T00:00:00.000Z"
    ],
-   "fingerprint": "68a4e8074a210946",
+   "fingerprint": "df4604afa77e9ecd",
    "reason": "claimedAt is a fixed date in the past. The product windows on a claim's age are monotone, 'older than N hours means stale' (core/in-flight.mjs, core/stale-claims.mjs), and no upper bound on a claim's age was found, so an old fixed claim cannot cross a window by time passing. Read as a group on 2026-10-15 (#1696), not line by line."
   },
   {
