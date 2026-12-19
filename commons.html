@@ -46,7 +46,7 @@
   header { padding-bottom:14px; border-bottom:1px solid var(--line); }
   /* #496: the four repeated 860px container widths are gone — [data-page-shell]
      owns page width, and the nav's placement is the shell's, not this page's. */
-  .head-row { display:flex; align-items:baseline; gap:12px; }
+  .head-row { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; row-gap:6px; }
   .delivery-status { color:var(--muted); font-size:12px; white-space:nowrap; }  /* #303-7 */
   h1 { font:600 24px var(--serif); margin:0; }
 
@@ -129,7 +129,7 @@
  <div data-page-shell>
   <div class="shell-head"><a href="/" data-product-mark title="manyhands — the board"><span class="mark-glyph">◆</span>manyhands</a><div id="app-nav"></div></div>
   <header>
-    <div class="head-row"><h1 id="title">💬 Commons</h1><span id="delivery-status" class="delivery-status" title="Channel delivery status"></span><button id="blocked-toggle" class="blocked-toggle" title="Cards with an unresolved raised hand (a 🚧 post on the card), anywhere on the board">🚧 Raised hands · …</button><button id="talk-toggle" class="talk-toggle" type="button" title="#1401 — open a 1:1 with any seat about anything: a view of the room's stream filtered to one conversation. No card needed; the room can see it.">🗣 Talk with…</button><a id="back" class="scope-back" style="display:none"></a></div>
+    <div class="head-row"><h1 id="title">💬 Commons</h1><span id="delivery-status" class="delivery-status" title="Channel delivery status"></span><button id="blocked-toggle" class="blocked-toggle" title="Cards with an unresolved raised hand (a 🚧 post on the card), anywhere on the board">🚧 Raised hands · …</button><button id="full-posts-toggle" class="talk-toggle" type="button" style="display:none" aria-pressed="false" title="#2427 — show card-attached posts in full in the room instead of one-line pointers. Remembered in this browser.">Show card posts in full</button><button id="talk-toggle" class="talk-toggle" type="button" title="#1401 — open a 1:1 with any seat about anything: a view of the room's stream filtered to one conversation. No card needed; the room can see it.">🗣 Talk with…</button><a id="back" class="scope-back" style="display:none"></a></div>
     <form id="talk-form" class="talk-form" hidden>
       <label>with <select id="talk-with" name="with" required></select></label>
       <label>about <input id="talk-title" name="title" type="text" maxlength="120" placeholder="one line — the next sprint, a question, anything" required></label>
@@ -949,16 +949,43 @@
       // pointers. Resolve a card UUID → its #NNN + title via a lazily-built
       // index (cards fetched once; refreshed with the blocked poll).
       let cardIndex = new Map();
+      const cardLookups = new Map();   // #2427 — one in-flight GET per card id
+      const cardMisses = new Set();    // #2427 — a 404 is remembered too: no repeated fetch on every render
       async function buildCardIndex() {
         try {
           const cards = await fetchCardSummaries();   // #209 — summary, paged, never the 8.5 MB bare read
           cardIndex = new Map(cards.map((c) => [c.id, c]));
         } catch (_) { /* keep last */ }
       }
+      const pointerLabel = (c) => `#${c.shortId} «${c.title}» — conversation updated`;
+      // #2427 — a card filed after this page loaded is missing from the load-time
+      // index, so every pointer for it says a bare "card conversation updated".
+      // Fetch that one card once, cache it, and re-label any pointer rows in place.
+      function relabelPointers(cardId) {
+        const c = cardIndex.get(cardId);
+        if (!c) return;
+        for (const row of viewEl.querySelectorAll('.cv-pointer')) {
+          if (row.dataset.cardId !== cardId) continue;
+          const link = row.querySelector('.cv-pointer-link');
+          if (link) link.textContent = '💬 ' + pointerLabel(c);
+        }
+      }
+      function ensureCardSummary(cardId) {
+        if (!cardId || cardIndex.has(cardId) || cardLookups.has(cardId) || cardMisses.has(cardId)) return;
+        const p = fetch('/api/cards/' + encodeURIComponent(cardId))
+          .then((r) => r.ok ? r.json() : null)
+          .then((c) => {
+            if (c && c.id && c.shortId != null) { cardIndex.set(cardId, c); relabelPointers(cardId); }
+            else cardMisses.add(cardId);
+          })
+          .catch(() => { cardMisses.add(cardId); })
+          .finally(() => { cardLookups.delete(cardId); });
+        cardLookups.set(cardId, p);
+      }
       const attachedPointer = node ? undefined : (msg) => {
         const c = cardIndex.get(msg.attachedTo);
-        const label = c ? `#${c.shortId} «${c.title}» — conversation updated`
-                        : 'card conversation updated';
+        if (!c) ensureCardSummary(msg.attachedTo);
+        const label = c ? pointerLabel(c) : 'card conversation updated';
         return { label, href: 'commons.html?node=' + encodeURIComponent(msg.attachedTo) };
       };
       if (!node) await buildCardIndex();
@@ -983,6 +1010,9 @@
       }
       let groomCard = null;
       let cardFull = null;
+      const CARD_POSTS_FULL_KEY = 'manyhands.commons.cardPostsInFull';
+      let cardPostsInFull = false;
+      try { cardPostsInFull = localStorage.getItem(CARD_POSTS_FULL_KEY) === '1'; } catch (_) { /* fine */ }
       if (node) {
         try { const r = await fetch('/api/cards/' + encodeURIComponent(node)); if (r.ok) { const c = await r.json(); if (c && c.shortId != null) { groomCard = { id: c.id, shortId: c.shortId }; cardFull = c; } } } catch { /* a thread on a non-card node has no ruling affordance */ }
       }
@@ -1080,9 +1110,26 @@
         leading,                          // #1391
         placeholder: talk ? `Say something to ${talk.with} — the room can read it` : (node ? (groom ? 'Ask the PO — what do you need to know to start?' : 'Add to this discussion…') : 'Say something to the room…'),
         attachedPointer,                 // #294 — pointer-collapse in the unscoped room
+        cardPostsInFull,                 // #2427 — remembered "show card posts in full" switch
         onMessages: (msgs) => { _lastMessages = msgs; updateConstellation(msgs); anchorToPlace(); }, // presence pulse · #517 arrive where the reader was
         onSolo: reflectSolo,             // presence — sync the constellation to the soloed mind
       });
+      // #2427 — the room-level "show card posts in full" switch, remembered per browser.
+      const fullPostsToggle = document.getElementById('full-posts-toggle');
+      if (fullPostsToggle && !node) {
+        fullPostsToggle.style.display = '';
+        const paintFull = (on) => {
+          fullPostsToggle.textContent = on ? 'Show card posts as pointers' : 'Show card posts in full';
+          fullPostsToggle.setAttribute('aria-pressed', String(on));
+        };
+        paintFull(cardPostsInFull);
+        fullPostsToggle.addEventListener('click', () => {
+          cardPostsInFull = !cardPostsInFull;
+          try { localStorage.setItem(CARD_POSTS_FULL_KEY, cardPostsInFull ? '1' : '0'); } catch (_) { /* fine */ }
+          view.setCardPostsInFull(cardPostsInFull);
+          paintFull(cardPostsInFull);
+        });
+      }
       // #1391 — before the first post: what posting here DOES, and who it wakes —
       // the PO from the board (declaration first, roster fallback), never a name typed here.
       if (groomCard) {

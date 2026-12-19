@@ -172,6 +172,7 @@ export function mountConversationView(opts = {}) {
     pollMs = 5000,
     fetchImpl,
     attachedPointer,   // #294 — (msg) => {label, href, preview} | null; collapse card-attached posts to a pointer
+    cardPostsInFull = false,   // #2427 — render card-attached posts in full instead of pointers (room-level toggle)
     onMessages,        // presence — called with the full message list after each load/poll (constellation feed)
     onSolo,            // presence — called with the soloed author key (or null) whenever it changes
     // #1368 — GROOMING. A card's thread the PO answers in, on the record.
@@ -198,6 +199,8 @@ export function mountConversationView(opts = {}) {
   let lastTs = null;
   let timer = null;
   let pending = [];   // #238 — uploaded-but-not-yet-sent attachments
+  let showFullCardPosts = !!cardPostsInFull;   // #2427 — the room-level "show card posts in full" switch
+  const expandedPosts = new Set();              // #2427 — pointer rows opened in place (survive a re-render)
   let held = [];      // #1648 — files a RETRYABLE refusal kept for Retry: { name, mime, data, reason }
   let attachStatusEl = null;   // #1648 — the composer's non-modal notice line (a native dialog freezes the page for an agent)
   let uploading = [];   // #1648 — files whose upload request has not settled yet (a first upload or a Retry): not held, not landed
@@ -373,12 +376,14 @@ export function mountConversationView(opts = {}) {
     return link;
   }
 
-  function messageNode(c) {
+  function messageNode(c, { inline = false } = {}) {
     // #294 — a card-attached post in an UNSCOPED feed renders as a compact
     // pointer to that card's thread, not a full message (keeps parallel
     // card-topics from braiding into the main room). Only when attachedPointer
     // is provided AND this message is attached to something.
-    if (attachedPointer && c.attachedTo) {
+    // #2427 — an opened pointer (inline) or the room-level "show in full"
+    // switch renders the same full node a room post gets.
+    if (!inline && !showFullCardPosts && attachedPointer && c.attachedTo) {
       const info = attachedPointer(c);
       if (info) return pointerNode(c, info);
     }
@@ -508,17 +513,58 @@ export function mountConversationView(opts = {}) {
 
   // #294 — one compact line: "💬 <label> — <author>: <preview> →" linking to
   // the card's thread. Built from text-nodes + one <a> (no innerHTML → XSS-safe).
+  // #2427 — clicking the row (or its ▸) unfolds the full post in place, built
+  // by the same messageNode path as any room post; clicking again folds it
+  // back. The card link stays a secondary action. No renderAll, so the feed's
+  // scroll position does not move.
   function pointerNode(c, info) {
+    const wrap = el('div', 'cv-pointer-wrap');
+    wrap.dataset.id = c.id;
     const row = el('div', 'cv-pointer');
     row.dataset.id = c.id;
+    row.dataset.cardId = c.attachedTo || '';   // #2427 — a late card lookup can re-label this row in place
+    const toggle = el('button', 'cv-pointer-toggle');
+    toggle.type = 'button';
     const link = doc.createElement('a');
     link.className = 'cv-pointer-link';
     link.href = info.href || '#';
     link.textContent = '💬 ' + (info.label || 'conversation');
+    row.appendChild(toggle);
     row.appendChild(link);
     const rest = ' — ' + (c.author || 'someone') + ': ' + oneLine(info.preview ?? c.body ?? '');
     row.appendChild(doc.createTextNode(rest));   // text-node — no XSS
-    return row;
+    let detail = null;
+    const paint = () => {
+      const open = expandedPosts.has(c.id);
+      if (open && !detail) {
+        detail = el('div', 'cv-pointer-full');
+        detail.appendChild(messageNode(c, { inline: true }));
+        wrap.appendChild(detail);
+      } else if (!open && detail) {
+        detail.remove();
+        detail = null;
+      }
+      wrap.classList.toggle('cv-pointer-open', open);
+      toggle.textContent = open ? '▾' : '▸';
+      toggle.title = open ? 'Collapse this post' : 'Read this post here — no need to leave the room';
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? 'Collapse this post' : 'Expand this post');
+    };
+    toggle.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (expandedPosts.has(c.id)) expandedPosts.delete(c.id); else expandedPosts.add(c.id);
+      paint();
+    });
+    row.addEventListener('click', (e) => {
+      if (e.target && e.target.closest && e.target.closest('a')) return;   // the card link is still a link
+      e.preventDefault();
+      if (expandedPosts.has(c.id)) expandedPosts.delete(c.id); else expandedPosts.add(c.id);
+      paint();
+    });
+    wrap.appendChild(row);
+    paint();
+    return wrap;
   }
   function oneLine(s) {
     const t = String(s).replace(/\s+/g, ' ').trim();
@@ -1138,6 +1184,17 @@ export function mountConversationView(opts = {}) {
     refresh: load,
     solo,                       // presence — solo a mind's voice (key | null)
     get soloed() { return authorSolo; },
+    // #2427 — the room-level "show card posts in full" toggle. Re-renders and
+    // restores the feed's scrollTop so the reader does not jump to the bottom.
+    setCardPostsInFull(on) {
+      const next = !!on;
+      if (next === showFullCardPosts) return;
+      showFullCardPosts = next;
+      const prevTop = feed.scrollTop;
+      renderAll();
+      feed.scrollTop = prevTop;
+    },
+    get cardPostsInFull() { return showFullCardPosts; },
     destroy() {
       if (timer != null) timer.stop();
       timer = null;

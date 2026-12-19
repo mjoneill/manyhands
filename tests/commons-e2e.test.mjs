@@ -569,6 +569,137 @@ test('#294 unscoped commons collapses card-attached posts to pointers; the scope
   }, { server: { board: threadBoard }, launch: { headless: 'new' } });
 });
 
+test('#2427 a pointer row unfolds the full post in place; clicking again folds it; scrollTop does not move', async () => {
+  const many = Array.from({ length: 30 }, (_, i) =>
+    msg('f' + i, 'floating line ' + i + ' to make the feed long enough to scroll', 'alex', null, 2));
+  const board2427 = {
+    cards: [card('k', 5, 'The Card')],
+    columns: [{ id: 'backlog', name: 'Backlog', order: 0 }],
+    conversations: [
+      ...many,
+      msg('a1', '**thread** talk on the card — the full body that the pointer only previews', 'nova', 'k', 30),
+    ],
+    nextShortId: 6,
+  };
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await browser.newPage();
+    await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.cv-pointer', { timeout: 5000 });
+
+    // Put the feed somewhere other than the bottom: expanding must not move it.
+    const before = await page.evaluate(() => {
+      const feed = document.querySelector('.cv-feed');
+      feed.scrollTop = 40;
+      return { top: feed.scrollTop, h: feed.scrollHeight, ch: feed.clientHeight };
+    });
+    assert.ok(before.h > before.ch, 'fixture feed is scrollable');
+    assert.equal(before.top, 40, 'precondition: the feed is not at the bottom');
+
+    await page.evaluate(() => document.querySelector('.cv-pointer').click());
+    await page.waitForSelector('.cv-pointer-full .cv-msg-body', { timeout: 3000 });
+    const open = await page.evaluate(() => {
+      const feed = document.querySelector('.cv-feed');
+      const body = document.querySelector('.cv-pointer-full .cv-msg-body');
+      return {
+        top: feed.scrollTop,
+        text: body.textContent,
+        bold: body.querySelector('strong')?.textContent || null,
+        expanded: document.querySelector('.cv-pointer-toggle').getAttribute('aria-expanded'),
+        href: document.querySelector('.cv-pointer-link').getAttribute('href'),
+      };
+    });
+    assert.equal(open.top, 40, 'expanding a pointer leaves the feed scrollTop unchanged');
+    assert.ok(open.text.includes('the full body that the pointer only previews'), 'the full post is shown, not the 90-char preview');
+    assert.equal(open.bold, 'thread', 'the expanded body goes through the same markdown renderer as room posts');
+    assert.equal(open.expanded, 'true');
+    assert.equal(open.href, 'commons.html?node=k', 'the card link stays a secondary action');
+
+    await page.evaluate(() => document.querySelector('.cv-pointer').click());
+    await page.waitForFunction(() => !document.querySelector('.cv-pointer-full'), { timeout: 3000 });
+    const after = await page.evaluate(() => ({
+      top: document.querySelector('.cv-feed').scrollTop,
+      expanded: document.querySelector('.cv-pointer-toggle').getAttribute('aria-expanded'),
+    }));
+    assert.equal(after.top, 40, 'collapsing a pointer leaves the feed scrollTop unchanged');
+    assert.equal(after.expanded, 'false');
+  }, { server: { board: board2427 }, launch: { headless: 'new' } });
+});
+
+test('#2427 a pointer for a card filed after page load fetches that card once and shows its #NNN', async () => {
+  const boardLate = {
+    cards: [card('k', 5, 'The Card')],
+    columns: [{ id: 'backlog', name: 'Backlog', order: 0 }],
+    conversations: [msg('a1', 'an earlier card post', 'nova', 'k', 2)],
+    nextShortId: 6,
+  };
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await browser.newPage();
+    const cardGets = [];
+    page.on('request', (req) => {
+      const u = new URL(req.url());
+      if (req.method() === 'GET' && /^\/api\/cards\/[^/]+$/.test(u.pathname)) cardGets.push(u.pathname);
+    });
+    await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.cv-pointer', { timeout: 5000 });
+
+    // A card and post created while the page is open: missing from its load-time index.
+    const made = await page.evaluate(async () => {
+      const r = await fetch('/api/cards', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Late Card', createdBy: 'sage' }),
+      });
+      const c = await r.json();
+      const p = await fetch('/api/conversations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: 'a late card post', author: 'nova', attachedTo: c.id }),
+      });
+      return { id: c.id, shortId: c.shortId, postOk: p.ok };
+    });
+    assert.ok(made.postOk, 'late post created');
+    await page.waitForFunction((id) => !!document.querySelector(`.cv-pointer[data-card-id="${id}"]`), { timeout: 10000 }, made.id);
+    await page.waitForFunction((shortId) => {
+      const row = [...document.querySelectorAll('.cv-pointer')].find((r) => (r.textContent || '').includes('#' + shortId));
+      return !!row;
+    }, { timeout: 5000 }, made.shortId);
+    const late = await page.evaluate((id) => {
+      const row = document.querySelector(`.cv-pointer[data-card-id="${id}"]`);
+      return { text: row.querySelector('.cv-pointer-link').textContent };
+    }, made.id);
+    assert.ok(late.text.includes('#' + made.shortId) && late.text.includes('Late Card'), 'the late card row names its #NNN and title: ' + late.text);
+    assert.equal(cardGets.filter((p) => p.includes(made.id)).length, 1, 'exactly one GET for the missing card');
+  }, { server: { board: boardLate }, launch: { headless: 'new' } });
+});
+
+test('#2427 the room-level "show card posts in full" toggle persists across reload', async () => {
+  const boardToggle = {
+    cards: [card('k', 5, 'The Card')],
+    columns: [{ id: 'backlog', name: 'Backlog', order: 0 }],
+    conversations: [msg('a1', 'card post body that should show in full', 'nova', 'k', 2)],
+    nextShortId: 6,
+  };
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await browser.newPage();
+    await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.cv-pointer', { timeout: 5000 });
+    await page.waitForSelector('#full-posts-toggle', { timeout: 3000 });
+
+    await page.evaluate(() => document.querySelector('#full-posts-toggle').click());
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.cv-msg-body')].some((e) => e.textContent.includes('should show in full')),
+      { timeout: 3000 },
+    );
+    assert.equal((await page.$$('.cv-pointer')).length, 0, 'pointers are replaced by full posts when the toggle is on');
+
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.cv-msg-body')].some((e) => e.textContent.includes('should show in full')),
+      { timeout: 5000 },
+    );
+    assert.equal((await page.$$('.cv-pointer')).length, 0, 'the toggle is remembered across reload');
+    assert.equal(await page.$eval('#full-posts-toggle', (e) => e.getAttribute('aria-pressed')), 'true');
+  }, { server: { board: boardToggle }, launch: { headless: 'new' } });
+});
+
 test('commons.html: the raised-hands panel is a registry of open asks (who · ask · card), clearable', async () => {
   const blockedBoard = {
     cards: [

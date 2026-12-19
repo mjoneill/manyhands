@@ -50,6 +50,12 @@
 .cv-pointer { padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-pointer-link { color: var(--link); text-decoration: none; font-weight: 500; }
 .cv-pointer-link:hover { text-decoration: underline; }
+/* #2427 — the pointer is also a per-message expander: ▸ opens the full post in place */
+.cv-pointer { cursor: pointer; }
+.cv-pointer-toggle { background: none; border: 0; padding: 0 4px 0 0; margin: 0; color: var(--muted); font: inherit; cursor: pointer; line-height: 1; }
+.cv-pointer-toggle:hover { color: var(--ink); }
+.cv-pointer-wrap.cv-pointer-open > .cv-pointer { border-bottom-color: transparent; cursor: default; }
+.cv-pointer-full { padding: 0 0 4px 14px; border-bottom: 1px solid var(--line); }
 .cv-msg-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
 .cv-msg-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; background: var(--mind, var(--muted)); box-shadow: 0 0 8px var(--mind, transparent); }
 .cv-msg-author { color: var(--mind, var(--accent)); font-weight: 600; font-size: 13px; }
