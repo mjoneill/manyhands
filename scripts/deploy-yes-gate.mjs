@@ -15,6 +15,7 @@
  *
  *   node scripts/deploy-yes-gate.mjs ask    --api URL --card N --sha <40 hex> --deployer SEAT --by WHO   (#2337: opens the ask)
  *   node scripts/deploy-yes-gate.mjs give   --api URL --card N --sha <40 hex> --by WHO   (#2337: answers it; never the deployer)
+ *        and records on the cleared blocker what that deploy will restart, live → sha (#2477; [--repo DIR], default this clone)
  *   node scripts/deploy-yes-gate.mjs claim  --api URL --card N --sha <40 hex> --by WHO   → prints the run id
  *   node scripts/deploy-yes-gate.mjs settle --api URL --run ID --state S --by WHO [--note TEXT]
  *   node scripts/deploy-yes-gate.mjs bootstrap-claim  --api URL --card N --sha <40 hex> --by WHO --clone DIR --serve DIR --claims-dir DIR
@@ -164,8 +165,28 @@ export async function askDeploy({ api, card, sha, deployer, by, note, fetchImpl 
   return { stored, already: false };
 }
 
+const GATE_REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * #2477 — what this deploy will restart, for live → `sha`, as the cleared yes records it. Always returns a line: a plan
+ * it can't compute says `unknown (why)`. That is never a refusal (the yes is the giver's call, not this line's), and
+ * never a guess: an ask sha this repo doesn't hold would read as "everything changed", so it's named instead.
+ */
+export async function restartPlanNote({ api, sha, repo = GATE_REPO, readLive, fetchImpl = fetch }) {
+  let live;
+  try {
+    live = readLive ? await readLive() : (await call(api, 'GET', '/api/version', undefined, fetchImpl)).json?.sha;
+    if (typeof live !== 'string' || !/^[0-9a-f]{40}$/.test(live)) throw new Error(`/api/version gave no full sha (${JSON.stringify(live)})`);
+  } catch (e) { return `plan: unknown (live sha unreadable: ${e?.message ?? e})`; }
+  const r = spawnSync('git', ['-C', repo, 'cat-file', '-e', `${sha}^{commit}`], { stdio: 'ignore' });
+  if (r.status !== 0) return `plan: unknown (${sha.slice(0, 8)} is not in ${repo}; git fetch there, then compute it)`;
+  // Loaded here, not at the top: `claim` (every deploy's gate) must not depend on the planner's file.
+  try { const { planLine } = await import('./deploy-restart-plan.mjs'); return `plan: ${planLine(repo, live, sha)}`; }
+  catch (e) { return `plan: unknown (${e?.message ?? e})`; }
+}
+
 /** Give the yes. Resolves { stored, already }; rejects BAD_INPUT, NO_CARD, NO_ASK, NOT_A_SEAT_ASK, SELF_APPROVED, CANNOT_TELL, WRITE_FAILED or NOT_STORED. */
-export async function giveDeploy({ api, card, sha, by, note, fetchImpl = fetch }) {
+export async function giveDeploy({ api, card, sha, by, note, repo, readLive, fetchImpl = fetch }) {
   checkInput({ card, sha, by });
   const digest = deployDigest(sha);
   const all = await readPermissions(api, card, fetchImpl, `no yes was given for ${digest}`);
@@ -188,7 +209,13 @@ export async function giveDeploy({ api, card, sha, by, note, fetchImpl = fetch }
     throw new GateRefused('SELF_APPROVED', `the ask for ${digest} on card #${card} is of anyone but ${ask.anyoneBut}, and ${by}${by === ask.anyoneBut ? ' is' : ' is one seat with'} ${ask.anyoneBut}: `
       + 'a seat does not approve its own deploy. Another seat (the reviewer of this sha) gives it.');
   }
-  await writeBlocker(api, card, by, { anyoneBut: ask.anyoneBut, kind: 'permission', status: 'cleared', object: digest, ...(note ? { note } : {}) }, fetchImpl);
+  // #2477 — the yes carries what the deploy will restart, so "is this the rest=1 run?" is read off the blocker
+  const plan = await restartPlanNote({ api, sha, repo, readLive, fetchImpl });
+  // A giver's note replaces the ask's (as before #2477); with none, the asker's note stays: it often says what the
+  // deploy restarts or why, and writing only the plan would erase it. Either way the plan line is appended.
+  const kept = note || (typeof ask.note === 'string' ? ask.note : '');
+  const fullNote = kept ? `${kept} · ${plan}` : plan;
+  await writeBlocker(api, card, by, { anyoneBut: ask.anyoneBut, kind: 'permission', status: 'cleared', object: digest, note: fullNote }, fetchImpl);
   // read back THE entry written (same key), so an earlier yes for this digest under another key cannot stand in for it
   const stored = (await readPermissions(api, card, fetchImpl, `whether the yes for ${digest} was stored is unknown`))
     .find((b) => b.anyoneBut === ask.anyoneBut && b.status === 'cleared' && String(b.object) === digest && b.recordedBy);
@@ -342,7 +369,7 @@ async function main(argv) {
     if (verb === 'ask' || verb === 'give') {
       const r = verb === 'ask'
         ? await askDeploy({ api: need('api'), card: need('card'), sha: need('sha'), deployer: need('deployer'), by: need('by'), note: a.note })
-        : await giveDeploy({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by'), note: a.note });
+        : await giveDeploy({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by'), note: a.note, ...(a.repo ? { repo: a.repo } : {}) });
       if (r.already) process.stderr.write(`· already ${verb === 'ask' ? 'asked' : 'given'}: nothing written\n`);
       process.stdout.write(`${describeBlocker(r.stored)}\n`);
       return 0;

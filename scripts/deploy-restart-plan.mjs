@@ -119,12 +119,11 @@ export function gitReader(repo, sha, { maxBuffer = GIT_SHOW_MAX_BUFFER } = {}) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const [repo, prev, next] = process.argv.slice(2);
-  if (!repo || !prev || !next) {
-    console.error('usage: deploy-restart-plan.mjs <repo-dir> <prev-sha|-> <new-sha>');
-    process.exit(2);
-  }
+/**
+ * The one line deploy.sh prints as `↻ restart plan: …`, for `prev` (the served sha, or '-') → `next`. #2477: clearing a
+ * deploy yes records this same line, so the PO never runs the plan by hand, and the two can't disagree.
+ */
+export function planLine(repo, prev, next) {
   let changed = null;
   if (prev !== '-') {
     try { execFileSync('git', ['-C', repo, 'cat-file', '-e', `${prev}^{commit}`], { stdio: 'ignore' }); changed = gitChanged(repo, prev, next); }
@@ -132,5 +131,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   const plan = restartPlan({ changed, readFile: gitReader(repo, next) });
   const r = (x) => (x == null ? '-' : x);
-  process.stdout.write(`rest=${plan.rest ? 1 : 0} mcp=${plan.mcp ? 1 : 0} reason.rest=${r(plan.reason.rest)} reason.mcp=${r(plan.reason.mcp)} prev=${plan.unknown ? 'unknown' : prev} changed=${changed ? changed.length : '-'}\n`);
+  return `rest=${plan.rest ? 1 : 0} mcp=${plan.mcp ? 1 : 0} reason.rest=${r(plan.reason.rest)} reason.mcp=${r(plan.reason.mcp)} prev=${plan.unknown ? 'unknown' : prev} changed=${changed ? changed.length : '-'}`;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const [repo, prev, next] = process.argv.slice(2);
+  if (!repo || !prev || !next) {
+    console.error('usage: deploy-restart-plan.mjs <repo-dir> <prev-sha|-> <new-sha>');
+    process.exit(2);
+  }
+  process.stdout.write(`${planLine(repo, prev, next)}\n`);
 }
