@@ -12505,16 +12505,19 @@ async function handleCreateCard(req, res) {
       // the card it is resolving, so a create cannot canonicalise against a
       // map that was replaced while this request was in flight.
       const card = createCardFromPayload(body, data.nextShortId, aliasMap(data));
+      // #2382/#2443 — who a born-in-Done stamp names: createdBy, else by (a REST caller's spelling). One `||` chain,
+      // so #1163 reads `by` as createdBy's fallback rather than a field card_create cannot send.
+      const createdStampBy = (typeof body.createdBy === 'string' && body.createdBy) || (typeof body.by === 'string' && body.by) || null;
       // #2382 — a card born in Done gets its escape stamped by the server.
       if (card.column === 'done' && card.doneWithout && typeof card.doneWithout === 'object') {
         card.doneWithout = { ...card.doneWithout,
-          recordedBy: (typeof body.createdBy === 'string' && body.createdBy) ? body.createdBy : (typeof body.by === 'string' && body.by) ? body.by : null,
+          recordedBy: createdStampBy,
           recordedAt: card.createdAt };
       }
       // #2443 — and its regression record, the same way.
       if (card.column === 'done' && card.regression && typeof card.regression === 'object') {
         card.regression = { ...card.regression,
-          recordedBy: (typeof body.createdBy === 'string' && body.createdBy) ? body.createdBy : (typeof body.by === 'string' && body.by) ? body.by : null,
+          recordedBy: createdStampBy,
           recordedAt: card.createdAt };
       }
       // #2112 slice 3 — a card born with a recorded clearing gets it stamped like any other write.
