@@ -1,0 +1,174 @@
+/**
+ * #2448 — `/goal` in the commons. The owner typed `/goal …` (12-19) and it landed as plain text: nothing recorded it,
+ * bound it to cards, or would report it met. Scoped to a human seat at first (12-19 12:57Z); a server rule, so it works
+ * from any client.
+ *
+ *   G1  THE RULE (pure): what counts as the command, who may set a goal, `status`, the empty command, the replay key.
+ *   G2  SET, document path: a human's `/goal <text>` creates ONE goal card (text verbatim, createdBy the author, the post
+ *       named), the post's answer names it, and replaying the flow on the same post returns the same card.
+ *   G3  NOT A HUMAN: the post is written as plain text, no card is created, and the answer carries the one-line note.
+ *   G4  STATUS: `/goal status` creates nothing and the board answers in the room with the open command goals.
+ *   G5  SET, graph path (the conversations and cards units on, as production runs): the same as G2.
+ *   G6  THE WAKE: the commons hook's block names the open command goals; a hand-made goal card and a Done one are not named.
+ *
+ * Synthetic seats only (ada is human, gizmo is an agent).
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { parseGoalCommand, goalRequestId, goalCardPayload, goalStatusBody, isCommandGoal } from '../core/goal-command.mjs';
+import { startRestServer, makeBoardFixture, PROJECT_DIR } from './helpers/harness.mjs';
+import { HAVE_PY } from './helpers/graph-executor-proc.mjs';
+import { wholeBoardWorld } from './helpers/whole-board-1645.mjs';
+
+const ROSTER = { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0', kind: 'human' }, gizmo: { name: 'Gizmo', glyph: 'g', color: '#c4a07c' } };
+const ROSTER_FILE = path.join(os.tmpdir(), `goal-2448-roster-${process.pid}.json`);
+fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: { ...ROSTER, board: { name: 'Board', glyph: 'o', color: '#8899aa', kind: 'system' } } }));
+process.once('exit', () => { try { fs.rmSync(ROSTER_FILE, { force: true }); } catch { /* best effort */ } });
+const SKIP_PY = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
+const HOOK = path.join(PROJECT_DIR, 'scripts', 'commons-hook.mjs');
+
+const call = async (base, method, route, payload) => {
+  const r = await fetch(`${base}${route}`, { method, headers: payload ? { 'content-type': 'application/json' } : {}, ...(payload ? { body: JSON.stringify(payload) } : {}), signal: AbortSignal.timeout(60000) });
+  const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch { /* not json */ }
+  return { status: r.status, text: t, json: j };
+};
+const cardsOf = async (base) => { const r = await call(base, 'GET', '/api/cards?limit=all'); assert.equal(r.status, 200, r.text.slice(0, 200)); return Array.isArray(r.json) ? r.json : r.json.cards; };
+const until = async (fn, ms = 8000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await new Promise((r) => setTimeout(r, 100)); } };
+
+test('G1 THE RULE', () => {
+  const p = (author, body) => parseGoalCommand({ author, body, roster: ROSTER });
+  assert.deepEqual(p('ada', '/goal ship the thing'), { kind: 'set', text: 'ship the thing' });
+  assert.deepEqual(p('ada', '  /GOAL   two\nlines  '), { kind: 'set', text: 'two\nlines' }, 'any case; leading and trailing space trimmed, inner text kept');
+  assert.deepEqual(p('Ada', '/goal x'), { kind: 'set', text: 'x' }, 'the author key is case-insensitive');
+  assert.deepEqual(p('ada', '/goal status'), { kind: 'status' });
+  assert.deepEqual(p('ada', '/goal  STATUS '), { kind: 'status' });
+  assert.deepEqual(p('ada', '/goal status of the build'), { kind: 'set', text: 'status of the build' }, 'only the bare word is the status request');
+  assert.equal(p('ada', '/goal').kind, 'note', 'nothing after it: a usage note');
+  assert.match(p('ada', '/goal   ').note, /needs the goal/);
+  for (const body of ['/goals x', 'my /goal x', '`/goal x`', 'goal x', '', '/goalpost x']) assert.equal(p('ada', body), null, `not the command: ${JSON.stringify(body)}`);
+  const n = p('gizmo', '/goal ship it');
+  assert.equal(n.kind, 'note', 'an agent seat may not set a goal');
+  assert.match(n.note, /human seat/);
+  assert.equal(p('nobody', '/goal x').kind, 'note', 'an author not on the roster may not either');
+  assert.equal(parseGoalCommand({ author: 'ada', body: '/goal x', roster: null }).kind, 'note', 'no roster: nobody is human');
+
+  assert.equal(goalRequestId('7b3ae975-1234-5abc-9def-0123456789ab'), 'goal-post-7b3ae975-1234-5abc-9def-0123456789ab');
+  assert.match(goalRequestId('x'.repeat(90)), /^[A-Za-z0-9-]{8,64}$/, 'always a valid requestId');
+  const card = goalCardPayload({ text: 'line one\nline two', author: 'ada', postId: 'p-1', createdAt: '2026-12-19T00:00:00Z' });
+  assert.equal(card.type, 'goal'); assert.equal(card.createdBy, 'ada'); assert.equal(card.requestId, goalRequestId('p-1'));
+  assert.equal(card.title, 'Goal: line one');
+  assert.ok(card.description.includes('> line one\n> line two'), 'the text verbatim, every line');
+  assert.ok(card.description.includes('p-1'), 'the post is named');
+  assert.ok(isCommandGoal({ type: 'goal', createRequestId: card.requestId }));
+  assert.ok(!isCommandGoal({ type: 'goal' }), 'a hand-made goal card is not a command goal');
+  assert.ok(!isCommandGoal({ type: 'task', createRequestId: card.requestId }));
+  const body = goalStatusBody([
+    { shortId: 9, type: 'goal', createRequestId: 'goal-post-b', title: 'Goal: b', column: 'in-progress' },
+    { shortId: 3, type: 'goal', createRequestId: 'goal-post-a', title: 'Goal: a', column: 'backlog' },
+    { shortId: 4, type: 'goal', createRequestId: 'goal-post-c', title: 'Goal: c', column: 'done' },
+    { shortId: 5, type: 'goal', title: 'hand-made', column: 'backlog' },
+  ]);
+  assert.ok(body.indexOf('#3') >= 0 && body.indexOf('#3') < body.indexOf('#9'), 'oldest first');
+  assert.ok(!body.includes('#4') && !body.includes('#5'), 'Done and hand-made goals are left out');
+  assert.match(goalStatusBody([]), /none/);
+  const blocked = goalStatusBody([{ shortId: 7, type: 'goal', createRequestId: 'goal-post-d', title: 'Goal: d', column: 'planned',
+    blockers: [{ card: 12, status: 'open' }, { person: 'ada', status: 'open', note: 'a call' }, { card: 13, status: 'cleared' }],
+    relationships: { blockedBy: [14] } }]);
+  assert.match(blocked, /#7 Goal: d \[planned\]/);
+  assert.ok(blocked.includes('#12') && blocked.includes('ada') && blocked.includes('#14'), `open blockers and blockedBy are named:\n${blocked}`);
+  assert.ok(!blocked.includes('#13'), 'a cleared blocker is not');
+});
+
+async function setFlow(base) {
+  const before = (await cardsOf(base)).length;
+  const post = await call(base, 'POST', '/api/conversations', { author: 'ada', body: '/goal 1 - finish it\n2 - ship it' });
+  assert.equal(post.status, 201, post.text);
+  assert.equal(post.json.body, '/goal 1 - finish it\n2 - ship it', 'the post itself is stored as typed');
+  assert.ok(post.json.goal && Number.isInteger(post.json.goal.shortId), `the answer names the goal card (${post.text.slice(0, 300)})`);
+  const cards = await cardsOf(base);
+  assert.equal(cards.length, before + 1, 'exactly one card was created');
+  assert.ok(cards.some((c) => c.shortId === post.json.goal.shortId), 'the named card is on the board');
+  const one = await call(base, 'GET', `/api/cards/${post.json.goal.shortId}`);
+  assert.equal(one.status, 200, one.text.slice(0, 200));
+  const g = one.json;
+  assert.equal(g.type, 'goal'); assert.equal(g.createdBy, 'ada');
+  assert.ok(g.description.includes('> 1 - finish it\n> 2 - ship it'), 'his words verbatim');
+  assert.ok(g.description.includes(post.json.id), 'linked to the post');
+  // Reopening the flow on the same post: the same card, not a second one.
+  const again = await call(base, 'POST', '/api/cards', goalCardPayload({ text: '1 - finish it\n2 - ship it', author: 'ada', postId: post.json.id }));
+  assert.equal(again.status, 200, again.text.slice(0, 300));
+  assert.equal(again.json.replayed, true);
+  assert.equal(again.json.shortId, g.shortId);
+  assert.equal((await cardsOf(base)).length, before + 1, 'still one card');
+  return g;
+}
+
+test('G2 SET, document path', async () => {
+  const s = await startRestServer({ board: makeBoardFixture({ conversations: [] }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  try { await setFlow(s.baseUrl); } finally { await s.stop(); }
+});
+
+test('G3 NOT A HUMAN: plain text, a note, no card', async () => {
+  const s = await startRestServer({ board: makeBoardFixture({ conversations: [] }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  try {
+    const before = (await cardsOf(s.baseUrl)).length;
+    const post = await call(s.baseUrl, 'POST', '/api/conversations', { author: 'gizmo', body: '/goal take over' });
+    assert.equal(post.status, 201, post.text);
+    assert.equal(post.json.goal, undefined);
+    assert.match(post.json.goalNote || '', /human seat/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await cardsOf(s.baseUrl)).length, before, 'no card');
+  } finally { await s.stop(); }
+});
+
+test('G4 STATUS: nothing created, the board answers in the room', async () => {
+  const s = await startRestServer({ board: makeBoardFixture({ conversations: [] }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  try {
+    const set = await call(s.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '/goal the first goal' });
+    assert.equal(set.status, 201, set.text);
+    const before = (await cardsOf(s.baseUrl)).length;
+    const st = await call(s.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '/goal status' });
+    assert.equal(st.status, 201, st.text);
+    assert.equal(st.json.goal, undefined, 'status creates nothing');
+    const answer = await until(async () => {
+      const r = await call(s.baseUrl, 'GET', '/api/conversations?attachedTo=null&limit=20');
+      return (r.json || []).find((p) => p.author === 'board' && /Open goals/.test(p.body));
+    });
+    assert.ok(answer, 'the board posted the status');
+    assert.ok(answer.body.includes(`#${set.json.goal.shortId}`), answer.body);
+    assert.equal((await cardsOf(s.baseUrl)).length, before, 'still no new card');
+  } finally { await s.stop(); }
+});
+
+test('G5 SET, graph path (units on, as production runs)', { skip: SKIP_PY, timeout: 240000 }, async () => {
+  const w = await wholeBoardWorld({ env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  try { await setFlow(w.rest.baseUrl); } finally { await w.stop(); }
+});
+
+test('G6 THE WAKE names the open command goals, and only those', async () => {
+  const hand = { id: 'u-h', shortId: 1, title: 'a hand-made goal', description: '', type: 'goal', labels: [], assignees: [], column: 'backlog', order: 1, createdAt: '2026-12-01T00:00:00.000Z', relationships: {} };
+  const s = await startRestServer({ board: makeBoardFixture({ cards: [hand], conversations: [], nextShortId: 2 }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  const state = path.join(os.tmpdir(), `goal-2448-hook-${process.pid}.json`);
+  try {
+    const open = await call(s.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '/goal keep this one open' });
+    const closed = await call(s.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '/goal this one gets done' });
+    assert.equal(open.status, 201, open.text); assert.equal(closed.status, 201, closed.text);
+    const mv = await call(s.baseUrl, 'PATCH', `/api/cards/${closed.json.goal.shortId}`, { column: 'done', by: 'gizmo', doneWithout: { demonstration: 'test fixture' } });
+    assert.equal(mv.status, 200, mv.text.slice(0, 300));
+    const r = spawnSync(process.execPath, [HOOK], { encoding: 'utf8', env: { ...process.env, SCRUM_BOARD_URL: s.baseUrl, SCRUM_COMMONS_HOOK_STATE: state } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('<commons-update'), 'a block was printed');
+    const at = r.stdout.indexOf('Open goals');
+    assert.ok(at >= 0, `the block has an open-goals section:\n${r.stdout}`);
+    const section = r.stdout.slice(at, r.stdout.indexOf('</commons-update>'));
+    assert.ok(section.includes(`#${open.json.goal.shortId} Goal: keep this one open`), `the open goal is named:\n${section}`);
+    assert.ok(!section.includes(`#${closed.json.goal.shortId} `), `the Done goal is not:\n${section}`);
+    assert.ok(!section.includes('#1 '), `the hand-made goal is not:\n${section}`);
+    const quiet = spawnSync(process.execPath, [HOOK], { encoding: 'utf8', env: { ...process.env, SCRUM_BOARD_URL: s.baseUrl, SCRUM_COMMONS_HOOK_STATE: state } });
+    assert.equal(quiet.stdout, '', 'a quiet turn still prints nothing at all');
+  } finally { fs.rmSync(state, { force: true }); await s.stop(); }
+});

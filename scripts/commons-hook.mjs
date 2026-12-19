@@ -79,6 +79,19 @@ function writeState(s) {
 // A post must not be able to end the block early or open a new one.
 const inert = (text) => String(text ?? '').replace(/<(\/?)commons-update/gi, '<$1commons-update​');
 
+// #2448 — the open goals the room's `/goal` command set, named in every block this prints (never on its own: a quiet
+// turn still prints nothing). A hand-made goal card is not one of them. A failed read leaves them out, never the posts.
+async function openGoals() {
+  try {
+    const r = await fetch(`${BOARD}/api/cards?type=goal&limit=all`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) return [];
+    const j = await r.json();
+    const cards = Array.isArray(j) ? j : (j.cards || []);
+    return cards.filter((c) => c && c.type === 'goal' && c.column !== 'done' && String(c.createRequestId || '').startsWith('goal-post-'))
+      .sort((a, b) => (a.shortId ?? 0) - (b.shortId ?? 0));
+  } catch { return []; }
+}
+
 const token = readToken();
 const state = readState();
 const url = `${BOARD}/api/conversations?attachedTo=null&since=${encodeURIComponent(state.since)}`;
@@ -117,6 +130,11 @@ if (posts.length) {
     if (!SEAT) lines.push('(No seat declared, so your own posts are included. Set SCRUM_COMMONS_HOOK_SEAT to your seat key to leave them out.)');
     if (others.length > shown.length) lines.push(`(${others.length - shown.length} older posts not shown.)`);
     for (const p of shown) lines.push(`[${p.createdAt}] ${inert(p.author)}: ${inert(p.body)}`);
+    const goals = await openGoals();
+    if (goals.length) {
+      lines.push('Open goals (set with `/goal`, not Done):');
+      for (const g of goals) lines.push(`  #${g.shortId} ${inert(g.title)} [${inert(g.column)}]`);
+    }
     lines.push('</commons-update>');
     process.stdout.write(lines.join('\n') + '\n');
   }

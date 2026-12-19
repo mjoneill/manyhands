@@ -1,0 +1,85 @@
+/**
+ * core/goal-command.mjs — #2448: `/goal` in the commons.
+ *
+ * A post whose body begins `/goal ` is a COMMAND when its author may set a goal, and plain text with a one-line note
+ * when they may not, so it is never silently ignored. Pure: the server decides what to write from what this returns.
+ *
+ *   /goal <text>     set a goal: the server creates a `goal` card holding <text> verbatim, linked to the post
+ *   /goal status     read only: the server answers with the open goals this command set
+ *   /goal            (nothing after it) a usage note, nothing written
+ *
+ * WHO MAY SET A GOAL: a seat the roster marks `kind: "human"` (the same test as browser sign-in, #1906). The owner
+ * scoped it that way at first (12-19 12:57Z), and today exactly one roster seat is human.
+ *
+ * ⚠️ THE AUTHOR IS TRUSTED, NOT PROVEN, until the credential door (#310 / #1343) runs `required`. A post's `author` is
+ * whatever the caller declared, so anything that can POST can name a human author and set a goal. That is no worse than
+ * every other write on the board today, but this rule KEYS on identity, so it says so here: once the door is required,
+ * key this on the authenticated principal instead of the declared author.
+ */
+import { isHumanSeat } from './browser-sessions.mjs';
+
+/** The replay key of the card a `/goal` post creates. Derived from the post alone, so re-running the flow on the same
+ *  post returns the same card (#1583's requestId replay) instead of a second one. Fits requestId's 8–64 [A-Za-z0-9-]. */
+export function goalRequestId(postId) {
+  const clean = String(postId ?? '').replace(/[^A-Za-z0-9-]/g, '');
+  return `goal-post-${clean}`.slice(0, 64);
+}
+/** True for a card this command created (and so for the wake's "open goals" line). Hand-made goal cards are not. */
+export const isCommandGoal = (card) => !!card && card.type === 'goal' && typeof card.createRequestId === 'string' && card.createRequestId.startsWith('goal-post-');
+
+const COMMAND = /^\/goal(?=\s|$)/i;
+
+/**
+ * @returns null when the post is not a `/goal` command at all;
+ *          { kind: 'set', text }           a goal to create, text verbatim (the command and the spacing after it removed)
+ *          { kind: 'status' }              a read-only status request
+ *          { kind: 'note', note }          the post stays plain text; `note` says why, in one line
+ */
+export function parseGoalCommand({ author, body, roster }) {
+  if (typeof body !== 'string') return null;
+  const lead = body.replace(/^\s+/, '');
+  if (!COMMAND.test(lead)) return null;
+  const text = lead.replace(COMMAND, '').replace(/^\s+/, '').replace(/\s+$/, '');
+  const seat = String(author ?? '').trim().toLowerCase();
+  if (!isHumanSeat(roster, seat)) {
+    return { kind: 'note', note: '`/goal` sets a room goal only for a human seat for now, so this post stays plain text.' };
+  }
+  if (!text) return { kind: 'note', note: '`/goal` needs the goal after it: `/goal <text>`, or `/goal status` to see the open ones. Nothing was created.' };
+  if (/^status$/i.test(text)) return { kind: 'status' };
+  return { kind: 'set', text };
+}
+
+/** The card a `set` creates. Title from the first line; the description quotes the text verbatim and names the post. */
+export function goalCardPayload({ text, author, postId, createdAt }) {
+  const first = text.split('\n').find((l) => l.trim()) ?? text;
+  const title = `Goal: ${first.trim().length > 110 ? `${first.trim().slice(0, 109)}…` : first.trim()}`;
+  const quoted = text.split('\n').map((l) => `> ${l}`).join('\n');
+  return {
+    title,
+    type: 'goal',
+    createdBy: author,
+    requestId: goalRequestId(postId),
+    description: `**Set by ${author} with \`/goal\` in the commons, post ${postId}${createdAt ? ` (${createdAt})` : ''}, verbatim:**\n\n${quoted}\n`,
+  };
+}
+
+/** The read-only answer to `/goal status`: one line per open command goal, oldest first. */
+export function goalStatusBody(cards) {
+  const open = (cards || []).filter((c) => isCommandGoal(c) && c.column !== 'done')
+    .sort((a, b) => (a.shortId ?? 0) - (b.shortId ?? 0));
+  if (!open.length) return '**Open goals:** none. `/goal <text>` sets one.';
+  return ['**Open goals** (set with `/goal`, not Done):',
+    ...open.map((c) => { const b = openBlockersOf(c); return `- #${c.shortId} ${c.title} [${c.column}]${b.length ? `, blocked on ${b.join(', ')}` : ''}`; })].join('\n');
+}
+
+/** What a card is waiting on, open entries only: `blockers` (a card or a person, #881/#2112) and `relationships.blockedBy`. */
+function openBlockersOf(card) {
+  const out = [];
+  for (const b of Array.isArray(card.blockers) ? card.blockers : []) {
+    if (!b || (b.status && b.status !== 'open')) continue;
+    if (b.card != null) out.push(`#${b.card}`);
+    else if (b.person) out.push(String(b.person));
+  }
+  for (const id of card.relationships?.blockedBy || []) if (!out.includes(`#${id}`)) out.push(`#${id}`);
+  return out;
+}

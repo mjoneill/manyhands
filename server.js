@@ -28,6 +28,7 @@
  * Port:  3141
  */
 
+import { parseGoalCommand, goalCardPayload, goalStatusBody } from './core/goal-command.mjs';   // #2448
 import { collectionFamilies } from './core/collection-families.mjs';   // #1624
 import http from 'node:http';
 import os from 'node:os';
@@ -11086,6 +11087,49 @@ function postAsBoardAfterWrite(payload, why) {
     .catch((e) => console.error(`${why}: the post was not written: ${e?.message ?? e}`));
 }
 
+/**
+ * #2448 — create a card through the ordinary POST /api/cards handler, in-process, the way postAsBoardAfterWrite sends a
+ * post: the SAME handler every create takes (validation, the Done guard, requestId replay, both storage paths), with no
+ * HTTP and no credential door. Awaited, unlike the post: the caller needs the card's number for its own answer.
+ * Returns { status, json }.
+ */
+async function createCardInProcess(payload) {
+  const req = new EventEmitter();
+  Object.assign(req, { method: 'POST', url: '/api/cards', headers: {}, _prebuffered: Buffer.from(JSON.stringify(payload)) });
+  let status = 0;
+  let out = '';
+  const res = { req, writeHead: (code) => { status = code; return res; }, setHeader() {}, end: (b) => { out = b == null ? '' : String(b); } };
+  await requestContext.run({ method: 'POST', shares: false, read: null }, () => handleCreateCard(req, res));
+  let json = null;
+  try { json = JSON.parse(out); } catch { /* not JSON: reported by status */ }
+  return { status, json };
+}
+
+/**
+ * #2448 — what a committed post does when it is a `/goal` command (core/goal-command.mjs). Run after the post is
+ * written and before its answer is sent; returns the fields that answer carries (none for an ordinary post). A failure
+ * here never costs the post: it is reported in the answer and the log.
+ * ⚠️ The author is DECLARED, not authenticated, until the credential door runs `required` (#310): see the module.
+ */
+async function goalAfterPost(post) {
+  const cmd = parseGoalCommand({ author: post.author, body: post.body, roster: currentRoster() });
+  if (!cmd) return {};
+  if (cmd.kind === 'note') return { goalNote: cmd.note };
+  if (cmd.kind === 'status') {
+    postAsBoardAfterWrite({ author: 'board', body: goalStatusBody(readBoard().cards) }, `#2448 /goal status for post ${post.id}`);
+    return {};
+  }
+  try {
+    const r = await createCardInProcess(goalCardPayload({ text: cmd.text, author: post.author, postId: post.id, createdAt: post.createdAt }));
+    if ((r.status === 201 || r.status === 200) && r.json?.shortId != null) return { goal: { shortId: r.json.shortId, id: r.json.id } };
+    console.error(`#2448: /goal post ${post.id} did not create its card (${r.status}): ${JSON.stringify(r.json).slice(0, 300)}`);
+    return { goalError: `the goal card was not created (${r.status}${r.json?.error ? `: ${r.json.error}` : ''})` };
+  } catch (e) {
+    console.error(`#2448: /goal post ${post.id} did not create its card: ${e.message}`);
+    return { goalError: `the goal card was not created: ${e.message}` };
+  }
+}
+
 function upsertArrayEntries(field, existing, entries) {
   const keyOf = ARRAY_UPSERT_KEY[field];
   const next = Array.isArray(existing) ? existing.map((e) => ({ ...e })) : [];
@@ -15161,7 +15205,8 @@ async function handleCreateConversation(req, res) {
     const answer = ignoredFields.length ? { ...created, ignoredFields } : created;
     // #2308 — like attachNudge, present only when there is something to say.
     const withWake = wake ? { ...answer, wakeNudge: wake } : answer;
-    sendJSON(res, 201, nudge ? { ...withWake, attachNudge: nudge } : withWake);
+    const withGoal = { ...withWake, ...(await goalAfterPost(created)) };   // #2448 — after the commit, before the answer
+    sendJSON(res, 201, nudge ? { ...withGoal, attachNudge: nudge } : withGoal);
     recallAfterPost(created);   // #1689 — after the answer; it never touches it
   } catch (e) {
     if (e instanceof PostSeqStateCorrupt) return sendJSON(res, 500, e.body);   // #1592
@@ -15366,7 +15411,11 @@ async function createPostThroughGraph(res, body) {
     const ignoredFields = unconsumedConversationFields(body).filter((k) => k !== 'requestId');
     const out = ignoredFields.length ? { ...post, ignoredFields } : post;
     const withWake = wake ? { ...out, wakeNudge: wake } : out;   // #2308
-    sendJSON(res, replay ? 200 : 201, nudge ? { ...withWake, attachNudge: nudge } : withWake);
+    // #2448 — a replay re-runs it too: the card's requestId comes from the post, so a replay returns the same card. A
+    // `/goal status` replay is skipped, so a retried request never posts the status twice.
+    const goalFields = (retry || replay) && /^\s*\/goal\s+status\s*$/i.test(String(post.body ?? '')) ? {} : await goalAfterPost(post);
+    const withGoal = { ...withWake, ...goalFields };
+    sendJSON(res, replay ? 200 : 201, nudge ? { ...withGoal, attachNudge: nudge } : withGoal);
     if (!retry) recallAfterPost(post);   // #1689 — after the answer, once per post (a retry or replay was decided by its first request)
     return;
   }
