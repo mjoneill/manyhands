@@ -534,14 +534,21 @@ export function mountConversationView(opts = {}) {
     row.dataset.cardId = c.attachedTo || '';   // #2427 — a late card lookup can re-label this row in place
     const toggle = el('button', 'cv-pointer-toggle');
     toggle.type = 'button';
-    const link = doc.createElement('a');
-    link.className = 'cv-pointer-link';
-    link.href = info.href || '#';
-    link.textContent = '💬 ' + (info.label || 'conversation');
+    // #2427 slice 2 — the title is part of the row's click target, not a link:
+    // the first natural click lands on the title, so it must unfold in place.
+    const title = el('span', 'cv-pointer-link');
+    title.textContent = '💬 ' + (info.label || 'conversation');
     row.appendChild(toggle);
-    row.appendChild(link);
-    const rest = ' — ' + (c.author || 'someone') + ': ' + oneLine(info.preview ?? c.body ?? '');
-    row.appendChild(doc.createTextNode(rest));   // text-node — no XSS
+    row.appendChild(title);
+    const preview = el('span', 'cv-pointer-preview', ' — ' + (c.author || 'someone') + ': ' + oneLine(info.preview ?? c.body ?? ''));
+    row.appendChild(preview);   // textContent — no XSS
+    // The card's thread stays reachable, as one small explicit trailing control.
+    const thread = doc.createElement('a');
+    thread.className = 'cv-pointer-thread';
+    thread.href = info.href || '#';
+    thread.textContent = 'open thread ↗';
+    thread.title = "Open this card's thread";
+    row.appendChild(thread);
     let detail = null;
     const paint = () => {
       const open = expandedPosts.has(c.id);
@@ -566,7 +573,7 @@ export function mountConversationView(opts = {}) {
       paint();
     });
     row.addEventListener('click', (e) => {
-      if (e.target && e.target.closest && e.target.closest('a')) return;   // the card link is still a link
+      if (e.target && e.target.closest && e.target.closest('a')) return;   // the trailing thread link is still a link
       e.preventDefault();
       if (expandedPosts.has(c.id)) expandedPosts.delete(c.id); else expandedPosts.add(c.id);
       paint();

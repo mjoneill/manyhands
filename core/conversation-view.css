@@ -47,14 +47,15 @@
 .cv-msg-lit { padding-left: 14px; box-shadow: inset 2px 0 0 color-mix(in srgb, var(--mind, var(--muted)) 36%, transparent); }
 
 /* #294 — a card-attached post collapsed to a compact pointer in the main feed */
-.cv-pointer { padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cv-pointer-link { color: var(--link); text-decoration: none; font-weight: 500; }
-.cv-pointer-link:hover { text-decoration: underline; }
-/* #2427 — the pointer is also a per-message expander: ▸ opens the full post in place */
-.cv-pointer { cursor: pointer; }
+/* #2427 slice 2 — the whole row, title included, is the expander; the thread link is a separate trailing control */
+.cv-pointer { display: flex; align-items: baseline; min-width: 0; padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; white-space: nowrap; cursor: pointer; }
+.cv-pointer-link { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--link); font-weight: 500; }
+.cv-pointer-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cv-pointer-thread { flex: none; margin-left: 8px; color: var(--muted); text-decoration: none; font-size: 12px; }
+.cv-pointer-thread:hover { color: var(--ink); text-decoration: underline; }
 .cv-pointer-toggle { background: none; border: 0; padding: 0 4px 0 0; margin: 0; color: var(--muted); font: inherit; cursor: pointer; line-height: 1; }
 .cv-pointer-toggle:hover { color: var(--ink); }
-.cv-pointer-wrap.cv-pointer-open > .cv-pointer { border-bottom-color: transparent; cursor: default; }
+.cv-pointer-wrap.cv-pointer-open > .cv-pointer { border-bottom-color: transparent; }
 .cv-pointer-full { padding: 0 0 4px 14px; border-bottom: 1px solid var(--line); }
 .cv-msg-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
 .cv-msg-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; background: var(--mind, var(--muted)); box-shadow: 0 0 8px var(--mind, transparent); }

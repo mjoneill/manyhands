@@ -605,7 +605,7 @@ test('#2427 a pointer row unfolds the full post in place; clicking again folds i
         text: body.textContent,
         bold: body.querySelector('strong')?.textContent || null,
         expanded: document.querySelector('.cv-pointer-toggle').getAttribute('aria-expanded'),
-        href: document.querySelector('.cv-pointer-link').getAttribute('href'),
+        href: document.querySelector('.cv-pointer-thread').getAttribute('href'),
       };
     });
     assert.equal(open.top, 40, 'expanding a pointer leaves the feed scrollTop unchanged');
@@ -624,6 +624,57 @@ test('#2427 a pointer row unfolds the full post in place; clicking again folds i
     assert.equal(after.top, 40, 'collapsing a pointer leaves the feed scrollTop unchanged');
     assert.equal(after.expanded, 'false');
   }, { server: { board: board2427 }, launch: { headless: 'new' } });
+});
+
+test('#2427 slice 2: the title click unfolds the post in place; the thread is a separate trailing control', async () => {
+  const boardSlice2 = {
+    cards: [card('k', 5, 'The Card')],
+    columns: [{ id: 'backlog', name: 'Backlog', order: 0 }],
+    conversations: [msg('a1', '**thread** talk on the card — title-click body', 'nova', 'k', 3)],
+    nextShortId: 6,
+  };
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await browser.newPage();
+    await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.cv-pointer', { timeout: 5000 });
+
+    const shape = await page.$eval('.cv-pointer', (row) => {
+      const title = row.querySelector('.cv-pointer-link');
+      const thread = row.querySelector('.cv-pointer-thread');
+      return {
+        titleTag: title.tagName,
+        titleHref: title.getAttribute('href'),
+        threadTag: thread.tagName,
+        threadText: thread.textContent,
+        threadHref: thread.getAttribute('href'),
+      };
+    });
+    assert.equal(shape.titleTag, 'SPAN', 'the title is no longer a link');
+    assert.equal(shape.titleHref, null, 'the title carries no href');
+    assert.equal(shape.threadTag, 'A');
+    assert.ok(shape.threadText.includes('open thread'), 'the trailing control names itself: ' + shape.threadText);
+    assert.equal(shape.threadHref, 'commons.html?node=k');
+
+    // The owner's first natural click — the title — must expand, not navigate.
+    const urlBefore = page.url();
+    await page.evaluate(() => document.querySelector('.cv-pointer-link').click());
+    await page.waitForSelector('.cv-pointer-full .cv-msg-body', { timeout: 3000 });
+    assert.equal(page.url(), urlBefore, 'clicking the title stays in the room');
+    assert.equal(await page.$eval('.cv-pointer-toggle', (b) => b.getAttribute('aria-expanded')), 'true');
+    const body = await page.$eval('.cv-pointer-full .cv-msg-body', (e) => e.textContent);
+    assert.ok(body.includes('title-click body'), 'the full post is shown after the title click');
+
+    await page.evaluate(() => document.querySelector('.cv-pointer-link').click());
+    await page.waitForFunction(() => !document.querySelector('.cv-pointer-full'), { timeout: 3000 });
+    assert.equal(page.url(), urlBefore, 'clicking the title again collapses in place');
+
+    // The trailing control is the one thing that leaves the room for the card thread.
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'networkidle0' }),
+      page.evaluate(() => document.querySelector('.cv-pointer-thread').click()),
+    ]);
+    assert.ok(page.url().includes('node=k'), 'the trailing control opens the card thread: ' + page.url());
+  }, { server: { board: boardSlice2 }, launch: { headless: 'new' } });
 });
 
 test('#2427 a pointer for a card filed after page load fetches that card once and shows its #NNN', async () => {
