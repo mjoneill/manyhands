@@ -3,7 +3,7 @@
  * regression-proof.mjs — #2443 (slice 2 of #2442, Living Proof): prove that a test row guards a bug fix.
  *
  *   node scripts/regression-proof.mjs --fix <sha> --file tests/<f>.test.mjs --row "<row name>"
- *        [--repo <dir>] [--allow-load-red "<reason>"] [--json]
+ *        [--card <N>] [--repo <dir>] [--allow-load-red "<reason>"] [--json]
  *
  * The row runs twice, each time in an extracted tree with git history (extractTree, #2439):
  *   - at the fix's PARENT, with the test file copied in from the fix, where it must FAIL: that is the bug, caught;
@@ -14,12 +14,14 @@
  *
  * The record it prints is what goes on the card as `regression` (core/regression-row.mjs checks it at the Done move):
  *   { file, row, red: <parent sha>, green: <fix sha>, redWhy, provenAt[, allowLoadRed] }
- * Both shas come from git, never from the seat.
+ * Both shas come from git, never from the seat. With --card, the proven row is also APPENDED to the repo's
+ * scripts/regression-rows.json (idempotent), the list push-main keeps running and the Done gate reads from the served
+ * tree: commit it with the fix, and the card can reach Done once that commit is deployed.
  *
  * Exit: 0 proven · 2 refused (the reason says which half failed) · 4 could not run (nothing was judged).
  */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractTree, parseTap } from './inventory-check.mjs';
@@ -27,7 +29,8 @@ import { extractTree, parseTap } from './inventory-check.mjs';
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const short = (s) => String(s).slice(0, 8);
 // A failure that says the code could not be LOADED or a name does not exist, rather than that it behaved wrongly.
-const LOAD_ERROR = /ERR_MODULE_NOT_FOUND|Cannot find module|Cannot find package|does not provide an export named|is not defined|SyntaxError|is not a function/;
+// Not "is not a function": the bug itself can throw that TypeError, and a true red must not be refused (review, #2443).
+const LOAD_ERROR = /ERR_MODULE_NOT_FOUND|Cannot find module|Cannot find package|does not provide an export named|is not defined|SyntaxError/;
 
 function rev(repo, ref) {
   const r = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8' });
@@ -49,7 +52,24 @@ function runRow(tree, file, row, { nodeBin = process.execPath, timeoutMs = 12000
 
 const loadErrorIn = (text) => (LOAD_ERROR.exec(text) ? text.split('\n').find((l) => LOAD_ERROR.test(l)).trim() : null);
 
-export function proveRegression({ repo, fix, file, row, allowLoadRed = null, nodeBin, timeoutMs }) {
+const LIST = 'scripts/regression-rows.json';
+
+/** Add {file, row} for `card` to the working tree's list, with its proof; a row already there is updated, not repeated. */
+function appendToList(repo, card, record) {
+  const p = path.join(repo, LIST);
+  const doc = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : { rows: [] };
+  if (!Array.isArray(doc.rows)) doc.rows = [];
+  let entry = doc.rows.find((e) => e && e.file === record.file);
+  if (!entry) { entry = { file: record.file, rows: [] }; doc.rows.push(entry); }
+  if (!entry.rows.includes(record.row)) entry.rows.push(record.row);
+  entry.cards = { ...(entry.cards || {}), [record.row]: Number(card) };
+  entry.proven = { ...(entry.proven || {}), [record.row]: { red: record.red, green: record.green, at: record.provenAt } };
+  mkdirSync(path.dirname(p), { recursive: true });
+  writeFileSync(p, `${JSON.stringify(doc, null, 2)}\n`);
+  return LIST;
+}
+
+export function proveRegression({ repo, fix, file, row, card = null, allowLoadRed = null, nodeBin, timeoutMs }) {
   if (!file || !row || !fix) return { ok: false, code: 4, why: 'need --fix, --file and --row' };
   const green = rev(repo, fix);
   if (!green) return { ok: false, code: 4, why: `${fix} does not resolve to a commit in ${repo}` };
@@ -82,7 +102,9 @@ export function proveRegression({ repo, fix, file, row, allowLoadRed = null, nod
     }
     const record = { file, row, red, green, redWhy: load || p.detail.join(' ').trim() || 'failed', provenAt: new Date().toISOString() };
     if (load) record.allowLoadRed = allowLoadRed.trim();
-    return done({ ok: true, code: 0, record });
+    const out = { ok: true, code: 0, record };
+    if (card != null && card !== '') out.listed = appendToList(repo, card, record);
+    return done(out);
   } finally {
     for (const t of trees) if (t) rmSync(t, { recursive: true, force: true });
   }
@@ -93,7 +115,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') o.json = true;
-    else if (['--repo', '--fix', '--file', '--row', '--allow-load-red'].includes(a)) o[a.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = argv[++i];
+    else if (['--repo', '--fix', '--file', '--row', '--card', '--allow-load-red'].includes(a)) o[a.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = argv[++i];
     else { o.bad = a; }
   }
   return o;
@@ -102,9 +124,11 @@ function parseArgs(argv) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   if (o.bad) { console.error(`unknown argument: ${o.bad}`); process.exit(4); }
-  const r = proveRegression({ repo: o.repo, fix: o.fix, file: o.file, row: o.row, allowLoadRed: o.allowLoadRed ?? null });
+  const r = proveRegression({ repo: o.repo, fix: o.fix, file: o.file, row: o.row, card: o.card ?? null, allowLoadRed: o.allowLoadRed ?? null });
   if (o.json) console.log(JSON.stringify(r, null, 2));
-  else if (r.ok) console.log(`✓ proven: ${r.record.row}\n  red at ${short(r.record.red)}: ${r.record.redWhy}\n  green at ${short(r.record.green)}\n${JSON.stringify(r.record)}`);
+  else if (r.ok) console.log(`✓ proven: ${r.record.row}\n  red at ${short(r.record.red)}: ${r.record.redWhy}\n  green at ${short(r.record.green)}\n`
+    + (r.listed ? `  listed in ${r.listed}: commit it with the fix; the card reaches Done once that commit is deployed\n` : '  (no --card: not added to the regression list)\n')
+    + JSON.stringify(r.record));
   else console.log(`✗ not proven: ${r.why}`);
   process.exit(r.code);
 }

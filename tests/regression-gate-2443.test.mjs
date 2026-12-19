@@ -8,6 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { patchWithVersion } from './helpers/versioned-patch.mjs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after } from 'node:test';
 
 const FIX = 'a'.repeat(40), PARENT = 'b'.repeat(40);
 const api = async (baseUrl, method, path, body) => {
@@ -28,9 +32,15 @@ const board = () => makeBoardFixture({
   nextShortId: 3,
 });
 const PROVEN = { file: 'tests/x.test.mjs', row: '#1 R1 the bug stays fixed', red: PARENT, green: FIX, redWhy: 'expected false', provenAt: '2026-12-19T13:00:00Z' };
+// The served tree's regression list, pointed at by REGRESSION_ROWS_FILE so a fixture can list PROVEN's row.
+const LIST_DIR = mkdtempSync(path.join(tmpdir(), 'regression-gate-2443-'));
+after(() => rmSync(LIST_DIR, { recursive: true, force: true }));
+const LIST_FILE = path.join(LIST_DIR, 'regression-rows.json');
+writeFileSync(LIST_FILE, JSON.stringify({ rows: [{ file: PROVEN.file, rows: [PROVEN.row], cards: { [PROVEN.row]: 1 } }] }));
+const start = (env = { REGRESSION_ROWS_FILE: LIST_FILE }) => startRestServer({ board: board(), env });
 
 test('#2443 S1 a fixed bug with no regression record is held, with the regression-row item beside any other', async () => {
-  const s = await startRestServer({ board: board() });
+  const s = await start();
   try {
     const r = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW });
     assert.equal(r.status, 409, JSON.stringify(r.body));
@@ -42,7 +52,7 @@ test('#2443 S1 a fixed bug with no regression record is held, with the regressio
 });
 
 test('#2443 S2 CONTROL: a feature with the same fix is not held by the regression check', async () => {
-  const s = await startRestServer({ board: board() });
+  const s = await start();
   try {
     const r = await patchWithVersion(s.baseUrl, 2, { column: 'done', by: 'ada', doneWithout: SAW });
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -50,7 +60,7 @@ test('#2443 S2 CONTROL: a feature with the same fix is not held by the regressio
 });
 
 test('#2443 S3 a proven record lands the move, is stored with its recorder, and projects file, row, red and green', async () => {
-  const s = await startRestServer({ board: board() });
+  const s = await start();
   try {
     const r = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: PROVEN });
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -66,7 +76,7 @@ test('#2443 S3 a proven record lands the move, is stored with its recorder, and 
 });
 
 test('#2443 S4 the none escape lands, is stamped, projects its reason, and is CLEARED on leaving Done; a proven record is KEPT', async () => {
-  const s = await startRestServer({ board: board() });
+  const s = await start();
   try {
     const r = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: { none: 'an outside cause: a provider outage' } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -89,7 +99,7 @@ test('#2443 S4 the none escape lands, is stamped, projects its reason, and is CL
 });
 
 test('#2443 S5 a malformed regression field is refused at the door (400), naming the key', async () => {
-  const s = await startRestServer({ board: board() });
+  const s = await start();
   try {
     for (const [regression, re] of [[{ ...PROVEN, typo: 1 }, /typo/], ['a string', /object/], [{ none: '' }, /none/]]) {
       const r = await patchWithVersion(s.baseUrl, 1, { regression, by: 'ada' });
@@ -100,7 +110,7 @@ test('#2443 S5 a malformed regression field is refused at the door (400), naming
 });
 
 test('#2443 S6 the escape count: Done cards that skipped a check, by kind and recorder, with the reason', async () => {
-  const s = await startRestServer({ board: board() });
+  const s = await start();
   try {
     await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: { none: 'outside cause' } });
     await patchWithVersion(s.baseUrl, 2, { column: 'done', by: 'bo', doneWithout: SAW, labels: ['demo-fixture'] });
@@ -113,5 +123,25 @@ test('#2443 S6 the escape count: Done cards that skipped a check, by kind and re
     assert.deepEqual(r.body.escapes.filter((e) => e.demo).map((e) => e.card), [2], 'a demo-fixture card is flagged, so real escapes can be told apart');
     assert.deepEqual(r.body.realByRecorder, { ada: 2 }, 'and a count without the demos');
     assert.ok(r.body.query, 'the response carries the graph query it ran, so anyone can re-run it');
+  } finally { await s.stop(); }
+});
+
+test('#2443 S7 a well-formed proof whose row the SERVED list does not hold is refused at the Done move', async () => {
+  const empty = path.join(LIST_DIR, 'empty.json');
+  writeFileSync(empty, JSON.stringify({ rows: [] }));
+  const s = await start({ REGRESSION_ROWS_FILE: empty });
+  try {
+    const r = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: PROVEN });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.match(r.body.missing[0].why, /regression-rows\.json/);
+  } finally { await s.stop(); }
+});
+
+test('#2443 S8 CONTROL: by default the server reads its OWN tree\'s scripts/regression-rows.json', async () => {
+  const s = await startRestServer({ board: board() });
+  try {
+    const r = await patchWithVersion(s.baseUrl, 1, { column: 'done', by: 'ada', doneWithout: SAW, regression: PROVEN });
+    assert.equal(r.status, 409, 'PROVEN\'s fixture row is not in the repo list, so it is held');
+    assert.match(r.body.missing[0].why, /not listed/);
   } finally { await s.stop(); }
 });

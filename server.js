@@ -2620,6 +2620,26 @@ async function readExecutorPosition(executorUrl, { timeoutMs = 10_000 } = {}) {
 // ── GET /api/escapes — #2443: every Done card that SKIPPED a Living Proof check, with its reason and who chose it.
 // The escapes (`doneWithout` for the demonstration, `regression.none` for the regression row) are deliberately not
 // gated, so this count is their only check. It is one graph query, returned beside its answer so anyone can re-run it.
+// #2443 — the served tree's regression list, which the Done gate's regressionRow check reads: a proof counts only if
+// its row is listed (the rows push-main keeps running). Read per Done move, re-parsed only when the file changes.
+// REGRESSION_ROWS_FILE overrides the path for tests. Unreadable fails CLOSED: `listed` is null with the reason.
+let _regressionRowsCache = { key: null, value: null };
+function servedRegressionRows() {
+  const file = process.env.REGRESSION_ROWS_FILE || path.join(PROJECT_DIR, 'scripts', 'regression-rows.json');
+  try {
+    const st = fs.statSync(file);
+    const key = `${file}:${st.mtimeMs}:${st.size}`;
+    if (_regressionRowsCache.key === key) return _regressionRowsCache.value;
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const listed = new Set((Array.isArray(doc?.rows) ? doc.rows : []).flatMap((e) => (Array.isArray(e?.rows) ? e.rows : [])
+      .map((r) => `${e.file}\u0000${r}`)));
+    _regressionRowsCache = { key, value: { listed, listWhy: null } };
+    return _regressionRowsCache.value;
+  } catch (e) {
+    return { listed: null, listWhy: e.code === 'ENOENT' ? `${path.basename(file)} is not in the served tree` : `${path.basename(file)}: ${e.message}` };
+  }
+}
+
 const ESCAPES_QUERY = `SELECT ?id ?kind ?reason ?by ?demo WHERE {
   ?c a scrum:Card ; schema:identifier ?id ; scrum:column column:done .
   OPTIONAL { ?c scrum:label "demo-fixture" . BIND(true AS ?demo) }
@@ -12507,7 +12527,7 @@ async function handleCreateCard(req, res) {
         createAsks = humanWaitsOpened(card.blockers, [], roster).map((b) => waitAskPost(card, b, roster));
       }
       if (card.column === 'done') {   // #2112/#2382 — a card born in Done passes the same guard as one moved there
-        const held = doneGateRefusal(card, { by: body.createdBy || body.by || null, prev: null, now: card.createdAt });
+        const held = doneGateRefusal(card, { by: body.createdBy || body.by || null, prev: null, now: card.createdAt, ...servedRegressionRows() });
         if (held) { createHeld = held; return null; }
       }
       // #1583 — END OF ITS COLUMN, allocated HERE, inside the write lock. A
@@ -12937,6 +12957,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
         const doneHeld = doneGateRefusal(card, {
           by: (typeof patch.by === 'string' && patch.by) ? patch.by : null,
           prev: { claimedBy: prevClaimedBy }, now: new Date().toISOString(),
+          ...servedRegressionRows(),   // #2443 — the rows push-main keeps running, from the served tree
         });
         if (doneHeld) return { doneHeld };
       }

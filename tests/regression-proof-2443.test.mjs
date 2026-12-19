@@ -5,7 +5,7 @@
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -116,4 +116,35 @@ test('#2443 P8 a row that never ran at the parent for a reason that is NOT a loa
   const r = proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW });
   assert.equal(r.ok, false);
   assert.match(r.why, /did not run at the parent/);
+});
+
+test('#2443 P9 with --card, a proven row is APPENDED to scripts/regression-rows.json (idempotently), so it lands in the commit push-main runs', () => {
+  const f = fixture();
+  const r = proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW, card: 2430 });
+  assert.equal(r.ok, true, r.why);
+  const listPath = path.join(f.repo, 'scripts', 'regression-rows.json');
+  assert.equal(r.listed, 'scripts/regression-rows.json');
+  const read = () => JSON.parse(readFileSync(listPath, 'utf8'));
+  const entry = read().rows.find((e) => e.file === 'tests/check.test.mjs');
+  assert.deepEqual(entry.rows, [ROW]);
+  assert.equal(entry.cards[ROW], 2430);
+  assert.equal(entry.proven[ROW].red, f.parent);
+  assert.equal(entry.proven[ROW].green, f.fix);
+  proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW, card: 2430 });
+  assert.equal(read().rows.find((e) => e.file === 'tests/check.test.mjs').rows.length, 1, 'a second proof does not duplicate the row');
+});
+
+test('#2443 P10 a REFUSED proof writes nothing to the list', () => {
+  const f = fixture({ fixedSrc: 'export const isClean = (r) => r.out === "";\n' });
+  const r = proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW, card: 2430 });
+  assert.equal(r.ok, false);
+  assert.equal(existsSync(path.join(f.repo, 'scripts', 'regression-rows.json')), false);
+});
+
+test('#2443 P11 a real TypeError from the bug itself ("x is not a function") is a true red, not a load error', () => {
+  const f = fixture({ testText: TEST().replace("assert.equal(isClean({ exit: 128, out: '' }), false, 'exit 128 is an error, not clean');",
+    "const r = isClean({ exit: 128, out: '' }); if (r) { const notFn = null; notFn(); }") });
+  const r = proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW });
+  assert.equal(r.ok, true, r.why);
+  assert.match(r.record.redWhy, /not a function/);
 });
