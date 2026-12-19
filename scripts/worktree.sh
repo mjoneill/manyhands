@@ -15,6 +15,7 @@
 #
 #   scripts/worktree.sh new  <card> [slug]   create <home>/<card>-<slug> on branch card/<card>-<slug>
 #   scripts/worktree.sh done <card>          remove it and prune the registry (refuses if dirty)
+#   scripts/worktree.sh done --path <dir>    the same, for exactly that worktree folder (#2425)
 #   scripts/worktree.sh adopt <path> <card> [slug]   move a worktree from OUTSIDE the home into it, re-linking node_modules
 #   scripts/worktree.sh list                 every worktree on this machine, explained
 #   scripts/worktree.sh home                 print the home directory
@@ -98,16 +99,36 @@ case "${1:-}" in
     say "  build here; push with: git -C $dest push origin $branch:main   (after CI, through the gate)"
     say "  retire with: scripts/worktree.sh done $card" ;;
   done)
-    card="${2:-}"; [ -n "$card" ] || die "usage: worktree.sh done <card>"
-    found=""
-    for d in "$HOME_DIR"/"$card"-*; do [ -d "$d" ] && found="$d" && break; done
-    [ -n "$found" ] || die "no worktree for card $card under $HOME_DIR"
+    # #2425 — `done --path <dir>` names the tree itself. `done <card>` takes the
+    # FIRST <home>/<card>-* folder, so with two trees for one card it can take
+    # the wrong one, and a folder with no card prefix can't be named at all.
+    if [ "${2:-}" = "--path" ]; then
+      [ -n "${3:-}" ] || die "usage: worktree.sh done --path <dir>"
+      found=$(cd "$3" 2>/dev/null && pwd -P) || die "no such directory: $3"
+      [ "$found" != "$REPO" ] || die "$found is the primary checkout — never removed"
+      git -C "$REPO" worktree list --porcelain | grep -qx "worktree $found" \
+        || die "$found is not a registered worktree of $REPO — not removing"
+      tag=$(basename "$found")
+    else
+      card="${2:-}"; [ -n "$card" ] || die "usage: worktree.sh done <card> | done --path <dir>"
+      found=""
+      for d in "$HOME_DIR"/"$card"-*; do [ -d "$d" ] && found="$d" && break; done
+      [ -n "$found" ] || die "no worktree for card $card under $HOME_DIR"
+      tag="$card"
+    fi
+    # The branch, read from the registry before the tree goes (it is kept).
+    br=$(git -C "$REPO" worktree list --porcelain | awk -v w="worktree $found" '
+      $0==w{f=1; next} f&&/^branch /{b=substr($0,8); sub("^refs/heads/","",b); print b; exit} f&&/^$/{exit}')
     dirty=$(git -C "$found" status --porcelain 2>/dev/null | grep -v '^?? node_modules' || true)
     if [ -n "$dirty" ]; then
       say "⛔ $found has uncommitted work — not removing:"; printf '%s\n' "$dirty" | sed 's/^/     /'
-      say "   commit it, or save it: git -C $found diff > ~/wip-$card-$(date -u +%Y%m%dT%H%M%SZ).patch"; exit 1
+      say "   commit it, or save it: git -C $found diff > ~/wip-$tag-$(date -u +%Y%m%dT%H%M%SZ).patch"; exit 1
     fi
-    rm -f "$found/node_modules"
+    # #2425 — only a LINK is unlinked here. A tree that ran its own `npm ci`
+    # holds a real node_modules directory, `rm -f` fails on a directory, and
+    # under `set -e` that stopped `done` before it removed anything. A real
+    # directory is gitignored residue, which the --force remove below deletes.
+    [ -L "$found/node_modules" ] && rm -f "$found/node_modules"
     # The suite leaves READ-ONLY export dirs inside the tree (.scratch-tests/
     # deploy-*/serve, locked by the deploy-drift fixture), and `worktree remove`
     # dies on them with "Permission denied" after unregistering nothing. Unlock
@@ -119,7 +140,7 @@ case "${1:-}" in
     find "$found" -type d -exec chmod u+rwx {} + 2>/dev/null || true
     git -C "$REPO" worktree remove --force "$found"
     git -C "$REPO" worktree prune
-    say "✓ removed $found (branch kept: $(git -C "$REPO" branch --list "card/$card-*" | tr -d ' *'))" ;;
+    say "✓ removed $found (branch kept: ${br:-none, it was detached})" ;;
   adopt)
     src="${2:-}"; card="${3:-}"; [ -n "$src" ] && [ -n "$card" ] || die "usage: worktree.sh adopt <path> <card> [slug]"
     case "$card" in ''|*[!0-9]*) die "card must be a number: got '$card'" ;; esac
@@ -203,5 +224,5 @@ case "${1:-}" in
     over=""; [ "$n" -gt "$ceiling" ] && over=" ⚠️ over by $((n - ceiling))"
     say "🌳 $n worktrees · $ndone on done cards · ceiling $ceiling$over"
     cat "$rows.out"; rm -f "$rows.out" ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

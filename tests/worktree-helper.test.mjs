@@ -298,3 +298,65 @@ test('#2424 list looks up every tree in one paged read of the board, never one r
     assert.ok(board.hits.list <= 3, `the board is read in pages, not per tree (got ${board.hits.list} list requests)`);
   } finally { board.close(); }
 });
+
+// #2425 — `done <card>` removes the FIRST <home>/<card>-* folder it finds, so
+// with two trees for one card it can remove the wrong one, and a folder with no
+// card prefix can't be named at all (77 of each in the home on 2026-12-19).
+// `done --path <dir>` removes exactly the named tree, behind the same refusals.
+test('#2425 done --path removes exactly the named tree: a sibling on the same card survives, and an unprefixed tree can be named', () => {
+  const { base, dir, git } = makeRepo();
+  const home = path.join(base, 'repo.worktrees');
+  const a = path.join(home, '31-alpha'), b = path.join(home, '31-beta'), loose = path.join(home, 'bench-x');
+  git(['worktree', 'add', '-q', '-b', 'card/31-alpha', a]);
+  git(['worktree', 'add', '-q', '-b', 'card/31-beta', b]);
+  git(['worktree', 'add', '-q', '--detach', loose]);
+
+  const r = run(dir, ['done', '--path', b]);   // 'beta' sorts AFTER 'alpha': `done 31` would take alpha
+  assert.equal(r.status, 0, r.out);
+  assert.ok(!fs.existsSync(b), 'the named tree is gone');
+  assert.ok(fs.existsSync(a), 'its sibling on the same card is untouched');
+  assert.doesNotMatch(git(['worktree', 'list', '--porcelain']), /31-beta/, 'and unregistered');
+  assert.match(git(['branch', '--list', 'card/31-beta']), /card\/31-beta/, 'the branch is kept');
+  assert.match(r.out, /removed .*31-beta.*branch kept: card\/31-beta/, 'it names the branch it kept');
+
+  const r2 = run(dir, ['done', '--path', loose]);
+  assert.equal(r2.status, 0, r2.out);
+  assert.ok(!fs.existsSync(loose), 'a tree with no card prefix (and no branch) can be removed by path');
+});
+
+test('#2425 done --path refuses a dirty tree, a directory that is not a registered worktree, and the primary', () => {
+  const { base, dir, git } = makeRepo();
+  const dirty = path.join(base, 'repo.worktrees', '32-dirty');
+  git(['worktree', 'add', '-q', '-b', 'card/32-dirty', dirty]);
+  fs.writeFileSync(path.join(dirty, 'a.txt'), 'changed');
+  const r = run(dir, ['done', '--path', dirty]);
+  assert.notEqual(r.status, 0, r.out);
+  assert.match(r.out, /uncommitted work — not removing/);
+  assert.ok(fs.existsSync(path.join(dirty, 'a.txt')), 'the dirty tree is untouched');
+
+  const stray = path.join(base, 'not-a-worktree'); fs.mkdirSync(stray); fs.writeFileSync(path.join(stray, 'keep'), 'k');
+  const r2 = run(dir, ['done', '--path', stray]);
+  assert.notEqual(r2.status, 0, r2.out);
+  assert.match(r2.out, /not a registered worktree/);
+  assert.ok(fs.existsSync(path.join(stray, 'keep')), 'an unregistered directory is never touched');
+
+  const r3 = run(dir, ['done', '--path', dir]);
+  assert.notEqual(r3.status, 0, r3.out);
+  assert.match(r3.out, /primary/);
+  assert.ok(fs.existsSync(path.join(dir, 'a.txt')), 'the primary checkout is never removed');
+});
+
+test('#2425 done --path removes a tree holding a READ-ONLY directory, and one whose node_modules is a real directory', () => {
+  const { base, dir, git } = makeRepo();
+  const wt = path.join(base, 'repo.worktrees', 'review-33');
+  git(['worktree', 'add', '-q', '--detach', wt]);
+  const locked = path.join(wt, '.scratch-tests', 'serve');
+  fs.mkdirSync(locked, { recursive: true }); fs.writeFileSync(path.join(locked, 'x'), 'x'); fs.chmodSync(locked, 0o555);
+  // A tree that ran its own `npm ci` holds a real node_modules DIRECTORY, not
+  // the link `new` makes. `rm -f` on a directory fails, and under `set -e`
+  // that stopped `done` before it removed anything.
+  fs.mkdirSync(path.join(wt, 'node_modules', 'pkg'), { recursive: true }); fs.writeFileSync(path.join(wt, 'node_modules', 'pkg', 'i.js'), '');
+  const r = run(dir, ['done', '--path', wt]);
+  assert.equal(r.status, 0, r.out);
+  assert.ok(!fs.existsSync(wt), 'removed despite the read-only directory and the real node_modules');
+});
