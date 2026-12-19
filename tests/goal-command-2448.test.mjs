@@ -211,7 +211,9 @@ test('G8 guestOnce hands the open goals to the model, and a failed read adds not
   const agent = { seatKey: 'gizmo', name: 'Gizmo', residency: 'guest', model: { model: 'm', protocol: 'ollama-native', baseUrl: 'http://x' } };
   const wake = { id: 'w1', kind: 'mention', author: 'ada', body: '@gizmo hi', createdAt: '2026-12-19T10:00:00Z' };
   const goals = [{ shortId: 20, type: 'goal', createRequestId: 'goal-post-a', title: 'Goal: first', column: 'backlog' }];
-  const ledger = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'g8-')), 'calls.jsonl');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g8-'));
+  const ledger = path.join(dir, 'calls.jsonl');
+  try {
   const runWith = async (openGoals) => {
     let seen = null;
     await guestOnce({ agent, wake, openGoals, ledgerFile: ledger, onError: () => {},
@@ -225,6 +227,7 @@ test('G8 guestOnce hands the open goals to the model, and a failed read adds not
   const failed = await runWith(async () => { throw new Error('board down'); });
   assert.ok(failed, 'a failed goals read does not stop the wake');
   assert.ok(!failed.includes('Open goals'), 'and adds no line');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }   // push-main's temp-leak check refuses a left-behind dir
 });
 
 // G9 SEAM — THE REAL RUNNER (scripts/guest-once.mjs), not guestOnce alone: #1561 found an argument the runner dropped that
