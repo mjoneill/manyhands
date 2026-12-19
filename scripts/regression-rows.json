@@ -16,6 +16,38 @@
           "at": "2026-12-19T13:16Z"
         }
       }
+    },
+    {
+      "file": "tests/regression-proof-2443.test.mjs",
+      "rows": [
+        "#2457 P12 --card on a row ALREADY listed for another card refuses, naming that card, and writes nothing; the same card stays idempotent"
+      ],
+      "cards": {
+        "#2457 P12 --card on a row ALREADY listed for another card refuses, naming that card, and writes nothing; the same card stays idempotent": 2457
+      },
+      "proven": {
+        "#2457 P12 --card on a row ALREADY listed for another card refuses, naming that card, and writes nothing; the same card stays idempotent": {
+          "red": "69b6e1928bf61718b8e6d716fe78fce6eab83511",
+          "green": "e06ad3deb7cfb8bb460e786b4fc5dbb66ad54dca",
+          "at": "2026-12-19T15:17:45.491Z"
+        }
+      }
+    },
+    {
+      "file": "tests/worktree-executor-2458.test.mjs",
+      "rows": [
+        "#2458 W1 new links graph-executor/.venv to the venv the host key names, and the tree stays clean"
+      ],
+      "cards": {
+        "#2458 W1 new links graph-executor/.venv to the venv the host key names, and the tree stays clean": 2458
+      },
+      "proven": {
+        "#2458 W1 new links graph-executor/.venv to the venv the host key names, and the tree stays clean": {
+          "red": "e98f245612c2c60964a82c96393506fc10d8735b",
+          "green": "a40e53fc983f836689393c23dd53bbec81b3850b",
+          "at": "2026-12-19T15:17:56.143Z"
+        }
+      }
     }
   ]
 }
