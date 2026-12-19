@@ -9,7 +9,7 @@
  *
  * Both rows would fail against a required-mode REST before the fix and pass after it.
  */
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +26,7 @@ const TOKENS = path.join(T, 'seat-tokens.json');
 fs.writeFileSync(TOKENS, JSON.stringify({ seats: { ada: { credentials: [cred(t.ada)] }, svc: { credentials: [cred(t.svc)] } } }));
 const SVC_FILE = path.join(T, 'svc.key');
 fs.writeFileSync(SVC_FILE, t.svc + '\n', { mode: 0o600 });
+after(() => fs.rmSync(T, { recursive: true, force: true }));
 
 test('#310 A — the ceremony bell REST helpers send the service seat bearer in required mode', async () => {
   const rest = await startRestServer({ board: makeBoardFixture({ cards: [] }), env: { SCRUM_SEAT_TOKENS: TOKENS, SCRUM_AUTH: 'required' } });
