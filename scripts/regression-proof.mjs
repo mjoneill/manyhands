@@ -54,6 +54,17 @@ const loadErrorIn = (text) => (LOAD_ERROR.exec(text) ? text.split('\n').find((l)
 
 const LIST = 'scripts/regression-rows.json';
 
+/** The card a listed row already belongs to, when it is not `card`: the list holds ONE card per row (#2457), so a
+ *  second card may not silently take a row over. Returns null when the row is unlisted or already this card's. */
+function listedForAnother(repo, card, record) {
+  const p = path.join(repo, LIST);
+  if (!existsSync(p)) return null;
+  const doc = JSON.parse(readFileSync(p, 'utf8'));
+  const entry = (Array.isArray(doc.rows) ? doc.rows : []).find((e) => e && e.file === record.file);
+  const owner = entry?.rows?.includes(record.row) ? entry.cards?.[record.row] : undefined;
+  return owner != null && Number(owner) !== Number(card) ? owner : null;
+}
+
 /** Add {file, row} for `card` to the working tree's list, with its proof; a row already there is updated, not repeated. */
 function appendToList(repo, card, record) {
   const p = path.join(repo, LIST);
@@ -103,7 +114,14 @@ export function proveRegression({ repo, fix, file, row, card = null, allowLoadRe
     const record = { file, row, red, green, redWhy: load || p.detail.join(' ').trim() || 'failed', provenAt: new Date().toISOString() };
     if (load) record.allowLoadRed = allowLoadRed.trim();
     const out = { ok: true, code: 0, record };
-    if (card != null && card !== '') out.listed = appendToList(repo, card, record);
+    if (card != null && card !== '') {
+      const owner = listedForAnother(repo, card, record);
+      if (owner != null) {
+        return done({ ok: false, code: 2, record,
+          why: `this row is already listed for #${owner} in ${LIST}, so --card ${card} would take it over. The served list already runs it: prove without --card and put the printed record on #${card}'s regression` });
+      }
+      out.listed = appendToList(repo, card, record);
+    }
     return done(out);
   } finally {
     for (const t of trees) if (t) rmSync(t, { recursive: true, force: true });

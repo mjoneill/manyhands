@@ -148,3 +148,20 @@ test('#2443 P11 a real TypeError from the bug itself ("x is not a function") is 
   assert.equal(r.ok, true, r.why);
   assert.match(r.record.redWhy, /not a function/);
 });
+
+test('#2457 P12 --card on a row ALREADY listed for another card refuses, naming that card, and writes nothing; the same card stays idempotent', () => {
+  const f = fixture();
+  const first = proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW, card: 2439 });
+  assert.equal(first.ok, true, first.why);
+  const listPath = path.join(f.repo, 'scripts', 'regression-rows.json');
+  const before = readFileSync(listPath, 'utf8');
+  const other = proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW, card: 2459 });
+  assert.equal(other.ok, false, 'a second card may not take over a listed row');
+  assert.equal(other.code, 2);
+  assert.match(other.why, /#2439/, 'it names the card the row already belongs to');
+  assert.match(other.why, /without --card/, 'and the way through: prove without --card');
+  assert.equal(readFileSync(listPath, 'utf8'), before, 'nothing was written');
+  const same = proveRegression({ repo: f.repo, fix: f.fix, file: 'tests/check.test.mjs', row: ROW, card: 2439 });
+  assert.equal(same.ok, true, 're-proving for the SAME card is still fine');
+  assert.equal(JSON.parse(readFileSync(listPath, 'utf8')).rows[0].cards[ROW], 2439);
+});
