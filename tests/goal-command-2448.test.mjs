@@ -56,6 +56,11 @@ test('G1 THE RULE', () => {
   assert.equal(p('nobody', '/goal x').kind, 'note', 'an author not on the roster may not either');
   assert.equal(parseGoalCommand({ author: 'ada', body: '/goal x', roster: null }).kind, 'note', 'no roster: nobody is human');
 
+  // THE FIRST FIXTURE (PO call): the owner's 12-19 post 7b3ae975, its body verbatim, from a human seat.
+  const first = '/goal 1 - finish any in process work. 2-work together, using our process, to build and deliver "Living Proof". 3-If a /goal slash command isn\'t available in manyhands, maybe that\'s also something you should figure out.';
+  assert.deepEqual(p('ada', first), { kind: 'set', text: first.slice('/goal '.length) }, 'the 12-19 post is a goal, its text kept whole (a later "/goal" inside it included)');
+  assert.equal(goalCardPayload({ text: first.slice(6), author: 'ada', postId: 'p' }).title.length <= 'Goal: '.length + 110, true, 'a long one-line goal gets a bounded title');
+
   assert.equal(goalRequestId('7b3ae975-1234-5abc-9def-0123456789ab'), 'goal-post-7b3ae975-1234-5abc-9def-0123456789ab');
   assert.match(goalRequestId('x'.repeat(90)), /^[A-Za-z0-9-]{8,64}$/, 'always a valid requestId');
   const card = goalCardPayload({ text: 'line one\nline two', author: 'ada', postId: 'p-1', createdAt: '2026-12-19T00:00:00Z' });
