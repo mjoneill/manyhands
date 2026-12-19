@@ -586,6 +586,7 @@ test('#2112 an uppercase sha is refused as a sha, not as a missing card', async 
 test('#2112 Done guard: the combined write (record the clearing + move to Done) is one 200', async () => {
   const s = await startRestServer({ board: board() });
   try {
+    await api(s.baseUrl, 'POST', '/api/cards/1/claim', { by: 'olwen' });   // #2382 — the builder is recorded; olwen is not the clearer
     await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ anyoneBut: 'olwen', kind: 'review', status: 'open' }], by: 'olwen' });
     const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
       column: 'done', blockersUpsert: [{ anyoneBut: 'olwen', status: 'cleared', object: SHA }], by: 'pirro',
@@ -617,7 +618,7 @@ test('#2112 Done guard: unkinded open blockers do not gate Done, and an already-
   const s = await startRestServer({ board: board() });
   try {
     await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ person: 'ursa', status: 'open', note: 'tell him' }], by: 'bo' });
-    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', { column: 'done', by: 'bo' });
+    const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' }, by: 'bo' });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const edit = await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ person: 'ada', kind: 'review', status: 'open' }], by: 'bo' });
     assert.equal(edit.status, 200, 'a card already in Done is not re-entering it: ' + JSON.stringify(edit.body));

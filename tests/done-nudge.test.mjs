@@ -43,7 +43,7 @@ test('moving a card into done posts the next-pull nudge; non-done moves and re-d
   const convs = async () => (await (await fetch(`${srv.baseUrl}/api/conversations`)).json());
   try {
     // 1 → done: nudge appears, board-authored, names the card.
-    assert.equal((await patch('c1', { column: 'done' })).status, 200);
+    assert.equal((await patch('c1', { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } })).status, 200);
     let list = await convs();
     const nudges = list.filter((c) => c.author === 'board' && /next pull/i.test(c.body));
     assert.equal(nudges.length, 1, 'one nudge for one done-transition');

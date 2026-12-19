@@ -67,6 +67,8 @@ const SERVER_ASSIGNED = new Set([
   // PRODUCTION (#1051 after the first assertion), not from source.
   'dependentSeats',
   'claimedAt',    // ditto
+  // #2382 — every seat that ever held a claim; appended by the claim endpoint, never a card write.
+  'builtBy',
   // #2160 / #2168 — a claim's declared wait. Written ONLY by POST /api/cards/:id/claim/wait (the holder, `what` + `until`)
   // and deleted by release; absent from PATCHABLE_CARD_FIELDS, so a card write cannot set either. Like `version`, they
   // entered this universe from PRODUCTION: only once a live card carried a wait (12-17, two #2387/#2395 waits), which is

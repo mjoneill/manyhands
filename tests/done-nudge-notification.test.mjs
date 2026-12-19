@@ -6,7 +6,7 @@
  * never handed to `notifyMcpOfPost`, the call its two sibling handlers (claim at
  * :3649, release at :3687) both make eleven lines away. So the prompt reached no
  * seat at all: three seats across two toolchains confirmed zero live receipts on
- * 2026-08-29, and only noticed because @michael screenshotted the board.
+ * 2026-08-29, and only noticed because a human screenshotted the board.
  *
  * ⚠️ WHY THIS IS A BEHAVIOUR TEST AND NOT A SPY ON THE EMITTER: it asserts that
  * a real notification arrives at a real listener carrying the real post. A test
@@ -96,7 +96,7 @@ async function withServer(column, fn) {
 
 test('a card ENTERING done notifies the MCP server with the done-nudge post', async () => {
   await withServer('backlog', async (server, bell) => {
-    const res = await patch(server.baseUrl, 42, { column: 'done' });
+    const res = await patch(server.baseUrl, 42, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
     assert.equal(res.status, 200, 'the PATCH itself must succeed');
     await settle();
 

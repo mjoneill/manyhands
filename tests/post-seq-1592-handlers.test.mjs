@@ -82,7 +82,7 @@ const HANDLERS = [
     state: async (b, { c }) => String((await api(b, 'GET', `/api/cards/${c.id}`)).body.claimedBy) })),
   { name: 'a card entering done (the done-nudge)', fixture: {},
     setup: async (b) => ({ c: await newCard(b) }),
-    fire: (b, { c }) => api(b, 'PATCH', `/api/cards/${c.id}`, { column: 'done', by: 'ada' }),
+    fire: (b, { c }) => api(b, 'PATCH', `/api/cards/${c.id}`, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' }, by: 'ada' }),
     state: async (b, { c }) => String((await api(b, 'GET', `/api/cards/${c.id}`)).body.column) },
   { name: 'wiki node create', fixture: {},
     setup: async () => ({}),

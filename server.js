@@ -68,6 +68,7 @@ import { inFlight } from './core/in-flight.mjs';
 import { appendEvent, ENTITY_KINDS, EVENT_OPS } from './core/event-log.mjs';
 import { KIND_DECLARATIONS, PROJECTED_TYPES, divergence } from './core/kind-registry.mjs';
 import { SHAPE_QUERY, withObjectShapes, withSnapshotShapes, explainZero } from './core/predicate-shapes.mjs';
+import { doneGateRefusal } from './core/done-gate.mjs';
 import { shortenTypeIri, PERSON_IRI_BASE } from './core/jsonld.mjs';
 // #805 — the boot migration's inputs (the live flat sources) and its builder.
 import { readPool, recentWhispers, DEFAULT_POOL, poolFilePath, whisperStateFilePath } from './whisper-store.mjs';
@@ -9560,6 +9561,7 @@ const CREATE_CONSUMED_FIELDS = new Set([
   // and neither reached here. Caught by #831's sweep, not by review.
   'blockers',
   'acceptance',   // #814 — on BOTH lists in one edit, having got this wrong once already
+  'doneWithout',   // #2382 — recorded reason a Done needs no demonstration
   // #254 — containment at birth. ⚠️ AND THE SWEEP CAUGHT ME THE SAME WAY IT
   // caught `blockers` above: I added the consume step in createCardFromPayload
   // and not this line, so the field was stored AND reported in `ignoredFields`
@@ -9805,6 +9807,7 @@ function createCardFromPayload(body, nextShortId, labelAliases = null) {
     ...(Array.isArray(body.checks) ? { checks: body.checks } : {}),
     ...(Array.isArray(body.blockers) ? { blockers: body.blockers } : {}),
     ...(Array.isArray(body.acceptance) ? { acceptance: body.acceptance } : {}),
+    ...(body.doneWithout && typeof body.doneWithout === 'object' && !Array.isArray(body.doneWithout) ? { doneWithout: body.doneWithout } : {}),
     // #348 — coordination rail: first-write-wins claim, server-arbitrated.
     // Set only via POST /api/cards/:id/claim (never via PATCH), so a claim
     // is a compare-and-set under withWriteLock, not an unconditional overwrite.
@@ -10486,6 +10489,22 @@ function validateCardFields(body, { checkId = true, surface = 'patch', current =
     const aerr = validateAcceptance(body.acceptance);
     if (aerr) return aerr;
   }
+  if (body.doneWithout !== undefined && body.doneWithout !== null) {
+    if (typeof body.doneWithout !== 'object' || Array.isArray(body.doneWithout)) {
+      return 'doneWithout must be an object such as { demonstration: "<reason>" }';
+    }
+    const extra = Object.keys(body.doneWithout).filter((k) => !['demonstration', 'recordedBy', 'recordedAt'].includes(k));
+    if (extra.length) return `doneWithout: unknown key(s) ${extra.join(', ')}; only demonstration, recordedBy and recordedAt are accepted`;
+    if (typeof body.doneWithout.demonstration !== 'string' || !body.doneWithout.demonstration.trim()) {
+      return 'doneWithout.demonstration must be a non-empty reason string';
+    }
+    if (body.doneWithout.recordedBy !== undefined && typeof body.doneWithout.recordedBy !== 'string') {
+      return 'doneWithout.recordedBy must be a string';
+    }
+    if (body.doneWithout.recordedAt !== undefined && typeof body.doneWithout.recordedAt !== 'string') {
+      return 'doneWithout.recordedAt must be a string';
+    }
+  }
   if (body.blockers !== undefined && body.blockers !== null) {
     const berr = validateBlockers(body.blockers, current, body);
     if (berr) return berr;
@@ -10786,27 +10805,6 @@ function blockerMatch(list, b) {
  * already carry gets `recordedBy` (the write's `by`) and `recordedAt` (now). Sending the same
  * clearing back keeps the first record, so a read-modify-write cycle changes nothing.
  */
-/**
- * #2112 — THE DONE GUARD (PO, c060bf4a). A blocker that carries a `kind` is its author saying "clearing
- * this wait takes something", so a card does not ENTER Done past one that is still open. That is what
- * keeps the review record and the Done move from drifting apart. The one-write path stays open: clear the
- * blocker (with `object`) in the same write that moves the card. Unkinded blockers do not gate Done; the
- * way for one to gate it is to give it a kind, not to widen this trigger. Returns the refusal, or null.
- */
-function doneGuardRefusal(blockers) {
-  const held = (Array.isArray(blockers) ? blockers : [])
-    .filter((b) => b && typeof b === 'object' && b.kind && b.status !== 'cleared');
-  if (!held.length) return null;
-  const who = (b) => (b.anyHuman === true ? 'any human'
-    : (typeof b.anyoneBut === 'string' && b.anyoneBut) ? `anyone but ${b.anyoneBut}`
-      : (typeof b.person === 'string' && b.person) ? b.person : 'an unnamed target');
-  const list = held.map((b) => `${who(b)} (${b.kind})`).join('; ');
-  return `This card cannot enter Done: it is still waiting on ${list}. A blocker with a kind is a check its `
-    + 'author declared, so Done waits for it. Whoever did the check clears it in the same write that moves the '
-    + 'card: status "cleared" with `object` (the full sha or card shortId that was checked) beside column "done". '
-    + 'Nothing was written.';
-}
-
 function finishBlockerRecords(data, blockers, prev, by) {
   if (!Array.isArray(blockers)) return null;
   const now = new Date().toISOString();
@@ -10994,6 +10992,7 @@ const PATCHABLE_CARD_FIELDS = new Set([
   'checks',   // #792 — falsifier tripwires, editable as the claim they watch changes
   'blockers', // #814 — who owns clearing each blocker, and whether they still do
   'acceptance', // #814 — which durable result discharged which release condition
+  'doneWithout', // #2382 — recorded escape for the demonstration gate
 ]);
 
 // ── /api/changes — the returning-agent catch-up (#643) ──
@@ -12437,6 +12436,12 @@ async function handleCreateCard(req, res) {
       // the card it is resolving, so a create cannot canonicalise against a
       // map that was replaced while this request was in flight.
       const card = createCardFromPayload(body, data.nextShortId, aliasMap(data));
+      // #2382 — a card born in Done gets its escape stamped by the server.
+      if (card.column === 'done' && card.doneWithout && typeof card.doneWithout === 'object') {
+        card.doneWithout = { ...card.doneWithout,
+          recordedBy: (typeof body.createdBy === 'string' && body.createdBy) ? body.createdBy : (typeof body.by === 'string' && body.by) ? body.by : null,
+          recordedAt: card.createdAt };
+      }
       // #2112 slice 3 — a card born with a recorded clearing gets it stamped like any other write.
       if (Array.isArray(card.blockers)) {
         // The writer of a create is its `createdBy`, the field card_create sends.
@@ -12446,8 +12451,8 @@ async function handleCreateCard(req, res) {
         const roster = currentRoster(data);
         createAsks = humanWaitsOpened(card.blockers, [], roster).map((b) => waitAskPost(card, b, roster));
       }
-      if (card.column === 'done') {   // #2112 — a card born in Done passes the same guard as one moved there
-        const held = doneGuardRefusal(card.blockers);
+      if (card.column === 'done') {   // #2112/#2382 — a card born in Done passes the same guard as one moved there
+        const held = doneGateRefusal(card, { by: body.createdBy || body.by || null, prev: null, now: card.createdAt });
         if (held) { createHeld = held; return null; }
       }
       // #1583 — END OF ITS COLUMN, allocated HERE, inside the write lock. A
@@ -12479,7 +12484,7 @@ async function handleCreateCard(req, res) {
     // quietly closing it, because the near-miss is the useful part.
     if (replayed) return sendJSON(res, 200, { ...replayed, replayed: true });
     if (createErr) return sendJSON(res, 400, { error: createErr });
-    if (createHeld) return sendJSON(res, 409, { error: createHeld, code: 'DONE_HELD_BY_BLOCKER' });
+    if (createHeld) return sendJSON(res, 409, { error: createHeld.message, code: createHeld.code, missing: createHeld.missing });
     for (const a of createAsks) postAsBoardAfterWrite(a, `#2151 on-open ask for new card ${created?.shortId}`);
     // #829 — create reports what it dropped, matching PATCH. Present only when
     // non-empty: an empty array on every response is noise a caller learns to
@@ -12683,6 +12688,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
       if (idx < 0) return null;
       const card = data.cards[idx];
       const prevBlockers = (card.blockers || []).map((b) => (b && typeof b === 'object' ? { ...b } : b));   // #2112 slice 3
+      const prevClaimedBy = card.claimedBy ?? null;   // #2382 — builders fallback: claimedBy ∪ prev.claimedBy
 
       // #534 — THE COMPARE-AND-SWAP, inside the lock and BEFORE any field is
       // applied, so the version it compares is the one the write is about to
@@ -12854,10 +12860,21 @@ async function handleUpdateCard(req, res, idOrShortId) {
         const roster = currentRoster(data);
         waitAsks = humanWaitsOpened(card.blockers, prevBlockers, roster).map((b) => waitAskPost(card, b, roster));
       }
+      // #2382 — doneWithout is stamped by the server on entering Done and cleared when the card leaves Done.
+      // It is not a permanent escape: a reopened card must record a fresh reason to use it again.
+      if (wasDone && card.column !== 'done') delete card.doneWithout;
+      else if (!wasDone && card.column === 'done' && card.doneWithout && typeof card.doneWithout === 'object') {
+        card.doneWithout = { ...card.doneWithout,
+          recordedBy: (typeof patch.by === 'string' && patch.by) ? patch.by : null,
+          recordedAt: new Date().toISOString() };
+      }
       // #2112 — the Done guard, on ENTERING Done only (an edit to a card already there is not a move),
       // after the blockers this write composed, so the combined clear-and-move passes.
       if (!wasDone && card.column === 'done') {
-        const doneHeld = doneGuardRefusal(card.blockers);
+        const doneHeld = doneGateRefusal(card, {
+          by: (typeof patch.by === 'string' && patch.by) ? patch.by : null,
+          prev: { claimedBy: prevClaimedBy }, now: new Date().toISOString(),
+        });
         if (doneHeld) return { doneHeld };
       }
       // #1584 — after the fields, so it sees the column and order this write set.
@@ -12928,7 +12945,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
     // response is written. 409 carries the CURRENT version: a refusal that says
     // "no" without saying "no, and here is where we are" forces a blind retry.
     if (updated.blockerError) return sendJSON(res, 400, { error: updated.blockerError });   // #2112 slice 3
-    if (updated.doneHeld) return sendJSON(res, 409, { error: updated.doneHeld, code: 'DONE_HELD_BY_BLOCKER' });   // #2112
+    if (updated.doneHeld) return sendJSON(res, 409, { error: updated.doneHeld.message, code: updated.doneHeld.code, missing: updated.doneHeld.missing });   // #2112/#2382
     if (updated.moveFenced) {
       return sendJSON(res, 409, {
         error: 'This move was fenced: its tab settled it as unknown, so it can no longer be applied. Nothing was written.',
@@ -13141,6 +13158,8 @@ async function handleClaimCard(req, res, idOrShortId) {
       const card = data.cards[idx];
       if (!card.claimedBy) {
         const now = new Date().toISOString();
+        // #2382 — builders are recorded at claim time and never forgotten on release.
+        card.builtBy = [...new Set([...(Array.isArray(card.builtBy) ? card.builtBy : []), by])];
         card.claimedBy = by;
         card.claimedAt = now;
         card.updatedAt = now;

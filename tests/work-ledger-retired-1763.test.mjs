@@ -111,7 +111,7 @@ test('#1763 A2 + C — OLD PLIST, NEW CODE: an open window on the card no longer
     const upd = payload(await session.callTool('card_update', { id: '1', title: 'edited inside what used to be my open window', by: 'ada' }));
     assert.equal(upd.refused, undefined, `A2: card_update on the declared card is not refused (${JSON.stringify(upd).slice(0, 200)})`);
     assert.equal(upd.title, 'edited inside what used to be my open window', 'A2: and the edit landed');
-    const mv = payload(await session.callTool('card_move', { id: '1', column: 'done', by: 'ada' }));
+    const mv = payload(await session.callTool('card_move', { id: '1', column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' }, by: 'ada' }));
     assert.equal(mv.refused, undefined, `A2: card_move on the declared card is not refused (${JSON.stringify(mv).slice(0, 200)})`);
     const fresh = payload(await session.callTool('card_get', { id: '1' }));
     assert.equal(fresh.column, 'done', 'A2: the move landed');

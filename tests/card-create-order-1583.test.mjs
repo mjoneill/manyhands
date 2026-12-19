@@ -42,7 +42,7 @@ test('#1583 a create with no order lands at the END of its column (max+1), per c
     assert.equal(a.body.order, 8, 'backlog max is 7 ⇒ 8 (was 0 before #1583)');
     const b = await post(s.baseUrl, { title: 'to planned', column: 'planned' });
     assert.equal(b.body.order, 3, 'per column: planned max is 2 ⇒ 3');
-    const c = await post(s.baseUrl, { title: 'to an empty column', column: 'done' });
+    const c = await post(s.baseUrl, { title: 'to an empty column', column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
     assert.equal(c.body.order, 0, 'an empty column starts at 0');
     const d = await post(s.baseUrl, { title: 'no column named' });
     assert.equal(d.body.column, 'backlog');

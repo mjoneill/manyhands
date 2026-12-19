@@ -69,7 +69,7 @@ test('the queue is live: closing the blocker admits the waiter on the next call'
   try {
     await fetch(`${srv.baseUrl}/api/cards/4`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ column: 'done' }),
+      body: JSON.stringify({ column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } }),
     });
     const data = await (await fetch(`${srv.baseUrl}/api/ready`)).json();
     // Hand-derived: #3 (p1) now leads; #4 left the queue (column:done).

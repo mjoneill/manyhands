@@ -86,7 +86,7 @@ test('#760 a real column still works on both write paths', async () => {
     assert.equal(born.status, 201, JSON.stringify(born.body));
     assert.equal(born.body.column, 'planned');
 
-    const moved = await patch(p.rest.baseUrl, born.body.id, { column: 'done', by: 'ada' });
+    const moved = await patch(p.rest.baseUrl, born.body.id, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' }, by: 'ada' });
     assert.equal(moved.status, 200, JSON.stringify(moved.body));
     assert.equal((await get(p.rest.baseUrl, born.body.id)).column, 'done');
   } finally { await p.stop(); }

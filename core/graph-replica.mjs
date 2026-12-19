@@ -140,6 +140,8 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:cardType', 'scrum:claimedAt', 'scrum:claimedBy', 'scrum:for',
   'scrum:assignee', 'scrum:blockedByAnyHuman', 'scrum:derivedFrom',
   'scrum:blockerKind', 'scrum:blockedByAnyoneBut',   // #2112 — review | decision | permission | witness
+  'scrum:doneWithoutDemonstration', 'scrum:doneWithoutRecordedBy', 'scrum:doneWithoutRecordedAt',   // #2382 — recorded escape and who chose it
+  'scrum:builtBy',   // #2382 — every seat that ever held a claim on the card
   'scrum:clearing', 'scrum:recordedBy', 'schema:object', 'schema:endTime', 'schema:actionStatus',   // #2112 slice 3
   'scrum:openedBy', 'scrum:openedAt',   // #2151 — when the wait opened, and who opened it (server-stamped)
   'schema:ReviewAction', 'schema:ChooseAction', 'schema:AuthorizeAction', 'schema:WatchAction', 'schema:CompletedActionStatus',
@@ -1683,6 +1685,14 @@ export function projectEntity(store, e) {
       // #2160 — a claim's declared wait rides beside the claim it qualifies.
       if (e['scrum:waitingOn']) add(s, nn(S + 'waitingOn'), lit(e['scrum:waitingOn']));
       if (e['scrum:waitingUntil']) add(s, nn(S + 'waitingUntil'), lit(e['scrum:waitingUntil']));
+      // #2382 — a recorded escape from the Done demonstration gate, visible and countable.
+      for (const seat of (e['scrum:builtBy'] || [])) if (typeof seat === 'string' && seat) add(s, nn(S + 'builtBy'), personRef(seat));
+      if (e['scrum:doneWithout'] && typeof e['scrum:doneWithout'] === 'object'
+          && typeof e['scrum:doneWithout'].demonstration === 'string' && e['scrum:doneWithout'].demonstration.trim()) {
+        add(s, nn(S + 'doneWithoutDemonstration'), lit(e['scrum:doneWithout'].demonstration));
+        if (e['scrum:doneWithout'].recordedBy) add(s, nn(S + 'doneWithoutRecordedBy'), personRef(e['scrum:doneWithout'].recordedBy));
+        if (e['scrum:doneWithout'].recordedAt) add(s, nn(S + 'doneWithoutRecordedAt'), lit(e['scrum:doneWithout'].recordedAt));
+      }
       // #814 — mint one node per sha, however many cards cite it, so the
       // inverse ("what did this commit implement") is a hop rather than a scan.
       // The node carries the sha and nothing else: subject, author and date

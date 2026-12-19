@@ -85,6 +85,11 @@ const BOARD_KEYS = new Set(['column', 'order', 'assignees', 'priority', 'labels'
   // checks: it has a validator, an API surface and a graph projection, and a
   // modelled field left in the unmodelled bag is the lying-container shape.
   'acceptance',
+  // #2382 — the recorded escape from the Done demonstration gate. First-class
+  // for the same reason as blockers and acceptance: validated, projected.
+  'doneWithout',
+  // #2382 — append-only builder history, written by the claim path.
+  'builtBy',
   // #1471 — the seats that DEPEND ON this card's substrate (`person:X
   // scrum:dependsOn <card>`). Stored on the OBJECT because a Person has no
   // record of its own (core/people.mjs re-derives people on every save); the

@@ -78,7 +78,7 @@ test('#880 a block on a DONE card is reported as a standing finding', async () =
 
     // Now the blocker ships. Nothing on the blocked card changes — that is the
     // whole defect: there is no edit anywhere for a reviewer to notice.
-    await patch(s.baseUrl, blocker.id, { column: 'done' });
+    await patch(s.baseUrl, blocker.id, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
 
     const after = await checks(s.baseUrl);
     const f = phantom(after.body);
@@ -96,7 +96,7 @@ test('#880 the standing finding names what it found, not what it means', async (
   try {
     const blocker = await mk(s.baseUrl, { title: 'shipped' });
     await mk(s.baseUrl, { title: 'stale block', relationships: { blockedBy: [blocker.shortId] } });
-    await patch(s.baseUrl, blocker.id, { column: 'done' });
+    await patch(s.baseUrl, blocker.id, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
 
     const f = phantom((await checks(s.baseUrl)).body);
     // #824's rule, applied: a public UNKNOWN, never an accusation. The edge was
@@ -154,7 +154,7 @@ test('#1112 a phantom block that the room has HANDLED — blocker entry status c
   try {
     const blocker = await mk(s.baseUrl, { title: 'shipped later' });
     const blocked = await mk(s.baseUrl, { title: 'waiting', relationships: { blockedBy: [blocker.shortId] } });
-    await patch(s.baseUrl, blocker.id, { column: 'done' });
+    await patch(s.baseUrl, blocker.id, { column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } });
 
     // ⭐ CONTROL FIRST: an entry that says the block is still OPEN must not
     // silence the finding — otherwise annotating a block hides it.

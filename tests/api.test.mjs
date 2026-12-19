@@ -98,7 +98,7 @@ apiTest('PATCH /api/cards/:id updates a field and bumps updatedAt', async ({ bas
 
   await new Promise((r) => setTimeout(r, 5)); // ensure updatedAt can differ
   const res = await fetch(`${baseUrl}/api/cards/${created.shortId}`, json({
-    method: 'PATCH', body: JSON.stringify({ column: 'done' }),
+    method: 'PATCH', body: JSON.stringify({ column: 'done', doneWithout: { demonstration: 'test fixture: Done gate not under test here' } }),
   }));
   assert.equal(res.status, 200);
   const patched = await res.json();
