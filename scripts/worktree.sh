@@ -18,6 +18,7 @@
 #   scripts/worktree.sh done --path <dir>    the same, for exactly that worktree folder (#2425)
 #   scripts/worktree.sh adopt <path> <card> [slug]   move a worktree from OUTSIDE the home into it, re-linking node_modules
 #   scripts/worktree.sh list                 every worktree on this machine, explained
+#   scripts/worktree.sh sweep [--dry-run|--deploy]  remove trees whose card is done and work is on main (#2426)
 #   scripts/worktree.sh home                 print the home directory
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && git rev-parse --path-format=absolute --git-common-dir | sed 's|/\.git$||')
@@ -119,6 +120,11 @@ case "${1:-}" in
     # The branch, read from the registry before the tree goes (it is kept).
     br=$(git -C "$REPO" worktree list --porcelain | awk -v w="worktree $found" '
       $0==w{f=1; next} f&&/^branch /{b=substr($0,8); sub("^refs/heads/","",b); print b; exit} f&&/^$/{exit}')
+    # #2430 — an unreadable tree (broken .git link) prints NO porcelain, so this
+    # check reads it as clean. That is safe only because `git worktree remove`
+    # then refuses it ("is not a .git file"), measured 2026-12-19 with an
+    # uncommitted file inside, which survived. Keep that backstop in mind before
+    # replacing `worktree remove` below with anything that just deletes.
     dirty=$(git -C "$found" status --porcelain 2>/dev/null | grep -v '^?? node_modules' || true)
     if [ -n "$dirty" ]; then
       say "⛔ $found has uncommitted work — not removing:"; printf '%s\n' "$dirty" | sed 's/^/     /'
@@ -170,7 +176,7 @@ case "${1:-}" in
     dirt=$(mktemp "${TMPDIR:-/tmp}/wt-dirty.XXXXXX"); rows=$(mktemp "${TMPDIR:-/tmp}/wt-rows.XXXXXX")
     trap 'rm -f "$table" "$dirt" "$rows"' EXIT
     git -C "$REPO" worktree list --porcelain | awk '/^worktree /{print substr($0,10)}' | tr '\n' '\0' |
-      xargs -0 -P 8 -n 1 sh -c 'n=$(git -C "$1" status --porcelain 2>/dev/null | grep -vc "^?? node_modules" || true); printf "%s\t%s\n" "$1" "$n"' _ > "$dirt"
+      xargs -0 -P 8 -n 1 sh -c 'if git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then n=$(git -C "$1" status --porcelain 2>/dev/null | grep -vc "^?? node_modules" || true); else n="?"; fi; printf "%s\t%s\n" "$1" "$n"' _ > "$dirt"
     # #2424 — each tree's branch comes from the same porcelain listing, not from
     # a `git branch` per tree: "<path>\t<branch>", "(detached)" when detached.
     tab=$(printf '\t')
@@ -207,6 +213,7 @@ case "${1:-}" in
       # ERROR, not fail" — name the failure a reader is right to fear, so believing
       # it means abandoning a control arm that works, and that looks like diligence.
       nm=""; resolves_node_modules "$wt" || nm="  ⚠️ node_modules does not resolve (suite would ERROR, not fail)"
+      [ "$dirty" = "?" ] && nm="$nm  ⚠️ git can't read this tree: its state is unknown, not clean (#2430)"
       if [ -z "$card" ]; then info="⚠️ NO CARD in branch name"
       elif [ "$board_ok" = 0 ]; then info="(board unreachable)"
       else info=$(awk -F'\t' -v c="$card" '$1==c{print $3; f=1; exit} END{if(!f) print "(no such card)"}' "$table"); fi
@@ -224,5 +231,75 @@ case "${1:-}" in
     over=""; [ "$n" -gt "$ceiling" ] && over=" ⚠️ over by $((n - ceiling))"
     say "🌳 $n worktrees · $ndone on done cards · ceiling $ceiling$over"
     cat "$rows.out"; rm -f "$rows.out" ;;
-  *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  sweep)
+    # #2426 — worktrees outlived their cards (545 registered on 2026-12-19, 170
+    # on done cards), because the inventory only DISCLOSED them. A tree is
+    # removed only when ALL hold, and every other tree is listed, never touched:
+    #   · its card, read from its BRANCH (card/N-…), is done on the board;
+    #   · it is not locked (`git worktree lock` is an owner's explicit keep);
+    #   · it is clean (the same porcelain test `done` uses);
+    #   · it is landed: `git cherry origin/main HEAD` prints no `+`, so a
+    #     landing that was rebased on push still counts. A stale origin/main
+    #     errs safe: an unseen landing reads as unlanded and the tree is kept.
+    # Removal goes through `done --path`, one tree at a time, and the FIRST
+    # refusal stops the run: no other route, no retry.
+    # --deploy is what deploy.sh runs: a dry run until this repo's switch says
+    # live. The switch is git config, not an env var, so it holds for every
+    # seat that deploys, and turning it on is one visible act (#2192's DONE WHEN).
+    dry=0; deploy=0
+    case "${2:-}" in
+      --dry-run) dry=1 ;;
+      --deploy) deploy=1; [ "$(git -C "$REPO" config --get manyhands.worktreeSweep 2>/dev/null)" = live ] || dry=1 ;;
+      "") ;;
+      *) say "usage: worktree.sh sweep [--dry-run | --deploy]"; exit 2 ;;
+    esac
+    table=$(mktemp "${TMPDIR:-/tmp}/wt-cards.XXXXXX"); trees=$(mktemp "${TMPDIR:-/tmp}/wt-trees.XXXXXX")
+    trap 'rm -f "$table" "$trees"' EXIT
+    card_table > "$table" || { say "⛔ board unreachable — card columns can't be read, so nothing removed"; exit 1; }
+    git -C "$REPO" worktree list --porcelain | awk '
+      function out() { if (p != "") print p "\t" b "\t" l }
+      /^worktree /{ out(); p = substr($0, 10); b = ""; l = "" }
+      /^branch /{ b = substr($0, 8); sub("^refs/heads/", "", b) }
+      /^locked/{ l = "locked" }
+      END{ out() }' > "$trees"
+    tab=$(printf '\t'); eligible=0; removed=0; stopped=0
+    # Counted up front, so a run that stops early still says "of <all of them>".
+    total=$(awk -F'\t' -v r="$REPO" '$1 != r' "$trees" | wc -l | tr -d ' ')
+    while IFS="$tab" read -r wt br lk; do
+      [ "$wt" = "$REPO" ] && continue
+      card=$(printf '%s' "$br" | sed -n 's|^card/\([0-9][0-9]*\)-.*|\1|p')
+      why=""
+      if [ -z "$card" ]; then why="no card in its branch name"
+      elif [ -n "$lk" ]; then why="locked (its owner's keep)"
+      else
+        col=$(awk -F'\t' -v c="$card" '$1==c{print $2; exit}' "$table")
+        if [ "$col" != "done" ]; then why="card #$card is ${col:-not on the board}"
+        # An unreadable tree is UNKNOWN, never clean: porcelain prints nothing
+        # when git fails, which reads exactly like "no changes" (#2430).
+        elif ! git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1; then why="git can't read this tree (state unknown)"
+        else
+          n=$(git -C "$wt" status --porcelain 2>/dev/null | grep -vc '^?? node_modules' || true)
+          if [ "${n:-0}" -gt 0 ]; then why="$n uncommitted change(s)"
+          elif ! plus=$(git -C "$wt" cherry origin/main HEAD 2>/dev/null); then why="landing can't be checked (no origin/main)"
+          elif printf '%s\n' "$plus" | grep -q '^+'; then why="not landed ($(printf '%s\n' "$plus" | grep -c '^+') commit(s) not on main)"
+          fi
+        fi
+      fi
+      if [ -n "$why" ]; then say "keep          $wt  — $why"; continue; fi
+      eligible=$((eligible + 1))
+      if [ "$dry" = 1 ]; then say "would remove  $wt  (#$card done, clean, landed)"; continue; fi
+      if res=$(sh "$0" done --path "$wt" 2>&1); then
+        removed=$((removed + 1)); say "$res"
+      else
+        say "⛔ stopped at $wt — this command was refused, and the run stops here:"
+        say "     sh $0 done --path $wt"
+        printf '%s\n' "$res" | sed 's/^/     /'
+        stopped=1; break
+      fi
+    done < "$trees"
+    if [ "$dry" = 1 ]; then say "🧹 dry run: would remove $eligible of $total (nothing touched)"
+      [ "$deploy" = 1 ] && say "   sweeping is off for deploys; to turn it on: git -C $REPO config manyhands.worktreeSweep live"
+    else say "🧹 removed $removed of $total"; fi
+    [ "$stopped" = 0 ] || exit 1 ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

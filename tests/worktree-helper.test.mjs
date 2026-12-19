@@ -242,6 +242,8 @@ async function fakeBoard(n) {
     column: i % 2 ? 'done' : 'in-progress', claimedBy: i % 2 ? null : 'someone',
   }));
   const hits = { list: 0, single: 0 };
+  // #2426 — a test can pin columns per shortId instead of the odd/even default.
+  const setColumns = (m) => { for (const [k, v] of Object.entries(m)) { const c = cards[Number(k) - 1]; if (c) c.column = v; } };
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/api/cards') {
@@ -257,7 +259,7 @@ async function fakeBoard(n) {
     res.statusCode = 404; res.end();
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}`, hits, close: () => server.close() };
+  return { url: `http://127.0.0.1:${server.address().port}`, hits, setColumns, close: () => server.close() };
 }
 
 test('#2424 list looks up every tree in one paged read of the board, never one request per tree', async () => {
@@ -359,4 +361,157 @@ test('#2425 done --path removes a tree holding a READ-ONLY directory, and one wh
   const r = run(dir, ['done', '--path', wt]);
   assert.equal(r.status, 0, r.out);
   assert.ok(!fs.existsSync(wt), 'removed despite the read-only directory and the real node_modules');
+});
+
+// #2426 — worktrees outlived their cards: 545 registered on 2026-12-19, 170 on
+// done cards. `sweep` removes a tree only when its card is DONE (read from the
+// board by the card in its BRANCH), it is CLEAN, and it is LANDED (`git cherry
+// origin/main HEAD` prints no `+`, so a rebased landing counts). Everything else
+// is listed, never touched. `--dry-run` touches nothing. A locked worktree is an
+// owner's explicit keep. The first refusal stops the run.
+async function sweepFixture() {
+  const { base, dir, git } = makeRepo();
+  const origin = path.join(base, 'origin.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  git(['remote', 'add', 'origin', origin]); git(['push', '-q', 'origin', 'main']);
+  const home = path.join(base, 'repo.worktrees');
+  const add = (name, branch) => { const p = path.join(home, name); git(['worktree', 'add', '-q', '-b', branch, p]); return p; };
+  const commit = (p, f, msg) => { fs.writeFileSync(path.join(p, f), msg); execFileSync('git', ['-C', p, 'add', f]); execFileSync('git', ['-C', p, '-c', 'user.name=O', '-c', 'user.email=o@example.com', 'commit', '-q', '-m', msg]); };
+  const t = {
+    landed: add('1-landed', 'card/1-landed'),          // done, clean, pushed as-is      → swept
+    rebased: add('2-rebased', 'card/2-rebased'),       // done, clean, landed REBASED    → swept
+    unlanded: add('3-unlanded', 'card/3-unlanded'),    // done, clean, commit NOT on main → kept
+    dirty: add('4-dirty', 'card/4-dirty'),             // done, landed, uncommitted file → kept
+    open: add('5-open', 'card/5-open'),                // card NOT done, landed          → kept
+    locked: add('6-locked', 'card/6-locked'),          // done, clean, landed, LOCKED    → kept
+    nocard: path.join(home, 'bench-x'),                // detached, no card              → kept
+  };
+  git(['worktree', 'add', '-q', '--detach', t.nocard]);
+  commit(t.landed, 'l.txt', 'landed'); execFileSync('git', ['-C', t.landed, 'push', '-q', 'origin', 'HEAD:main']);
+  commit(t.rebased, 'r.txt', 'rebased');
+  // The same patch lands on main as a DIFFERENT commit (what a rebase-on-push does).
+  const other = path.join(base, 'other'); execFileSync('git', ['clone', '-q', origin, other]);
+  fs.writeFileSync(path.join(other, 'r.txt'), 'rebased'); execFileSync('git', ['-C', other, 'add', 'r.txt']);
+  execFileSync('git', ['-C', other, '-c', 'user.name=P', '-c', 'user.email=p@example.com', 'commit', '-q', '-m', 'rebased (landed elsewhere)']);
+  execFileSync('git', ['-C', other, 'push', '-q', 'origin', 'HEAD:main']);
+  commit(t.unlanded, 'u.txt', 'not on main');
+  fs.writeFileSync(path.join(t.dirty, 'scratch.txt'), 'uncommitted');
+  git(['worktree', 'lock', '--reason', 'kept by its owner', t.locked]);
+  git(['fetch', '-q', 'origin']);
+  const board = await fakeBoard(10);   // odd shortIds are 'done', even are 'in-progress'
+  // Make 1,2,3,4,6 done and 5 open: the fake alternates, so set columns directly.
+  return { base, dir, git, t, board };
+}
+async function sweepRun(dir, args, env = {}) {
+  const { spawn } = await import('node:child_process');
+  return new Promise((resolve) => {
+    const p = spawn('sh', [path.join(dir, 'scripts', 'worktree.sh'), ...args], { cwd: dir, env: { ...process.env, ...env } });
+    let s = ''; p.stdout.on('data', (d) => (s += d)); p.stderr.on('data', (d) => (s += d));
+    p.on('close', (status) => resolve({ status, out: s }));
+  });
+}
+
+test('#2426 sweep --dry-run names exactly the done + clean + landed trees (a rebased landing counts) and touches nothing', async () => {
+  const f = await sweepFixture();
+  try {
+    f.board.setColumns({ 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'planned', 6: 'done' });
+    const r = await sweepRun(f.dir, ['sweep', '--dry-run'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /would remove .*1-landed/, 'pushed as-is');
+    assert.match(r.out, /would remove .*2-rebased/, 'landed as a different commit: git cherry sees the patch');
+    for (const k of ['3-unlanded', '4-dirty', '5-open', '6-locked', 'bench-x']) assert.doesNotMatch(r.out, new RegExp(`would remove .*${k}`), `${k} is not removable`);
+    assert.match(r.out, /3-unlanded.*not landed/); assert.match(r.out, /4-dirty.*uncommitted/); assert.match(r.out, /5-open.*card #5 is planned/);
+    assert.match(r.out, /6-locked.*locked/); assert.match(r.out, /bench-x.*no card/);
+    assert.match(r.out, /🧹 dry run: would remove 2 of 7/);
+    for (const p of Object.values(f.t)) assert.ok(fs.existsSync(p), `${p} untouched by a dry run`);
+  } finally { f.board.close(); }
+});
+
+test('#2426 sweep removes only those trees, keeps their branches, and refuses to sweep at all when the board cannot be read', async () => {
+  const f = await sweepFixture();
+  try {
+    const dead = await sweepRun(f.dir, ['sweep'], { SCRUM_BOARD_URL: 'http://127.0.0.1:9' });
+    assert.notEqual(dead.status, 0, dead.out);
+    assert.match(dead.out, /board unreachable.*nothing removed/);
+    for (const p of Object.values(f.t)) assert.ok(fs.existsSync(p), 'no board, no removal');
+
+    f.board.setColumns({ 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'planned', 6: 'done' });
+    const r = await sweepRun(f.dir, ['sweep'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(r.status, 0, r.out);
+    assert.ok(!fs.existsSync(f.t.landed) && !fs.existsSync(f.t.rebased), 'the two eligible trees are gone');
+    for (const k of ['unlanded', 'dirty', 'open', 'locked', 'nocard']) assert.ok(fs.existsSync(f.t[k]), `${k} survives`);
+    assert.ok(fs.existsSync(path.join(f.t.dirty, 'scratch.txt')), 'the uncommitted file is still there');
+    assert.match(f.git(['branch', '--list', 'card/1-landed', 'card/2-rebased']), /card\/1-landed[\s\S]*card\/2-rebased/, 'branches kept');
+    assert.match(r.out, /🧹 removed 2 of 7/);
+  } finally { f.board.close(); }
+});
+
+test('#2426 sweep stops at the first refusal and says which tree and command, leaving the rest', async () => {
+  const f = await sweepFixture();
+  try {
+    f.board.setColumns({ 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'planned', 6: 'done' });
+    // Make every removal fail: the home directory itself cannot be written.
+    const home = path.dirname(f.t.landed);
+    fs.chmodSync(home, 0o555);
+    let r;
+    try { r = await sweepRun(f.dir, ['sweep'], { SCRUM_BOARD_URL: f.board.url }); } finally { fs.chmodSync(home, 0o755); }
+    assert.notEqual(r.status, 0, r.out);
+    assert.match(r.out, /⛔ stopped at .*1-landed/, 'the first eligible tree is where it stopped');
+    assert.match(r.out, /done --path .*1-landed/, 'and the refused command is printed');
+    assert.ok(fs.existsSync(f.t.rebased), 'the next eligible tree survives');
+    assert.equal((r.out.match(/⛔ stopped at/g) || []).length, 1, 'exactly one refusal: the run did not go on');
+    assert.doesNotMatch(r.out, /2-rebased/, 'the next eligible tree was never even attempted');
+    assert.match(r.out, /removed 0 of 7/);
+  } finally { f.board.close(); }
+});
+
+test('#2426 sweep --deploy is a dry run until the repo switch says live, and says how to switch it', async () => {
+  const f = await sweepFixture();
+  try {
+    f.board.setColumns({ 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'planned', 6: 'done' });
+    const off = await sweepRun(f.dir, ['sweep', '--deploy'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(off.status, 0, off.out);
+    assert.match(off.out, /would remove 2 of 7/);
+    assert.match(off.out, new RegExp(`git -C ${f.dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} config manyhands\\.worktreeSweep live`), 'the off state names the exact switch, for this repo');
+    assert.ok(fs.existsSync(f.t.landed), 'switch off: nothing removed');
+    f.git(['config', 'manyhands.worktreeSweep', 'live']);
+    const on = await sweepRun(f.dir, ['sweep', '--deploy'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(on.status, 0, on.out);
+    assert.match(on.out, /removed 2 of 7/);
+    assert.ok(!fs.existsSync(f.t.landed) && fs.existsSync(f.t.unlanded));
+  } finally { f.board.close(); }
+});
+
+test('#2426 sweep keeps a tree git cannot read: unknown is never clean, and the reason is not "not landed"', async () => {
+  const f = await sweepFixture();
+  try {
+    f.board.setColumns({ 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'planned', 6: 'done' });
+    // Break 1-landed's link to its gitdir (what the tmp reaper did to a real tree, #2192).
+    fs.writeFileSync(path.join(f.t.landed, '.git'), 'gitdir: /nonexistent/gone\n');
+    const r = await sweepRun(f.dir, ['sweep'], { SCRUM_BOARD_URL: f.board.url });
+    assert.equal(r.status, 0, r.out);
+    assert.ok(fs.existsSync(f.t.landed), 'the unreadable tree survives');
+    assert.match(r.out, /keep .*1-landed .*git can't read this tree/, 'kept for the right reason, before any landing check');
+    assert.match(r.out, /removed 1 of 7/, 'only the rebased tree goes');
+  } finally { f.board.close(); }
+});
+
+// #2430 — a tree whose `.git` link is broken makes `git status --porcelain`
+// exit 128 and print NOTHING, which read exactly like "no changes".
+test('#2430 done leaves a tree git cannot read (git refuses the removal), and list prints dirty:? for it', async () => {
+  const { base, dir, git } = makeRepo();
+  const home = path.join(base, 'repo.worktrees');
+  const wt = path.join(home, '9-broken');
+  git(['worktree', 'add', '-q', '-b', 'card/9-broken', wt]);
+  fs.writeFileSync(path.join(wt, 'work.txt'), 'uncommitted work git can no longer see');
+  fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /nonexistent/gone\n');
+  // done's own porcelain check is fooled; git's validation is the backstop. Pin it.
+  const d = run(dir, ['done', '--path', wt]);
+  assert.notEqual(d.status, 0, d.out);
+  assert.ok(fs.existsSync(path.join(wt, 'work.txt')), 'the uncommitted file survives');
+  const board = await fakeBoard(10);
+  try {
+    const l = await sweepRun(dir, ['list'], { SCRUM_BOARD_URL: board.url });
+    assert.match(l.out, /9-broken .*dirty:\? .*⚠️ git can't read this tree/, 'unknown, never dirty:0');
+  } finally { board.close(); }
 });

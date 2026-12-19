@@ -678,6 +678,9 @@ DEV_TREE="$(git -C "$CLONE" config --get manyhands.devTree 2>/dev/null || echo "
 if [ -d "$DEV_TREE/.git" ] && [ -x "$DEV_TREE/scripts/worktree.sh" ]; then
   say "🌳 worktrees (scripts/worktree.sh list):"
   sh "$DEV_TREE/scripts/worktree.sh" list 2>/dev/null | sed 's/^/   /' || say "   (list failed)"
+  # #2426 — remove trees whose card is done and whose work is on main. A dry
+  # run until the dev tree's `manyhands.worktreeSweep` is `live`. Never fails a deploy.
+  sh "$DEV_TREE/scripts/worktree.sh" sweep --deploy 2>&1 | sed 's/^/   /' || say "   (sweep stopped; see above)"
   for d in "$(dirname "$DEV_TREE")"/*/; do
     d="${d%/}"
     [ -e "$d/.git" ] || continue
