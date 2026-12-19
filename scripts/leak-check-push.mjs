@@ -14,7 +14,8 @@
  * extraction #2401 uses). A file on the tree's leak baseline is exempt. A file passes only if its rows ran (at least one
  * pass) and it left nothing; a file in which nothing ran is NOT MEASURED and refuses, because "nothing ran" also leaves
  * nothing. A file that ran and also skipped rows is measured: its skips are reported, not refused. Executor-backed files
- * get GRAPH_EXECUTOR_PYTHON from the environment, or else the repo's own graph-executor/.venv.
+ * get GRAPH_EXECUTOR_PYTHON from the environment, else local git config `manyhands.graphExecutorPython` (#2436),
+ * else the repo's own graph-executor/.venv.
  *
  * #2435 closes two silent passes:
  *   - An executor-backed file (one listed in the tree's scripts/suite-watch-required.json, the manifest #1637 T14 holds
@@ -73,8 +74,11 @@ export function runLeakCheck({ repo, target = 'HEAD', upstream = 'refs/remotes/o
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   const venv = path.join(repo, 'graph-executor', '.venv', 'bin', 'python');
+  // #2436: the env var, then local git config (never committed; worktrees share it, so it is set once per host), then
+  // the repo's own venv. Each counts only if it names a file that exists.
   const named = env.GRAPH_EXECUTOR_PYTHON;
-  res.executor = named && existsSync(named) ? named : existsSync(venv) ? venv : null;
+  const configured = gitOut(repo, 'config', '--get', 'manyhands.graphExecutorPython');
+  res.executor = [named, configured, venv].find((p) => p && existsSync(p)) || null;
   if (res.executor) env.GRAPH_EXECUTOR_PYTHON = res.executor;
   const sha = gitOut(repo, 'rev-parse', '--verify', '--quiet', `${target}^{commit}`);
   const up = gitOut(repo, 'rev-parse', '--verify', '--quiet', `${upstream}^{commit}`);
@@ -119,7 +123,7 @@ export function runLeakCheck({ repo, target = 'HEAD', upstream = 'refs/remotes/o
     res.why = bad.map((b) => {
       if (b.status === 'leak') return `${b.file} left ${b.entries} entr${b.entries === 1 ? 'y' : 'ies'}, ${b.bytes} bytes (not on ${BASELINE}): ${b.left.join(', ')}`;
       if (b.status === 'self-exempted') return `${b.file}: this push adds it to ${BASELINE} while changing it. A baseline entry needs its own card and a reviewer other than its author; land the entry separately`;
-      if (b.status === 'no executor') return `${b.file} is executor-backed (${EXECUTOR_MANIFEST}) and no executor was found, so its executor rows would only skip: set GRAPH_EXECUTOR_PYTHON to the host's graph-executor python (the same one the server uses) and push again; on a seat host, the board memory tagged graph-executor ("Host graph-executor python for pushes") says where it is`;
+      if (b.status === 'no executor') return `${b.file} is executor-backed (${EXECUTOR_MANIFEST}) and no executor was found, so its executor rows would only skip: point GRAPH_EXECUTOR_PYTHON, or once per host 'git config manyhands.graphExecutorPython <path>', at the host's graph-executor python (the same one the server uses) and push again; on a seat host, the board memory tagged graph-executor ("Host graph-executor python for pushes") says where it is`;
       return `${b.file}: not measured (pass ${b.pass}, skipped ${b.skipped}${b.ms ? `, ${secs(b.ms)}` : ''}): nothing ran, so "left nothing" proves nothing`;
     }).join('\n');
     return res;

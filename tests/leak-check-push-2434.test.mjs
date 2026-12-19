@@ -176,7 +176,7 @@ test('#2435 K11 an executor-backed file with NO executor is refused, with the re
   const r = check(f, commitAll(f.dir, 'touch an executor-backed test'));
   assert.equal(r.code, 2, r.out);
   assert.deepEqual(verdicts(r.json), [['tests/exec.test.mjs', 'no executor']]);
-  assert.match(r.json.why, new RegExp(`set ${EXEC_VAR}`), 'the message carries the remedy');
+  assert.match(r.json.why, new RegExp(`point ${EXEC_VAR}`), 'the message carries the remedy');
   assert.equal(r.json.executor, null);
   const human = spawnSync(process.execPath, [CHECK, 'HEAD', '--upstream', f.base, '--repo', f.dir], { env: ENV, encoding: 'utf8' });
   assert.match(human.stdout, /executor: NOT SET/);
@@ -223,6 +223,40 @@ test('#2435 K15 CONTROL: a baseline entry for a file the push does NOT touch is 
   const r = check(f, commitAll(f.dir, 'an entry for an untouched file, plus an unrelated clean test'));
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(verdicts(r.json), [['tests/new.test.mjs', 'clean']]);
+});
+
+test('#2436 K16 with no env var, the local git config key names the executor: the file is measured and the receipt names it', () => {
+  const f = repo();
+  const py = path.join(f.root, 'config-python');
+  writeFileSync(py, '#!/bin/sh\n');
+  git(f.dir, 'config', 'manyhands.graphExecutorPython', py);
+  write(f.dir, 'tests/exec.test.mjs', CLEAN + '// touched\n');
+  const r = check(f, commitAll(f.dir, 'touch an executor-backed test'));
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(verdicts(r.json), [['tests/exec.test.mjs', 'clean']]);
+  assert.equal(r.json.executor, py);
+});
+
+test('#2436 K17 a config key naming a missing file is not an executor, and the refusal names both remedies', () => {
+  const f = repo();
+  git(f.dir, 'config', 'manyhands.graphExecutorPython', path.join(f.root, 'no-such-python'));
+  write(f.dir, 'tests/exec.test.mjs', CLEAN + '// touched\n');
+  const r = check(f, commitAll(f.dir, 'touch an executor-backed test'));
+  assert.equal(r.code, 2, r.out);
+  assert.deepEqual(verdicts(r.json), [['tests/exec.test.mjs', 'no executor']]);
+  assert.match(r.json.why, new RegExp(EXEC_VAR));
+  assert.match(r.json.why, /git config manyhands\.graphExecutorPython/);
+});
+
+test('#2436 K18 CONTROL: the env var, when set, wins over the config key', () => {
+  const f = repo();
+  const fromEnv = path.join(f.root, 'env-python'), fromKey = path.join(f.root, 'key-python');
+  writeFileSync(fromEnv, '#!/bin/sh\n'); writeFileSync(fromKey, '#!/bin/sh\n');
+  git(f.dir, 'config', 'manyhands.graphExecutorPython', fromKey);
+  write(f.dir, 'tests/exec.test.mjs', CLEAN + '// touched\n');
+  const r = check(f, commitAll(f.dir, 'touch an executor-backed test'), { ...ENV, [EXEC_VAR]: fromEnv });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.json.executor, fromEnv);
 });
 
 // push-main runs the check after #2401's census and before it pushes. A bare remote and a clone with main checked out.
