@@ -75,22 +75,33 @@ const verdictOf = (results, row) => {
   return hits.find((h) => h.status !== 'ok') || hits[0];
 };
 
+/**
+ * Extract `sha`'s tree into a fresh temp dir (git archive, ~0.1 s for this repo), with the repo's installed modules
+ * linked in. Shared with leak-check-push.mjs (#2434). The caller removes `tree`.
+ */
+export function extractTree(repo, sha) {
+  const tree = mkdtempSync(path.join(tmpdir(), 'inventory-check-'));
+  const archive = spawnSync('git', ['-C', repo, 'archive', sha], { maxBuffer: 1024 * 1024 * 1024 });
+  const untar = archive.status === 0 && spawnSync('tar', ['-x', '-C', tree], { input: archive.stdout });
+  if (!untar || untar.status !== 0) return { ok: false, tree, why: `could not extract ${short(sha)}'s tree: ${String(archive.stderr || untar?.stderr || '').trim()}` };
+  // Tests read the tree's own files; any package they import comes from the repo's installed modules.
+  if (existsSync(path.join(repo, 'node_modules'))) symlinkSync(path.join(repo, 'node_modules'), path.join(tree, 'node_modules'));
+  return { ok: true, tree };
+}
+
 export function runInventory({ repo, target = 'HEAD', nodeBin = process.execPath, timeoutMs = 120000 }) {
   const res = { ok: false, code: 4, target, files: [], ms: 0, why: '' };
   let sha;
   try { sha = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${target}^{commit}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* below */ }
   if (!sha) return { ...res, why: `${target} does not resolve to a commit in ${repo}` };
   res.target = sha;
-  const tree = mkdtempSync(path.join(tmpdir(), 'inventory-check-'));
   const started = Date.now();
+  const x = extractTree(repo, sha);
+  const tree = x.tree;
   try {
-    const archive = spawnSync('git', ['-C', repo, 'archive', sha], { maxBuffer: 1024 * 1024 * 1024 });
-    const untar = archive.status === 0 && spawnSync('tar', ['-x', '-C', tree], { input: archive.stdout });
-    if (!untar || untar.status !== 0) return { ...res, why: `could not extract ${short(sha)}'s tree: ${String(archive.stderr || untar?.stderr || '').trim()}` };
+    if (!x.ok) return { ...res, why: x.why };
     const list = readList(tree);
     if (!list.ok) return { ...res, why: list.why };
-    // The census rows read the tree's own files; any package they import comes from the repo's installed modules.
-    if (existsSync(path.join(repo, 'node_modules'))) symlinkSync(path.join(repo, 'node_modules'), path.join(tree, 'node_modules'));
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;   // a child of a test run would otherwise report to the parent, not as TAP
     for (const entry of list.entries) {

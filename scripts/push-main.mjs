@@ -13,6 +13,8 @@
  *   2b. Census rows (#2401): run the rows listed in scripts/inventory-tests.json against the target's own tree, and
  *      refuse on any that does not pass. A feature can break a registry or manifest census by NOT touching it, so its own
  *      tests stay green and CI goes red; twice in 36 h (12-17, 12-19). See inventory-check.mjs.
+ *   2c. Temp leaks (#2434): run the #1672 detector on each test file the push adds or modifies, in the target's own tree,
+ *      and refuse a new leak (one not on scripts/tmp-leak-baseline.json). See leak-check-push.mjs for its limits.
  *   3. Push through a NAMED temporary branch (refs/heads/push-main/<short>), so the pre-push gate receives a ref it
  *      can clone and scan. Local main is not touched until the remote has accepted.
  *   4. On success, fast-forward local main (in whichever worktree has it checked out), then read back with #2332.
@@ -27,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contains } from './shipped.mjs';
 import { runInventory, summaryLine } from './inventory-check.mjs';
+import { runLeakCheck, summaryLine as leakLine } from './leak-check-push.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -99,6 +102,13 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
       ? `the census check could not run, so nothing was pushed: ${inv.why}`
       : `the census rows refused ${short(res.target)}, so nothing was pushed:\n${inv.why}`);
   }
+  const leaks = runLeakCheck({ repo, target: res.target, upstream: up });
+  res.leaks = { ok: leaks.ok, ms: leaks.ms, summary: leakLine(leaks), files: leaks.files };
+  if (!leaks.ok) {
+    return refuse(leaks.code, leaks.code === 4
+      ? `the temp-leak check could not run, so nothing was pushed: ${leaks.why}`
+      : `the temp-leak check refused ${short(res.target)}, so nothing was pushed:\n${leaks.why}`);
+  }
 
   const temp = `push-main/${short(res.target)}`;
   git('branch', '-f', temp, res.target);
@@ -145,7 +155,7 @@ export function humanLine(r) {
   if (r.code !== 0) return `push-main refused (${r.code}): ${r.why}`;
   if (!r.pushed) return r.why;
   const as = r.onMain.startsWith?.('as:') ? ` as ${short(r.onMain.slice(3))}` : '';
-  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}${r.inventory ? `\n  inventory: ${r.inventory.summary}` : ''}`;
+  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}${r.inventory ? `\n  inventory: ${r.inventory.summary}` : ''}${r.leaks ? `\n  leaks: ${r.leaks.summary}` : ''}`;
 }
 
 function parseArgs(argv) {
