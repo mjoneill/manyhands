@@ -266,6 +266,7 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:doneWithoutDemonstration': 'doneWithout.demonstration',
   'scrum:doneWithoutRecordedBy': 'doneWithout.recordedBy',
   'scrum:doneWithoutRecordedAt': 'doneWithout.recordedAt',
+  'scrum:doneWithoutBuiltByAtMove': 'doneWithout.builtByAtMove',   // #2444
   'scrum:implementedBy': 'implementedBy',
   // #1471 — emitted with the PERSON as subject, but STORED on the OBJECT card:
   // grep the store for `dependsOn` and you find nothing; the field is the
@@ -290,6 +291,10 @@ export const PREDICATE_SOURCE = Object.freeze({
   // unrelated change, which is the argument for a scanner that reads the source
   // rather than a list somebody maintains.
   'scrum:blockedBy': 'relationships.blockedBy',
+  'scrum:relatedTo': 'relationships.relatedTo',
+  'scrum:derivedFrom': 'relationships.derivedFrom',
+  'scrum:supersededBy': 'relationships.supersededBy',
+  'scrum:recursAfter': 'relationships.recursAfter',   // #2444 — the recurrence counter's edge
   // #881 — the person whose own pending action IS the block. Deliberately a
   // DIFFERENT predicate from scrum:owner: owner is who chases the blocking
   // CARD, blockedByPerson is the person who is themselves the blocker. They
@@ -309,6 +314,7 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:regressionRed': 'regression', 'scrum:regressionGreen': 'regression',
   'scrum:regressionNone': 'regression',
   'scrum:regressionRecordedBy': 'regression', 'scrum:regressionRecordedAt': 'regression',
+  'scrum:regressionBuiltByAtMove': 'regression',   // #2444
   'scrum:blockerKind': 'blockers',
   // #2112 — who CANNOT clear the blocker (usually the builder); anyone else can.
   'scrum:blockedByAnyoneBut': 'blockers',

@@ -2644,32 +2644,96 @@ function servedRegressionRows() {
   }
 }
 
-const ESCAPES_QUERY = `SELECT ?id ?kind ?reason ?by ?demo WHERE {
+const ESCAPES_QUERY = `SELECT ?id ?kind ?reason ?by ?demo ?builderAtMove WHERE {
   ?c a scrum:Card ; schema:identifier ?id ; scrum:column column:done .
   OPTIONAL { ?c scrum:label "demo-fixture" . BIND(true AS ?demo) }
-  { ?c scrum:doneWithoutDemonstration ?reason . OPTIONAL { ?c scrum:doneWithoutRecordedBy ?by } BIND("demonstration" AS ?kind) }
+  { ?c scrum:doneWithoutDemonstration ?reason . OPTIONAL { ?c scrum:doneWithoutRecordedBy ?by } OPTIONAL { ?c scrum:doneWithoutBuiltByAtMove ?builderAtMove } BIND("demonstration" AS ?kind) }
   UNION
-  { ?c scrum:regressionNone ?reason . OPTIONAL { ?c scrum:regressionRecordedBy ?by } BIND("regression" AS ?kind) }
+  { ?c scrum:regressionNone ?reason . OPTIONAL { ?c scrum:regressionRecordedBy ?by } OPTIONAL { ?c scrum:regressionBuiltByAtMove ?builderAtMove } BIND("regression" AS ?kind) }
 }`;
+async function computeEscapes() {
+  const { queryGraph, queryGraphExecutor } = await loadGraphModules();
+  const source = GRAPH_QUERY_SOURCE === 'executor' && process.env.SCRUM_GRAPH_EXECUTOR_URL ? 'executor' : 'replica';
+  const LIMIT = 10000;
+  const result = source === 'executor'
+    ? await queryGraphExecutor(process.env.SCRUM_GRAPH_EXECUTOR_URL, ESCAPES_QUERY, { limit: LIMIT })
+    : queryGraph((await warmGraphView()).store, ESCAPES_QUERY, { limit: LIMIT });
+  const key = (v) => (v == null ? null : String(v).replace(/^.*\/person\//, '').replace(/^person:/, ''));
+  // one row per (card, kind): a card with several builders returns several rows, folded here
+  const byRow = new Map();
+  for (const r of result.rows || []) {
+    const k = `${r.id}\u0000${r.kind}`;
+    let e = byRow.get(k);
+    // A card labelled `demo-fixture` (PO ruling, #2382's live demonstration) is flagged, never dropped.
+    if (!e) { e = { card: Number(r.id), kind: r.kind, reason: r.reason, by: key(r.by),
+      demo: r.demo === true || r.demo === 'true', builtByAtMove: [], emptyBuiltBy: true }; byRow.set(k, e); }
+    if (r.builderAtMove != null) { const b = key(r.builderAtMove); if (!e.builtByAtMove.includes(b)) e.builtByAtMove.push(b); }
+  }
+  const escapes = [...byRow.values()].map((e) => ({ ...e, builtByAtMove: [...e.builtByAtMove].sort(), emptyBuiltBy: e.builtByAtMove.length === 0 }));
+  const tally = (list) => { const t = {}; for (const e of list) t[e.by ?? '(unstamped)'] = (t[e.by ?? '(unstamped)'] || 0) + 1; return t; };
+  return { escapes, byRecorder: tally(escapes), realByRecorder: tally(escapes.filter((e) => !e.demo)),
+    count: escapes.length, emptyBuiltBy: escapes.filter((e) => e.emptyBuiltBy).length,
+    truncated: !!result.truncated, source, query: ESCAPES_QUERY };
+}
 async function handleEscapes(req, res) {
+  try {
+    sendJSON(res, 200, await computeEscapes());
+  } catch (e) {
+    if (e.code === 'GRAPH_DEPS_MISSING' || e.code === 'GRAPH_UNAVAILABLE') return sendJSON(res, 503, { error: e.message, code: e.code });
+    console.error('GET /api/escapes:', e.message);
+    sendJSON(res, 500, { error: 'Failed to count escapes' });
+  }
+}
+
+// ── GET /api/recurrences — #2444: the recurrence counter. "a rule or fix was recorded before this
+// incident, and the incident happened anyway." One graph query over the `recursAfter` card edge
+// (a returning bug card → the earlier fix card), grouped by the earlier card with counts.
+// Each group carries the earlier card's labels and parent, so a reader can ask "which kind of
+// failure keeps recurring" — and a group with neither says plainly that no kind is on record.
+// The escape count is `/api/escapes` (#2443) and is served beside this, not rebuilt here.
+const RECURRENCES_QUERY = `SELECT ?bugId ?fixId ?fixTitle ?fixLabel ?fixParent WHERE {
+  ?bug a scrum:Card ; schema:identifier ?bugId ; scrum:recursAfter ?fix .
+  ?fix a scrum:Card ; schema:identifier ?fixId .
+  OPTIONAL { ?fix schema:name ?fixTitle }
+  OPTIONAL { ?fix scrum:label ?fixLabel }
+  OPTIONAL { ?fix schema:isPartOf ?parent . ?parent schema:identifier ?fixParent }
+}`;
+async function handleRecurrences(req, res) {
   try {
     const { queryGraph, queryGraphExecutor } = await loadGraphModules();
     const source = GRAPH_QUERY_SOURCE === 'executor' && process.env.SCRUM_GRAPH_EXECUTOR_URL ? 'executor' : 'replica';
     const LIMIT = 10000;
     const result = source === 'executor'
-      ? await queryGraphExecutor(process.env.SCRUM_GRAPH_EXECUTOR_URL, ESCAPES_QUERY, { limit: LIMIT })
-      : queryGraph((await warmGraphView()).store, ESCAPES_QUERY, { limit: LIMIT });
-    const key = (v) => (v == null ? null : String(v).replace(/^.*\/person\//, '').replace(/^person:/, ''));
-    // A card labelled `demo-fixture` (PO ruling, #2382's live demonstration) is flagged, never dropped.
-    const escapes = (result.rows || []).map((r) => ({ card: Number(r.id), kind: r.kind, reason: r.reason, by: key(r.by),
-      demo: r.demo === true || r.demo === 'true' }));
-    const tally = (list) => { const t = {}; for (const e of list) t[e.by ?? '(unstamped)'] = (t[e.by ?? '(unstamped)'] || 0) + 1; return t; };
-    sendJSON(res, 200, { escapes, byRecorder: tally(escapes), realByRecorder: tally(escapes.filter((e) => !e.demo)),
-      count: escapes.length, truncated: !!result.truncated, source, query: ESCAPES_QUERY });
+      ? await queryGraphExecutor(process.env.SCRUM_GRAPH_EXECUTOR_URL, RECURRENCES_QUERY, { limit: LIMIT })
+      : queryGraph((await warmGraphView()).store, RECURRENCES_QUERY, { limit: LIMIT });
+    const byFix = new Map();
+    for (const r of result.rows || []) {
+      const fix = Number(r.fixId), bug = Number(r.bugId);
+      if (!Number.isFinite(fix) || !Number.isFinite(bug)) continue;
+      let g = byFix.get(fix);
+      if (!g) {
+        g = { fix, title: r.fixTitle ?? null, labels: [], parent: r.fixParent == null ? null : Number(r.fixParent), bugs: [] };
+        byFix.set(fix, g);
+      }
+      if (r.fixLabel != null && !g.labels.includes(String(r.fixLabel))) g.labels.push(String(r.fixLabel));
+      if (r.fixParent != null && g.parent == null) g.parent = Number(r.fixParent);
+      if (!g.bugs.includes(bug)) g.bugs.push(bug);
+    }
+    const recurrences = [...byFix.values()]
+      .map((g) => ({ ...g, bugs: [...g.bugs].sort((a, b) => a - b), count: g.bugs.length }))
+      .sort((a, b) => b.count - a.count || a.fix - b.fix);
+    const escapes = await computeEscapes();
+    sendJSON(res, 200, { recurrences,
+      count: recurrences.reduce((n, g) => n + g.count, 0),
+      truncated: !!result.truncated, source, query: RECURRENCES_QUERY,
+      kindNote: "Grouped by the earlier card. labels and parent are that card's own, not a taxonomy; a group with neither has no kind on record.",
+      escapes: { count: escapes.count, emptyBuiltBy: escapes.emptyBuiltBy, byRecorder: escapes.byRecorder,
+        realByRecorder: escapes.realByRecorder, query: escapes.query },
+      escapesNote: "The escape count is #2443's /api/escapes, served here beside the recurrences. emptyBuiltBy counts escapes whose builtByAtMove (the builder list stamped on the escape at the Done move) is empty — builder unknown at the move, which is gap, not recurrence. A claim made after the move cannot change it." });
   } catch (e) {
     if (e.code === 'GRAPH_DEPS_MISSING' || e.code === 'GRAPH_UNAVAILABLE') return sendJSON(res, 503, { error: e.message, code: e.code });
-    console.error('GET /api/escapes:', e.message);
-    sendJSON(res, 500, { error: 'Failed to count escapes' });
+    console.error('GET /api/recurrences:', e.message);
+    sendJSON(res, 500, { error: 'Failed to count recurrences' });
   }
 }
 
@@ -10272,7 +10336,7 @@ function validateChecks(checks) {
 // set needs no adjudication, so growing it is a design decision, not data
 // arriving. relatedTo is bidirectional; the other three are directional
 // (A blockedBy B, A supersedes B, A derivedFrom B).
-const RELATIONSHIP_TYPES = ['relatedTo', 'blockedBy', 'supersedes', 'derivedFrom'];
+const RELATIONSHIP_TYPES = ['relatedTo', 'blockedBy', 'supersedes', 'derivedFrom', 'recursAfter'];
 
 // Returns an error string if the relationships object is malformed, else null.
 // Targets are shortIds (numbers). Stored legacy data mixes UUIDs in — that is
@@ -10551,8 +10615,11 @@ function validateCardFields(body, { checkId = true, surface = 'patch', current =
     if (typeof body.doneWithout !== 'object' || Array.isArray(body.doneWithout)) {
       return 'doneWithout must be an object such as { demonstration: "<reason>" }';
     }
-    const extra = Object.keys(body.doneWithout).filter((k) => !['demonstration', 'recordedBy', 'recordedAt'].includes(k));
-    if (extra.length) return `doneWithout: unknown key(s) ${extra.join(', ')}; only demonstration, recordedBy and recordedAt are accepted`;
+    const extra = Object.keys(body.doneWithout).filter((k) => !['demonstration', 'recordedBy', 'recordedAt', 'builtByAtMove'].includes(k));
+    if (extra.length) return `doneWithout: unknown key(s) ${extra.join(', ')}; only demonstration, recordedBy, recordedAt and builtByAtMove are accepted`;
+    if (body.doneWithout.builtByAtMove !== undefined && !Array.isArray(body.doneWithout.builtByAtMove)) {
+      return 'doneWithout.builtByAtMove must be an array of seat keys (the server stamps it at the Done move)';
+    }
     if (typeof body.doneWithout.demonstration !== 'string' || !body.doneWithout.demonstration.trim()) {
       return 'doneWithout.demonstration must be a non-empty reason string';
     }
@@ -10569,13 +10636,14 @@ function validateCardFields(body, { checkId = true, surface = 'patch', current =
     if (typeof r !== 'object' || Array.isArray(r)) {
       return 'regression must be an object: the record scripts/regression-proof.mjs prints, or { none: "<reason>" }';
     }
-    const PROOF_KEYS = ['file', 'row', 'red', 'green', 'redWhy', 'provenAt', 'allowLoadRed', 'recordedBy', 'recordedAt'];
-    const NONE_KEYS = ['none', 'recordedBy', 'recordedAt'];
+    const PROOF_KEYS = ['file', 'row', 'red', 'green', 'redWhy', 'provenAt', 'allowLoadRed', 'recordedBy', 'recordedAt', 'builtByAtMove'];
+    const NONE_KEYS = ['none', 'recordedBy', 'recordedAt', 'builtByAtMove'];
     const allowed = 'none' in r ? NONE_KEYS : PROOF_KEYS;
     const extra = Object.keys(r).filter((k) => !allowed.includes(k));
     if (extra.length) return `regression: unknown key(s) ${extra.join(', ')}; accepted: ${allowed.join(', ')}`;
     if ('none' in r && (typeof r.none !== 'string' || !r.none.trim())) return 'regression.none must be a non-empty reason string';
-    for (const k of allowed) if (r[k] !== undefined && k !== 'none' && typeof r[k] !== 'string') return `regression.${k} must be a string`;
+    if (r.builtByAtMove !== undefined && !Array.isArray(r.builtByAtMove)) return 'regression.builtByAtMove must be an array of seat keys (the server stamps it at the Done move)';
+    for (const k of allowed) if (r[k] !== undefined && k !== 'none' && k !== 'builtByAtMove' && typeof r[k] !== 'string') return `regression.${k} must be a string`;
   }
   if (body.blockers !== undefined && body.blockers !== null) {
     const berr = validateBlockers(body.blockers, current, body);
@@ -12516,13 +12584,15 @@ async function handleCreateCard(req, res) {
       if (card.column === 'done' && card.doneWithout && typeof card.doneWithout === 'object') {
         card.doneWithout = { ...card.doneWithout,
           recordedBy: createdStampBy,
-          recordedAt: card.createdAt };
+          recordedAt: card.createdAt,
+          builtByAtMove: [] };
       }
       // #2443 — and its regression record, the same way.
       if (card.column === 'done' && card.regression && typeof card.regression === 'object') {
         card.regression = { ...card.regression,
           recordedBy: createdStampBy,
-          recordedAt: card.createdAt };
+          recordedAt: card.createdAt,
+          builtByAtMove: [] };
       }
       // #2112 slice 3 — a card born with a recorded clearing gets it stamped like any other write.
       if (Array.isArray(card.blockers)) {
@@ -12944,11 +13014,16 @@ async function handleUpdateCard(req, res, idOrShortId) {
       }
       // #2382 — doneWithout is stamped by the server on entering Done and cleared when the card leaves Done.
       // It is not a permanent escape: a reopened card must record a fresh reason to use it again.
+      // #2444 — builtByAtMove is the builder list AT THE MOVE (append-only builtBy ∪ claimedBy): a claim made
+      // after Done cannot rewrite what the escape's builder status was.
+      const buildersAtMove = [...new Set([...(Array.isArray(card.builtBy) ? card.builtBy : []), card.claimedBy]
+        .filter((s) => typeof s === 'string' && s))];
       if (wasDone && card.column !== 'done') delete card.doneWithout;
       else if (!wasDone && card.column === 'done' && card.doneWithout && typeof card.doneWithout === 'object') {
         card.doneWithout = { ...card.doneWithout,
           recordedBy: (typeof patch.by === 'string' && patch.by) ? patch.by : null,
-          recordedAt: new Date().toISOString() };
+          recordedAt: new Date().toISOString(),
+          builtByAtMove: buildersAtMove };
       }
       // #2443 — the regression record, likewise stamped on entering Done. Only the `none` ESCAPE is cleared on leaving
       // Done (a reopened bug must give a fresh reason); a PROVEN row stays, because red-then-green is still true.
@@ -12956,7 +13031,8 @@ async function handleUpdateCard(req, res, idOrShortId) {
       else if (!wasDone && card.column === 'done' && card.regression && typeof card.regression === 'object') {
         card.regression = { ...card.regression,
           recordedBy: (typeof patch.by === 'string' && patch.by) ? patch.by : null,
-          recordedAt: new Date().toISOString() };
+          recordedAt: new Date().toISOString(),
+          builtByAtMove: buildersAtMove };
       }
       // #2112 — the Done guard, on ENTERING Done only (an edit to a card already there is not a move),
       // after the blockers this write composed, so the combined clear-and-move passes.
@@ -16289,6 +16365,7 @@ const API_ROUTES = [
   { method: 'POST',   re: /^\/api\/cursors\/served$/,      fn: (req, res) => handleCursorServed(req, res) },
   { method: 'POST',   re: /^\/api\/graph$/,                fn: (req, res) => handleGraphQuery(req, res) },
   { method: 'GET',    re: /^\/api\/escapes$/,              fn: (req, res) => handleEscapes(req, res) },   // #2443
+  { method: 'GET',    re: /^\/api\/recurrences$/,          fn: (req, res) => handleRecurrences(req, res) },   // #2444
   { method: 'POST',   re: /^\/api\/search\/all$/,           fn: (req, res) => handleSearchAll(req, res) },   // #1485
   { method: 'POST',   re: /^\/api\/search$/,               fn: (req, res) => handleSearch(req, res) },
   { method: 'GET',    re: /^\/api\/graph\/vocabulary$/,    fn: (req, res) => handleGraphVocabulary(req, res) },   // #1104
@@ -16704,7 +16781,7 @@ if (GRAPH_SLICE.enabled) {
 // #1598 K7 — the routes that read or write cards (review 06:14Z: scope K7 to them; column DELETE moves a column's cards,
 // so it is one). A route outside this list serves whatever it serves without asking the executor first; if its handler
 // does read cards and the cache is not current, `readBoard` still throws rather than serving a board without them.
-const CARD_ROUTE_PREFIXES = ['/api/cards', '/api/board', '/api/ready', '/api/search', '/api/load', '/api/save', '/api/export', '/api/graph', '/api/changes', '/api/escapes'];
+const CARD_ROUTE_PREFIXES = ['/api/cards', '/api/board', '/api/ready', '/api/search', '/api/load', '/api/save', '/api/export', '/api/graph', '/api/changes', '/api/escapes', '/api/recurrences'];
 const cardDependent = (method, urlPath) => CARD_ROUTE_PREFIXES.some((p) => urlPath === p || urlPath.startsWith(`${p}/`) || urlPath.startsWith(`${p}?`))
   || (method === 'DELETE' && urlPath.startsWith('/api/columns/'));
 async function cardsReady() {

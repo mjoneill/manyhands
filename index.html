@@ -3208,7 +3208,7 @@ function _addRelationshipShortId(card, type, sid) {
 // mirroring the server's INVERSE_OF so browser whole-board saves and API
 // writes produce the same shape. supersededBy is maintained-only: never
 // offered as an input type, written on the target of a supersedes edge.
-const RELATIONSHIP_TYPES = ['relatedTo', 'blockedBy', 'supersedes', 'derivedFrom'];
+const RELATIONSHIP_TYPES = ['relatedTo', 'blockedBy', 'supersedes', 'derivedFrom', 'recursAfter'];
 const RELATIONSHIP_INVERSE_OF = { relatedTo: 'relatedTo', supersedes: 'supersededBy' };
 
 // Create a link between two cards.
@@ -4076,6 +4076,7 @@ function openCardDetail(shortId, push = true) {
   const REL_DISPLAY = [
     ['relatedTo', 'Related to'], ['blockedBy', 'Blocked by'],
     ['supersedes', 'Supersedes'], ['derivedFrom', 'Derived from'],
+    ['recursAfter', 'Recurs after'],
     ['supersededBy', 'Superseded by'],
   ];
   let relHtml = '';

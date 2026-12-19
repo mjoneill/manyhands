@@ -139,11 +139,14 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:dependent', 'scrum:endedBy',   // #1474 — on an ended scrum:DependencyRecord
   'scrum:cardType', 'scrum:claimedAt', 'scrum:claimedBy', 'scrum:for',
   'scrum:assignee', 'scrum:blockedByAnyHuman', 'scrum:derivedFrom',
+  'scrum:recursAfter',   // #2444 — a returning bug card → the earlier fix card
   'scrum:blockerKind', 'scrum:blockedByAnyoneBut',   // #2112 — review | decision | permission | witness
   'scrum:doneWithoutDemonstration', 'scrum:doneWithoutRecordedBy', 'scrum:doneWithoutRecordedAt',   // #2382 — recorded escape and who chose it
+  'scrum:doneWithoutBuiltByAtMove',   // #2444 — the builder list stamped at the Done move (empty = builder unknown at the move)
   'scrum:builtBy',   // #2382 — every seat that ever held a claim on the card
   'scrum:regressionFile', 'scrum:regressionRow', 'scrum:regressionRed', 'scrum:regressionGreen',   // #2443 — the proven row
   'scrum:regressionNone', 'scrum:regressionRecordedBy', 'scrum:regressionRecordedAt',              // #2443 — or the escape, and who chose
+  'scrum:regressionBuiltByAtMove',   // #2444 — the builder list stamped at the Done move
   'scrum:clearing', 'scrum:recordedBy', 'schema:object', 'schema:endTime', 'schema:actionStatus',   // #2112 slice 3
   'scrum:openedBy', 'scrum:openedAt',   // #2151 — when the wait opened, and who opened it (server-stamped)
   'schema:ReviewAction', 'schema:ChooseAction', 'schema:AuthorizeAction', 'schema:WatchAction', 'schema:CompletedActionStatus',
@@ -1694,6 +1697,7 @@ export function projectEntity(store, e) {
         add(s, nn(S + 'doneWithoutDemonstration'), lit(e['scrum:doneWithout'].demonstration));
         if (e['scrum:doneWithout'].recordedBy) add(s, nn(S + 'doneWithoutRecordedBy'), personRef(e['scrum:doneWithout'].recordedBy));
         if (e['scrum:doneWithout'].recordedAt) add(s, nn(S + 'doneWithoutRecordedAt'), lit(e['scrum:doneWithout'].recordedAt));
+        if (Array.isArray(e['scrum:doneWithout'].builtByAtMove)) for (const seat of e['scrum:doneWithout'].builtByAtMove) if (typeof seat === 'string' && seat) add(s, nn(S + 'doneWithoutBuiltByAtMove'), personRef(seat));
       }
       // #2443 — a proven regression row (red at the fix's parent, green at the fix), or the recorded reason there is none.
       const reg = e['scrum:regression'];
@@ -1707,6 +1711,7 @@ export function projectEntity(store, e) {
         }
         if (reg.recordedBy) add(s, nn(S + 'regressionRecordedBy'), personRef(reg.recordedBy));
         if (reg.recordedAt) add(s, nn(S + 'regressionRecordedAt'), lit(reg.recordedAt));
+        if (Array.isArray(reg.builtByAtMove)) for (const seat of reg.builtByAtMove) if (typeof seat === 'string' && seat) add(s, nn(S + 'regressionBuiltByAtMove'), personRef(seat));
       }
       // #814 — mint one node per sha, however many cards cite it, so the
       // inverse ("what did this commit implement") is a hop rather than a scan.

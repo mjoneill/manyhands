@@ -122,6 +122,7 @@ const CONTEXT = {
   supersedes: { '@id': 'scrum:supersedes', '@type': '@id' },
   derivedFrom: { '@id': 'scrum:derivedFrom', '@type': '@id' },
   supersededBy: { '@id': 'scrum:supersededBy', '@type': '@id' },
+  recursAfter: { '@id': 'scrum:recursAfter', '@type': '@id' },   // #2444 — a returning bug → the earlier fix
 };
 
 // ── #685 — the board facet dissolves at the DOCUMENT boundary ───────────────
@@ -161,7 +162,7 @@ export function shortenTypeIri(iri) {
   return s;
 }
 
-export const REL_TYPES = ['relatedTo', 'blockedBy', 'supersedes', 'derivedFrom', 'supersededBy'];
+export const REL_TYPES = ['relatedTo', 'blockedBy', 'supersedes', 'derivedFrom', 'supersededBy', 'recursAfter'];
 const FACET_TO_PROP = {
   column: 'column', assignees: 'assignees', labels: 'labels', claimedBy: 'claimedBy',
   priority: 'scrum:priority', order: 'scrum:order', for: 'scrum:for',

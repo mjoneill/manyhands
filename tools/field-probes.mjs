@@ -77,7 +77,7 @@ export const CARD_CREATE_PROBES = [
   { name: 'relationships',
     wellFormed: ({ targetShortId }) => ({ relatedTo: [targetShortId] }),
     expectStored: ({ targetShortId }) => ({
-      relatedTo: [targetShortId], blockedBy: [], supersedes: [], derivedFrom: [], supersededBy: [],
+      relatedTo: [targetShortId], blockedBy: [], supersedes: [], derivedFrom: [], recursAfter: [], supersededBy: [],
     }),
     malformed: { relatedTo: 'nope' },
     note: '#614 — validateRelationships. Stored form is NORMALIZED to carry every '
@@ -209,7 +209,7 @@ export const CARD_CREATE_PROBES = [
   { name: 'relationshipsAdd', storedAs: 'relationships',
     wellFormed: ({ targetShortId }) => ({ relatedTo: [targetShortId] }),
     expectStored: ({ targetShortId }) => ({
-      relatedTo: [targetShortId], blockedBy: [], supersedes: [], derivedFrom: [], supersededBy: [],
+      relatedTo: [targetShortId], blockedBy: [], supersedes: [], derivedFrom: [], recursAfter: [], supersededBy: [],
     }),
     malformed: { relatedTo: 'nope' },
     note: '#1066 — ADD targets to the named types; everything not sent survives; PATCH only' },
@@ -225,7 +225,7 @@ export const CARD_CREATE_PROBES = [
     wellFormed: ({ targetShortId }) => ({ relatedTo: [targetShortId] }),
     with: ({ targetShortId }) => ({ relationshipsAdd: { blockedBy: [targetShortId] } }),
     expectStored: ({ targetShortId }) => ({
-      relatedTo: [], blockedBy: [targetShortId], supersedes: [], derivedFrom: [], supersededBy: [],
+      relatedTo: [], blockedBy: [targetShortId], supersedes: [], derivedFrom: [], recursAfter: [], supersededBy: [],
     }),
     malformed: { relatedTo: 'nope' },
     note: '#1066 — REMOVE exactly the targets named from the named types; PATCH only' },

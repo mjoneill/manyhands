@@ -31,6 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PREDICATE_SOURCE, RENAMED, STORED_NOT_PROJECTED } from '../core/predicate-names.mjs';
+import { REL_TYPES } from '../core/jsonld.mjs';
 
 const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = fs.readFileSync(path.join(PROJECT_DIR, 'core', 'graph-replica.mjs'), 'utf8');
@@ -49,6 +50,9 @@ function emittedPredicates(src) {
   for (const m of src.matchAll(/nn\((S|SC|IRI\.scrum|IRI\.schema|IRI\.prov)\s*\+\s*'([A-Za-z]+)'\)/g)) {
     out.add(PREFIX[m[1]] + m[2]);
   }
+  // The relationship loop emits `nn(S + rt)` for every type in REL_TYPES; a literal-name scan
+  // cannot see it, so the one dynamic site is named here rather than left invisible.
+  for (const rt of REL_TYPES) out.add('scrum:' + rt);
   return out;
 }
 

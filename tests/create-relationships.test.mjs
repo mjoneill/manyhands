@@ -78,7 +78,7 @@ apiTest('a card created without relationships carries every key, empty', async (
   assert.equal(res.status, 201);
   assert.deepEqual(card.relationships, {
     relatedTo: [], blockedBy: [], supersedes: [], derivedFrom: [],
-    supersededBy: [],
+    supersededBy: [], recursAfter: [],
   });
 });
 
