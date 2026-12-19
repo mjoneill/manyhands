@@ -31,6 +31,7 @@ import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, 
 import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
+import { openGoalsOf } from '../core/goal-command.mjs';   // #2448
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -576,6 +577,12 @@ const r = await guestOnce({
       handedReactions = Array.isArray(j?.reactions) ? { ok: true, reactions: j.reactions, truncated: !!j.truncated } : { ok: false, reactions: [] };
     } catch { handedReactions = { ok: false, reactions: [] }; }
     return handedReactions;
+  },
+  // #2448 — the open `/goal` goals, the same filter and line every wake uses. A failed read throws, and guestOnce
+  // wakes without the line and logs it.
+  openGoals: async () => {
+    const c = await get('/api/cards?type=goal&limit=all');
+    return openGoalsOf(Array.isArray(c) ? c : (c?.cards ?? []));
   },
   // #1436 — the live decisions that name this seat, its held role, or its display name
   rulings: async (seatKey) => {

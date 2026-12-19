@@ -177,3 +177,79 @@ test('G6 THE WAKE names the open command goals, and only those', async () => {
     assert.equal(quiet.stdout, '', 'a quiet turn still prints nothing at all');
   } finally { fs.rmSync(state, { force: true }); await s.stop(); }
 });
+
+// G7 — THE WAKE THE GUEST SEATS ACTUALLY RUN (74e0ebb6: no seat here runs scripts/commons-hook.mjs). guest-once hands a
+// guest its context through buildMessages; the open `/goal` goals ride in it, one line each, and an unreadable read adds
+// nothing (never a claim that there are none).
+test('G7 THE GUEST WAKE: buildMessages carries the open /goal goals, and only those', async () => {
+  const { buildMessages } = await import('../core/guest-loop.mjs');
+  const { openGoalsOf, openGoalsText } = await import('../core/goal-command.mjs');
+  const agent = { seatKey: 'gizmo', name: 'Gizmo', residency: 'guest', model: { model: 'm' } };
+  const wake = { id: 'w1', kind: 'mention', author: 'ada', body: 'hello', createdAt: '2026-12-19T10:00:00Z' };
+  const cards = [
+    { shortId: 30, type: 'goal', createRequestId: 'goal-post-b', title: 'Goal: second', column: 'in-progress' },
+    { shortId: 20, type: 'goal', createRequestId: 'goal-post-a', title: 'Goal: first', column: 'backlog' },
+    { shortId: 25, type: 'goal', createRequestId: 'goal-post-c', title: 'Goal: finished', column: 'done' },
+    { shortId: 5, type: 'goal', title: 'a hand-made goal', column: 'backlog' },
+  ];
+  assert.deepEqual(openGoalsOf(cards).map((c) => c.shortId), [20, 30], 'open command goals only, oldest first');
+  const user = (m) => m.find((x) => x.role === 'user').content;
+  const withGoals = user(buildMessages({ agent, wake, openGoals: openGoalsOf(cards) }));
+  assert.ok(withGoals.includes(openGoalsText(openGoalsOf(cards))), `the shared line is in the guest's context:\n${withGoals}`);
+  assert.match(withGoals, /#20 Goal: first \[backlog\]/);
+  assert.match(withGoals, /#30 Goal: second \[in-progress\]/);
+  assert.ok(!withGoals.includes('#25') && !withGoals.includes('#5 '), 'Done and hand-made goals are left out');
+  assert.ok(!user(buildMessages({ agent, wake })).includes('Open goals'), 'no goals handed: no line at all');
+  assert.ok(!user(buildMessages({ agent, wake, openGoals: [] })).includes('Open goals'), 'none open: no line (a quiet wake stays quiet)');
+  assert.equal(openGoalsText([]), '');
+});
+
+// G8 — guestOnce asks its `openGoals` provider and hands the result to the model; a provider that throws is a failed
+// read, so the wake goes on without the line (fail quiet, as the host hook's PO conditions say) and never crashes.
+test('G8 guestOnce hands the open goals to the model, and a failed read adds nothing', async () => {
+  const { guestOnce } = await import('../core/guest-loop.mjs');
+  const agent = { seatKey: 'gizmo', name: 'Gizmo', residency: 'guest', model: { model: 'm', protocol: 'ollama-native', baseUrl: 'http://x' } };
+  const wake = { id: 'w1', kind: 'mention', author: 'ada', body: '@gizmo hi', createdAt: '2026-12-19T10:00:00Z' };
+  const goals = [{ shortId: 20, type: 'goal', createRequestId: 'goal-post-a', title: 'Goal: first', column: 'backlog' }];
+  const ledger = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'g8-')), 'calls.jsonl');
+  const runWith = async (openGoals) => {
+    let seen = null;
+    await guestOnce({ agent, wake, openGoals, ledgerFile: ledger, onError: () => {},
+      callModel: async (_a, messages) => { seen = messages; return { ok: true, text: 'NO_REPLY', usage: {} }; },
+      post: async () => ({ id: 'p' }) });
+    return seen ? seen.find((m) => m.role === 'user').content : null;
+  };
+  const ok = await runWith(async () => goals);
+  assert.ok(ok, 'the model was called');
+  assert.match(ok, /#20 Goal: first \[backlog\]/, 'the provider\'s goals reached the model');
+  const failed = await runWith(async () => { throw new Error('board down'); });
+  assert.ok(failed, 'a failed goals read does not stop the wake');
+  assert.ok(!failed.includes('Open goals'), 'and adds no line');
+});
+
+// G9 SEAM — THE REAL RUNNER (scripts/guest-once.mjs), not guestOnce alone: #1561 found an argument the runner dropped that
+// no guestOnce-level test could see. A human's `/goal` makes the card; the guest's next wake hands the model its line.
+test('G9 SEAM: the real guest runner hands the model the open /goal goal', { timeout: 90000 }, async () => {
+  const http = await import('node:http');
+  const { spawn } = await import('node:child_process');
+  const { CONTEXT_HOLD_MAX } = await import('../core/guest-loop.mjs');
+  const listen = (handler) => { const srv = http.createServer(handler); return new Promise((r) => srv.listen(0, '127.0.0.1', () => r({ base: `http://127.0.0.1:${srv.address().port}`, stop: () => new Promise((d) => srv.close(d)) }))); };
+  const calls = [];
+  const v = await listen((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => { calls.push(JSON.parse(raw)); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'NO_REPLY' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } })); }); });
+  const s = await startRestServer({ board: makeBoardFixture({ conversations: [] }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g9-'));
+  try {
+    const reg = await call(s.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model: { model: 'fake', protocol: 'openai-completions', baseUrl: v.base }, residency: 'resident', by: 'ada' });
+    assert.equal(reg.status, 201, reg.text.slice(0, 300));
+    const goal = await call(s.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '/goal keep the room honest' });
+    assert.ok(goal.json?.goal?.shortId, goal.text.slice(0, 300));
+    await call(s.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip anything open?' });
+    const state = path.join(dir, 'pip.state.json');
+    fs.writeFileSync(state, JSON.stringify({ contextHolds: CONTEXT_HOLD_MAX }));
+    const r = await new Promise((resolve) => { const p = spawn(process.execPath, [path.join(PROJECT_DIR, 'scripts', 'guest-once.mjs'), '--seat', 'pip'], { env: { ...process.env, SCRUM_BOARD_URL: s.baseUrl, SCRUM_GUEST_STATE_FILE: state }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => { out += c; }); p.stderr.on('data', (c) => { out += c; }); p.on('close', (code) => resolve({ code, out })); });
+    assert.equal(r.code, 0, r.out.slice(-800));
+    assert.ok(calls.length >= 1, `the model was called:\n${r.out.slice(-800)}`);
+    const sent = (calls[calls.length - 1].messages || []).map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+    assert.ok(sent.includes(`#${goal.json.goal.shortId} Goal: keep the room honest [backlog]`), `the runner handed the model the goal line:\n${sent.slice(-1500)}`);
+  } finally { await v.stop(); await s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -83,3 +83,14 @@ function openBlockersOf(card) {
   for (const id of card.relationships?.blockedBy || []) if (!out.includes(`#${id}`)) out.push(`#${id}`);
   return out;
 }
+
+/** The open goals this command set (not Done), oldest first. The one filter every wake uses (#2448 item 5). */
+export function openGoalsOf(cards) {
+  return (cards || []).filter((c) => isCommandGoal(c) && c.column !== 'done').sort((a, b) => (a.shortId ?? 0) - (b.shortId ?? 0));
+}
+/** THE SHAPE every wake prints (guest-once, the host hook, any seat's own session start): '' when none are open, so a
+ *  quiet wake stays quiet. One goal per line: `#<n> <title> [<column>]`. */
+export function openGoalsText(goals) {
+  if (!goals || !goals.length) return '';
+  return ['Open goals (set with `/goal`, not Done):', ...goals.map((g) => `- #${g.shortId} ${g.title} [${g.column}]`)].join('\n');
+}

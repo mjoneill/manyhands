@@ -31,6 +31,7 @@
  *     on the roster until P4 exists (restart-to-invite is the constraint this
  *     slice proves the loop under).
  */
+import { openGoalsText } from './goal-command.mjs';   // #2448
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -569,7 +570,7 @@ function renderReactions(read, seatKey) {
     + (read.truncated ? '\n(the board also cut reactions on some older posts)' : '');
 }
 
-export function buildMessages({ agent, wake, changes = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null }) {
+export function buildMessages({ agent, wake, changes = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [] }) {
   const policy = agent.contextPolicy || 'thread';
   const lines = [];
   lines.push(`You are ${agent.name || agent.seatKey}, a ${agent.residency === 'resident' ? 'resident' : 'guest'} seat on the manyhands board. Your seat key is "${agent.seatKey}".`);
@@ -744,6 +745,10 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
     ctx.push('Rulings that bind this seat (live decisions on the board — these are settled; do not re-open them from memory):\n'
       + rulings.map((d) => `- [${String(d.decidedAt || '').slice(0, 16)} · ${d.decidedBy || '?'} · ${String(d.id || '').slice(0, 8)}] ${d.statement}${d.reopensIf ? ` (reopens if: ${String(d.reopensIf).slice(0, 160)})` : ''}`).join('\n'));
   }
+  // #2448 — the open `/goal` goals ride every wake, one line each (core/goal-command.mjs owns the filter and the shape).
+  // An unreadable read hands nothing and so adds nothing: a missing line is never a claim that no goal is open.
+  const goalsText = openGoalsText(openGoals);
+  if (goalsText) ctx.push(goalsText);
   // #1561 — unreadable is NOT empty (reviewers 14:48Z): an executor restart 503s the
   // whole feed, and a silent empty tail would read as "nothing changed" (the G1 pattern).
   if (policy !== 'artifact-only' && changesUnreadable) {
@@ -936,7 +941,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, rulings = null, reactions = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #1202 — the budget gate, BEFORE any context is fetched or any call is made.
@@ -993,7 +998,12 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let rx = null;
   if (typeof reactions === 'function') { try { rx = await reactions(agent.seatKey); } catch (e) { rx = { ok: false, reactions: [] }; onError(`[#2029] reactions unreadable for ${agent.seatKey}; waking without them: ${e?.message ?? e}`); } }
   else if (reactions && typeof reactions === 'object') rx = reactions;
-  const messages = buildMessages({ agent, wake, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx });
+  // #2448 — the open `/goal` goals for this wake. A provider that throws is a failed read: the wake goes on without the
+  // line (fail quiet), and the log says so. Never 'no goals'.
+  let goals = [];
+  if (typeof openGoals === 'function') { try { goals = (await openGoals(agent.seatKey)) || []; } catch (e) { onError(`[#2448] open goals unreadable for ${agent.seatKey}; waking without them: ${e?.message ?? e}`); } }
+  else if (Array.isArray(openGoals)) goals = openGoals;
+  const messages = buildMessages({ agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx });
   const started = Date.now();
   const base = {
     ledger: 'pre-P6', agent: agent.seatKey, model: agent.model.model, protocol: agent.model.protocol,
