@@ -29,6 +29,9 @@ const board = () => makeBoardFixture({
     card('rf-2378', 2378, 'the bug came back'),
     card('rf-2430', 2430, 'the same bug again'),
     card('rf-2433', 2433, 'another return'),
+    // an escape from before the builtByAtMove stamp existed: no stamp, so the counter reports it as unknown
+    card('rf-legacy', 1700, 'a legacy escape', { column: 'done', doneWithout: {
+      demonstration: 'legacy escape before the stamp existed', recordedBy: 'bo', recordedAt: '2026-12-19T13:00:00.000Z' } }),
   ],
   nextShortId: 2434,
 });
@@ -105,13 +108,22 @@ test('#2444 R5 the escape count beside the recurrences says how many escapes are
     assert.equal((await patchWithVersion(s.baseUrl, 2430, { column: 'done', by: 'ada', doneWithout: { demonstration: 'setup fixture, no demonstration' } })).status, 200);
     const r = await api(s.baseUrl, 'GET', '/api/recurrences');
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.escapes.count, 2);
-    assert.equal(r.body.escapes.emptyBuiltBy, 1, 'one escape is on a card whose builder was unknown at the move');
-    assert.deepEqual(r.body.escapes.byRecorder, { ada: 2 });
+    assert.equal(r.body.escapes.count, 3, 'two stamped escapes and one pre-stamp one');
+    assert.equal(r.body.escapes.emptyBuiltBy, 1, 'one stamped escape had an empty builder list at the move');
+    assert.equal(r.body.escapes.unknownBuiltBy, 1, 'one pre-stamp escape is unknown, neither gap nor real');
+    assert.deepEqual(r.body.escapes.gapByRecorder, { ada: 1 });
+    assert.deepEqual(r.body.escapes.unknownByRecorder, { bo: 1 });
+    assert.deepEqual(r.body.escapes.byRecorder, { ada: 2, bo: 1 });
     const e = (await api(s.baseUrl, 'GET', '/api/escapes')).body;
     assert.equal(e.emptyBuiltBy, 1);
+    assert.equal(e.unknownBuiltBy, 1);
+    assert.deepEqual(e.gapByRecorder, { ada: 1 });
+    assert.deepEqual(e.unknownByRecorder, { bo: 1 });
+    const legacy = e.escapes.find((x) => x.card === 1700);
     const unknown = e.escapes.find((x) => x.card === 2378);
     const known = e.escapes.find((x) => x.card === 2430);
+    assert.equal(legacy.emptyBuiltBy, null, 'a pre-stamp escape is unknown, not gap');
+    assert.equal(legacy.builtByAtMove, null);
     assert.equal(unknown.emptyBuiltBy, true);
     assert.deepEqual(unknown.builtByAtMove, []);
     assert.equal(known.emptyBuiltBy, false);

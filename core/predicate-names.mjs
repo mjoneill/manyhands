@@ -267,6 +267,7 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:doneWithoutRecordedBy': 'doneWithout.recordedBy',
   'scrum:doneWithoutRecordedAt': 'doneWithout.recordedAt',
   'scrum:doneWithoutBuiltByAtMove': 'doneWithout.builtByAtMove',   // #2444
+  'scrum:doneWithoutBuiltByAtMoveStamped': 'doneWithout.builtByAtMove',   // #2444 — presence marker
   'scrum:implementedBy': 'implementedBy',
   // #1471 — emitted with the PERSON as subject, but STORED on the OBJECT card:
   // grep the store for `dependsOn` and you find nothing; the field is the
@@ -315,6 +316,7 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:regressionNone': 'regression',
   'scrum:regressionRecordedBy': 'regression', 'scrum:regressionRecordedAt': 'regression',
   'scrum:regressionBuiltByAtMove': 'regression',   // #2444
+  'scrum:regressionBuiltByAtMoveStamped': 'regression',   // #2444 — presence marker
   'scrum:blockerKind': 'blockers',
   // #2112 — who CANNOT clear the blocker (usually the builder); anyone else can.
   'scrum:blockedByAnyoneBut': 'blockers',

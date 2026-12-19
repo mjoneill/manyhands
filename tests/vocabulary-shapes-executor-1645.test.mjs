@@ -77,6 +77,7 @@ const DECLARED_SINCE_GOLDEN = [
   'scrum:regressionRecordedBy', 'scrum:regressionRecordedAt',   // #2443 — a bug's regression proof and its recorded escape
   'scrum:recursAfter',   // #2444 — the recurrence counter's edge (returning bug → earlier fix)
   'scrum:doneWithoutBuiltByAtMove', 'scrum:regressionBuiltByAtMove',   // #2444 — the builder list stamped at the Done move
+  'scrum:doneWithoutBuiltByAtMoveStamped', 'scrum:regressionBuiltByAtMoveStamped',   // #2444 — and its presence marker (stamped-empty ≠ unknown)
 ];
 const PREFIX = { scrum: 'https://scrumboard.local/ns#', schema: 'https://schema.org/', entity: 'https://scrumboard.local/entity/', column: 'https://scrumboard.local/column/' };
 const iri = (pfx) => { const [p, l] = pfx.split(':'); return PREFIX[p] ? `<${PREFIX[p]}${l}>` : null; };

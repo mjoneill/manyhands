@@ -2644,12 +2644,12 @@ function servedRegressionRows() {
   }
 }
 
-const ESCAPES_QUERY = `SELECT ?id ?kind ?reason ?by ?demo ?builderAtMove WHERE {
+const ESCAPES_QUERY = `SELECT ?id ?kind ?reason ?by ?demo ?builderAtMove ?stamped WHERE {
   ?c a scrum:Card ; schema:identifier ?id ; scrum:column column:done .
   OPTIONAL { ?c scrum:label "demo-fixture" . BIND(true AS ?demo) }
-  { ?c scrum:doneWithoutDemonstration ?reason . OPTIONAL { ?c scrum:doneWithoutRecordedBy ?by } OPTIONAL { ?c scrum:doneWithoutBuiltByAtMove ?builderAtMove } BIND("demonstration" AS ?kind) }
+  { ?c scrum:doneWithoutDemonstration ?reason . OPTIONAL { ?c scrum:doneWithoutRecordedBy ?by } OPTIONAL { ?c scrum:doneWithoutBuiltByAtMove ?builderAtMove } OPTIONAL { ?c scrum:doneWithoutBuiltByAtMoveStamped ?stamped } BIND("demonstration" AS ?kind) }
   UNION
-  { ?c scrum:regressionNone ?reason . OPTIONAL { ?c scrum:regressionRecordedBy ?by } OPTIONAL { ?c scrum:regressionBuiltByAtMove ?builderAtMove } BIND("regression" AS ?kind) }
+  { ?c scrum:regressionNone ?reason . OPTIONAL { ?c scrum:regressionRecordedBy ?by } OPTIONAL { ?c scrum:regressionBuiltByAtMove ?builderAtMove } OPTIONAL { ?c scrum:regressionBuiltByAtMoveStamped ?stamped } BIND("regression" AS ?kind) }
 }`;
 async function computeEscapes() {
   const { queryGraph, queryGraphExecutor } = await loadGraphModules();
@@ -2666,13 +2666,23 @@ async function computeEscapes() {
     let e = byRow.get(k);
     // A card labelled `demo-fixture` (PO ruling, #2382's live demonstration) is flagged, never dropped.
     if (!e) { e = { card: Number(r.id), kind: r.kind, reason: r.reason, by: key(r.by),
-      demo: r.demo === true || r.demo === 'true', builtByAtMove: [], emptyBuiltBy: true }; byRow.set(k, e); }
-    if (r.builderAtMove != null) { const b = key(r.builderAtMove); if (!e.builtByAtMove.includes(b)) e.builtByAtMove.push(b); }
+      demo: r.demo === true || r.demo === 'true', _builtBy: [], _stamped: false }; byRow.set(k, e); }
+    if (r.stamped != null) e._stamped = true;
+    if (r.builderAtMove != null) { const b = key(r.builderAtMove); if (!e._builtBy.includes(b)) e._builtBy.push(b); }
   }
-  const escapes = [...byRow.values()].map((e) => ({ ...e, builtByAtMove: [...e.builtByAtMove].sort(), emptyBuiltBy: e.builtByAtMove.length === 0 }));
+  // #2444 — a stamp written once at the Done move is the only source; a pre-stamp escape is UNKNOWN, neither
+  // stamped-empty (gap) nor known: an empty list emits no triple, so the marker says whether the stamp exists.
+  const escapes = [...byRow.values()].map(({ _builtBy, _stamped, ...e }) => ({
+    ...e,
+    builtByAtMove: _stamped ? [..._builtBy].sort() : null,
+    emptyBuiltBy: _stamped ? _builtBy.length === 0 : null,
+  }));
   const tally = (list) => { const t = {}; for (const e of list) t[e.by ?? '(unstamped)'] = (t[e.by ?? '(unstamped)'] || 0) + 1; return t; };
   return { escapes, byRecorder: tally(escapes), realByRecorder: tally(escapes.filter((e) => !e.demo)),
-    count: escapes.length, emptyBuiltBy: escapes.filter((e) => e.emptyBuiltBy).length,
+    count: escapes.length, emptyBuiltBy: escapes.filter((e) => e.emptyBuiltBy === true).length,
+    gapByRecorder: tally(escapes.filter((e) => e.emptyBuiltBy === true)),
+    unknownBuiltBy: escapes.filter((e) => e.emptyBuiltBy === null).length,
+    unknownByRecorder: tally(escapes.filter((e) => e.emptyBuiltBy === null)),
     truncated: !!result.truncated, source, query: ESCAPES_QUERY };
 }
 async function handleEscapes(req, res) {
@@ -2727,9 +2737,10 @@ async function handleRecurrences(req, res) {
       count: recurrences.reduce((n, g) => n + g.count, 0),
       truncated: !!result.truncated, source, query: RECURRENCES_QUERY,
       kindNote: "Grouped by the earlier card. labels and parent are that card's own, not a taxonomy; a group with neither has no kind on record.",
-      escapes: { count: escapes.count, emptyBuiltBy: escapes.emptyBuiltBy, byRecorder: escapes.byRecorder,
-        realByRecorder: escapes.realByRecorder, query: escapes.query },
-      escapesNote: "The escape count is #2443's /api/escapes, served here beside the recurrences. emptyBuiltBy counts escapes whose builtByAtMove (the builder list stamped on the escape at the Done move) is empty — builder unknown at the move, which is gap, not recurrence. A claim made after the move cannot change it." });
+      escapes: { count: escapes.count, emptyBuiltBy: escapes.emptyBuiltBy, gapByRecorder: escapes.gapByRecorder,
+        unknownBuiltBy: escapes.unknownBuiltBy, unknownByRecorder: escapes.unknownByRecorder,
+        byRecorder: escapes.byRecorder, realByRecorder: escapes.realByRecorder, query: escapes.query },
+      escapesNote: "The escape count is #2443's /api/escapes, served here beside the recurrences. emptyBuiltBy counts escapes whose builtByAtMove stamp (the builder list written at the Done move) is an empty list — builder unknown at the move, which is gap, not recurrence; a claim made after the move cannot change it. An escape with no stamp at all (from before the stamp shipped) is unknownBuiltBy: neither gap nor real." });
   } catch (e) {
     if (e.code === 'GRAPH_DEPS_MISSING' || e.code === 'GRAPH_UNAVAILABLE') return sendJSON(res, 503, { error: e.message, code: e.code });
     console.error('GET /api/recurrences:', e.message);
