@@ -119,7 +119,7 @@ export function runLeakCheck({ repo, target = 'HEAD', upstream = 'refs/remotes/o
     res.why = bad.map((b) => {
       if (b.status === 'leak') return `${b.file} left ${b.entries} entr${b.entries === 1 ? 'y' : 'ies'}, ${b.bytes} bytes (not on ${BASELINE}): ${b.left.join(', ')}`;
       if (b.status === 'self-exempted') return `${b.file}: this push adds it to ${BASELINE} while changing it. A baseline entry needs its own card and a reviewer other than its author; land the entry separately`;
-      if (b.status === 'no executor') return `${b.file} is executor-backed (${EXECUTOR_MANIFEST}) and no executor was found, so its executor rows would only skip: set GRAPH_EXECUTOR_PYTHON to the host's graph-executor python (the same one the server uses) and push again`;
+      if (b.status === 'no executor') return `${b.file} is executor-backed (${EXECUTOR_MANIFEST}) and no executor was found, so its executor rows would only skip: set GRAPH_EXECUTOR_PYTHON to the host's graph-executor python (the same one the server uses) and push again; on a seat host, the board memory tagged graph-executor ("Host graph-executor python for pushes") says where it is`;
       return `${b.file}: not measured (pass ${b.pass}, skipped ${b.skipped}${b.ms ? `, ${secs(b.ms)}` : ''}): nothing ran, so "left nothing" proves nothing`;
     }).join('\n');
     return res;
