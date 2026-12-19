@@ -7,7 +7,12 @@
  * it out from under the process. Measured 2026-11-07: three live services had
  * their cwd in `.previous` after a deploy that restarted only one of them.
  *
- * THE SEAM, on a fixture clone: deploy, start a process inside the served tree,
+ * ⇒ #2438 (2026-12-19) KEEPS THIS PROPERTY AND DROPS THE REFUSAL. The served path is now a link into
+ * `<serve>.releases/`, and a deploy deletes only releases NO process references; one still in use is KEPT and
+ * named, so the deploy goes through instead of refusing after its export (seen 3× on 12-18/19). The rows below are
+ * #1831's rows on that layout: the same holders (a cwd, an open file, a broken lsof), with "kept" for "refused".
+ *
+ * THE SEAM (pre-#2438 wording), on a fixture clone: deploy, start a process inside the served tree,
  * deploy again (the tree becomes `.previous` with the process still in it), then
  * deploy a third time — which must STOP, name the process, and leave `.previous`
  * and production as they were. Plus: an open file counts, not only a cwd; the
@@ -16,9 +21,9 @@
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, copyFileSync, readFileSync, rmSync, chmodSync } from 'node:fs';
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, copyFileSync, readFileSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -82,49 +87,48 @@ function firstDeploy() {
   return fx;
 }
 
-test('#1831 SEAM — a process whose WORKING DIRECTORY is in `.previous` stops the next deploy, which names it and deletes nothing', async () => {
-  const fx = firstDeploy();
-  const c = await hold('sleep', ['300'], fx.serve, fx.serve);  // a service running from the served tree
-  const r2 = deploy(fx, 2); assert.equal(r2.status, 0, r2.stderr); // rest-only style deploy: the tree becomes .previous, the process stays in it
-  const sha2 = servedSha(fx.serve);
-  const r3 = deploy(fx, 3);
-  assert.notEqual(r3.status, 0, 'deleting the folder a live process runs from is the bug');
-  assert.match(r3.stderr, /still in use/);
-  assert.match(r3.stderr, new RegExp(`pid ${c.pid}\\s+sleep`), 'the refusal names the process');
-  assert.match(r3.stderr, /does NOT restart them/, 'it says it will not restart anything to clear the check');
-  assert.ok(existsSync(join(fx.previous, 'DEPLOYED-SHA')), '.previous was not deleted');
-  assert.equal(servedSha(fx.serve), sha2, 'production is still deploy 2');
-  assert.ok(!readFileSync(join(fx.serve, 'release.txt'), 'utf8').startsWith('3'));
-});
+const release = (fx) => realpathSync(fx.serve);
 
-test('#1831 SEAM — an OPEN FILE in `.previous` counts too, not only a working directory', async () => {
+test('#1831 SEAM (on #2438\'s layout) — a process whose WORKING DIRECTORY is in an older release: the next deploys go through and that release is KEPT', async () => {
   const fx = firstDeploy();
-  const c = await hold('tail', ['-f', join(fx.serve, 'release.txt')], fx.dir, join(fx.serve, 'release.txt'));
-  const r2 = deploy(fx, 2); assert.equal(r2.status, 0, r2.stderr);
+  const rel1 = release(fx);
+  const c = await hold('sleep', ['300'], fx.serve, rel1);
+  const r2 = deploy(fx, 2); assert.equal(r2.status, 0, r2.stderr + r2.stdout);
   const r3 = deploy(fx, 3);
-  assert.notEqual(r3.status, 0);
-  assert.match(r3.stderr, new RegExp(`pid ${c.pid}\\s+tail`));
-  assert.ok(existsSync(join(fx.previous, 'DEPLOYED-SHA')));
-});
-
-test('#1831 NEGATIVE CONTROL — nothing references `.previous`: it is replaced as before, and the deploy succeeds', () => {
-  const fx = firstDeploy();
-  const r2 = deploy(fx, 2); assert.equal(r2.status, 0, r2.stderr);
-  const sha2 = servedSha(fx.serve);
-  const r3 = deploy(fx, 3);
-  assert.equal(r3.status, 0, r3.stderr + r3.stdout);
-  assert.equal(servedSha(fx.previous), sha2, '.previous is now deploy 2');
+  assert.equal(r3.status, 0, 'a live process on an old release no longer stops a deploy: ' + r3.stderr + r3.stdout);
+  assert.ok(existsSync(join(rel1, 'DEPLOYED-SHA')), 'its release was not deleted');
+  assert.match(r3.stdout, new RegExp(`kept ${basename(rel1)}: in use \\(pid ${c.pid} sleep`), 'the deploy names the holder');
   assert.equal(servedSha(fx.serve), head(fx.clone), 'production is deploy 3');
 });
 
-test('#1831 ⛔ an `lsof` that cannot run REFUSES: "could not look" must not read as "nothing there"', () => {
+test('#1831 SEAM (on #2438\'s layout) — an OPEN FILE in an older release counts too, not only a working directory', async () => {
   const fx = firstDeploy();
+  const rel1 = release(fx);
+  const c = await hold('tail', ['-f', join(rel1, 'release.txt')], fx.dir, join(rel1, 'release.txt'));
+  const r2 = deploy(fx, 2); assert.equal(r2.status, 0, r2.stderr + r2.stdout);
+  assert.ok(existsSync(join(rel1, 'DEPLOYED-SHA')), 'kept for the open file');
+  assert.match(r2.stdout, new RegExp(`pid ${c.pid} tail`));
+});
+
+test('#1831 NEGATIVE CONTROL (on #2438\'s layout) — nothing references the older release: it is removed, and the deploy succeeds', () => {
+  const fx = firstDeploy();
+  const rel1 = release(fx);
   const r2 = deploy(fx, 2); assert.equal(r2.status, 0, r2.stderr);
+  const rel2 = release(fx);
+  const r3 = deploy(fx, 3);
+  assert.equal(r3.status, 0, r3.stderr + r3.stdout);
+  assert.ok(!existsSync(rel1) && !existsSync(rel2), 'both unused older releases are gone');
+  assert.equal(servedSha(fx.serve), head(fx.clone), 'production is deploy 3');
+});
+
+test('#1831 ⛔ (on #2438\'s layout) an `lsof` that cannot run deletes NOTHING: "could not look" must not read as "nothing there"', () => {
+  const fx = firstDeploy();
+  const rel1 = release(fx);
   const bin = join(fx.dir, 'bin'); mkdirSync(bin);
   writeFileSync(join(bin, 'lsof'), '#!/bin/sh\necho "lsof: broken" >&2\nexit 3\n'); chmodSync(join(bin, 'lsof'), 0o755);
-  const r3 = deploy(fx, 3, bin);
-  assert.notEqual(r3.status, 0);
-  assert.match(r3.stderr, /could NOT check whether any process is running/);
-  assert.doesNotMatch(r3.stderr, /still in use/, 'a check that could not run is not reported as a holder');
-  assert.ok(existsSync(join(fx.previous, 'DEPLOYED-SHA')));
+  const r2 = deploy(fx, 2, bin);
+  assert.equal(r2.status, 0, r2.stderr + r2.stdout);
+  assert.match(r2.stdout, /could not check whether .* is in use \(lsof rc=3\) — kept it/);
+  assert.doesNotMatch(r2.stdout, /removed/, 'a check that could not run removes nothing');
+  assert.ok(existsSync(join(rel1, 'DEPLOYED-SHA')));
 });

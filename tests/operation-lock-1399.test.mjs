@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,7 +125,9 @@ test('#1399 the lock path derives from DEPLOY_SHA_STAMP\'s directory when DEPLOY
 const fixtureClone = () => {
   const { dir, lock } = fresh();
   const clone = join(dir, 'clone'); const serve = join(dir, 'serve');
-  mkdirSync(clone); mkdirSync(serve);
+  mkdirSync(clone);
+  // #2438: production serves from a release through a link; a real directory is refused before the lock is reached.
+  const rel = join(`${serve}.releases`, 'fixture'); mkdirSync(rel, { recursive: true }); symlinkSync(rel, serve);
   const g = (...a) => spawnSync('git', ['-C', clone, ...a], { encoding: 'utf8' });
   g('init', '-q'); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'fixture');
   return { dir, lock, clone, serve, g };

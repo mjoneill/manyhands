@@ -179,7 +179,7 @@ test('#2246 S6 a bootstrap export needs no yes; a serve tree missing only its st
     assert.equal(boot.status, 0, boot.stdout + boot.stderr);
     assert.match(boot.stdout, /bootstrap/);
     assert.equal(served(fx), fx.sha);
-    spawnSync('chmod', ['-R', 'u+w', fx.serve]);
+    spawnSync('chmod', ['-R', 'u+w', `${fx.serve}/`]);   // #2438: the served path is a link; `/` makes chmod act on its release
     fs.rmSync(path.join(fx.serve, 'DEPLOYED-SHA'));
     const stampless = run(fx, s.baseUrl, 'export');
     assert.notEqual(stampless.status, 0, stampless.stdout + stampless.stderr);

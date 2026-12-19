@@ -16,9 +16,9 @@
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, existsSync, statSync, chmodSync } from 'node:fs';
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, existsSync, statSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -104,7 +104,8 @@ test('R1 A JOB LEFT BEHIND IS NAMED, AND THE ROOM IS TOLD ONCE: exit 1 → table
     assert.equal(p.body.author, 'board');
     assert.match(p.body.body, /graph-executor/); assert.match(p.body.body, /activity-projector/);
     assert.doesNotMatch(p.body.body, /com\.scrumboard\.rest/, 'a job on the current tree is not named as stale');
-    assert.match(p.body.body, /next deploy will refuse/i, 'it says what this costs');
+    assert.match(p.body.body, /run the older release's code until restarted/i, 'it says what this costs');
+    assert.doesNotMatch(p.body.body, /will refuse/i, '#2438: an in-use release is kept, so the next deploy does not refuse');
   } finally { await board.close(); }
 });
 
@@ -152,14 +153,15 @@ test('R6 THE REAL CHECK, NOT A COPY OF ITS FORMAT (#1847 review): the actual ser
   try {
     const r1 = await deploy(fx, 1, board.url);   // serve exists; no .previous yet
     assert.equal(r1.status, 0, r1.out);
-    const oldServeInode = statSync(fx.serve).ino;   // the swap RENAMES serve → .previous, so this inode is .previous after deploy 2
+    // #2438: serve is a link into `<serve>.releases/`; deploy 2 repoints it, and release 1 is KEPT while a job uses it.
+    const rel1 = realpathSync(fx.serve); const oldServeInode = statSync(rel1).ino;
     const bin = join(fx.clone, '..', 'fakebin'); mkdirSync(bin);
     writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\nprintf "PID\\tStatus\\tLabel\\n4242\\t0\\tcom.scrumboard.fixture-job\\n"\n');
-    writeFileSync(join(bin, 'lsof'), `#!/bin/sh\ncase " $* " in *" -d cwd "*) printf "p4242\\nfcwd\\ni${oldServeInode}\\nn${join(fx.serve)}\\n"; exit 0 ;; esac\nexec /usr/sbin/lsof "$@"\n`);
+    writeFileSync(join(bin, 'lsof'), `#!/bin/sh\ncase " $* " in *" -d cwd "*) printf "p4242\\nfcwd\\ni${oldServeInode}\\nn${rel1}\\n"; exit 0 ;; *" +D "*"/${basename(rel1)} "*) printf "p4242\\ncfixture-job\\n"; exit 0 ;; esac\nexec /usr/sbin/lsof "$@"\n`);
     chmodSync(join(bin, 'launchctl'), 0o755); chmodSync(join(bin, 'lsof'), 0o755);
     const r2 = await deploy(fx, 2, board.url, bin);
     assert.equal(r2.status, 0, r2.out);
-    assert.ok(existsSync(`${fx.serve}.previous`) && statSync(`${fx.serve}.previous`).ino === oldServeInode, 'CONTROL: the swap made the old serve folder `.previous` (same inode)');
+    assert.ok(existsSync(rel1) && statSync(rel1).ino === oldServeInode && realpathSync(fx.serve) !== rel1, 'CONTROL: the link moved on and release 1 was KEPT (a job uses it)');
     assert.match(r2.out, /previous com\.scrumboard\.fixture-job/, `the REAL check classified the job as previous\n${r2.out}`);
     assert.equal(board.posts.length, 1, `one commons post (${JSON.stringify(board.posts)})`);
     assert.match(board.posts[0].body.body, /fixture-job/, 'naming the job the real check found');

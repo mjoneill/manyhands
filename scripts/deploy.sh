@@ -133,8 +133,20 @@ on_exit() {
 [ "$CLONE" = "$SERVE" ] && die "DEPLOY_CLONE and DEPLOY_SERVE must differ — the whole point is that the served directory is not a clone"
 [ -d "$CLONE/.git" ] || die "not a git clone: $CLONE"
 
-lock()   { [ -d "$SERVE" ] && chmod -R a-w "$SERVE" 2>/dev/null || true; }
-unlock() { [ -d "$SERVE" ] && chmod -R u+w "$SERVE" 2>/dev/null || true; }
+# #2438 — RELEASES LAYOUT. When $SERVE is a SYMLINK, each export is its own folder under `$SERVE.releases/`, the link
+# is repointed atomically, and only older releases NO process uses are deleted. A job a deploy did not restart (an
+# `mcp=0` deploy leaves MCP) keeps running from its release and blocks nothing: launchd resolves the link at spawn
+# (measured 2026-12-19), so a restarted job lands on the new release. A real directory keeps the `.previous` layout
+# (#1831) unchanged; `deploy.sh adopt-releases` converts one to the other, once.
+RELEASES="${SERVE}.releases"
+is_releases() { [ -L "$SERVE" ]; }
+# An export uses the releases layout when the served path is a link, or when nothing is served yet (a bootstrap starts
+# in it). A real directory is refused before any export (refuse_real_dir); only `adopt-releases` converts one.
+use_releases() { is_releases || [ ! -e "$SERVE" ]; }
+# The folder the served path IS. BSD `chmod -R` does not follow a symlink operand, so lock/unlock act on the target.
+served_dir() { if is_releases; then (cd "$SERVE" 2>/dev/null && pwd -P); else printf '%s' "$SERVE"; fi; }
+lock()   { _d="$(served_dir)"; [ -n "$_d" ] && [ -d "$_d" ] && chmod -R a-w "$_d" 2>/dev/null || true; }
+unlock() { _d="$(served_dir)"; [ -n "$_d" ] && [ -d "$_d" ] && chmod -R u+w "$_d" 2>/dev/null || true; }
 
 # ⚠️ EXPORT IS ATOMIC-BY-RENAME, and that is acceptance 5. Writing into the live
 # directory means a failed export leaves production half-updated — the exact
@@ -146,6 +158,7 @@ export_prepare() {
   sha="$(git -C "$CLONE" rev-parse HEAD)"
   staging="${SERVE}.staging.$$"
   previous="${SERVE}.previous"
+  if use_releases; then mkdir -p "$RELEASES"; staging="$RELEASES/.staging.$$"; fi
   rm -rf "$staging"
   mkdir -p "$staging"
   git -C "$CLONE" archive --format=tar HEAD | tar -x -C "$staging" \
@@ -222,7 +235,9 @@ export_prepare() {
   # anything here to clear the check. Restarting the graph executor is a
   # consequential act with its own plan, never a step taken to make a gate pass.
   # A check that cannot run refuses too: `lsof` failing is not "nothing there".
-  if [ -d "$previous" ]; then
+  # #2438: in the releases layout nothing is deleted before the swap, so there is nothing to refuse here: an older
+  # release still in use is KEPT by prune_releases after it, and said so.
+  if [ -d "$previous" ] && ! use_releases; then
     set +e
     inuse_out="$(lsof -nP +D "$previous" -F pc 2>"$staging.lsof-err")"
     inuse_rc=$?
@@ -257,6 +272,7 @@ $holders
 # #2246 (c), review — THE FIRST WRITE TO PRODUCTION. Everything in export_prepare above is read-only for production (it
 # builds a staging copy and checks it), so a refusal there leaves the yes unspent: the claim is made between the two.
 export_swap() {
+  if use_releases; then swap_release; return; fi
   if [ -d "$SERVE" ]; then
     chmod -R u+w "$SERVE" 2>/dev/null || true
     rm -rf "$previous"
@@ -265,6 +281,73 @@ export_swap() {
   mv "$staging" "$SERVE"
   chmod -R a-w "$SERVE" 2>/dev/null || true
   say "   exported $(printf '%s' "$sha" | cut -c1-7) → $SERVE"
+}
+
+# #2438 — the releases swap: the staged export becomes `$RELEASES/<sha>`, the link moves to it in one rename (`mv -h`
+# replaces the link itself, never what it points at), and only then are older releases pruned.
+swap_release() {
+  target="$RELEASES/$sha"
+  [ -e "$target" ] && target="$RELEASES/$sha.$$"      # a refresh of the served sha: its folder may still be in use
+  mv "$staging" "$target"
+  chmod -R a-w "$target" 2>/dev/null || true
+  ln -s "$target" "$SERVE.link.$$"
+  mv -h "$SERVE.link.$$" "$SERVE"
+  say "   exported $(printf '%s' "$sha" | cut -c1-7) → $target (via $SERVE)"
+  prune_releases "$target"
+}
+
+# Delete every older release (and a legacy `.previous`) that NO process references; KEEP, and name, one that is in
+# use. An `lsof` that cannot answer deletes nothing: "could not look" must never read as "nothing there" (#1831).
+prune_releases() {
+  _keep="$1"
+  for _r in "$RELEASES"/* "$SERVE.previous"; do
+    [ -d "$_r" ] || continue
+    [ "$_r" = "$_keep" ] && continue
+    set +e
+    _out="$(lsof -nP +D "$_r" -F pc 2>"$_keep.lsof-err")"; _rc=$?
+    set -e
+    _err="$(cat "$_keep.lsof-err" 2>/dev/null)"; rm -f "$_keep.lsof-err"
+    _holders="$(printf '%s\n' "$_out" | awk '/^p/{pid=substr($0,2)} /^c/{printf "%spid %s %s", sep, pid, substr($0,2); sep=", "}')"
+    if [ -n "$_holders" ]; then
+      say "   kept $(basename "$_r"): in use ($_holders) — it goes once nothing runs from it"
+    elif [ "$_rc" -le 1 ] && [ -z "$_out" ] && [ -z "$_err" ]; then
+      chmod -R u+w "$_r" 2>/dev/null || true
+      rm -rf "$_r"
+      say "   removed $(basename "$_r") (nothing runs from it)"
+    else
+      say "   ⚠️ could not check whether $(basename "$_r") is in use (lsof rc=$_rc) — kept it"
+    fi
+  done
+}
+
+# #2438 — ONE-TIME CONVERSION of a real served directory to the releases layout. Running processes keep their working
+# directory through a rename, so nothing restarts. Rollback: rm "$SERVE"; mv "$RELEASES/<sha>" "$SERVE".
+adopt_releases() {
+  is_releases && die "$SERVE is already a symlink — nothing to adopt"
+  [ -d "$SERVE" ] || die "$SERVE is not a directory — nothing to adopt"
+  _sha="$(cat "$SERVE/DEPLOYED-SHA" 2>/dev/null)" || true
+  [ -n "$_sha" ] || die "$SERVE has no DEPLOYED-SHA — cannot name its release"
+  mkdir -p "$RELEASES"
+  _t="$RELEASES/$_sha"
+  [ -e "$_t" ] && die "$_t already exists — not overwriting it"
+  ln -s "$_t" "$SERVE.link.$$"                       # made first, so the gap below is two renames
+  chmod u+w "$SERVE" 2>/dev/null || true             # renaming a folder to a new parent rewrites its `..`
+  mv "$SERVE" "$_t"
+  mv -h "$SERVE.link.$$" "$SERVE"
+  chmod a-w "$_t" 2>/dev/null || true
+  say "✓ adopted: $SERVE → $_t"
+  say "   rollback: rm \"$SERVE\" && mv \"$_t\" \"$SERVE\""
+}
+
+# #2438, PO ruling on the card — a real served directory is REFUSED before any export, never migrated in passing:
+# the layout change is a live change to production, so it is its own announced step with the room's yes.
+refuse_real_dir() {
+  if [ -d "$SERVE" ] && ! is_releases; then
+    die "$SERVE is a real directory, and this deploy.sh serves from releases (#2438) — nothing was exported or restarted.
+   Convert it once, as its own announced step (the room agrees it first):
+     DEPLOY_CLONE=$(shq "$CLONE") DEPLOY_SERVE=$(shq "$SERVE") sh scripts/deploy.sh adopt-releases
+   Running services keep their folder through the rename, so nothing restarts. It prints its rollback line."
+  fi
 }
 
 # ⇒ ACCEPTANCE 2: the refusal must NAME where the edit should go. A permission
@@ -376,7 +459,7 @@ report_serve_cwd() {
     1)
       printf '%s\n' "$cwd_out" | sed 's/^/   /'
       stale="$(printf '%s\n' "$cwd_out" | awk '$1 == "previous" || $1 == "GONE" { sub(/^com\.scrumboard\./, "", $2); printf "%s%s", sep, $2; sep = ", " }')"
-      line="still on an older tree after deploying $(printf '%s' "$(git -C "$CLONE" rev-parse HEAD)" | cut -c1-7): $stale. The next deploy will refuse (#1831) until they're restarted (#1847)."
+      line="still on an older tree after deploying $(printf '%s' "$(git -C "$CLONE" rev-parse HEAD)" | cut -c1-7): $stale. They run the older release's code until restarted (#1847); that release is kept while they use it, so the next deploy still goes through (#2438)."
       say "⚠️ $line"
       body="$(printf '%s' "$line" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify({author:"board",body:s})))')"
       curl -fsS --max-time 3 -X POST "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}/api/conversations" -H 'Content-Type: application/json' -d "$body" >/dev/null 2>&1 \
@@ -488,6 +571,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "${CMD:-deploy}" in status|unlock|adopt-releases) : ;; *) refuse_real_dir ;; esac
 case "${CMD:-deploy}" in
   status)
     if [ -d "$SERVE" ]; then
@@ -499,6 +583,8 @@ case "${CMD:-deploy}" in
     say "clone   $CLONE @ $(git -C "$CLONE" rev-parse --short HEAD)"
     sh "$(dirname "$0")/operation-lock.sh" status 2>&1 | sed 's/^/op-lock /' || true     # #1399
     exit 0 ;;
+  adopt-releases)
+    adopt_releases; exit 0 ;;
   unlock)
     unlock; say "🔓 UNLOCKED $SERVE"; say "   re-lock with: scripts/deploy.sh export"; exit 0 ;;
   export)

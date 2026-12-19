@@ -156,7 +156,9 @@ function historyClone(served) {
   g('add', '-A', 'tools/ci-verdict.mjs', 'scripts/deploy.sh', 'scripts/deploy-yes-gate.mjs', 'package-lock.json');
   g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'fixture');
   g('remote', 'set-url', 'origin', clone);
-  fs.mkdirSync(serve); fs.writeFileSync(path.join(serve, 'DEPLOYED-SHA'), `${served}\n`);
+  // #2438: production serves from a release, through a link (a real directory is refused before any export).
+  const rel = path.join(`${serve}.releases`, served); fs.mkdirSync(rel, { recursive: true });
+  fs.writeFileSync(path.join(rel, 'DEPLOYED-SHA'), `${served}\n`); fs.symlinkSync(rel, serve);
   return { clone, serve, sha: g('rev-parse', 'HEAD'), lock: path.join(dir, 'operation-lock.json'), claimsDir: path.join(dir, 'deploy-claims') };
 }
 const deploy = (fx, board, ...args) => spawnSync('sh', [path.join(fx.clone, 'scripts', 'deploy.sh'), '--no-restart', ...args], {

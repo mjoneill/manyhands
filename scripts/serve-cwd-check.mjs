@@ -9,7 +9,7 @@
  *
  * So, for every running `com.scrumboard.*` launchd job: the inode of the process's cwd, compared with
  *   - the live serve folder            → serve
- *   - the live `.previous` folder      → previous   (the next deploy deletes it: #1831's guard refuses then)
+ *   - the live `.previous` folder, or an older release (#2438) → previous   (older code; a release in use is kept)
  *   - what its cached path holds now   → other      (the folder still exists, outside serve, e.g. `/`)
  *   - none of those                    → GONE       (it runs from a deleted folder; a restart is the only fix: #1832)
  * A job with no pid is `not-running`. A pid whose cwd could not be read is `unknown`: that is "could not check",
@@ -62,11 +62,14 @@ const within = (p, dir) => !!p && !!dir && (p === dir || p.startsWith(dir.endsWi
  * - A SUBFOLDER of either (the executor runs from `<serve>/graph-executor`) is matched by the realpath prefix, but
  *   only once the name is proven TRUE, i.e. the path holds the cwd's own inode. A stale name proves nothing, so it
  *   falls through to GONE.
+ * - #2438 RELEASES: when the serve path is a link into `<serve>.releases/`, a proven name inside an OLDER release is
+ *   `previous` too. The word is kept so deploy.sh's report and restart-stale read it unchanged: it means "on a tree
+ *   this deploy did not restart". Nothing deletes a release still in use, so here it is stale code, not a refusal.
  * Found in review: matching by folder inode alone called `<.previous>/graph-executor` `other` (exit 0). That was
  * the executor's real state on the day it began running from a folder the next deploy deletes.
  */
 export function classify({ pid, cwdInode, nameInode, nameReal = null },
-  { serveInode, previousInode, serveReal = null, previousReal = null }) {
+  { serveInode, previousInode, serveReal = null, previousReal = null, releasesReal = null }) {
   if (pid === null || pid === undefined) return 'not-running';
   if (cwdInode === null || cwdInode === undefined) return 'unknown';
   if (cwdInode === serveInode) return 'serve';
@@ -74,6 +77,7 @@ export function classify({ pid, cwdInode, nameInode, nameReal = null },
   if (nameInode !== null && nameInode === cwdInode) {
     if (within(nameReal, serveReal)) return 'serve';
     if (within(nameReal, previousReal)) return 'previous';
+    if (within(nameReal, releasesReal)) return 'previous';
     return 'other';
   }
   return 'GONE';
@@ -112,7 +116,8 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
     }
     const verdict = classify(
       { pid: job.pid, cwdInode: cwd.inode, nameInode: cwd.name ? inodeOf(cwd.name) : null, nameReal: cwd.name ? realOrNull(cwd.name) : null },
-      { serveInode, previousInode, serveReal: realOrNull(serve), previousReal: realOrNull(`${serve}.previous`) });
+      { serveInode, previousInode, serveReal: realOrNull(serve), previousReal: realOrNull(`${serve}.previous`),
+        releasesReal: realOrNull(`${serve}.releases`) });
     verdicts.push(verdict);
     if (verdict === 'not-running') continue;
     console.log(`${verdict} ${job.label} pid=${job.pid} cwd=${cwd.name ?? '?'} (inode ${cwd.inode ?? '?'})`);
