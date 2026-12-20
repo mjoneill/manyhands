@@ -32,6 +32,7 @@
 import crypto from 'node:crypto';
 import { StateGraph, Annotation, START, END } from '@langchain/langgraph';
 import { blocksOf } from './knowledge-blocks.mjs';
+import { unreadOrNothing } from './knowledge-unread-images.mjs';
 import { OxigraphSaver } from './langgraph-saver.mjs';
 import { compile } from './graph-compiler.mjs';
 
@@ -222,7 +223,7 @@ export function validateItem(item, blocks, synthetic = null) {
  * The source as a SourceVersion: pointer + hash, never payload. The IRI is DERIVED from the hash, so the same bytes
  * ingested twice are one node (R1); the compiler keeps it out of `fresh` for the same reason.
  */
-export function ingestSource({ text, url, contentUrl = url, encodingFormat = 'text/plain', retrievedAt = null, retrievedFrom = null, wasDerivedFrom = null, synthetic = null } = {}) {
+export function ingestSource({ text, url, contentUrl = url, encodingFormat = 'text/plain', retrievedAt = null, retrievedFrom = null, wasDerivedFrom = null, synthetic = null, unreadImages = null } = {}) {
   if (typeof text !== 'string') throw new Error('ingestSource needs the text');
   const hex = sha256(text);
   // #2256: block indices the READER added (page headers of a joined source): never anchorable, never published as source metadata
@@ -231,6 +232,9 @@ export function ingestSource({ text, url, contentUrl = url, encodingFormat = 'te
     iri: `${ENTITY}source/${hex}`, contentHash: `sha256:${hex}`, contentUrl: String(contentUrl), encodingFormat, ...(url ? { url: String(url) } : {}),
     ...(retrievedAt ? { retrievedAt } : {}), ...(retrievedFrom && String(retrievedFrom) !== String(url) ? { retrievedFrom: String(retrievedFrom) } : {}), ...(wasDerivedFrom ? { wasDerivedFrom } : {}),
     blocks: blocksOf(text), ...(added.length ? { synthetic: added } : {}),
+    // #2486: images the reading could not read. Run state only: it makes the run partial and is named in its finish post;
+    // it is not written to the SourceVersion (intentionFor strips it), and it never moves the IRI
+    ...(unreadOrNothing(unreadImages) ? { unreadImages: unreadOrNothing(unreadImages) } : {}),
   };
 }
 
@@ -336,7 +340,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       ...(typeof r.item?.span === 'string' ? { span: r.item.span } : {}), ...(typeof r.item?.type === 'string' ? { type: r.item.type } : {}),
       ...(r.detail ? { detail: r.detail } : {}),
     }));
-    const { blocks, synthetic: _added, ...sourceRecord } = source;
+    const { blocks, synthetic: _added, unreadImages: _unread, ...sourceRecord } = source;
     // a run that published nothing writes no name or abstract: a failed run must not label the source (R10b)
     const described = assertions.length > 0 ? { ...(title ? { name: title } : {}), ...(synopsis ? { abstract: synopsis } : {}) } : {};
     return {
@@ -523,7 +527,9 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const gaps = { ...(lookAgain ? {} : { skipped: items.length === 0 ? 'the reading kept no claims' : 'the reading has a hole (a failed or unread window)' }), found: found.length, asked: asked.length, filled: gapFilled, failed: gapFailed, emptyByJudgment, capped };
     // a window that failed is a hole in the reading: the run is partial, never complete (#2256)
     // a window never sent because of the call limit is a hole too
-    const outcome = items.length === 0 ? 'failed' : (mainRejected > 0 || failedWindows > 0 || unreadWindows > 0) ? 'partial' : 'complete';
+    // #2486: images the text could not carry are a hole in the reading too: the claims stand, the run is partial
+    const imagesUnread = unreadOrNothing(source.unreadImages) !== undefined; // a count above 0, or an uncounted source (never a silent zero)
+    const outcome = items.length === 0 ? 'failed' : (mainRejected > 0 || failedWindows > 0 || unreadWindows > 0 || imagesUnread) ? 'partial' : 'complete';
     // the title and synopsis are strings or nothing: the schema is closed, a number or a list is not a title (R10b)
     const named = (j) => ({ title: typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null,
       synopsis: typeof j?.synopsis === 'string' && j.synopsis.trim() ? j.synopsis.trim() : null });
@@ -656,7 +662,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     // precondition would refuse it forever. If the graph already holds this run's report, finish the record instead.
     const finishRecord = async (prior) => {
       await runs.generated({ run: st.runId, iris: prior.map((p) => p.iri) });
-      return { result: { runId: st.runId, outcome: st.outcome, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null, gaps: st.gaps ?? null, calls: st.calls ?? null,
+      return { result: { runId: st.runId, outcome: st.outcome, unreadImages: st.source?.unreadImages ?? null, published: prior, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals, stopReason: st.stopReason ?? null, finished: st.finished ?? null, windows: st.windows ?? null, gaps: st.gaps ?? null, calls: st.calls ?? null,
         rejected: st.rejected.map((r, k) => ({ iri: `${st.runId}/rejected/${k + 1}`, reason: r.reason, item: r.item, detail: r.detail })) } };
     };
     const prior = await alreadyPublished(st);
@@ -682,8 +688,10 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       subject: st.items[k].subject, object: st.items[k].object,   // #1862: the names, so a report can show the edge
       ...(a.proposedPredicate ? { proposedPredicate: a.proposedPredicate } : {}) }));
     await runs.generated({ run: st.runId, iris: published.map((p) => p.iri) });
+    // #2486: unreadImages carries the images the reading could not read, named in the finish post
     const result = {
       runId: st.runId, outcome: st.outcome, published, counters: st.counters, repairs: st.repairs ?? null, proposals: st.proposals,
+      unreadImages: st.source?.unreadImages ?? null,
       stopReason: st.stopReason ?? null,   // #1867: the main call's finish reason ("stop" = it finished on its own)
       finished: st.finished ?? null,       // #1870: the verdict the failure count used (a missing reason can be false)
       // #2256: how many windows the source was read in, and how many calls failed

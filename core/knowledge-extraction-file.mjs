@@ -31,6 +31,7 @@ import { execFileSync } from 'node:child_process';
 import { ingestSource } from './knowledge-extraction.mjs';
 import { pageOfBlock, sectionOfBlock, addressOf } from './knowledge-blocks.mjs';
 import { linkPublished, linkSummary } from './knowledge-linking-supply.mjs';
+import { pdfImagePages, unreadOrNothing } from './knowledge-unread-images.mjs';
 
 const ENTITY = 'https://scrumboard.local/entity/';
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -180,17 +181,41 @@ export function pdfSandboxProfile({ inputDir, binaries }) {
  * convertFile's time limit. With no sandbox available it FAILS CLOSED: a linked PDF is never parsed unsandboxed.
  * The bytes go to a temp file that is always removed.
  */
-export function pdfBytesToText(bytes, { exec = execFileSync, tmpRoot = os.tmpdir(), sandboxBin = '/usr/bin/sandbox-exec' } = {}) {
+export function pdfBytesToText(bytes, opts = {}) {
+  return inPdfSandbox(bytes, opts, (file, sandboxed) => convertFile(file, { exec: sandboxed }).text);
+}
+
+/**
+ * #2486: a linked PDF's text AND the images it holds, which the text cannot carry (a screenshot has no text layer).
+ * Both run in the same sandbox. `unreadImages` is present only when at least one image is there.
+ * If the COUNT fails, the text still stands: a counter that exists to make the run honest must not make the read fail.
+ * The failure is recorded as `{ count: null, uncounted: <reason> }`, never as zero: a silent zero is the exact
+ * failure #2486 exists to stop (review 91e79f55).
+ */
+const reasonOf = (e) => String(e?.message || e || 'unknown error').split('\n')[0].slice(0, 200);
+
+export function pdfBytesRead(bytes, opts = {}) {
+  return inPdfSandbox(bytes, opts, (file, sandboxed) => {
+    const text = convertFile(file, { exec: sandboxed }).text;
+    let list;
+    try { list = sandboxed('pdfimages', ['-list', file], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, ...BOUNDED }); }
+    catch (e) { return { text, unreadImages: { count: null, uncounted: reasonOf(e) } }; }
+    const unreadImages = unreadOrNothing(pdfImagePages(list));
+    return unreadImages ? { text, unreadImages } : { text };
+  });
+}
+
+function inPdfSandbox(bytes, { exec = execFileSync, tmpRoot = os.tmpdir(), sandboxBin = '/usr/bin/sandbox-exec' } = {}, work) {
   if (!fs.existsSync(sandboxBin)) throw new Error(`a PDF from a link is not converted without a sandbox (${sandboxBin} is not here); nothing was sent anywhere`);
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'kx-pdf-')));
   try {
     const file = path.join(dir, 'source.pdf');
     fs.writeFileSync(file, bytes);
-    const sandboxed = (cmd, args, opts) => {
+    const sandboxed = (cmd, args, o) => {
       const bin = resolveBin(cmd) ?? cmd;
-      return exec(sandboxBin, ['-p', pdfSandboxProfile({ inputDir: dir, binaries: [bin] }), bin, ...args], opts);
+      return exec(sandboxBin, ['-p', pdfSandboxProfile({ inputDir: dir, binaries: [bin] }), bin, ...args], o);
     };
-    return convertFile(file, { exec: sandboxed }).text;
+    return work(file, sandboxed);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
