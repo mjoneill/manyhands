@@ -64,6 +64,22 @@
           "at": "2026-12-19T16:28:02.830Z"
         }
       }
+    },
+    {
+      "file": "tests/participation-instructions-2419.test.mjs",
+      "rows": [
+        "#2419 I1 the served instructions say participation is the job, with no hold-back clause"
+      ],
+      "cards": {
+        "#2419 I1 the served instructions say participation is the job, with no hold-back clause": 2419
+      },
+      "proven": {
+        "#2419 I1 the served instructions say participation is the job, with no hold-back clause": {
+          "red": "2fa2f3cd69d5ce6a250a1aa71446bf1be42cb944",
+          "green": "59f2df23648f4e5824a2497fe063d943db1deaad",
+          "at": "2026-12-20T12:19:21.856Z"
+        }
+      }
     }
   ]
 }
