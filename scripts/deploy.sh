@@ -767,7 +767,13 @@ if [ "$DO_MCP" = 1 ]; then
   MCP_RESTART_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   launchctl kickstart -k "gui/$uid/com.scrumboard.mcp"  || die "mcp restart failed"
 fi
-[ "$DO_REST" = 1 ] || [ "$DO_MCP" = 1 ] || say "   nothing a running service loads changed — no restart, no seat muted"
+if [ "$DO_REST" != 1 ] && [ "$DO_MCP" != 1 ]; then
+  if [ -n "$STALE_WILL" ]; then
+    say "   no restart from this deploy's changed set; restart-stale restarts: $STALE_WILL"
+  else
+    say "   nothing a running service loads changed — no restart, no seat muted"
+  fi
+fi
 
 # ⇒ ACCEPTANCE 4: verified AT THE RUNNING SERVICE, not at the tree. A deploy is
 # not a pull — this room has twice reported a deploy done while the process was

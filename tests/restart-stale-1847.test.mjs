@@ -414,3 +414,13 @@ test('S19 #2465 the deploy seam is pinned: deploy.sh no longer kicks REST when r
   assert.match(deploy, /restarted: rest=\$REST_ACTUAL\$REST_DETAIL mcp=\$DO_MCP/, 'the verify line is built after restart-stale from what actually moved');
   assert.ok(!/restarted: rest=\$DO_REST mcp=\$DO_MCP/.test(deploy), 'the plan rest flag is no longer printed as the verify line');
 });
+
+test('S20 #2465 the no-restart line cannot contradict a stale-restart suffix', () => {
+  const deploy = readFileSync(fileURLToPath(new URL('../scripts/deploy.sh', import.meta.url)), 'utf8');
+  assert.ok(!/\[ "\$DO_REST" = 1 \] \|\| \[ "\$DO_MCP" = 1 \] \|\| say "   nothing a running service loads changed/.test(deploy),
+    'the unconditional no-restart line is gone');
+  assert.match(deploy, /if \[ -n "\$STALE_WILL" \]; then\n    say "   no restart from this deploy's changed set; restart-stale restarts: \$STALE_WILL"/,
+    'when restart-stale will restart stale services, that line names them instead');
+  assert.match(deploy, /say "   nothing a running service loads changed — no restart, no seat muted"/,
+    'the plain no-restart line stays for a deploy where nothing is stale');
+});
