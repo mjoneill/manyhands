@@ -12,6 +12,7 @@
  * and a `lookup` that returns that address, so there is no second resolution and a resolver that answers differently
  * moments later cannot swap the destination. A `request` seam is injected in tests; the default is the pinned one.
  */
+import { htmlContentImages, unreadOrNothing } from './knowledge-unread-images.mjs';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import http from 'node:http';
@@ -317,7 +318,10 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
         if (bytes.length > pdfMaxBytes) throw new Error(`fetch: body exceeds the ${pdfMaxBytes}-byte cap`);
         // a login page or an error page served as application/pdf is not a PDF: refuse it before converting anything
         if (!bytes.subarray(0, 1024).toString('latin1').includes('%PDF-')) throw new Error('fetch: served as application/pdf but is not a PDF (no %PDF- header)');
-        return { text: await convertPdf(bytes), encodingFormat: 'application/pdf', finalUrl: u.href };
+        // #2486: a converter may also count the images it could not read; one that returns only text is read as before
+        const got = await convertPdf(bytes);
+        const unreadImages = typeof got === 'string' ? undefined : unreadOrNothing(got?.unreadImages);
+        return { text: typeof got === 'string' ? got : String(got?.text ?? ''), encodingFormat: 'application/pdf', finalUrl: u.href, ...(unreadImages ? { unreadImages } : {}) };
       }
       if (type && !TEXT_TYPES.test(type)) throw new Error(`fetch: unsupported content type ${type.split(';')[0]} (text only)`);
       const body = String(res.text ?? '');
@@ -325,7 +329,9 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
       const html = /html/i.test(type) || /^\s*<(!doctype|html)/i.test(body);
       // #2266: an HTML page also returns its raw body: a reader that needs what the text drops (a course's index lives in
       // an attribute) takes it from here; everything else reads `text`, which is unchanged
-      return { text: html ? articleText(body) : body, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href, ...(html ? { raw: body } : {}) };
+      // #2486: the article's images are part of the work, and the text cannot carry them: counted, so the run can say so
+      const unreadImages = html ? unreadOrNothing({ count: htmlContentImages(body) }) : undefined;
+      return { text: html ? articleText(body) : body, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href, ...(html ? { raw: body } : {}), ...(unreadImages ? { unreadImages } : {}) };
     }
     throw new Error(`fetch: more than ${maxHops} redirects (hops)`);
   };

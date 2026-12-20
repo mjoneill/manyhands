@@ -401,7 +401,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         const hollow = asksRerun ? null : hollowReason(got.text, { minChars: minTextChars });
         if (hollow) { failed.push({ url, jobId, reason: hollow }); await tell({ kind: 'fail', url, reason: hollow, retry: false }); continue; }
         const contentUrl = keep(got.text, got.raw);
-        const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), retrievedFrom: got.finalUrl ?? null, wasDerivedFrom: `${ENTITY}${post.id}` });
+        const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), retrievedFrom: got.finalUrl ?? null, wasDerivedFrom: `${ENTITY}${post.id}`, unreadImages: got.unreadImages ?? null });
         // PENDING before the run, so a death mid-run leaves a record the next tick resumes from
         // #2265: the length read goes in the record too, so a resumed run's finish post can still say it
         pending = [...pending, { jobId, url, postId: post.id, since: now(), attempts: 1, chars: got.text.length }];

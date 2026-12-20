@@ -20,10 +20,10 @@ import { createYouTubeFetcher, withYouTube, createYouTubePlaylistFetcher, withYo
 import { createCourseFetcher, withCourse } from './knowledge-extraction-course.mjs';
 import { withArxiv } from './knowledge-extraction-arxiv.mjs';
 import { withKaggleWhitepaper } from './knowledge-extraction-kaggle.mjs';
-import { pdfBytesToText } from './knowledge-extraction-file.mjs';
+import { pdfBytesRead } from './knowledge-extraction-file.mjs';
 
 export function createSourceFetcher({ allowHttp = false, allowPrivate = false, ytdlp = 'yt-dlp', page, youtube, playlist, github, course } = {}) {
-  const pageFetcher = page ?? createFetcher({ allowHttp, allowPrivate, convertPdf: (bytes) => pdfBytesToText(bytes) });
+  const pageFetcher = page ?? createFetcher({ allowHttp, allowPrivate, convertPdf: (bytes) => pdfBytesRead(bytes) });   // #2486: its text and the images it could not read
   const readVideo = youtube ?? createYouTubeFetcher({ bin: ytdlp });
   const readPlaylist = playlist ?? createYouTubePlaylistFetcher({ bin: ytdlp, readVideo });
   const readCourse = course ?? createCourseFetcher({ fetchSource: pageFetcher });

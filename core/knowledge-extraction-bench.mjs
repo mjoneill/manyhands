@@ -186,7 +186,7 @@ export function createBench({ graphClient, model, registry, fetchSource, readFil
     const left = maxCallsTotal - calls;
     // #2256: the service's extractor settings (#2273 window concurrency, #2276 reasoning), so the bench measures what runs
     const extractor = createExtractor({ graphClient: graph, runs, model: counted, registry, actor: 'extractor', maxCalls: Math.min(MAX_CALLS, left), windowConcurrency, reasoning });
-    const source = ingestSource({ text: got.text, url, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now() });
+    const source = ingestSource({ text: got.text, url, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), unreadImages: got.unreadImages ?? null });
     const before = calls;
     let r;
     try { r = await extractor.run({ source, modelKey, prompt }); } catch (e) { return { url, score: 0, why: `failed: run: ${e?.message ?? e}`, outcome: 'failed', calls: calls - before }; }

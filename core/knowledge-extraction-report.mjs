@@ -13,6 +13,7 @@
  * post is where a person first sees that. It shows the few strongest proposed links, counts the rest, and points at the
  * run's readable page. A run whose links could not be made says so, with the reason.
  */
+import { unreadLine } from './knowledge-unread-images.mjs';
 import { withheldReason } from './knowledge-extraction-withheld.mjs';
 import { conceptIri } from './knowledge-extraction.mjs';
 
@@ -157,6 +158,8 @@ export function finishBody({ url, result, links = null, chars = null }) {
   const lines = [];
   lines.push(`${published.length ? '✅' : '⚠️'} extraction finished (${outcome}): ${url}`);
   lines.push(readLine(chars, published.length));
+  const unread = unreadLine(result?.unreadImages);   // #2486
+  if (unread) lines.push(unread);
   if (published.length) {
     const withEdges = published.filter((a) => a.subject && a.object);
     lines.push(`wrote ${plural(published.length, 'assertion')} about ${plural(conceptCount(published), 'concept')}`
