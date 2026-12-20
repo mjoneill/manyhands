@@ -12,6 +12,8 @@
  *   P5  an ask sha the repo doesn't hold gives the yes with `plan: unknown (…)` naming the fetch, not a made-up rest=1
  *   P6  a note the giver typed is kept, with the plan after it
  *   P7  with no giver note, the ASKER's note survives the clear (it often says what restarts and why), plan after it
+ *   P8  #2478: a yes cleared BY HAND (no plan line) is re-cleared by `give` with the plan added, and claim then accepts it;
+ *       a yes that already carries a plan line stays a no-op
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +23,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
-import { askDeploy, giveDeploy } from '../scripts/deploy-yes-gate.mjs';
+import { askDeploy, giveDeploy, claimDeploy } from '../scripts/deploy-yes-gate.mjs';
 
 const PLAN_CLI = fileURLToPath(new URL('../scripts/deploy-restart-plan.mjs', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dyp2477-'));
@@ -102,4 +104,19 @@ test('#2477 P7 with no giver note, the asker\'s note survives the clear, with th
   await giveDeploy({ api: base, card: 7, sha: DOCS_SHA, by: 'gizmo', repo, readLive: async () => REST_SHA });
   const b = await cleared(base);
   assert.match(b.note, /^includes an MCP restart · plan: rest=0 /, `note: ${b.note}`);
+}));
+
+test('#2477 P8 (#2478) give adds the plan to a yes cleared by hand, and claim then accepts it; a planned yes stays a no-op', () => withServer(async (base) => {
+  await askDeploy({ api: base, card: 7, sha: DOCS_SHA, deployer: 'zed', by: 'zed', note: 'asked' });
+  const digest = (await fetch(`${base}/api/cards/7`).then((r) => r.json())).blockers.find((b) => b.kind === 'permission').object;
+  const raw = await fetch(`${base}/api/cards/7`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ by: 'gizmo', blockersUpsert: [{ anyoneBut: 'zed', kind: 'permission', status: 'cleared', object: digest, note: 'by hand' }] }) });
+  assert.equal(raw.status, 200, 'the hand clear itself is allowed');
+  await assert.rejects(claimDeploy({ api: base, card: 7, sha: DOCS_SHA, by: 'zed' }), (e) => e.code === 'PLAN_MISSING');
+  const g = await giveDeploy({ api: base, card: 7, sha: DOCS_SHA, by: 'gizmo', repo, readLive: async () => REST_SHA });
+  assert.equal(g.already, false, 'a yes with no plan line is not "already given"');
+  assert.match(g.stored.note, /^by hand · plan: rest=0 /, `note: ${g.stored.note}`);
+  const again = await giveDeploy({ api: base, card: 7, sha: DOCS_SHA, by: 'gizmo', repo, readLive: async () => REST_SHA });
+  assert.equal(again.already, true, 'a planned yes is a no-op');
+  assert.ok((await claimDeploy({ api: base, card: 7, sha: DOCS_SHA, by: 'zed' })).runId);
 }));

@@ -17,6 +17,8 @@
  *   node scripts/deploy-yes-gate.mjs give   --api URL --card N --sha <40 hex> --by WHO   (#2337: answers it; never the deployer)
  *        and records on the cleared blocker what that deploy will restart, live → sha (#2477; [--repo DIR], default this clone)
  *   node scripts/deploy-yes-gate.mjs claim  --api URL --card N --sha <40 hex> --by WHO   → prints the run id
+ *        refuses a SEAT yes with no plan line, i.e. one cleared by hand, not by `give` (#2478); `give` re-clears it
+ *        with the plan added
  *   node scripts/deploy-yes-gate.mjs settle --api URL --run ID --state S --by WHO [--note TEXT]
  *   node scripts/deploy-yes-gate.mjs bootstrap-claim  --api URL --card N --sha <40 hex> --by WHO --clone DIR --serve DIR --claims-dir DIR
  *                                                                                → prints the local claim file
@@ -64,6 +66,9 @@ async function call(apiBase, method, route, body, fetchImpl) {
  * kept after a rename, #2258) are one seat. Read from the board's roster; a roster that cannot be read refuses, because
  * comparing unresolved names is the hole this closes.
  */
+/** #2478: does a cleared yes's note carry `give`'s plan line (#2477)? `plan: unknown (…)` counts: the giver saw it. */
+const hasPlanLine = (note) => /(^|· )plan: /.test(String(note ?? ''));
+
 async function sameSeat(api, a, b, fetchImpl) {
   const r = await call(api, 'GET', '/api/roster', undefined, fetchImpl).catch((e) => ({ status: 0, json: null, text: String(e?.message ?? e) }));
   const seats = r.json && typeof r.json.seats === 'object' && r.json.seats ? r.json.seats : null;
@@ -101,6 +106,15 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
       + 'A yes covers the act it was asked about. Write it with the verbs (#2337): '
       + `\`deploy-yes-gate.mjs ask --card ${card} --sha ${sha} --deployer ${by} --by <seat>\`, then a seat that isn't ${by} runs `
       + `\`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat>\`.`);
+  }
+  // #2478 — a SEAT yes carries `give`'s plan line (#2477). One without it was cleared by hand, so what this deploy
+  // restarts was never recorded; refuse before the run is claimed, so the yes is not spent. A person's or any-human yes
+  // is never written by `give` and has no plan line by design. Catches forgetting, not bypass: `plan:` can be typed.
+  if (typeof yes.anyoneBut === 'string' && yes.anyoneBut && !hasPlanLine(yes.note)) {
+    throw new GateRefused('PLAN_MISSING', `the yes for ${digest} on card #${card} was cleared by ${yes.recordedBy} without \`give\`, so it records no `
+      + 'restart plan (#2477): nothing says whether this deploy restarts REST. Nothing was claimed, so the yes is not spent. '
+      + `${yes.recordedBy} (or any seat that isn't ${by}) re-clears it with \`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat>\`, `
+      + 'run from a tree at #2477 or later.');
   }
   // PO ruling (01:17Z): whoever answers a deploy ask, it is never the seat deploying (declared on both sides, #2221)
   if (await sameSeat(api, yes.recordedBy, by, fetchImpl)) {
@@ -203,7 +217,9 @@ export async function giveDeploy({ api, card, sha, by, note, repo, readLive, fet
     throw new GateRefused('NO_ASK', `card #${card} holds no ask for ${digest}. It has: ${describePermissions(all)}. `
       + `A yes answers an ask that named its act: run \`ask --card ${card} --sha ${sha} --deployer <seat>\` first.`);
   }
-  if (ask.status === 'cleared') return { stored: ask, already: true };
+  // #2478: a yes already cleared WITH a plan line is done; one cleared by hand (no plan line) is re-cleared below with the
+  // plan added, so the remedy `claim`'s PLAN_MISSING names actually works. The self-approval check still runs first.
+  if (ask.status === 'cleared' && hasPlanLine(ask.note)) return { stored: ask, already: true };
   // PO ruling (01:17Z): the yes never comes from the seat deploying; the same check `claim` makes, made before any write
   if (ask.anyoneBut && await sameSeat(api, by, ask.anyoneBut, fetchImpl)) {
     throw new GateRefused('SELF_APPROVED', `the ask for ${digest} on card #${card} is of anyone but ${ask.anyoneBut}, and ${by}${by === ask.anyoneBut ? ' is' : ' is one seat with'} ${ask.anyoneBut}: `
@@ -214,6 +230,7 @@ export async function giveDeploy({ api, card, sha, by, note, repo, readLive, fet
   // A giver's note replaces the ask's (as before #2477); with none, the asker's note stays: it often says what the
   // deploy restarts or why, and writing only the plan would erase it. Either way the plan line is appended.
   const kept = note || (typeof ask.note === 'string' ? ask.note : '');
+  // (a hand-cleared yes keeps its own note; only the plan line is added)
   const fullNote = kept ? `${kept} · ${plan}` : plan;
   await writeBlocker(api, card, by, { anyoneBut: ask.anyoneBut, kind: 'permission', status: 'cleared', object: digest, note: fullNote }, fetchImpl);
   // read back THE entry written (same key), so an earlier yes for this digest under another key cannot stand in for it
