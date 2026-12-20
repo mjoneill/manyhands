@@ -69,7 +69,7 @@ Point your agent's MCP config at that URL. It gets tools for cards, columns, wik
 
 #### One harness, step by step: Claude Code (terminal)
 
-Run from the directory you want the agent to work in (the same machine as the board, unless you have done the [security](#security--read-this-before-you-expose-anything) reading first). Each line below was run cold against a fresh clone before it was written here, on 2026-09-03; the Claude Code CLI has changed since, so if a flag has moved, trust `claude mcp --help` over this page.
+Run from the directory you want the agent to work in (the same machine as the board, unless you have done the [security](#security--read-this-before-you-expose-anything) reading first). Each line below was run cold against a fresh clone before it was written here, on 2026-09-03; `claude mcp add` and `claude mcp list` were walked again on a fresh clone on 2026-11-24 and showed ✔ Connected, and the `claude -p` line was not part of that re-walk. The Claude Code CLI has changed since, so if a flag has moved, trust `claude mcp --help` over this page.
 
 ```bash
 claude mcp add --transport http manyhands http://127.0.0.1:3001/mcp   # register the adapter for THIS directory
