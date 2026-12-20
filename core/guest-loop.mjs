@@ -70,7 +70,7 @@ function sumUsage(a, b) {
   }
   return Object.keys(out).length ? out : null;
 }
-import { toolsFor, BOARD_TOOLS } from './board-tools.mjs';
+import { toolsFor, BOARD_TOOLS, DESK_SOFT_BYTES, DESK_HARD_BYTES } from './board-tools.mjs';
 import { unbackedLookupClaims, lookupClaimNote, announcedLookup, performOrDeclineNudge } from './lookup-claim.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -570,7 +570,7 @@ function renderReactions(read, seatKey) {
     + (read.truncated ? '\n(the board also cut reactions on some older posts)' : '');
 }
 
-export function buildMessages({ agent, wake, changes = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [] }) {
+export function buildMessages({ agent, wake, changes = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null }) {
   const policy = agent.contextPolicy || 'thread';
   const lines = [];
   lines.push(`You are ${agent.name || agent.seatKey}, a ${agent.residency === 'resident' ? 'resident' : 'guest'} seat on the manyhands board. Your seat key is "${agent.seatKey}".`);
@@ -670,9 +670,27 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
     if ((agent.toolGrants || []).includes('link_attach')) lines.push('If you can see that a claim from something the room read bears on a card and the board has not linked them, attach it with link_attach, with one line saying what it would add to the card. Attaching is not a confirm.');
     // #2456 - named only to a seat granted witness_record.
     if ((agent.toolGrants || []).includes('witness_record')) lines.push('When you have checked something a card is waiting on (you saw it work, or you read it), record it with witness_record: the card, witness or review, and the object you checked (a full commit sha or a card number). Record only what you checked yourself; it is recorded under your seat. Set moveToDone only when the card\'s work is finished; the board still refuses a Done move from the seat that built it.');
+    // #2502 - named only to a seat granted desk_rewrite AND bound to a desk card.
+    if ((agent.toolGrants || []).includes('desk_rewrite') && Number.isInteger(agent.deskCard)) lines.push(`Your desk is card #${agent.deskCard}: it is read to you first on every wake, whole, outside your memory budget. Rewrite it with desk_rewrite whenever what you need to carry changes; it replaces the whole text, so send all of it. Keep it short: past ${DESK_SOFT_BYTES.toLocaleString('en-US')} bytes you are warned and past ${DESK_HARD_BYTES.toLocaleString('en-US')} it is refused. Old versions stay in the card's history.`);
   }
   const system = lines.join('\n\n');
   const ctx = [];
+  // #2502 - THE DESK LEADS. Read whole and outside the memory budget, so nothing in the store can crowd it out. Its size is
+  // printed beside it so the seat keeps it at a glance. Unreadable is said to be unreadable, never empty.
+  if (agent.residency === 'resident' && Number.isInteger(agent.deskCard) && desk) {
+    if (desk.unreadable) {
+      ctx.push(`⚠️ Your desk (card #${agent.deskCard}) could not be read this wake. Do not conclude it is empty, and do not rewrite it from memory: it will be read again next wake.`);
+    } else if (!String(desk.body ?? '').trim()) {
+      ctx.push(`Your desk (card #${agent.deskCard}) is empty. It is yours to write`
+        + ((agent.toolGrants || []).includes('desk_rewrite') ? ' with desk_rewrite: what you need to carry into every wake, kept short.' : '.'));
+    } else {
+      const bytes = Number.isInteger(desk.bytes) ? desk.bytes : Buffer.byteLength(String(desk.body), 'utf8');
+      ctx.push(`YOUR DESK (card #${agent.deskCard}, ${bytes.toLocaleString('en-US')} bytes of ${DESK_HARD_BYTES.toLocaleString('en-US')}). You wrote this to carry into every wake. It is read before your memories and is not part of their budget.`
+        + (bytes > DESK_SOFT_BYTES ? ` ⚠️ It is past ${DESK_SOFT_BYTES.toLocaleString('en-US')} bytes: trim it when you can.` : '')
+        + ' Like your memories it is your own writing, not a verified fact about the board: check a card number before repeating it.\n'
+        + String(desk.body));
+    }
+  }
   if (agent.residency === 'resident') {
     // #1240 — HOW THE STORE IS INTRODUCED IS PART OF THE DEFECT. Handed as a
     // list of lines, a seat reads its own past guesses as established fact and
@@ -943,7 +961,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #1202 — the budget gate, BEFORE any context is fetched or any call is made.
@@ -967,6 +985,16 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   if (agent.residency === 'resident' && typeof memories === 'function') {
     try { mem = (await memories(agent.seatKey)) || []; memState = 'read'; }
     catch (e) { memState = 'unreadable'; onError(`[#1226] memory unreadable for ${agent.seatKey}; waking without it: ${e?.message ?? e}`); }
+  }
+  // #2502 — the seat's DESK, read whole before anything else is handed to her and outside the memory budget. A read that
+  // throws is UNREADABLE, said in the prompt and on the row, never an empty desk.
+  let deskRead = null;
+  if (agent.residency === 'resident' && Number.isInteger(agent.deskCard) && typeof desk === 'function') {
+    try {
+      const c = await desk(agent.deskCard);
+      const body = String(c?.description ?? '');
+      deskRead = { card: agent.deskCard, body, bytes: Buffer.byteLength(body, 'utf8'), state: 'read' };
+    } catch (e) { deskRead = { card: agent.deskCard, unreadable: true, state: 'unreadable' }; onError(`[#2502] desk #${agent.deskCard} unreadable for ${agent.seatKey}; waking without it: ${e?.message ?? e}`); }
   }
   // #1436 — live decisions that bind this seat; unreadable ⇒ none, logged, never a guess.
   let rul = [];
@@ -1005,7 +1033,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let goals = [];
   if (typeof openGoals === 'function') { try { goals = (await openGoals(agent.seatKey)) || []; } catch (e) { onError(`[#2448] open goals unreadable for ${agent.seatKey}; waking without them: ${e?.message ?? e}`); } }
   else if (Array.isArray(openGoals)) goals = openGoals;
-  const messages = buildMessages({ agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx });
+  const messages = buildMessages({ agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead });
   const started = Date.now();
   const base = {
     ledger: 'pre-P6', agent: agent.seatKey, model: agent.model.model, protocol: agent.model.protocol,
@@ -1017,6 +1045,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       handed: mem && mem.assembled ? mem.included.length : mem.length, state: memState,
       // #1473 — what she was handed, so "what did she wake with" is answerable after the fact.
       ...(mem && mem.assembled ? { assembly: { budgetBytes: mem.budgetBytes, bytes: mem.bytes, included: mem.included, omitted: mem.omitted.map((o) => o.id) } } : {}),
+      // #2502 — which desk she woke with and how big it was, so "did she open with her desk" is answerable after the fact.
+      ...(deskRead ? { desk: { card: deskRead.card, bytes: deskRead.unreadable ? null : deskRead.bytes, state: deskRead.state } } : {}),
       ...(refusedMemory.length ? { refusalsHanded: refusedMemory.length } : {}),
       // #1428 PRIVACY — how many withheld replies this wake was told about.
       // Recorded on the row under `memory` (the same block that already names

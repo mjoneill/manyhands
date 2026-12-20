@@ -68,6 +68,11 @@ test('#1196B SEAM: every declared tool reaches a real route — no tool 404s', a
     const wb = await fetch(`${srv.baseUrl}/api/cards/${wn}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ blockersUpsert: [{ anyoneBut: 'otto', kind: 'witness', status: 'open' }], by: 'ada' }) });
     assert.equal(wb.status, 200);
     ARGS.witness_record = { card: wn, kind: 'witness', object: 'a'.repeat(40) };
+    // #2502 — desk_rewrite rewrites a REAL card, bound to the executor below as the seat's desk.
+    const dc = await fetch(`${srv.baseUrl}/api/cards`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'a desk', description: 'v1', by: 'ada' }) });
+    assert.equal(dc.status, 201);
+    const deskN = (await dc.json()).shortId;
+    ARGS.desk_rewrite = { body: 'v2' };
 
     // The real transport: no fakes, no injected shapes, no path strings in the
     // test. Whatever the executor asks for is what the server is asked for.
@@ -94,6 +99,7 @@ test('#1196B SEAM: every declared tool reaches a real route — no tool 404s', a
       del: (p) => call('DELETE', p),         // #1383
       patch: (p, b) => call('PATCH', p, b),  // #1470
       by: 'ada',
+      desk: deskN,                           // #2502
     });
 
     const failures = [];

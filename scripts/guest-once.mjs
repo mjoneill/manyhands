@@ -92,6 +92,8 @@ if (seatArg) {
     // newest-ten slice whatever the board says (found by the seam test: this
     // hand-picked list is where a new agent field silently goes missing).
     ...(a.memoryBudgetBytes ? { memoryBudgetBytes: a.memoryBudgetBytes } : {}),
+    // #2502 — the desk card. Same seam as the budget: a runner that drops it wakes her with no desk whatever the board says.
+    ...(Number.isInteger(a.deskCard) ? { deskCard: a.deskCard } : {}),
     // #1196 — the seat's own hop ceiling. Carried from the board or left off
     // entirely: `undefined` lets the loop keep its default, where a `null` would
     // read as "a ceiling of nothing" one layer down.
@@ -533,6 +535,8 @@ const memories = async (seat) => {
   const list = Array.isArray(j) ? j : (j?.memories ?? []);
   return list.filter((m) => (m.tags || []).includes('agent-memory')).sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || ''))).slice(-10);
 };
+// #2502 — the desk is one card read whole; a failed read throws, and the loop reports it as unreadable, never empty.
+const desk = async (n) => get(`/api/cards/${n}`);
 const writeMemory = dry ? async (m) => { console.log(`[dry-run] would remember as ${m.owner}: ${m.body}`); return { id: null }; } : async (m) => {
   const r = await fetch(`${BOARD}/api/memories`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: m.body.slice(0, 80), body: m.body, owner: m.owner, by: m.owner, tags: ['agent-memory', m.owner] }) });
   if (!r.ok) throw new Error(`POST /api/memories → ${r.status}`);
@@ -565,7 +569,7 @@ const r = await guestOnce({
     state = ep ? { ...rest, failureEpisode: ep } : rest;
     writeStateAtomic(stateFile, state);
   },
-  agent, wake, changes: () => { if (changesError) throw changesError; return rows; }, ledgerSink, spentToday, memories, priorRefusals, priorWithheld, withheldStateFile, withheldLogFile, writeMemory, claimCard,
+  agent, wake, changes: () => { if (changesError) throw changesError; return rows; }, ledgerSink, spentToday, memories, desk, priorRefusals, priorWithheld, withheldStateFile, withheldLogFile, writeMemory, claimCard,
   // #2029 — the reactions given since this seat's last settled wake (its own checkpoint, its own receive setting). The read
   // is kept in `handedReactions` so the checkpoint moves only past what this wake was actually handed.
   reactions: async () => {
@@ -642,6 +646,8 @@ const r = await guestOnce({
       return j;
     },
     by: agent.seatKey,
+    // #2502 — desk_rewrite writes only this card: bound here from the agent record, never from the model's arguments.
+    desk: Number.isInteger(agent.deskCard) ? agent.deskCard : null,
   }),
   post,
   log: (l) => console.log(l), onError: (l) => console.error(l),

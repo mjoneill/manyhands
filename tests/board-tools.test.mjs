@@ -24,11 +24,14 @@ test('#1196B/#1383/#1470/#1558/#1574 the surface is seven reads plus the seat\'s
   // purpose: this pinned list is how a new tool announces itself to review.
   // #1574 D1 — conversation_get joins as a READ (one post by id, through the board's own route). Granted to no agent by this change: a grant is a
   // separate, permission-changing act. Pinned in this list on purpose, as every new tool is.
-  assert.deepEqual(names, ['board_search', 'card_get', 'conversation_get', 'graph_authority', 'graph_query', 'kind_list', 'link_attach', 'link_decide', 'memory_update', 'predicate_list', 'reaction_add', 'reactions_recent', 'seat_clear', 'seat_declare', 'witness_record']);   // #2029: reactions_recent (a READ) and reaction_add (the seat's OWN reaction), granted to no agent by this change
+  assert.deepEqual(names, ['board_search', 'card_get', 'conversation_get', 'desk_rewrite', 'graph_authority', 'graph_query', 'kind_list', 'link_attach', 'link_decide', 'memory_update', 'predicate_list', 'reaction_add', 'reactions_recent', 'seat_clear', 'seat_declare', 'witness_record']);   // #2029: reactions_recent (a READ) and reaction_add (the seat's OWN reaction), granted to no agent by this change
   // #2456 — witness_record joins as the FIRST tool on this surface that writes a CARD, and it is the room's decision, not a
   // drift: decision 7b94f008 (PO, under the owner's /goal #2470). It clears one witness or review blocker with an object and may
   // ride a Done move on it; permission and decision blockers are refused by name, and the server's Done gate is unchanged.
   // Its fences are pinned in witness-record-2456.test.mjs. A second card-writing tool must argue its own way in.
+  // #2502 — desk_rewrite is that second one, argued on its card (the owner's design, the PO's settled spec, the seat's yes):
+  // it rewrites ONE card, the seat's own desk, bound by the runner from the agent's deskCard, with no card, seat or by
+  // parameter, a hard size cap, and a replace that writes against the version it read. Its fences: resident-desk-2502.test.mjs.
   for (const t of BOARD_TOOLS) {
     assert.equal(t.type, 'function');
     assert.ok(t.function.description && t.function.description.length > 20, `${t.function.name} needs a description a model can act on`);
@@ -45,7 +48,10 @@ test('#1196B/#1383/#1470/#1558/#1574 the surface is seven reads plus the seat\'s
     // must argue its own way in, not inherit this.
     // #1895 — `link_decide` is the same class (the seat's own verdict on a link; no seat parameter, `by` bound by the executor). Its name
     // trips none of the words below, so it needs no entry here; its fence is pinned in resident-link-decide-1895.test.mjs.
-    const SELF_SCOPED_WRITES = ['memory_update'];
+    // #2502 — `desk_rewrite` argued its way in on its card (see the list above): it names no card, the executor binds the
+    // seat's own desk, and its fence (no desk bound ⇒ refused; the card comes only from the runner) is pinned in
+    // resident-desk-2502.test.mjs.
+    const SELF_SCOPED_WRITES = ['memory_update', 'desk_rewrite'];
     if (!SELF_SCOPED_WRITES.includes(t.function.name)) {
       assert.doesNotMatch(t.function.name, /create|update|delete|post|claim|assert|write|move/);
     }

@@ -36,6 +36,12 @@ import { claimIriOf } from './knowledge-linking.mjs';   // #1905 — one rule fo
  * between an absence the model can report and an absence it will narrate over.
  */
 
+// #2502 - the desk's size: a warning past the soft cap ("a desk read on every wake should cost a glance"), a refusal
+// past the hard cap that says by how much. Bytes in UTF-8, the unit the wake budget counts in.
+export const DESK_SOFT_BYTES = 2048;
+export const DESK_HARD_BYTES = 8000;
+const fmtBytes = (n) => n.toLocaleString('en-US');
+
 export const BOARD_TOOLS = Object.freeze([
   {
     type: 'function',
@@ -184,7 +190,7 @@ export const BOARD_TOOLS = Object.freeze([
       // so unlike seat_declare this cannot be self-scoped by construction: the
       // executor fetches the memory and refuses unless its owner is this seat.
       name: 'memory_update',
-      description: 'Revise one of YOUR OWN memories (the ones shown to you with an id). Set its priority (p0 highest, p3 lowest; null clears it). Priority is RECORDED, but your wake does not yet read by it: for now you are shown your newest ten memories, whatever their priority. You can also replace its tags or title, or append to its text. It refuses any memory that is not yours. Use it to say what matters most to you, and to mark a lesson that no longer holds (append why, or retag it).',
+      description: 'Revise one of YOUR OWN memories (the ones shown to you with an id). Set its priority (p0 highest, p3 lowest; null clears it). If your seat has a memory budget, your wake hands you your memories priority first, then newest, inside that budget, and names what did not fit; without one you are shown your newest ten. A single memory larger than the whole budget never loads, so keep each one short. You can also replace its tags or title, or append to its text. It refuses any memory that is not yours. Use it to say what matters most to you, and to mark a lesson that no longer holds (append why, or retag it).',
       parameters: {
         type: 'object',
         properties: {
@@ -311,6 +317,27 @@ export const BOARD_TOOLS = Object.freeze([
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      // #2502 - a resident's DESK: one card she rewrites, read whole and first on every wake, outside her memory budget.
+      // Self-scoped like witness_record: no card, seat or by parameter; the runner binds the card (the agent's deskCard)
+      // and the seat. It REPLACES the body and never appends: appending is what grew a note past the whole wake budget.
+      // The card's own history keeps every version.
+      name: 'desk_rewrite',
+      description: 'Rewrite YOUR desk: the one card that is read to you first on every wake, whole, outside your memory budget. '
+        + 'body is the complete new text. It REPLACES what is there; it never appends, so write the whole desk each time. '
+        + `Keep it short: past ${fmtBytes(DESK_SOFT_BYTES)} bytes you are warned, and past ${fmtBytes(DESK_HARD_BYTES)} bytes the rewrite is refused. `
+        + 'Every earlier version stays in the card\'s history. It writes only your own desk; you cannot name another card.',
+      parameters: {
+        type: 'object',
+        properties: {
+          body: { type: 'string', description: 'the whole new desk text' },
+        },
+        required: ['body'],
+      },
+    },
+  },
 ]);
 
 /** The opening sentence of a definition — orientation, not the whole register. */
@@ -338,7 +365,7 @@ export function toolsFor(agent = {}) {
  * contract is testable without a server, and so this module never decides how
  * the board is reached.
  */
-export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board' }) {
+export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null }) {
   return async function execute(name, args = {}) {
     switch (name) {
       // #1383 - the seat's OWN state. The path is built from `by`, the seat the
@@ -461,6 +488,25 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         const note = typeof args?.note === 'string' ? args.note.trim() : '';
         if (note) entry.note = note;
         return patch(`/api/cards/${n}`, { blockersUpsert: [entry], ...(args?.moveToDone === true ? { column: 'done' } : {}), by });
+      }
+      // #2502 - the seat's OWN desk. The card is `desk`, bound by the runner from the agent's deskCard, never from args: a
+      // smuggled card, seat or by is dropped. Every refusal happens before a write, in a sentence; the size is UTF-8 bytes.
+      case 'desk_rewrite': {
+        if (typeof patch !== 'function') throw new Error('desk_rewrite is not wired here: this executor was built without patch');
+        if (!Number.isInteger(desk) || desk <= 0) throw new Error('desk_rewrite: no desk is bound to your seat, so there is nothing to rewrite. Ask the room to set your deskCard.');
+        const body = typeof args?.body === 'string' ? args.body : '';
+        if (!body.trim()) throw new Error('desk_rewrite needs a body: the whole new desk text. It replaces the desk, so an empty body would erase it.');
+        const bytes = Buffer.byteLength(body, 'utf8');
+        if (bytes > DESK_HARD_BYTES) throw new Error(`desk_rewrite refused: the new desk is ${fmtBytes(bytes)} bytes, ${fmtBytes(bytes - DESK_HARD_BYTES)} bytes over the ${fmtBytes(DESK_HARD_BYTES)}-byte limit. Cut it and rewrite; nothing was written.`);
+        // A replace needs the version it replaces (#534): read it, then write against it. A moved version comes back as the
+        // route's 409 sentence, so a concurrent edit is never silently overwritten.
+        const current = await get(`/api/cards/${desk}`);
+        if (!Number.isInteger(current?.version)) throw new Error(`desk_rewrite: your desk #${desk} could not be read, so it was not rewritten`);
+        const written = await patch(`/api/cards/${desk}`, { description: body, ifVersion: current.version, by });
+        return {
+          rewritten: true, card: desk, bytes, version: written?.version ?? null,
+          ...(bytes > DESK_SOFT_BYTES ? { warning: `your desk is ${fmtBytes(bytes)} bytes, past the ${fmtBytes(DESK_SOFT_BYTES)}-byte line; it is read on every wake, so trim it when you can` } : {}),
+        };
       }
       case 'conversation_get': {
         const id = typeof args?.id === 'string' ? args.id.trim() : '';

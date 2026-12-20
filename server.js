@@ -5694,6 +5694,7 @@ function agentToWire(data, e) {
     // #1363 — an EXPLICIT empty list is honoured (not woken); only a record that never chose gets the default. Decision fc4cfeef.
     wakeOn: Array.isArray(e['scrum:wakeOn']) ? e['scrum:wakeOn'] : ['mention'], everyMinutes: e['scrum:everyMinutes'] ?? null,
     memoryBudgetBytes: e['scrum:memoryBudgetBytes'] ?? null,   // #1473 — unset ⇒ the legacy newest-ten wake
+    deskCard: e['scrum:deskCard'] ?? null,   // #2502 — the card read first on every wake; unset ⇒ no desk
     deliveryMode: AGENT_DELIVERY_MODES.has(e['scrum:deliveryMode']) ? e['scrum:deliveryMode'] : DELIVERY_MODE_DEFAULT,   // #1346
     // #1196 — whether this ROLE reasons before answering. Three states, not two:
     // unset sends no flag at all, because a model with no such flag must not be
@@ -5837,7 +5838,7 @@ async function handleAgentPromptVersion(req, res, seat) {
 // nobody happened to read the value back.
 const AGENT_PATCH_FIELDS = new Set(['by', 'state', 'contextPolicy', 'toolGrants', 'budgetPerDay', 'model', 'modelKey',
   'name', 'emoji', 'color', 'residency', 'wakeOn', 'everyMinutes', 'thinking', 'maxHops', 'prompt', 'sampling',
-  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases']);   // #1346, #1473, #2258
+  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard']);   // #1346, #1473, #2258, #2502
 // #1258 — sampling is BEHAVIOUR and lives on the agent: two seats can share one
 // registered model and run different temperatures. Until this field existed the
 // only ways to write it replaced the whole model spec (`model`, which also
@@ -6000,6 +6001,15 @@ async function handlePatchAgent(req, res, seat) {
         }
         updated['scrum:memoryBudgetBytes'] = b;
       }
+      // #2502 — the seat's desk card: a card number, or null to unbind it. The card is not required to exist yet; the wake
+      // reports an unreadable desk rather than inventing one.
+      if (body.deskCard !== undefined) {
+        const d = body.deskCard;
+        if (d !== null && !(Number.isInteger(d) && d > 0)) {
+          return { status: 400, wire: { error: `deskCard must be a card number (a positive whole number), or null to unbind it (got ${JSON.stringify(d)})` } };
+        }
+        updated['scrum:deskCard'] = d;
+      }
       if (body.deliveryMode !== undefined) { if (!AGENT_DELIVERY_MODES.has(body.deliveryMode)) return { status: 400, wire: { error: `unknown deliveryMode ${JSON.stringify(body.deliveryMode)} — wake or channel (#1346)` } }; updated['scrum:deliveryMode'] = body.deliveryMode; }
       if (body.thinking !== undefined) updated['scrum:thinking'] = body.thinking === null ? null : !!body.thinking;
       if (body.participationClause !== undefined) updated['scrum:participationClause'] = body.participationClause === null ? null : !!body.participationClause;
@@ -6060,6 +6070,7 @@ const modelCallToWire = (e) => ({
     // offered twice. The text itself never reaches this surface.
     withheldHanded: e['scrum:withheldHanded'] ?? null,
     assembly: e['scrum:memoryAssembly'] ?? null,   // #1473
+    desk: e['scrum:memoryDesk'] ?? null,   // #2502
   },
   memoryWritten: e['scrum:memoryWritten'] ?? [], claims: e['scrum:claims'] ?? [],
   // #1196 — the tool record reads back in the shape it was written; a row that
@@ -6225,6 +6236,12 @@ function modelCallEntityFrom(body) {
       if (!a || typeof a !== 'object') return null;
       const ids = (x, cap) => (Array.isArray(x) ? x.map(String).slice(0, cap) : []);
       return { budgetBytes: n(a.budgetBytes), bytes: n(a.bytes), included: ids(a.included, 200), omitted: ids(a.omitted, 500) };
+    })(),
+    // #2502 — the desk a resident woke with, bounded to its three fields. Stored for the acceptance read, like the assembly.
+    'scrum:memoryDesk': (() => {
+      const d = body.memory?.desk;
+      if (!d || typeof d !== 'object') return null;
+      return { card: n(d.card), bytes: n(d.bytes), state: d.state === 'read' || d.state === 'unreadable' ? d.state : null };
     })(),
     'scrum:memoryWritten': Array.isArray(body.memoryWritten) ? body.memoryWritten.map((m) => (typeof m === 'string' ? m : JSON.stringify(m))).slice(0, 50) : [],
     'scrum:claims': Array.isArray(body.claims) ? body.claims.slice(0, 50) : [],

@@ -57,6 +57,8 @@ export function rowToBoard(row, agent = {}) {
     // #1473 — what an ASSEMBLED wake handed her: budget, bytes, and the ids
     // included and left out. Absent on a newest-ten wake.
     ...(row.memory?.assembly ? { assembly: row.memory.assembly } : {}),
+    // #2502 — the desk she woke with: card, bytes, read or unreadable. Absent when the seat has no desk.
+    ...(row.memory?.desk ? { desk: row.memory.desk } : {}),
   },
   memoryWritten: row.memoryWritten ?? [], claims: row.claims ?? [],
   // #1196 — the tool record travels to the BOARD, not just to the file beside

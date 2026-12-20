@@ -249,6 +249,7 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:deprecatesOn', 'scrum:lastProbeClass', 'scrum:lastProbeAt', 'scrum:lastProbeStatus', 'scrum:modelKey', 'scrum:usesModel',
   'scrum:wakeOn', 'scrum:everyMinutes', // #1226
   'scrum:memoryBudgetBytes', // #1473
+  'scrum:deskCard', // #2502
   'scrum:seed', 'scrum:temperature', 'scrum:maxTokens', 'scrum:wakeKind', 'scrum:memoryHanded', // #1203 finding on #1202
   // #1196 — the tool record: what a colleague was allowed to reach, what it
   // actually called, how far it went and how much came back.
@@ -1456,6 +1457,8 @@ function projectAgent(store, e) {
   if (e['scrum:everyMinutes'] != null && Number.isFinite(Number(e['scrum:everyMinutes']))) add(nn(S + 'everyMinutes'), oxigraph.literal(String(e['scrum:everyMinutes']), nn('http://www.w3.org/2001/XMLSchema#decimal')));
   // #1473 — the byte budget a resident's wake assembles her memories into, so the room can ask what each seat was given.
   if (e['scrum:memoryBudgetBytes'] != null && Number.isFinite(Number(e['scrum:memoryBudgetBytes']))) add(nn(S + 'memoryBudgetBytes'), oxigraph.literal(String(e['scrum:memoryBudgetBytes']), nn('http://www.w3.org/2001/XMLSchema#integer')));
+  // #2502 — which card is this seat's desk, so the room can ask the graph where a resident keeps her notes.
+  if (e['scrum:deskCard'] != null && Number.isFinite(Number(e['scrum:deskCard']))) add(nn(S + 'deskCard'), oxigraph.literal(String(e['scrum:deskCard']), nn('http://www.w3.org/2001/XMLSchema#integer')));
   if (e['scrum:budgetPerDay'] != null && Number.isFinite(Number(e['scrum:budgetPerDay']))) add(nn(S + 'budgetPerDay'), oxigraph.literal(String(e['scrum:budgetPerDay']), nn('http://www.w3.org/2001/XMLSchema#decimal')));
   // #1271 — a BOOLEAN, so `!= null` rather than truthiness: `false` is a
   // stored decision (the ruled default) and must be queryable as one.
