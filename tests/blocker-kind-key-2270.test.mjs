@@ -114,7 +114,8 @@ test('#2270 K5 a kind added to an older kind-less blocker upgrades it in place',
 test('#2270 K6 the deploy gate finds the yes on the reviewed card itself', () => withServer(async (base) => {
   await reviewed(base);
   assert.equal((await up(base, 'gizmo', { anyoneBut: 'gizmo', kind: 'permission', status: 'open', object: DIG })).status, 200);
-  assert.equal((await up(base, 'ada', { anyoneBut: 'gizmo', kind: 'permission', status: 'cleared', object: DIG })).status, 200);
+  // #2478: a seat yes carries give's plan line or claim refuses it; this row is about the kind/key lookup, so the hand clear says it
+  assert.equal((await up(base, 'ada', { anyoneBut: 'gizmo', kind: 'permission', status: 'cleared', object: DIG, note: 'plan: unknown (K6 clears by hand)' })).status, 200);
   const c = await claimDeploy({ api: base, card: 7, sha: SHA2, by: 'gizmo' }).catch((e) => e);
   assert.ok(c.runId, `claimed: ${c.message ?? ''}`);
   const rev = ofKind(await blockers(base), 'review')[0];
