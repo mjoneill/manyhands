@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { wilsonLower, wilsonUpper, mergeKeys, keyAgreement, scoreRun, compareRuns, scoreAll } from '../core/link-scoring.mjs';
+import { wilsonLower, wilsonUpper, mergeKeys, keyAgreement, scoreRun, compareRuns, scoreAll, resampleF05 } from '../core/link-scoring.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = 'https://scrumboard.local/source/aaaa';
@@ -106,12 +106,13 @@ test('#2418 C1 D6: coverage of linked claims and silence on unlinked ones, again
   assert.equal(s.silence.unlinkedClaims, 3); assert.equal(s.silence.silent, 2); near(s.silence.value, 2 / 3);
   assert.equal(s.silence.passes, false);
   assert.ok(m.positive.length === 2);
-  // D6 is scored on the blind key alone (#2298 amendment b): a pool-only link does not make its claim "linked", and showing it
-  // still breaks that claim's silence. A new find can raise reported recall but cannot help the bar pass.
+  // D6 is scored on the blind key alone (#2298 amendment b): a new find "can raise the reported recall but cannot help the bar
+  // pass". So a claim whose only link is pool-confirmed joins NEITHER population: it is not "linked" (no coverage credit) and
+  // not "unlinked" (showing a real link costs no silence; review 12-20, finding 2).
   const mp = mergeKeys(A, A, { pool: [{ claim: c(3), card: 40, verdict: 'link' }] });
   const sp = scoreRun(run('proposer', claims, [[1, 10], [3, 40]]), mp);
   assert.equal(sp.coverage.linkedClaims, 2, 'the pool link did not join the linked population');
-  assert.equal(sp.silence.unlinkedClaims, 3); assert.equal(sp.silence.silent, 2);
+  assert.equal(sp.silence.unlinkedClaims, 2, 'nor the unlinked one'); assert.equal(sp.silence.silent, 2);
   near(sp.recall.withPool.value, 2 / 3);
 });
 
@@ -169,4 +170,42 @@ test('#2418 D10 the command gives byte-identical output for the same inputs', ()
     assert.deepEqual(out, scoreAll({ keys: [A, B], adjudication: adj, run: R, baseline: Bm }));
     assert.equal(out.complete, false, 'bm25 showed a pair nobody judged, so the report says incomplete');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2418 C2 D6 (review 12-20): a claim whose only link is a pool-confirmed one is not "unlinked", so showing that link does not cost silence', () => {
+  const A = key('a', { [c(1)]: [10], [c(2)]: [] });
+  const B = key('b', { [c(1)]: [10], [c(2)]: [] });
+  const m = mergeKeys(A, B, { pool: [{ claim: c(2), card: 2, verdict: 'link' }] });
+  const s = scoreRun(run('proposer', [c(1), c(2)], [[1, 10], [2, 2]]), m);
+  assert.equal(s.precision.value, 1);
+  assert.equal(s.silence.unlinkedClaims, 0, 'c2 has a confirmed link, from the pool');
+  assert.equal(s.silence.value, null, 'no unlinked claims: no silence to measure, not a failure of it');
+  // a pool NO-link does not make a claim linked: speaking there still costs silence
+  const m2 = mergeKeys(A, B, { pool: [{ claim: c(2), card: 2, verdict: 'no-link' }] });
+  const s2 = scoreRun(run('proposer', [c(1), c(2)], [[1, 10], [2, 2]]), m2);
+  assert.equal(s2.silence.unlinkedClaims, 1);
+  assert.equal(s2.silence.silent, 0);
+});
+
+test('#2418 F2 (review 12-20): a shown pair on a claim the run does not list is refused by name, not a TypeError', () => {
+  const A = key('a', { [c(1)]: [10] }), B = key('b', { [c(1)]: [10] });
+  const m = mergeKeys(A, B);
+  assert.throws(() => scoreRun(run('proposer', [c(1)], [[1, 10], [9, 10]]), m),
+    (e) => !(e instanceof TypeError) && e.message.includes(c(9)) && /proposer/.test(e.message));
+});
+
+test('#2418 B2 D7 (review question 12-20): a resample with no key links has no F0.5 and is dropped for BOTH systems; one where a system showed nothing judged scores it 0', () => {
+  const row = (o) => ({ shown: 0, correct: 0, judged: 0, found: 0, positives: 0, ...o });
+  const rows = [row({ positives: 1 }), row({ positives: 0 }), row({ positives: 1, shown: 1, judged: 1, correct: 1, found: 1 })];
+  assert.equal(resampleF05(rows, [1, 1]), null, 'no positives in the resample: recall undefined, so the resample says nothing');
+  assert.equal(resampleF05(rows, [0, 1]), 0, 'positives exist and the system showed nothing judged: it found none, F0.5 = 0');
+  near(resampleF05(rows, [2]), 1);
+  // through compareRuns: a run whose claims mostly have no key link still compares, and the report counts what it dropped
+  const claims = [0, 1, 2, 3, 4].map(c);
+  const keyed = { [c(0)]: [100], [c(1)]: [], [c(2)]: [], [c(3)]: [], [c(4)]: [] };
+  const m = mergeKeys(key('a', keyed), key('b', keyed));
+  const cmp = compareRuns(scoreRun(run('proposer', claims, [[0, 100]]), m), scoreRun(run('bm25', claims, []), m));
+  assert.ok(cmp.dropped > 0 && cmp.dropped < 2000, `some resamples hold no key link and are dropped (${cmp.dropped})`);
+  assert.match(cmp.rule, /dropped/);
+  assert.equal(cmp.baseline.ci[1], 0, 'the silent baseline scores 0 wherever a resample has a link');
 });

@@ -121,6 +121,7 @@ export function scoreRun(run, merged) {
   let disputedShown = 0;
   for (const p of shown) {
     const r = per.get(claimOfPair(p));
+    if (!r) throw new Error(`run ${run.system}: shown pair ${p} is on claim ${claimOfPair(p)}, which the run's claims do not list`);
     r.shown++;
     if (dis.has(p)) { disputedShown++; continue; }
     if (pos.has(p)) { r.correct++; r.judged++; r.found++; r.foundWithPool++; continue; }
@@ -140,7 +141,7 @@ export function scoreRun(run, merged) {
     withPool: { found: sum((r) => r.foundWithPool), denominator: poolDen, value: ratio(sum((r) => r.foundWithPool), poolDen) },
   };
   const linked = rows.filter((r) => r.positives > 0);
-  const unlinked = rows.filter((r) => r.positives === 0 && r.disputed === 0);
+  const unlinked = rows.filter((r) => r.positivesWithPool === 0 && r.disputed === 0);   // a pool-confirmed link makes a claim linked (review 12-20)
   const coverage = { linkedClaims: linked.length, covered: linked.filter((r) => r.correct > 0).length, threshold: 0.4 };
   coverage.value = ratio(coverage.covered, coverage.linkedClaims); coverage.passes = coverage.value !== null && coverage.value >= 0.4;
   const silence = { unlinkedClaims: unlinked.length, silent: unlinked.filter((r) => r.shown === 0).length, threshold: 0.9 };
@@ -157,10 +158,13 @@ export function f05(p, r) {
   if (p === null || r === null) return null;
   return p + r === 0 ? 0 : (1.25 * p * r) / (0.25 * p + r);
 }
-function f05Of(rows, idx) {
+/** One bootstrap resample's F0.5. null when the resample holds no key link: recall is undefined, so it says nothing about
+ *  either system and is dropped for BOTH (paired). A system that showed nothing judged, where links exist, found none: 0. */
+export function resampleF05(rows, idx) {
   let c = 0, j = 0, f = 0, k = 0;
   for (const i of idx) { const r = rows[i]; c += r.correct; j += r.judged; f += r.found; k += r.positives; }
-  return f05(j ? c / j : null, k ? f / k : null);
+  if (!k) return null;
+  return j ? f05(c / j, f / k) : 0;
 }
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -175,13 +179,17 @@ export function compareRuns(system, baseline) {
   if (n !== baseline.perClaim.length) throw new Error('the two runs must be scored over the same claims');
   const rand = mulberry32(SEED);
   const s = [], b = [];
+  let dropped = 0;
   for (let t = 0; t < BOOT; t++) {
     const idx = Array.from({ length: n }, () => Math.floor(rand() * n));
-    s.push(f05Of(system.perClaim, idx) ?? 0); b.push(f05Of(baseline.perClaim, idx) ?? 0);
+    const x = resampleF05(system.perClaim, idx), y = resampleF05(baseline.perClaim, idx);
+    if (x === null || y === null) { dropped++; continue; }   // same claims, same positives: both null or neither
+    s.push(x); b.push(y);
   }
-  const ci = (xs) => { const ys = [...xs].sort((x, y) => x - y); return [ys[Math.floor(0.025 * (BOOT - 1))], ys[Math.ceil(0.975 * (BOOT - 1))]]; };
+  const ci = (xs) => { if (!xs.length) return [null, null]; const ys = [...xs].sort((p, q) => p - q), m = ys.length - 1; return [ys[Math.floor(0.025 * m)], ys[Math.ceil(0.975 * m)]]; };
   const sys = { system: system.system, f05: system.f05, ci: ci(s) }, base = { system: baseline.system, f05: baseline.f05, ci: ci(b) };
-  return { system: sys, baseline: base, beats: sys.ci[0] > base.ci[1], rule: `D7: ${sys.system}'s 95% interval must lie wholly above ${base.system}'s (paired bootstrap over claims, ${BOOT} resamples, seed ${SEED})` };
+  return { system: sys, baseline: base, dropped, beats: sys.ci[0] !== null && sys.ci[0] > base.ci[1],
+    rule: `D7: ${sys.system}'s 95% interval must lie wholly above ${base.system}'s (paired bootstrap over claims, ${BOOT} resamples, seed ${SEED}; a resample with no key link has no F0.5 and is dropped for both: ${dropped} dropped)` };
 }
 
 const report = (s) => { if (!s) return null; const { perClaim, ...rest } = s; return rest; };
