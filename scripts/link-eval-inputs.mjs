@@ -5,17 +5,22 @@
  *   node scripts/link-eval-inputs.mjs --reading <run-…> --out <dir> [--api http://127.0.0.1:3141] [--bm25-min-score N]
  *
  * Writes into <dir>:
- *   key-template.json   every claim with [] plus its gist and quote, and no proposal: hand this to each keyer (D2)
+ *   key-template.json   every claim with [] plus its gist and quote, no proposal and no candidate, and the sha256 of
+ *                       candidates.json: hand this to each keyer (D2)
+ *   candidates.json     D3's frozen candidate set, BM25 top-N per claim: for the scorer's --candidates ONLY. A keyer
+ *                       who opens it is no longer blind.
  *   run-proposer.json   what the proposer showed, for --run
  *   claims.json         claim texts, the BM25 baseline's input
  *   run-bm25.json       only with --bm25-min-score: BM25 over every card's title and description, for --baseline (D7).
  *                       The threshold is config: tune it on the tuning source and commit it before scoring (D1).
- * Then: node scripts/score-link-proposer.mjs --keys <a> <b> --adjudication <adj> --run run-proposer.json --baseline run-bm25.json
+ * Then: node scripts/score-link-proposer.mjs --keys <a> <b> --candidates candidates.json --adjudication <adj> --run run-proposer.json --baseline run-bm25.json
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { readingToEvalInputs } from '../core/link-eval-export.mjs';
-import { bm25Run } from '../core/link-baseline.mjs';
+import { bm25Run, bm25Candidates } from '../core/link-baseline.mjs';
+import { CANDIDATES_N } from '../core/link-scoring.mjs';
+import { freezeCandidates } from '../core/link-eval-export.mjs';
 
 function args(argv) {
   const o = { api: process.env.SCRUM_BOARD_API || 'http://127.0.0.1:3141' };
@@ -44,11 +49,13 @@ try {
   fs.mkdirSync(o.out, { recursive: true });
   const reading = await getJSON(`${o.api}/api/readings/${o.reading}`);
   const { run, keyTemplate, claims } = readingToEvalInputs(reading);
-  const wrote = [write(o.out, 'key-template.json', keyTemplate), write(o.out, 'run-proposer.json', run), write(o.out, 'claims.json', claims)];
+  const board = await getJSON(`${o.api}/api/cards?limit=all&fields=title,description`);
+  const cards = (board.cards ?? board).filter((c) => Number.isInteger(c.shortId)).map((c) => ({ shortId: c.shortId, text: `${c.title ?? ''}\n${c.description ?? ''}` }));
+  const frozen = freezeCandidates(keyTemplate, bm25Candidates({ source: claims.source, claims: claims.claims, cards, n: CANDIDATES_N }));
+  const cPath = path.join(o.out, 'candidates.json'); fs.writeFileSync(cPath, frozen.bytes);
+  const wrote = [write(o.out, 'key-template.json', frozen.template), cPath, write(o.out, 'run-proposer.json', run), write(o.out, 'claims.json', claims)];
   if (o.minScore !== undefined) {
-    const board = await getJSON(`${o.api}/api/cards?limit=all&fields=title,description`);
-    const cards = (board.cards ?? board).filter((c) => Number.isInteger(c.shortId)).map((c) => ({ shortId: c.shortId, text: `${c.title ?? ''}\n${c.description ?? ''}` }));
     wrote.push(write(o.out, 'run-bm25.json', bm25Run({ source: claims.source, claims: claims.claims, cards, minScore: o.minScore })));
   }
-  process.stdout.write(`${claims.claims.length} claims, ${run.shown.length} proposer links\n${wrote.join('\n')}\n`);
+  process.stdout.write(`${claims.claims.length} claims, ${run.shown.length} proposer links; candidates N = ${CANDIDATES_N}, sha256 ${frozen.sha256}\n${wrote.join('\n')}\n`);
 } catch (e) { process.stderr.write(`⛔ ${e.message}\n`); process.exit(2); }

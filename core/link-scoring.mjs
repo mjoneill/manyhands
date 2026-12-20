@@ -3,7 +3,8 @@
  *
  * Pure functions over three file shapes. Card ids are board shortIds (numbers), because that is what a keyer reads.
  *
- *   KEY          { source, keyer, claims: { "<claim IRI>": [shortId, …] } }        one per keyer; [] = "no card bears on this"
+ *   KEY          { source, keyer, candidatesSha256, claims: { "<claim IRI>": [shortId, …] } }   one per keyer; [] = "no card bears on this"
+ *   CANDIDATES   { source, n, rule, claims: { "<claim IRI>": [shortId, …] } }   frozen at export, before keying; keyers never see it (D3)
  *   ADJUDICATION { source, resolved: [{ claim, card, verdict }], pool: [{ claim, card, verdict }] }
  *                  resolved: the third reader's ruling on a pair only ONE keyer marked — "link" | "no-link" | "disputed"
  *                  pool:     both keyers' judgement of a SHOWN pair neither key has (D4) — "link" | "no-link"
@@ -83,11 +84,34 @@ export function mergeKeys(a, b, adjudication = {}) {
     unresolved: sorted(unresolved), poolPositive: sorted(poolPositive), poolNegative: sorted(poolNegative) };
 }
 
-/** D3: link-level Cohen's κ over every candidate pair (either key's pairs, plus pairs a system showed or the pool judged). */
-export function keyAgreement(a, b, { extraCandidates = [] } = {}) {
+/** D3's fixed candidate count (#2298 D3, review 12-20). Easy negatives raise κ, so N would be a knob that moves the gate:
+ *  it is fixed here, printed in the report, and any other N is refused. */
+export const CANDIDATES_N = 10;
+
+function checkCandidates(cands, claims, source) {
+  if (!cands || typeof cands.claims !== 'object') throw new Error('D3 needs the frozen candidates file (candidates.json from the export): κ is never computed from the keys alone');
+  sameSource(source, cands.source, 'candidates');
+  if (cands.n !== CANDIDATES_N) throw new Error(`candidates: N is ${cands.n}, the bar fixes N = ${CANDIDATES_N}`);
+  sameClaims(claims, Object.keys(cands.claims), 'the candidates and the keys');
+  const out = new Set();
+  for (const [claim, cards] of Object.entries(cands.claims)) {
+    if (!Array.isArray(cards)) throw new Error(`candidates: claim ${claim} must list cards`);
+    if (cards.length > CANDIDATES_N) throw new Error(`candidates: claim ${claim} lists ${cards.length}, more than N = ${CANDIDATES_N}`);
+    for (const card of cards) {
+      if (!Number.isInteger(Number(card))) throw new Error(`candidates: card ${card} on ${claim} is not a shortId`);
+      out.add(pairOf(claim, card));
+    }
+  }
+  return out;
+}
+
+/** D3: link-level Cohen's κ over the FROZEN candidate pairs plus either key's pairs. Nothing a system shows or the pool judged
+ *  enters (review 12-20: shown pairs raised κ, so the proposer could pass its own key gate). */
+export function keyAgreement(a, b, { candidates } = {}) {
   sameClaims(Object.keys(a.claims ?? {}), Object.keys(b.claims ?? {}), 'both keys');
+  const frozen = checkCandidates(candidates, Object.keys(a.claims ?? {}), a.source);
   const A = pairsOfKey(a), B = pairsOfKey(b);
-  const cands = new Set([...A, ...B, ...extraCandidates]);
+  const cands = new Set([...frozen, ...A, ...B]);
   let yy = 0, yn = 0, ny = 0, nn = 0;
   const disagreements = [];
   for (const p of cands) {
@@ -100,7 +124,7 @@ export function keyAgreement(a, b, { extraCandidates = [] } = {}) {
   const pe = pA * pB + (1 - pA) * (1 - pB);
   const kappa = n && pe < 1 ? (po - pe) / (1 - pe) : null;
   const pd = 2 * yy + yn + ny;
-  return { candidates: n, table: { bothLink: yy, onlyFirst: yn, onlySecond: ny, neither: nn }, observedAgreement: po, kappa,
+  return { candidates: n, n: CANDIDATES_N, table: { bothLink: yy, onlyFirst: yn, onlySecond: ny, neither: nn }, observedAgreement: po, kappa,
     positiveAgreement: pd ? (2 * yy) / pd : null, goodEnough: kappa !== null && kappa >= 0.4, threshold: 0.4, disagreements: sorted(disagreements) };
 }
 
@@ -195,10 +219,13 @@ export function compareRuns(system, baseline) {
 const report = (s) => { if (!s) return null; const { perClaim, ...rest } = s; return rest; };
 
 /** Every number the bar asks for, from the stored files (D10). */
-export function scoreAll({ keys: [a, b], adjudication = {}, run, baseline = null }) {
+export function scoreAll({ keys: [a, b], candidates, candidatesSha256, adjudication = {}, run, baseline = null }) {
   const merged = mergeKeys(a, b, adjudication);
-  const extra = [...(run.shown ?? []), ...(baseline?.shown ?? []), ...(adjudication.pool ?? [])].map((s) => pairOf(s.claim, s.card));
-  const agreement = keyAgreement(a, b, { extraCandidates: extra });
+  if (!/^[0-9a-f]{64}$/.test(candidatesSha256 ?? '')) throw new Error('scoreAll needs the sha256 of the candidates file it was given');
+  for (const k of [a, b]) {
+    if (k.candidatesSha256 !== candidatesSha256) throw new Error(`key ${k.keyer}: made from candidates ${k.candidatesSha256 ?? '(none recorded)'}, not the candidates file given (${candidatesSha256})`);
+  }
+  const agreement = { ...keyAgreement(a, b, { candidates }), candidatesSha256 };
   const sys = scoreRun(run, merged), base = baseline ? scoreRun(baseline, merged) : null;
   return {
     bar: '#2298 D1–D10', source: merged.source, keyers: [a.keyer, b.keyer], claims: merged.claims.length,

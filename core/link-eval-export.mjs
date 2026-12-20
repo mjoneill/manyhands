@@ -8,6 +8,8 @@
  *                said. A keyer can fill it without seeing a single proposal (D2's blind).
  *   claims       { source, claims: [{ claim, text }] } for the BM25 baseline; text is gist + quote.
  */
+import crypto from 'node:crypto';
+
 const ASSERTION = 'https://scrumboard.local/assertion/';
 const claimIri = (id) => (String(id).startsWith('http') ? String(id) : `${ASSERTION}${id}`);
 
@@ -31,4 +33,13 @@ export function readingToEvalInputs(reading) {
       read: Object.fromEntries(claims.map((c) => [claimIri(c.id), { gist: c.gist ?? '', quote: c.quote ?? '' }])) },
     claims: { source, claims: claims.map((c) => ({ claim: claimIri(c.id), text: [c.gist, c.quote].filter(Boolean).join('\n') })) },
   };
+}
+
+/** D3 (review 12-20): the candidate set's exact bytes and their sha256, and the key template stamped with that hash and
+ *  nothing else from the set. Keyers get the template; candidates.json goes only to the scorer, which checks the hash. */
+export function freezeCandidates(keyTemplate, candidates) {
+  if (candidates.source !== keyTemplate.source) throw new Error(`candidates: source ${candidates.source} is not the template's source ${keyTemplate.source}`);
+  const bytes = `${JSON.stringify(candidates, null, 2)}\n`;
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  return { template: { ...keyTemplate, candidatesSha256: sha256 }, bytes, sha256 };
 }

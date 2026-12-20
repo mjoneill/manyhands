@@ -9,7 +9,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readingToEvalInputs } from '../core/link-eval-export.mjs';
+import crypto from 'node:crypto';
+import { readingToEvalInputs, freezeCandidates } from '../core/link-eval-export.mjs';
 import { mergeKeys, scoreRun } from '../core/link-scoring.mjs';
 
 const SRC = 'https://scrumboard.local/source/bbbb';
@@ -54,4 +55,16 @@ test('#2418 E3 the claims file for BM25: one entry per claim, text = gist + quot
 test('#2418 E4 a link whose card has no shortId is refused', () => {
   const bad = { ...reading, claims: [{ id: 'c1', gist: 'g', quote: 'q', links: [{ id: 'l', status: 'proposed', score: 0.5, card: { shortId: null } }] }] };
   assert.throws(() => readingToEvalInputs(bad), /shortId/);
+});
+
+test('#2418 E5 D3 (review 12-20): freezing the candidates puts their sha256 in the key template and NOT one candidate card', () => {
+  const { keyTemplate } = readingToEvalInputs(reading);
+  const candidates = { source: SRC, n: 10, rule: 'BM25 top-10', claims: { [`${A}c1`]: [4401, 4402], [`${A}c2`]: [4403] } };
+  const { template, bytes, sha256 } = freezeCandidates(keyTemplate, candidates);
+  assert.equal(sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(JSON.parse(bytes), candidates);
+  assert.equal(template.candidatesSha256, sha256);
+  const text = JSON.stringify(template);
+  for (const leak of ['4401', '4402', '4403', 'BM25']) assert.ok(!text.includes(leak), `the template leaks "${leak}"`);
+  assert.throws(() => freezeCandidates(keyTemplate, { ...candidates, source: 'https://scrumboard.local/source/zzzz' }), /source/);
 });

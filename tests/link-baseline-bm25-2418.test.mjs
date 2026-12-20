@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bm25Run, bm25Scores } from '../core/link-baseline.mjs';
+import { bm25Run, bm25Scores, bm25Candidates } from '../core/link-baseline.mjs';
 import { mergeKeys, scoreRun } from '../core/link-scoring.mjs';
 
 const SRC = 'https://scrumboard.local/source/aaaa';
@@ -55,4 +55,14 @@ test('#2418 B5 the result is a run file the scorer reads', () => {
   const key = { source: SRC, keyer: 'a', claims: { 'urn:ex:claim/1': [2], 'urn:ex:claim/2': [] } };
   const s = scoreRun(r, mergeKeys(key, key));
   assert.equal(s.precision.correct, 1); assert.equal(s.silence.silent, 1);
+});
+
+test('#2418 B6 D3 (review 12-20): the frozen candidate set is each claim\'s BM25 top-N, best first, ties on the lower shortId, and no card that shares no word', () => {
+  const claims = [{ claim: 'urn:c/1', text: 'restart command serve tree' }, { claim: 'urn:c/2', text: 'zzz qqq' }];
+  const set = bm25Candidates({ source: SRC, claims, cards, n: 2 });
+  assert.equal(set.source, SRC); assert.equal(set.n, 2); assert.match(set.rule, /BM25/);
+  assert.deepEqual(set.claims['urn:c/1'], bm25Scores(claims[0].text, cards).filter((x) => x.score > 0).slice(0, 2).map((x) => x.shortId));
+  assert.equal(set.claims['urn:c/1'][0], 2);
+  assert.deepEqual(set.claims['urn:c/2'], [], 'a claim sharing no word with any card gets no candidates, not the lowest shortIds');
+  assert.deepEqual(Object.keys(set.claims), ['urn:c/1', 'urn:c/2']);
 });

@@ -37,3 +37,13 @@ export function bm25Run({ source, claims, cards, minScore, k1, b }) {
   }
   return { source, system: 'bm25', minScore, claims: claims.map((c) => c.claim), shown };
 }
+
+/** D3's frozen candidate set (#2298, review 12-20): each claim's BM25 top-n cards with a score above 0, written at export
+ *  BEFORE anyone keys, hashed, and never shown to a keyer. It supplies the pairs both keyers left out, so κ has a "neither"
+ *  cell that no system's run can move. n is the bar's, not a knob: the scorer refuses any other. */
+export function bm25Candidates({ source, claims, cards, n, k1, b }) {
+  if (!Number.isInteger(n) || n < 1) throw new Error('bm25Candidates needs n, the bar\'s fixed candidate count');
+  const out = {};
+  for (const c of claims) out[c.claim] = bm25Scores(c.text, cards, { k1, b }).filter((x) => x.score > 0).slice(0, n).map((x) => x.shortId);
+  return { source, n, rule: `BM25 top-${n} per claim over every card's title and description (k1 ${k1 ?? 1.2}, b ${b ?? 0.75}); score > 0 only`, claims: out };
+}

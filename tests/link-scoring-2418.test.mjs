@@ -15,17 +15,20 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { wilsonLower, wilsonUpper, mergeKeys, keyAgreement, scoreRun, compareRuns, scoreAll, resampleF05 } from '../core/link-scoring.mjs';
+import { wilsonLower, wilsonUpper, mergeKeys, keyAgreement, scoreRun, compareRuns, scoreAll, resampleF05, CANDIDATES_N } from '../core/link-scoring.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = 'https://scrumboard.local/source/aaaa';
 const c = (n) => `urn:ex:claim/${n}`;
-const key = (keyer, claims) => ({ source: SRC, keyer, claims });
+const SHA = 'a'.repeat(64);
+const key = (keyer, claims) => ({ source: SRC, keyer, candidatesSha256: SHA, claims });
+const cands = (claims) => ({ source: SRC, n: CANDIDATES_N, rule: 'test', claims });
 const run = (system, claims, shown) => ({ source: SRC, system, claims, shown: shown.map(([claim, card, score = 1]) => ({ claim: c(claim), card, score })) });
 const near = (a, b, eps = 5e-4) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`);
 
@@ -57,18 +60,47 @@ test('#2418 M1 D2: agreement is in, one-sided is disputed until settled, settled
   assert.deepEqual(s.unjudged, [], 'a disputed pair is settled-as-disputed, not unjudged');
 });
 
-test('#2418 K1 D3: link-level κ, known answer, and the 0.4 gate', () => {
-  // candidates: 4 pairs. A says yes to p1,p2; B to p1,p3; both no to p4 (shown by a run, keyed by neither)
+test('#2418 K1 D3: link-level κ over the frozen candidates plus both keys, known answer, and the 0.4 gate', () => {
+  // candidates: 4 pairs. A says yes to p1,p2; B to p1,p3; both no to p4 (a frozen candidate keyed by neither)
   const A = key('a', { [c(1)]: [1, 2], [c(2)]: [] });
   const B = key('b', { [c(1)]: [1, 3], [c(2)]: [] });
-  const k = keyAgreement(A, B, { extraCandidates: [`${c(2)}|4`] });
+  const k = keyAgreement(A, B, { candidates: cands({ [c(1)]: [1], [c(2)]: [4] }) });
   // table: yy=1, yn=1, ny=1, nn=1 → po=0.5, pe=0.5 → κ=0
   assert.equal(k.candidates, 4);
   near(k.kappa, 0);
   assert.equal(k.goodEnough, false);
   near(k.positiveAgreement, 0.5);   // 2·yy / (2·yy + yn + ny)
-  const same = keyAgreement(A, A, { extraCandidates: [`${c(2)}|4`] });
+  assert.equal(k.n, CANDIDATES_N);
+  const same = keyAgreement(A, A, { candidates: cands({ [c(1)]: [1], [c(2)]: [4] }) });
   near(same.kappa, 1); assert.equal(same.goodEnough, true);
+  assert.throws(() => keyAgreement(A, B), /candidates/, 'no frozen candidate set, no κ: the gate is never computed from the keys alone');
+});
+
+test('#2418 K2 D3 (review 12-20): the same keys and candidates give the same κ with any run or none, so the proposer cannot move its own key gate', () => {
+  const claims = [c(1), c(2)];
+  const A = key('a', { [c(1)]: [1, 3], [c(2)]: [] }), B = key('b', { [c(1)]: [1], [c(2)]: [] });
+  const C = cands({ [c(1)]: [1, 2, 3, 5], [c(2)]: [6, 7] });
+  const quiet = scoreAll({ keys: [A, B], candidates: C, candidatesSha256: SHA, run: run('proposer', claims, []) });
+  const loud = scoreAll({ keys: [A, B], candidates: C, candidatesSha256: SHA, run: run('proposer', claims, [[1, 8], [1, 9], [2, 10]]),
+    baseline: run('bm25', claims, [[2, 11]]), adjudication: { pool: [{ claim: c(1), card: 8, verdict: 'no-link' }, { claim: c(1), card: 9, verdict: 'no-link' }, { claim: c(2), card: 10, verdict: 'no-link' }, { claim: c(2), card: 11, verdict: 'no-link' }] } });
+  assert.deepEqual(loud.agreement, quiet.agreement);
+  assert.equal(quiet.agreement.candidates, 6);
+  assert.equal(quiet.agreement.candidatesSha256, SHA);
+});
+
+test('#2418 K3 D3: a candidate set that would let the gate move is refused: another N, another source or claim set, or a key made from another set', () => {
+  const claims = [c(1)];
+  const A = key('a', { [c(1)]: [1] });
+  const R = run('proposer', claims, []);
+  const ok = { keys: [A, A], candidates: cands({ [c(1)]: [1, 2] }), candidatesSha256: SHA, run: R };
+  assert.doesNotThrow(() => scoreAll(ok));
+  assert.throws(() => scoreAll({ ...ok, candidates: { ...ok.candidates, n: 25 } }), /N/);
+  assert.throws(() => scoreAll({ ...ok, candidates: cands({ [c(1)]: Array.from({ length: 11 }, (_, i) => i + 1) }) }), /more than/);
+  assert.throws(() => scoreAll({ ...ok, candidates: { ...ok.candidates, source: 'https://scrumboard.local/source/zzzz' } }), /source/);
+  assert.throws(() => scoreAll({ ...ok, candidates: cands({ [c(1)]: [1], [c(2)]: [2] }) }), /same claims/);
+  assert.throws(() => scoreAll({ ...ok, candidatesSha256: 'f'.repeat(64) }), /candidates/);
+  const { candidatesSha256, ...bare } = A;
+  assert.throws(() => scoreAll({ ...ok, keys: [bare, A] }), /candidates/);
 });
 
 test('#2418 P1 D4/D5: precision counts key + pool, and an unjudged shown link makes the score incomplete', () => {
@@ -161,13 +193,21 @@ test('#2418 D10 the command gives byte-identical output for the same inputs', ()
     const R = run('proposer', claims, [[1, 1], [2, 2], [3, 7], [4, 4]]);
     const Bm = run('bm25', claims, [[1, 1], [2, 9], [3, 3]]);
     const w = (n, o) => { const p = path.join(dir, n); fs.writeFileSync(p, JSON.stringify(o)); return p; };
-    const args = ['scripts/score-link-proposer.mjs', '--keys', w('a.json', A), w('b.json', B), '--adjudication', w('adj.json', adj), '--run', w('run.json', R), '--baseline', w('bm25.json', Bm), '--json'];
+    const C = cands(Object.fromEntries(claims.map((x, i) => [x, [i, i + 20]])));
+    const cPath = w('candidates.json', C);
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(cPath)).digest('hex');
+    A.candidatesSha256 = sha; B.candidatesSha256 = sha;
+    const args = ['scripts/score-link-proposer.mjs', '--keys', w('a.json', A), w('b.json', B), '--candidates', cPath, '--adjudication', w('adj.json', adj), '--run', w('run.json', R), '--baseline', w('bm25.json', Bm), '--json'];
     const one = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8' });
     const two = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8' });
     assert.equal(one.status, 0, one.stderr);
     assert.equal(one.stdout, two.stdout);
     const out = JSON.parse(one.stdout);
-    assert.deepEqual(out, scoreAll({ keys: [A, B], adjudication: adj, run: R, baseline: Bm }));
+    assert.deepEqual(out, scoreAll({ keys: [A, B], candidates: C, candidatesSha256: sha, adjudication: adj, run: R, baseline: Bm }));
+    // the summary prints N and the hash, and positive agreement on the same line as κ (review 12-20)
+    const text = spawnSync(process.execPath, args.slice(0, -1), { cwd: ROOT, encoding: 'utf8' }).stdout;
+    const d3 = text.split('\n').find((l) => l.startsWith('D3'));
+    assert.match(d3, /κ [-0-9.]+ .*positive agreement [-0-9.]+.*N = 10, candidates sha256 [0-9a-f]{12}/);
     assert.equal(out.complete, false, 'bm25 showed a pair nobody judged, so the report says incomplete');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
