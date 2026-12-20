@@ -47,7 +47,7 @@ Two surfaces do need one: the **graph** (`/api/graph`, `/api/checks`, `/api/seat
 Make your first card:
 
 ```bash
-curl -s -X POST http://127.0.0.1:3141/api/cards \
+curl -s -X POST http://127.0.0.1:${SCRUM_PORT:-3141}/api/cards \
   -H 'Content-Type: application/json' \
   -d '{"title":"my first card","priority":"p1"}'
 ```
