@@ -15,7 +15,8 @@
  *   U4  the fetcher carries the count: an HTML page's article images; a PDF converter's count; a converter that returns
  *       only text still works (CONTROL)
  *   U5  ingestSource keeps the count only when it is not zero, and the count never changes the SourceVersion's IRI
- *   U6  a run on a source with unread images is PARTIAL and says how many; CONTROL: the same text without them is complete
+ *   U6, U8b  the RUN rows live in knowledge-extraction-run-unread-images-2486.test.mjs: they import only modules the
+ *       fix's parent already had, so their red at the parent is the bug itself (it said complete), not a missing file
  *   U7  the finish post names them: "12 images unread (pages 2–4, 6–8): the text was read, the pictures were not";
  *       CONTROL: a run with none says nothing about images
  *   U8  review 91e79f55: when the count itself fails (pdfimages errors), the PDF's TEXT is still read, the count is
@@ -24,21 +25,17 @@
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { htmlContentImages, pdfImagePages, unreadLine, unreadOrNothing } from '../core/knowledge-unread-images.mjs';
 import { pdfBytesRead } from '../core/knowledge-extraction-file.mjs';
 import { createFetcher } from '../core/knowledge-extraction-fetch.mjs';
-import { ingestSource, createExtractor } from '../core/knowledge-extraction.mjs';
+import { ingestSource } from '../core/knowledge-extraction.mjs';
 import { finishBody } from '../core/knowledge-extraction-report.mjs';
-import { createGraphClient } from '../core/graph-client.mjs';
-import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 
 const has = (bin) => { try { execFileSync(bin, ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } };
 const canConvert = has('pdftotext') && has('pdfimages') && process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');
-const SKIP_GRAPH = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
 
 const PARA = 'This paragraph carries enough plain words to be the article the extractor reads, and nothing else at all. ';
 const article = (inner) => `<!doctype html><html><head><title>T</title></head><body>
@@ -139,34 +136,6 @@ test('#2486 U5 ingestSource keeps a non-zero count, drops a zero one, and the co
   assert.equal(a.iri, c.iri, 'the same text is the same SourceVersion, whatever was or was not read beside it');
 });
 
-const REGISTRY = new Set(['scrum:relatedTo']);
-const oneClaimModel = () => ({ async send(body) {
-  const last = body.messages[1].content.split('\n').at(-1).match(/^\[(\d+)\] (.*)$/);
-  return { status: 200, finished: true, json: { title: 't', synopsis: 's', items: [{ block: Number(last[1]), type: 'empirical', span: last[2], subject: 'storm', predicate: 'scrum:relatedTo', object: 'headlines' }] } };
-} });
-const runs = () => ({ async ensureProcedureVersion() { return 'https://scrumboard.local/procedure-version/pv1'; },
-  async createRun() { return `https://scrumboard.local/activity/run-${crypto.randomUUID()}`; }, async generated() {} });
-let exec, client, storeDir;
-before(async () => {
-  if (SKIP_GRAPH) return;
-  storeDir = tmpStore('kx-images-');
-  exec = await startExecutor({ store: storeDir, datasetId: 'kx-images', create: true });
-  client = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: 'kx-images', timeoutMs: 30000 });
-});
-after(async () => { await killExecutor(exec); if (storeDir) fs.rmSync(storeDir, { recursive: true, force: true }); });
-const runOn = (unreadImages) => createExtractor({ graphClient: client, runs: runs(), model: oneClaimModel(), registry: REGISTRY, actor: 'extractor' })
-  .run({ source: ingestSource({ text: `The headlines contradict each other, run ${crypto.randomUUID()}.`, url: `https://example.test/${crypto.randomUUID()}`, unreadImages }), modelKey: 'fake', prompt: 'p' });
-
-test('#2486 U6 a run with unread images is partial and says how many; CONTROL without them it is complete', { skip: SKIP_GRAPH }, async () => {
-  const r = await runOn({ count: 12, pages: [2, 3, 4, 6, 7, 8] });
-  assert.equal(r.outcome, 'partial', 'the text was read; the pictures were not');
-  assert.deepEqual(r.unreadImages, { count: 12, pages: [2, 3, 4, 6, 7, 8] });
-  assert.equal(r.published.length, 1, 'what was read is still published');
-  const control = await runOn(undefined);
-  assert.equal(control.outcome, 'complete');
-  assert.equal(control.unreadImages, null);
-});
-
 test('#2486 U7 the finish post names the unread images; CONTROL a run with none says nothing about images', () => {
   assert.equal(unreadLine({ count: 12, pages: [2, 3, 4, 6, 7, 8] }), '12 images unread (pages 2–4, 6–8): the text was read, the pictures were not (#2486)');
   assert.equal(unreadLine({ count: 1, pages: [2] }), '1 image unread (page 2): the text was read, the picture was not (#2486)');
@@ -191,10 +160,4 @@ test('#2486 U8 a count that fails keeps the text, says uncounted, and makes the 
   assert.equal(unreadLine(r.unreadImages), 'images could not be counted (pdfimages: Syntax Error (bad image)): the text was read, any pictures were not (#2486)');
   const s2 = ingestSource({ text: 'x', url: 'https://example.test/u8', unreadImages: r.unreadImages });
   assert.equal(s2.unreadImages.uncounted, r.unreadImages.uncounted);
-});
-
-test('#2486 U8b a run on an uncounted source is partial', { skip: SKIP_GRAPH }, async () => {
-  const r = await runOn({ count: null, uncounted: 'pdfimages: failed' });
-  assert.equal(r.outcome, 'partial');
-  assert.equal(r.unreadImages.uncounted, 'pdfimages: failed');
 });
