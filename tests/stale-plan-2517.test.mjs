@@ -120,3 +120,20 @@ test('#2517 S8 the jobs the prediction names are exactly the jobs restart-stale.
   assert.ok(kicked.length >= 2, `found the job constants in restart-stale.mjs: ${kicked}`);
   assert.deepEqual([...kicked].sort(), [...RESTART_STALE_JOBS].sort());
 });
+
+// Review of 81c80a59: givers copy the give line the tools print, and seats have no DEPLOY_SERVE. A hint without --serve
+// makes every real note say "restart-stale: unknown", which is honest and defeats the card.
+test('#2517 S9 the give line the gate prints in a refusal carries --serve', async () => {
+  const { claimDeploy } = await import('../scripts/deploy-yes-gate.mjs');
+  const s = await startRestServer({ board: board(), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
+  try {
+    await assert.rejects(claimDeploy({ api: s.baseUrl, card: 7, sha: DOCS_SHA, by: 'zed' }),
+      (e) => e.code === 'NO_YES' && /give --card 7 --sha [0-9a-f]{40} --by <seat> --serve <serve dir>/.test(e.message));
+  } finally { await s.stop(); }
+});
+
+test('#2517 S10 deploy.sh\'s give hint passes the serve folder it was given', () => {
+  const sh = read('scripts/deploy.sh');
+  assert.match(sh, /… give --api <board> --card <N> --sha \$1 --by <seat> --serve \$\{SERVE:-<serve dir>\}/, 'the printed hint');
+  assert.match(sh, /`… give --api URL --card N --sha <40 hex> --by WHO --serve DIR`/, 'the header');
+});

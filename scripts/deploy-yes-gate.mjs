@@ -14,7 +14,7 @@
  * VISIBLE and REFUSED by honest tools; it does not stop a dishonest one.
  *
  *   node scripts/deploy-yes-gate.mjs ask    --api URL --card N --sha <40 hex> --deployer SEAT --by WHO   (#2337: opens the ask)
- *   node scripts/deploy-yes-gate.mjs give   --api URL --card N --sha <40 hex> --by WHO   (#2337: answers it; never the deployer)
+ *   node scripts/deploy-yes-gate.mjs give   --api URL --card N --sha <40 hex> --by WHO --serve DIR   (#2337: answers it; never the deployer)
  *        and records on the cleared blocker what that deploy will restart, live → sha (#2477; [--repo DIR], default this clone)
  *        and what restart-stale will restart after the swap (#2517; [--serve DIR], default $DEPLOY_SERVE; without
  *        either the note says that prediction is unknown, never nothing)
@@ -107,7 +107,7 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
     throw new GateRefused('NO_YES', `card #${card} holds no yes for ${digest}. It has: ${describePermissions(blockers)}. `
       + 'A yes covers the act it was asked about. Write it with the verbs (#2337): '
       + `\`deploy-yes-gate.mjs ask --card ${card} --sha ${sha} --deployer ${by} --by <seat>\`, then a seat that isn't ${by} runs `
-      + `\`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat>\`.`);
+      + `\`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat> --serve <serve dir>\`.`);
   }
   // #2478 — a SEAT yes carries `give`'s plan line (#2477). One without it was cleared by hand, so what this deploy
   // restarts was never recorded; refuse before the run is claimed, so the yes is not spent. A person's or any-human yes
@@ -115,7 +115,7 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
   if (typeof yes.anyoneBut === 'string' && yes.anyoneBut && !hasPlanLine(yes.note)) {
     throw new GateRefused('PLAN_MISSING', `the yes for ${digest} on card #${card} was cleared by ${yes.recordedBy} without \`give\`, so it records no `
       + 'restart plan (#2477): nothing says whether this deploy restarts REST. Nothing was claimed, so the yes is not spent. '
-      + `${yes.recordedBy} (or any seat that isn't ${by}) re-clears it with \`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat>\`, `
+      + `${yes.recordedBy} (or any seat that isn't ${by}) re-clears it with \`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat> --serve <serve dir>\`, `
       + 'run from a tree at #2477 or later.');
   }
   // PO ruling (01:17Z): whoever answers a deploy ask, it is never the seat deploying (declared on both sides, #2221)
