@@ -29,6 +29,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
+// S8 only READS restart-stale.mjs's text and spawns nothing, but the #2176 population check (I3) matches any test
+// naming that file, and the helper is harmless here, so it is imported rather than argued with.
+import './helpers/isolate-maintenance.mjs';
 import { staleRestartPlan, stalePlanText, RESTART_STALE_JOBS } from '../scripts/serve-cwd-check.mjs';
 import { askDeploy, giveDeploy } from '../scripts/deploy-yes-gate.mjs';
 
