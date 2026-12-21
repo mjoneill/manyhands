@@ -193,5 +193,15 @@
     "file": "tests/graph-executor-body-limit-2397.test.mjs",
     "name": "#2397 B4b — a near-limit extraction.publish (90–100% of the limit) is applied and the executor survives",
     "reason": "UNAVAILABLE: the request-thread stack it proves is macOS's, where production runs, and at CI speed the row alone outruns the 300 s per-file cap (a skip is not a pass)"
+  },
+  {
+    "file": "tests/knowledge-extraction-unread-images-2486.test.mjs",
+    "name": "#2486 U3 a real PDF: its text, and the image on page 2 counted as unread; CONTROL a text-only PDF has none",
+    "reason": "UNAVAILABLE: needs pdftotext, pdfimages and sandbox-exec (a skip is not a pass)"
+  },
+  {
+    "file": "tests/knowledge-extraction-unread-images-2486.test.mjs",
+    "name": "#2486 U8 a count that fails keeps the text, says uncounted, and makes the run partial; never a silent zero",
+    "reason": "UNAVAILABLE: needs pdftotext and sandbox-exec (a skip is not a pass)"
   }
 ]
