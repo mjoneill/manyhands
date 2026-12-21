@@ -85,6 +85,19 @@
 /* #238 — attachment upload (📎 + paste + drop + pending chips) */
 .cv-attach-btn { background: var(--bg); color: var(--muted); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font-size: 14px; line-height: 1; cursor: pointer; }
 .cv-attach-btn:hover { color: var(--ink); border-color: var(--accent); }
+/* #649 — the "/" button and the command index it opens, under the composer row */
+.cv-commands-btn { background: var(--bg); color: var(--muted); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; font: inherit; font-weight: 600; line-height: 1; cursor: pointer; }
+.cv-commands-btn:hover, .cv-commands-btn[aria-expanded="true"] { color: var(--ink); border-color: var(--accent); }
+.cv-commands { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 13px; max-height: 40vh; overflow-y: auto; }
+.cv-commands-title { font-weight: 600; margin-bottom: 6px; }
+.cv-commands-surface + .cv-commands-surface { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.cv-commands-head { font-weight: 600; }
+.cv-commands-means, .cv-commands-who { color: var(--muted); }
+.cv-commands-item { margin-top: 6px; }
+.cv-commands-forms { margin: 4px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+.cv-commands-forms dt { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+.cv-commands-forms dd { margin: 0; min-width: 0; }
+@media (max-width: 480px) { .cv-commands-forms { grid-template-columns: 1fr; } .cv-commands-forms dd { margin-bottom: 4px; } }
 .cv-attach-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .cv-attach-chips:empty { display: none; }
 .cv-attach-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 2px 6px 2px 10px; font-size: 12px; color: var(--ink); }

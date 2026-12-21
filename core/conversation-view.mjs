@@ -27,6 +27,7 @@ import { installLeavingGuard, registerComposer } from './leaving-guard.mjs';
 import { recallBlock } from './recall-line.mjs';   // #1689 — what the room has read, under a post that touches it
 import { renderReactionRow, reactionsUrls } from './reactions-view.mjs';   // #449 — the chips under a post
 import { expandComposerCommands } from './composer-commands.mjs';   // #2026 — /shrug
+import { renderCommandIndex } from './command-index-view.mjs';   // #649 — the "/" button: what you can type
 import { visibleInterval } from './visible-interval.mjs';   // #2321 — no poll while the tab is hidden
 
 // ── pure helpers (node-testable) ───────────────────────────────────────────
@@ -959,10 +960,20 @@ export function mountConversationView(opts = {}) {
     attachBtn.title = 'Attach files — or paste / drop into the box';
     const send = el('button', 'cv-send', 'Post');
     send.type = 'submit';
-    row.append(who, attachBtn, send);
+    // #649 — the owner asked for somewhere to look up commands. It sits by Post, where the question comes up. It is a
+    // plain button (type=button), so opening it can never submit the form.
+    const cmdBtn = el('button', 'cv-commands-btn', '/');
+    cmdBtn.type = 'button';
+    cmdBtn.title = 'Commands you can type';
+    cmdBtn.setAttribute('aria-label', 'Commands you can type');
+    cmdBtn.setAttribute('aria-expanded', 'false');
+    const cmdPanel = renderCommandIndex(doc);
+    cmdPanel.hidden = true;
+    cmdBtn.addEventListener('click', () => { cmdPanel.hidden = !cmdPanel.hidden; cmdBtn.setAttribute('aria-expanded', String(!cmdPanel.hidden)); });
+    row.append(who, attachBtn, cmdBtn, send);
     attachStatusEl = el('div', 'cv-attach-status'); attachStatusEl.setAttribute('role', 'status');   // #1648
     guardEl = el('div', 'cv-attach-guard'); guardEl.setAttribute('role', 'status');   // #1648
-    fm.append(ta, chips, guardEl, attachStatusEl, fileInput, row);
+    fm.append(ta, chips, guardEl, attachStatusEl, fileInput, row, cmdPanel);
     // #1367 — grows with content, previews through the SAME chat renderer the
     // feed uses, Cmd/Ctrl+Enter posts. Mounted after append so the wrapper
     // lands inside the form; the paste/drop listeners below bind to `ta`
