@@ -244,6 +244,13 @@ export const CARD_CREATE_PROBES = [
   // class, and silently accepts `null` as 0 and `true` as 1 on the way. So the
   // rule is a REFUSAL, and `'1'` is the value most worth probing because it is
   // the one a lenient implementation would wave through.
+  // #2515 — an OPTION on descriptionPrepend/descriptionAppend, consumed under the lock and never stored under its own
+  // key (it shapes the block they add). `false` is well-formed alone; `true` needs a prepend or append, so the probe
+  // sends `false`. The malformed case is a truthy STRING: a lenient `if (body.stamp)` would wave `'yes'` through and
+  // stamp a block the caller never asked to stamp, or, worse, a `'false'` would stamp.
+  { name: 'stamp', wellFormed: false, malformed: 'yes',
+    note: '#2515 — PATCH only; boolean or 400; true heads the added block with the server time and the authenticated seat' },
+
   { name: 'ifVersion', wellFormed: 1, malformed: '1',
     note: '#534/#466 — an OPTIONAL precondition, never stored under its own key. PATCH only: '
         + 'a card being created has no version to be stale against. Non-negative integer or '

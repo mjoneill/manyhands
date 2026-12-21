@@ -110,6 +110,9 @@ const PATCH_EXCLUDED = new Set(['id']);
 const KNOWN_PATCH_DISAGREEMENTS = {
   ifVersion: 'VALIDATED_THEN_DISCARDED',
   return: 'VALIDATED_THEN_DISCARDED',
+  // #2515 — an OPTION on the description verbs: validated (boolean or 400), consumed under the lock to head the
+  // added block, never stored under its own key. Correct for the same reason as ifVersion.
+  stamp: 'VALIDATED_THEN_DISCARDED',
 };
 
 async function sweep(baseUrl, fn = auditCreateField, probes = CARD_CREATE_PROBES) {

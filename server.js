@@ -10580,6 +10580,18 @@ const ASSIGNEE_KEY_RE = /^[A-Za-z0-9_-]+$/;
 // got opposite answers out of one request.
 // Defaults to 'patch' so any future call site is validated rather than silently
 // exempted — an exemption must be asked for.
+/** #2515 — the head a stamped block starts with: `**YYYY-MM-DD HH:MMZ (seat):** `, minute precision, rounded down. */
+function stampBlockHead(at, seat) {
+  const iso = at.toISOString();
+  return `**${iso.slice(0, 10)} ${iso.slice(11, 16)}Z${seat ? ` (${seat})` : ''}:** `;
+}
+/** #2515 — the head goes at the start of the BLOCK: after its leading blank lines and a `> ` quote marker, if any.
+ * The text itself is never rewritten; only the head is inserted. */
+function stampBlock(text, head) {
+  const lead = /^\s*(?:> )?/.exec(text)[0];
+  return `${lead}${head}${text.slice(lead.length)}`;
+}
+
 function validateCardFields(body, { checkId = true, surface = 'patch', current = undefined } = {}) {
   if (checkId && body.id && !UUID_RE.test(String(body.id))) return 'id must be a UUID';
   if (body.type && !CARD_TYPES.has(body.type)) return 'invalid card type';
@@ -10871,6 +10883,15 @@ function validateCardFields(body, { checkId = true, surface = 'patch', current =
     // one result — pre + old + post — with no ordering question to get wrong.
     // Refusing it would be an over-refusal, and a rail whose failure mode is
     // "the board stops accepting truth" is worse than the defect it prevents.
+  }
+  // #2515 — `stamp: true` dates the block a prepend or append adds, with the server's own clock. Refused, never
+  // ignored, when it can't do that: a stamp the caller believed was applied and wasn't is the typed time again.
+  // On create it is treated as descriptionPrepend/Append are there: not consumed, so not validated.
+  if (surface !== 'create' && body.stamp !== undefined) {
+    if (typeof body.stamp !== 'boolean') return 'stamp must be true or false (#2515: true puts the server\'s commit time and your authenticated seat at the head of the added block)';
+    if (body.stamp && body.descriptionPrepend === undefined && body.descriptionAppend === undefined) {
+      return 'stamp: true needs descriptionPrepend or descriptionAppend: it dates the block they add, and this write adds none (#2515)';
+    }
   }
   // #254 — `parent` is now consumed on BOTH surfaces, so it must be validated on
   // both. ⚠️ Added because the #830 scope test caught the gap the moment create
@@ -13014,9 +13035,14 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // The guarantee is structural rather than careful: the new value is the
       // old value plus a suffix, so the original cannot be mangled by an edit
       // that never retypes it.
+      // #2515 — `stamp: true`: the block is headed with the server's commit time, the SAME instant written to
+      // updatedAt, so the head can never run ahead of the write. The name is the AUTHENTICATED seat (req.auth),
+      // never the declared `by`: a server-made head must not make a typed name look verified. No credential, no name.
+      const stampNow = new Date();
+      const stampHead = patch.stamp === true ? stampBlockHead(stampNow, req.auth?.seat) : null;
       if (patch.descriptionAppend !== undefined) {
-        card.description = `${card.description ?? ''}${patch.descriptionAppend}`;
-        card.updatedAt = new Date().toISOString();
+        card.description = `${card.description ?? ''}${stampHead ? stampBlock(patch.descriptionAppend, stampHead) : patch.descriptionAppend}`;
+        card.updatedAt = stampNow.toISOString();
       }
       // #906 — the same structural guarantee at the other end: the new value is
       // a prefix plus the old value, so the original cannot be mangled by an
@@ -13024,8 +13050,8 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // yields pre + old + post regardless of key order in the request body —
       // the composition must not depend on JSON key ordering.
       if (patch.descriptionPrepend !== undefined) {
-        card.description = `${patch.descriptionPrepend}${card.description ?? ''}`;
-        card.updatedAt = new Date().toISOString();
+        card.description = `${stampHead ? stampBlock(patch.descriptionPrepend, stampHead) : patch.descriptionPrepend}${card.description ?? ''}`;
+        card.updatedAt = stampNow.toISOString();
       }
       // #1137 — the same structural guarantee for the three arrays: composed
       // HERE, inside the lock, against the array current at the write. Neither
@@ -13050,7 +13076,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
         // #864 — consumed immediately above. Listed here rather than in
         // PATCHABLE_CARD_FIELDS so it is never written as a literal key, and
         // reported as neither ignored (#823) nor refused: it was honoured.
-        if (k === 'descriptionAppend' || k === 'descriptionPrepend') continue;
+        if (k === 'descriptionAppend' || k === 'descriptionPrepend' || k === 'stamp') continue;   // #2515: stamp consumed above
         if (k === 'makeRoom' || k === 'after' || k === 'requestId') continue; // #1584 — consumed below, after column/order are applied
         if (k in ARRAY_UPSERT_VERBS) continue; // #1137 — consumed above, same reason
         if (RELATIONSHIP_VERBS.includes(k)) continue; // #1066 — consumed above, same reason
