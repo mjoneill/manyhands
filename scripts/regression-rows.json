@@ -80,6 +80,22 @@
           "at": "2026-12-20T12:19:21.856Z"
         }
       }
+    },
+    {
+      "file": "tests/knowledge-extraction-unread-images-2486.test.mjs",
+      "rows": [
+        "#2486 U5 ingestSource keeps a non-zero count, drops a zero one, and the count never moves the IRI"
+      ],
+      "cards": {
+        "#2486 U5 ingestSource keeps a non-zero count, drops a zero one, and the count never moves the IRI": 2486
+      },
+      "proven": {
+        "#2486 U5 ingestSource keeps a non-zero count, drops a zero one, and the count never moves the IRI": {
+          "red": "f50d7d77d0e82f35d897b4c3e4042d5cd78e4d17",
+          "green": "34bd2ee2e70b0372897c9aeac490dd521e5076e1",
+          "at": "2026-12-21T02:25:32.368Z"
+        }
+      }
     }
   ]
 }
