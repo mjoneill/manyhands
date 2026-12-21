@@ -706,14 +706,17 @@ else
 fi
 # #2465 — what the swap has already left stale: the plan line says so, and REST is not kicked by
 # deploy.sh as well when restart-stale will restart it (one restart per job per deploy).
-STALE_LABELS=""
+# #2517 — the list comes from serve-cwd-check's own plan (staleRestartPlan), the SAME computation the deploy yes's note
+# uses before the swap (deploy-yes-gate.mjs give), so what the approver was told and what this line says cannot drift.
+STALE_WILL=""; STALE_UNKNOWN=""
 if [ -f "$CLONE/scripts/serve-cwd-check.mjs" ]; then
-  STALE_OUT="$(node "$CLONE/scripts/serve-cwd-check.mjs" --serve "$SERVE" 2>/dev/null || true)"
-  STALE_LABELS="$(printf '%s\n' "$STALE_OUT" | awk '$1=="previous"||$1=="GONE"{print $2}' | sed 's/^com\.scrumboard\.//' | tr '\n' ' ' | sed 's/ *$//')"
+  STALE_PLAN="$(node "$CLONE/scripts/serve-cwd-check.mjs" --serve "$SERVE" --plan 2>&1 || true)"
+  STALE_WILL="$(printf '%s\n' "$STALE_PLAN" | sed -n 's/^restart: //p' | sed 's/ *$//')"
+  STALE_UNKNOWN="$(printf '%s\n' "$STALE_PLAN" | grep -E '^restart-stale: unknown|CANNOT CHECK' | head -1)"
 fi
-STALE_WILL="$(printf '%s\n' $STALE_LABELS | tr ' ' '\n' | grep -E '^(rest|graph-executor|activity-projector)$' | tr '\n' ' ' | sed 's/ *$//')"
 PLAN_LINE="↻ restart plan: $PLAN"
 [ -n "$STALE_WILL" ] && PLAN_LINE="$PLAN_LINE · restart-stale will restart: $STALE_WILL (cwd is the previous release)"
+[ -n "$STALE_UNKNOWN" ] && PLAN_LINE="$PLAN_LINE · $STALE_UNKNOWN"
 say "$PLAN_LINE"
 DO_REST=0; DO_MCP=0
 case "$PLAN" in *"rest=1"*) DO_REST=1 ;; esac

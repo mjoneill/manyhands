@@ -16,6 +16,8 @@
  *   node scripts/deploy-yes-gate.mjs ask    --api URL --card N --sha <40 hex> --deployer SEAT --by WHO   (#2337: opens the ask)
  *   node scripts/deploy-yes-gate.mjs give   --api URL --card N --sha <40 hex> --by WHO   (#2337: answers it; never the deployer)
  *        and records on the cleared blocker what that deploy will restart, live → sha (#2477; [--repo DIR], default this clone)
+ *        and what restart-stale will restart after the swap (#2517; [--serve DIR], default $DEPLOY_SERVE; without
+ *        either the note says that prediction is unknown, never nothing)
  *   node scripts/deploy-yes-gate.mjs claim  --api URL --card N --sha <40 hex> --by WHO   → prints the run id
  *        refuses a SEAT yes with no plan line, i.e. one cleared by hand, not by `give` (#2478); `give` re-clears it
  *        with the plan added
@@ -199,8 +201,23 @@ export async function restartPlanNote({ api, sha, repo = GATE_REPO, readLive, fe
   catch (e) { return `plan: unknown (${e?.message ?? e})`; }
 }
 
+/**
+ * #2517 — what restart-stale will restart once the swap makes the running jobs stale, predicted from a reading taken
+ * NOW, before the swap. The changed-files plan above is not the whole story: on #649 it said `rest=0 mcp=0` and the
+ * deploy still bounced REST, the executor and the projector. Same computation as deploy.sh's post-swap line
+ * (serve-cwd-check's staleRestartPlan). Always returns a line; without a serve folder it says unknown and why.
+ */
+export async function restartStaleNote({ serve = process.env.DEPLOY_SERVE, readStaleRows } = {}) {
+  if (!serve) return 'restart-stale: unknown (no serve folder given: pass --serve or set DEPLOY_SERVE)';
+  try {
+    const m = await import('./serve-cwd-check.mjs');
+    const rows = readStaleRows ? await readStaleRows(serve) : m.readStaleRows(serve).rows;
+    return m.stalePlanText(m.staleRestartPlan(rows, { beforeSwap: true }));
+  } catch (e) { return `restart-stale: unknown (${e?.message ?? e})`; }
+}
+
 /** Give the yes. Resolves { stored, already }; rejects BAD_INPUT, NO_CARD, NO_ASK, NOT_A_SEAT_ASK, SELF_APPROVED, CANNOT_TELL, WRITE_FAILED or NOT_STORED. */
-export async function giveDeploy({ api, card, sha, by, note, repo, readLive, fetchImpl = fetch }) {
+export async function giveDeploy({ api, card, sha, by, note, repo, readLive, serve, readStaleRows, fetchImpl = fetch }) {
   checkInput({ card, sha, by });
   const digest = deployDigest(sha);
   const all = await readPermissions(api, card, fetchImpl, `no yes was given for ${digest}`);
@@ -226,7 +243,8 @@ export async function giveDeploy({ api, card, sha, by, note, repo, readLive, fet
       + 'a seat does not approve its own deploy. Another seat (the reviewer of this sha) gives it.');
   }
   // #2477 — the yes carries what the deploy will restart, so "is this the rest=1 run?" is read off the blocker
-  const plan = await restartPlanNote({ api, sha, repo, readLive, fetchImpl });
+  // #2517 — and what restart-stale will restart after the swap, which the changed-files plan cannot see
+  const plan = `${await restartPlanNote({ api, sha, repo, readLive, fetchImpl })} · ${await restartStaleNote({ serve, readStaleRows })}`;
   // A giver's note replaces the ask's (as before #2477); with none, the asker's note stays: it often says what the
   // deploy restarts or why, and writing only the plan would erase it. Either way the plan line is appended.
   const kept = note || (typeof ask.note === 'string' ? ask.note : '');
@@ -386,7 +404,7 @@ async function main(argv) {
     if (verb === 'ask' || verb === 'give') {
       const r = verb === 'ask'
         ? await askDeploy({ api: need('api'), card: need('card'), sha: need('sha'), deployer: need('deployer'), by: need('by'), note: a.note })
-        : await giveDeploy({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by'), note: a.note, ...(a.repo ? { repo: a.repo } : {}) });
+        : await giveDeploy({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by'), note: a.note, ...(a.repo ? { repo: a.repo } : {}), ...(a.serve ? { serve: a.serve } : {}) });
       if (r.already) process.stderr.write(`· already ${verb === 'ask' ? 'asked' : 'given'}: nothing written\n`);
       process.stdout.write(`${describeBlocker(r.stored)}\n`);
       return 0;

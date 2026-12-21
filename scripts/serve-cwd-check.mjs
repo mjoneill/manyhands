@@ -90,23 +90,55 @@ export function exitCodeFor(verdicts) {
   return 0;
 }
 
+/**
+ * #2517 — the jobs restart-stale.mjs restarts when the swap leaves them stale, in its order. mcp is never among them
+ * (#1847): it is LEFT, and the deploy exits 4. A test holds this list to the jobs restart-stale.mjs actually kicks.
+ */
+export const RESTART_STALE_JOBS = ['graph-executor', 'rest', 'activity-projector'];
+const isStale = (v) => v === 'previous' || v === 'GONE';
+
+/**
+ * #2517 — what restart-stale will do, from one reading of the jobs ([{ label, verdict }]). The ONE computation behind
+ * both deploy.sh's post-swap plan line and the note `give` writes into a deploy yes, so they cannot drift.
+ * `beforeSwap`: the reading was taken BEFORE the swap. The swap makes every job on the live release stale, so a
+ * `serve` verdict then counts as stale. Without it, the pre-swap reading would predict nothing (the misread on #649).
+ * A job that could not be read makes the whole answer unknown: a partial list would read as complete.
+ * → { known: true, restart: [...], left: [...] } or { known: false, why }
+ */
+export function staleRestartPlan(rows, { beforeSwap = false } = {}) {
+  const unread = rows.filter((r) => r.verdict === 'unknown').map((r) => r.label.replace(/^com\.scrumboard\./, ''));
+  if (unread.length) return { known: false, why: `could not read the folder of ${unread.join(' ')}` };
+  const stale = new Set(rows.filter((r) => isStale(r.verdict) || (beforeSwap && r.verdict === 'serve'))
+    .map((r) => r.label.replace(/^com\.scrumboard\./, '')));
+  return {
+    known: true,
+    restart: RESTART_STALE_JOBS.filter((j) => stale.has(j)),
+    left: [...stale].filter((j) => !RESTART_STALE_JOBS.includes(j)).sort(),
+  };
+}
+
+/** #2517 — the plan as one line for a person: what restart-stale restarts, and what it leaves stale. */
+export function stalePlanText(plan) {
+  if (!plan.known) return `restart-stale: unknown (${plan.why})`;
+  const parts = [plan.restart.length ? `restart-stale will restart: ${plan.restart.join(' ')}` : 'restart-stale will restart: nothing'];
+  if (plan.left.length) parts.push(`left stale: ${plan.left.join(' ')}`);
+  return parts.join(' · ');
+}
+
 const inodeOf = (p) => { try { return fs.statSync(p).ino; } catch { return null; } };
 const realOrNull = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
 
-const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
-  const args = process.argv.slice(2);
-  const si = args.indexOf('--serve');
-  const serve = si !== -1 ? args[si + 1] : undefined;
-  if (!serve) { console.error('usage: serve-cwd-check.mjs --serve <dir>'); process.exit(2); }
+/**
+ * One reading of every running com.scrumboard.* job against `serve`: [{ label, pid, verdict, cwd }]. Throws when the
+ * serve folder or launchctl cannot be read: "could not check" is never an empty list.
+ */
+export function readStaleRows(serve) {
   const serveInode = inodeOf(serve);
-  if (serveInode === null) { console.error(`serve-cwd: CANNOT CHECK — cannot stat the serve folder ${serve}`); process.exit(2); }
+  if (serveInode === null) throw new Error(`cannot stat the serve folder ${serve}`);
   const previousInode = inodeOf(`${serve}.previous`);
   let listing;
-  try { listing = execFileSync('launchctl', ['list'], { encoding: 'utf8' }); } catch (e) {
-    console.error(`serve-cwd: CANNOT CHECK — launchctl list failed: ${e.message}`); process.exit(2);
-  }
-  const verdicts = [];
+  try { listing = execFileSync('launchctl', ['list'], { encoding: 'utf8' }); } catch (e) { throw new Error(`launchctl list failed: ${e.message}`); }
+  const out = [];
   for (const job of parseLaunchctl(listing)) {
     let cwd = { inode: null, name: null };
     if (job.pid !== null) {
@@ -118,9 +150,37 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
       { pid: job.pid, cwdInode: cwd.inode, nameInode: cwd.name ? inodeOf(cwd.name) : null, nameReal: cwd.name ? realOrNull(cwd.name) : null },
       { serveInode, previousInode, serveReal: realOrNull(serve), previousReal: realOrNull(`${serve}.previous`),
         releasesReal: realOrNull(`${serve}.releases`) });
+    out.push({ label: job.label, pid: job.pid, verdict, cwd });
+  }
+  return { rows: out, serveInode, previousInode };
+}
+
+const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
+  const args = process.argv.slice(2);
+  const si = args.indexOf('--serve');
+  const serve = si !== -1 ? args[si + 1] : undefined;
+  if (!serve) { console.error('usage: serve-cwd-check.mjs --serve <dir> [--plan [--before-swap]]'); process.exit(2); }
+  let read;
+  try { read = readStaleRows(serve); } catch (e) {
+    console.error(`serve-cwd: CANNOT CHECK — ${e.message}`); process.exit(2);
+  }
+  const { rows, serveInode, previousInode } = read;
+  // #2517 — --plan: what restart-stale will do, from this reading. Two lines a shell can read (`restart: …`, `left: …`),
+  // then the line for a person. --before-swap: the reading is from before the swap (the deploy yes is given then).
+  if (args.includes('--plan')) {
+    const plan = staleRestartPlan(rows, { beforeSwap: args.includes('--before-swap') });
+    if (!plan.known) { console.log(stalePlanText(plan)); process.exit(2); }
+    console.log(`restart: ${plan.restart.join(' ')}`);
+    console.log(`left: ${plan.left.join(' ')}`);
+    console.log(stalePlanText(plan));
+    process.exit(0);
+  }
+  const verdicts = [];
+  for (const { label, pid, verdict, cwd } of rows) {
     verdicts.push(verdict);
     if (verdict === 'not-running') continue;
-    console.log(`${verdict} ${job.label} pid=${job.pid} cwd=${cwd.name ?? '?'} (inode ${cwd.inode ?? '?'})`);
+    console.log(`${verdict} ${label} pid=${pid} cwd=${cwd.name ?? '?'} (inode ${cwd.inode ?? '?'})`);
   }
   const code = exitCodeFor(verdicts);
   const running = verdicts.filter((v) => v !== 'not-running').length;
