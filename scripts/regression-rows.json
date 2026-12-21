@@ -96,6 +96,22 @@
           "at": "2026-12-21T02:25:32.368Z"
         }
       }
+    },
+    {
+      "file": "tests/stale-plan-2517.test.mjs",
+      "rows": [
+        "#2517 S1 every job on the live release, before the swap: executor, REST and projector restart; mcp is left"
+      ],
+      "cards": {
+        "#2517 S1 every job on the live release, before the swap: executor, REST and projector restart; mcp is left": 2517
+      },
+      "proven": {
+        "#2517 S1 every job on the live release, before the swap: executor, REST and projector restart; mcp is left": {
+          "red": "743b87a692264999751a489e2be4a27bcacba097",
+          "green": "81c80a59902ccb4ca581d63a5294f57de26b7167",
+          "at": "2026-12-21T16:07:18.882Z"
+        }
+      }
     }
   ]
 }
