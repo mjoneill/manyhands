@@ -14,6 +14,13 @@
  *   T4  a literal `{{now}}` is stored byte for byte, at the very start of the text, with and without `stamp`
  *   T5  `stamp` must be a boolean and needs a prepend or append to stamp; otherwise the write is refused, not ignored
  *   T6  an MCP seat can ask for the stamp through card_update
+ *   T7  an MCP session with NO bearer gets a head with the time and no name, even while the MCP process itself holds a
+ *       service token (here bound to an ordinary seat, so a leak would show as that seat's name): the session never
+ *       inherits the relay's identity
+ *   T8  a REST write authenticated AS a seat the roster marks `kind: "system"` (a relay, such as the board's own
+ *       service credential) gets a head with the time and no name: the relay authenticates itself, not the writer.
+ *       LIMIT, by design: a relay running on an ORDINARY seat's key is indistinguishable from that seat writing, and
+ *       its head names that seat; relays get system seats.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,17 +33,23 @@ import { mintToken, hashToken } from '../core/credentials.mjs';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-2515-'));
 const TOKENS = path.join(TMP, 'seat-tokens.json');
 const KEY = mintToken();
+const SVC_KEY = mintToken();
+const ROSTER = path.join(TMP, 'roster.json');
+const KEY_FILE = path.join(TMP, 'service-token');
 {
   const at = (h) => new Date(Date.now() + h * 3600_000).toISOString();
-  fs.writeFileSync(TOKENS, JSON.stringify({ seats: { ada: { credentials: [{ tokenHash: hashToken(KEY), scope: 'act', issuedAt: at(-1), expiresAt: at(24), issuedBy: 'test', revokedAt: null, note: null }] } } }));
+  const cred = (k) => ({ credentials: [{ tokenHash: hashToken(k), scope: 'act', issuedAt: at(-1), expiresAt: at(24), issuedBy: 'test', revokedAt: null, note: null }] });
+  fs.writeFileSync(TOKENS, JSON.stringify({ seats: { ada: cred(KEY), board: cred(SVC_KEY) } }));
+  fs.writeFileSync(ROSTER, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, board: { name: 'Board', glyph: 'o', color: '#8899aa', kind: 'system' } } }));
+  fs.writeFileSync(KEY_FILE, KEY, { mode: 0o600 });
 }
 const ORIGINAL = 'body with "quotes", a \\backslash and `code`\n';
 const card = (shortId) => ({ id: `c-${shortId}`, shortId, title: `card ${shortId}`, description: ORIGINAL, type: 'task', labels: [], assignees: [],
   column: 'backlog', order: shortId, createdAt: '2026-12-01T00:00:00.000Z', relationships: {} });
 let rest;
 before(async () => {
-  rest = await startRestServer({ board: makeBoardFixture({ cards: [1, 2, 3, 4, 5, 6, 7, 8].map(card), nextShortId: 9 }),
-    env: { SCRUM_SEAT_TOKENS: TOKENS, SCRUM_AUTH: '' } });
+  rest = await startRestServer({ board: makeBoardFixture({ cards: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(card), nextShortId: 11 }),
+    env: { SCRUM_SEAT_TOKENS: TOKENS, SCRUM_ROSTER_FILE: ROSTER, SCRUM_AUTH: '' } });
 });
 after(async () => { if (rest) await rest.stop(); fs.rmSync(TMP, { recursive: true, force: true }); });
 
@@ -100,4 +113,22 @@ test('#2515 T6 an MCP seat asks for the stamp through card_update', async () => 
     const c = await read(8);
     assert.ok(c.description.startsWith(`**${minuteOf(c.updatedAt)} (ada):** via mcp\n`), c.description.slice(0, 80));
   } finally { await mcp.stop(); }
+});
+
+test('#2515 T7 an MCP session with no bearer is stamped with no name, though the MCP process holds a service token', async () => {
+  const mcp = await startMcpServer({ restApiBase: rest.baseUrl, env: { SCRUM_SEAT_TOKEN_FILE: KEY_FILE } });
+  try {
+    const s = await mcpSession(mcp.mcpUrl);
+    const res = await s.callTool('card_update', { id: '9', by: 'ada', descriptionPrepend: 'unbound\n', stamp: true });
+    assert.ok(res.result?.content?.[0]?.text, JSON.stringify(res).slice(0, 300));
+    const c = await read(9);
+    assert.equal(c.description, `**${minuteOf(c.updatedAt)}:** unbound\n${ORIGINAL}`, 'time only: the session did not inherit the process token');
+  } finally { await mcp.stop(); }
+});
+
+test('#2515 T8 a write authenticated as a system seat (a relay) is stamped with no name', async () => {
+  const r = await patch(10, { by: 'board', descriptionPrepend: 'relayed\n', stamp: true }, { key: SVC_KEY });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const c = await read(10);
+  assert.equal(c.description, `**${minuteOf(c.updatedAt)}:** relayed\n${ORIGINAL}`, 'the relay is not named as the writer');
 });

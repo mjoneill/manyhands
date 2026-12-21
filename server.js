@@ -10581,6 +10581,14 @@ const ASSIGNEE_KEY_RE = /^[A-Za-z0-9_-]+$/;
 // Defaults to 'patch' so any future call site is validated rather than silently
 // exempted — an exemption must be asked for.
 /** #2515 — the head a stamped block starts with: `**YYYY-MM-DD HH:MMZ (seat):** `, minute precision, rounded down. */
+// #2515 — the name in a server-made head is the AUTHENTICATED seat, except a seat the roster marks `kind: "system"`: a
+// relay (the board's service credential, the wake pipeline, the checks tick) authenticates itself, not the writer it
+// carries, so it gets the time only. LIMIT: a relay on an ordinary seat's key cannot be told from that seat writing.
+function stampSeat(seat) {
+  if (!seat) return null;
+  const v = (currentRoster() || {})[seat];
+  return v && v.kind === 'system' ? null : seat;
+}
 function stampBlockHead(at, seat) {
   const iso = at.toISOString();
   return `**${iso.slice(0, 10)} ${iso.slice(11, 16)}Z${seat ? ` (${seat})` : ''}:** `;
@@ -13039,7 +13047,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // updatedAt, so the head can never run ahead of the write. The name is the AUTHENTICATED seat (req.auth),
       // never the declared `by`: a server-made head must not make a typed name look verified. No credential, no name.
       const stampNow = new Date();
-      const stampHead = patch.stamp === true ? stampBlockHead(stampNow, req.auth?.seat) : null;
+      const stampHead = patch.stamp === true ? stampBlockHead(stampNow, stampSeat(req.auth?.seat)) : null;
       if (patch.descriptionAppend !== undefined) {
         card.description = `${card.description ?? ''}${stampHead ? stampBlock(patch.descriptionAppend, stampHead) : patch.descriptionAppend}`;
         card.updatedAt = stampNow.toISOString();
