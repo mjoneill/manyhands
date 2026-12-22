@@ -23,9 +23,11 @@
 #   scripts/run-tests.sh tests/foo.test.mjs # subset — banner names the narrowing
 #
 # #1588 slice 1 — a LOCAL FULL run (no args, not CI) is launch-gated before any deps probe or test launch (after the #2334 Node major choice, so the gate runs under the chosen Node):
-#   · launch hours: weekdays 21:00–07:00 local, weekends anytime; outside is refused in one
-#     line with exit 75. RUN_TESTS_FORCE_HOURS=1 bypasses hours ONLY and says so (never the
-#     lock or host guard). Hours are checked at launch; there is no kill-at-07 deadline.
+#   · launch hours come from the machine setting ~/.config/manyhands/test-hours.json (fixtures
+#     use RUN_TESTS_HOURS_FILE): weekdays and weekends, local time. No file means no hours rule
+#     and one line says so; an unreadable/invalid file refuses and names it. Outside the hours
+#     is refused in one line with exit 75. RUN_TESTS_FORCE_HOURS=1 bypasses hours ONLY and says
+#     so (never the lock or host guard). Hours are checked at launch; there is no kill-at-07 deadline.
 #   · one atomic host-wide lock (scripts/suite-lock.mjs) shared by every clone/worktree/seat.
 #     Success announces the run prelaunch; refusal names the owner and since. Nested wrappers
 #     (suite-watch -> this script, or a fixture run inside the suite) inherit a live ancestor's
@@ -278,8 +280,16 @@ while :; do
   [ -n "$got" ] || break
 done
 trap - TERM INT
-rc=$(cat "$rcfile" 2>/dev/null || echo 1)
+rc=$(cat "$rcfile" 2>/dev/null || true)
 rm -f "$rcfile" "$pidfile"
+# The runner writes this from its exit hook; SIGKILL skips the hook and leaves the file empty
+# (or unwritable). An empty or non-numeric exit code is a FAILURE, never a pass (#1588 review).
+case "$rc" in
+  ''|*[!0-9]*)
+    echo "── ⛔ FAILED: the test runner ended without a numeric exit code (killed or crashed); treating this run as a failure ──"
+    rc=1
+    ;;
+esac
 
 # The TAP above already carried the counts (we tee it now), so re-printing the
 # summary here would DOUBLE it — and the suite watch builds its summary by

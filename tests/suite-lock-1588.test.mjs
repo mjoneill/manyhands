@@ -75,11 +75,13 @@ function makeFixture(tag, body = GREEN, { git = false } = {}) {
   const lockDir = path.join(base, 'lock');
   const tmpDir = path.join(base, 'tmp');
   const loadProbe = path.join(base, 'load');
+  const hours = path.join(base, 'test-hours.json');
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
   fs.mkdirSync(lockDir, { recursive: true });
   fs.mkdirSync(tmpDir, { recursive: true });
   fs.writeFileSync(loadProbe, '0');
+  fs.writeFileSync(hours, JSON.stringify({ weekdays: { start: '21:00', end: '07:00' }, weekends: 'any' }));
   for (const f of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs', 'suite-lock.mjs']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
   }
@@ -94,7 +96,7 @@ function makeFixture(tag, body = GREEN, { git = false } = {}) {
     assert.equal(c.status, 0, `fixture git commit: ${c.stderr || c.stdout}`);
     commit = g('rev-parse', 'HEAD').stdout.trim();
   }
-  return { base, dir, lockDir, tmpDir, loadProbe, ledger: path.join(base, 'ledger.jsonl'), commit };
+  return { base, dir, lockDir, tmpDir, loadProbe, hours, ledger: path.join(base, 'ledger.jsonl'), commit };
 }
 
 function cleanEnv(f, extra = {}) {
@@ -103,11 +105,13 @@ function cleanEnv(f, extra = {}) {
     if (k.startsWith('NODE_TEST') || k === 'NODE_OPTIONS' || k === 'CI' || k === 'RUN_TESTS_LEDGER'
       || k === 'RUN_TESTS_RUN_ID' || k === 'RUN_TESTS_PARENT_RUN_ID' || k === 'RUN_TESTS_HOST_GUARD'
       || k.startsWith('RUN_TESTS_LOAD_') || k.startsWith('RUN_TESTS_SUITE_LOCK') || k === 'RUN_TESTS_SUITE_TOKEN'
-      || k === 'RUN_TESTS_FORCE_HOURS') delete env[k];
+      || k === 'RUN_TESTS_FORCE_HOURS' || k === 'RUN_TESTS_HOURS_FILE' || k === 'RUN_TESTS_RCFILE'
+      || k === 'RUN_TESTS_PIDFILE') delete env[k];
   }
   return {
     ...env,
     RUN_TESTS_NOW: ALLOWED_NOW,
+    RUN_TESTS_HOURS_FILE: f.hours,
     RUN_TESTS_SUITE_LOCK_DIR: f.lockDir,
     RUN_TESTS_LOAD_PROBE: f.loadProbe,
     RUN_TESTS_LOAD_CEILING: '100',
@@ -213,7 +217,7 @@ test('#1588 L2 — explicit subset and CI bypass the local full-suite gate (even
     const forced = runFull(f, { SL_MARKER: marker, RUN_TESTS_NOW: REFUSED_NOW, RUN_TESTS_FORCE_HOURS: '1' });
     assert.equal(forced.status, SUITE_GATE_EXIT, 'force bypasses hours but NOT the lock');
     assert.match(forced.stdout, /# suite hours: FORCED by RUN_TESTS_FORCE_HOURS=1/);
-    assert.match(forced.stdout, /bypasses launch hours ONLY; the suite lock and host guard still apply/);
+    assert.match(forced.stdout, /bypasses launch hours ONLY.*the suite lock and host guard still apply/);
     assert.match(forced.stdout, /# suite lock: REFUSED — held by run held-l2-owner/);
     assert.equal(fs.existsSync(marker), false, 'forced run was still locked out; nothing ran');
   } finally {
@@ -224,7 +228,9 @@ test('#1588 L2 — explicit subset and CI bypass the local full-suite gate (even
 
 // ── L3: launch hours boundaries, weekend, forced, browser entrypoint ───────────────────────
 test('#1588 L3 — launch hours: weekday allowed [21:00, 07:00), weekends anytime; outside refuses one clear line (exit 75); force says so', () => {
-  const hours = (y, m, d, hh, mm, ss, env = {}) => launchHours(new Date(y, m - 1, d, hh, mm, ss), env);
+  const hf = path.join(SCRATCH, `hours-l3-${++seq}.json`);
+  fs.writeFileSync(hf, JSON.stringify({ weekdays: { start: '21:00', end: '07:00' }, weekends: 'any' }));
+  const hours = (y, m, d, hh, mm, ss, env = {}) => launchHours(new Date(y, m - 1, d, hh, mm, ss), { RUN_TESTS_HOURS_FILE: hf, ...env });
   assert.equal(hours(2026, 12, 21, 20, 59, 59).allowed, false, 'Monday 20:59:59 refused');
   assert.equal(hours(2026, 12, 21, 21, 0, 0).allowed, true, 'Monday 21:00:00 allowed');
   assert.equal(hours(2026, 12, 22, 6, 59, 59).allowed, true, 'Tuesday 06:59:59 allowed');
@@ -238,7 +244,7 @@ test('#1588 L3 — launch hours: weekday allowed [21:00, 07:00), weekends anytim
   const forced = hours(2026, 12, 21, 12, 0, 0, { RUN_TESTS_FORCE_HOURS: '1' });
   assert.equal(forced.allowed, true);
   assert.equal(forced.forced, true);
-  assert.match(forced.line, /# suite hours: FORCED by RUN_TESTS_FORCE_HOURS=1.*bypasses launch hours ONLY; the suite lock and host guard still apply/);
+  assert.match(forced.line, /# suite hours: FORCED by RUN_TESTS_FORCE_HOURS=1.*bypasses launch hours ONLY.*the suite lock and host guard still apply/);
 
   const f = makeFixture('l3');
   const marker = path.join(f.base, 'ran');
@@ -277,6 +283,45 @@ test('#1588 L3 — launch hours: weekday allowed [21:00, 07:00), weekends anytim
   } finally {
     assert.equal(releaseSuiteLock({ runId: held.runId, pid: process.pid, env: heldEnv }).released, true);
   }
+});
+
+// ── L3b: hours are a machine setting: no file = no rule; invalid/unreadable refuses and names it
+test('#1588 L3b — missing hours file: launches and says so in one line; malformed/unreadable/schema-invalid names the file and runs nothing', () => {
+  const f = makeFixture('l3c');
+  const marker = path.join(f.base, 'ran');
+  const missing = path.join(SCRATCH, `no-such-hours-${++seq}.json`);
+  const nofile = runFull(f, { SL_MARKER: marker, RUN_TESTS_NOW: REFUSED_NOW, RUN_TESTS_HOURS_FILE: missing });
+  assert.equal(nofile.status, 0, `no hours file means no hours rule:\n${nofile.stdout}${nofile.stderr}`);
+  assert.match(nofile.stdout, new RegExp(`# suite hours: no rule — ${missing} was not found, so local full suites may launch at any time on this machine\\.`));
+  assert.equal(nofile.stdout.split('\n').filter((l) => l.startsWith('# suite hours:')).length, 1, 'no-file says so in one line');
+  assert.equal(fs.existsSync(marker), true, 'with no file the fixture ran');
+
+  fs.rmSync(marker, { force: true });
+  const badJson = path.join(f.base, 'bad-hours.json');
+  fs.writeFileSync(badJson, '{ not json');
+  const bad = runFull(f, { SL_MARKER: marker, RUN_TESTS_NOW: REFUSED_NOW, RUN_TESTS_HOURS_FILE: badJson });
+  assert.equal(bad.status, SUITE_GATE_EXIT, 'unparseable hours file refuses');
+  assert.match(bad.stdout, /^# suite hours: REFUSED — cannot use launch-hours file /);
+  assert.ok(bad.stdout.includes(badJson), `refusal names the file:\n${bad.stdout}`);
+  assert.equal(fs.existsSync(marker), false, 'nothing ran with an unparseable hours file');
+
+  const badSchema = path.join(f.base, 'bad-schema-hours.json');
+  fs.writeFileSync(badSchema, JSON.stringify({ weekdays: { start: '21:00', end: '7:00' }, weekends: 'any' }));
+  const bad2 = runFull(f, { SL_MARKER: marker, RUN_TESTS_NOW: REFUSED_NOW, RUN_TESTS_HOURS_FILE: badSchema });
+  assert.equal(bad2.status, SUITE_GATE_EXIT);
+  assert.match(bad2.stdout, /is not a valid HH:MM time/);
+  assert.ok(bad2.stdout.includes(badSchema), 'schema refusal names the file');
+
+  const unreadable = fs.mkdtempSync(path.join(SCRATCH, 'hours-dir-'));
+  const bad3 = runFull(f, { SL_MARKER: marker, RUN_TESTS_NOW: REFUSED_NOW, RUN_TESTS_HOURS_FILE: unreadable });
+  assert.equal(bad3.status, SUITE_GATE_EXIT);
+  assert.match(bad3.stdout, /cannot use launch-hours file/);
+  assert.ok(bad3.stdout.includes(unreadable), 'unreadable refusal names the path');
+
+  const weekendsOnly = path.join(f.base, 'weekends-hours.json');
+  fs.writeFileSync(weekendsOnly, JSON.stringify({ weekdays: 'any', weekends: { start: '12:00', end: '13:00' } }));
+  assert.equal(launchHours(new Date(2026, 11, 19, 12, 30, 0), { RUN_TESTS_HOURS_FILE: weekendsOnly }).allowed, true, 'custom weekend window inside');
+  assert.equal(launchHours(new Date(2026, 11, 19, 14, 0, 0), { RUN_TESTS_HOURS_FILE: weekendsOnly }).allowed, false, 'custom weekend window outside');
 });
 
 // ── L4: status/refusal identify owner; status read-only; PID reuse differs ──────────────────
@@ -547,6 +592,99 @@ test('#1588 L6b — SIGKILL cannot be trapped: next run refuses while owned desc
   assert.match(next.stdout, /# suite lock: released/);
   assert.equal(fs.existsSync(marker), true);
   assert.equal(fs.existsSync(lockPath), false);
+});
+
+// ── L8: a hard-killed runner exits nonzero; a nested pass cannot write the outer exit code ──
+test('#1588 L8 — a SIGKILLed runner exits nonzero (one file and full); a nested passing run cannot steal the outer exit code', async () => {
+  const FIND_RUNNER = [
+    'import { execFileSync } from "node:child_process";',
+    'function findRunner() {',
+    '  let pid = process.pid;',
+    '  for (let i = 0; i < 8; i++) {',
+    '    let line;',
+    '    try { line = execFileSync("/bin/ps", ["-o", "ppid=,command=", "-p", String(pid)], { encoding: "utf8" }).trim(); } catch { break; }',
+    '    const m = /^(\\d+)\\s+(.*)$/.exec(line);',
+    '    if (!m) break;',
+    '    if (m[2].includes("run-test-files.mjs")) return pid;',
+    '    pid = Number(m[1]);',
+    '  }',
+    '  return 0;',
+    '}',
+  ].join('\n');
+
+  async function runKilled(f, args, extra, label, { prewritten = false } = {}) {
+    const runnerFile = path.join(f.base, `${label}-runner.pid`);
+    const testFile = path.join(f.base, `${label}-test.pid`);
+    if (!prewritten) {
+      fs.writeFileSync(path.join(f.dir, 'tests', 'one.test.mjs'), [
+        'import { test } from "node:test";',
+        'import fs from "node:fs";',
+        FIND_RUNNER,
+        'test("WAIT_FOREVER", async () => {',
+        '  fs.writeFileSync(process.env.SL_RUNNER_PID, String(findRunner()));',
+        '  fs.writeFileSync(process.env.SL_TEST_PID, String(process.pid));',
+        '  await new Promise(() => setInterval(() => {}, 1000));',
+        '});',
+      ].join('\n'));
+    }
+    const child = spawn('sh', [path.join(f.dir, 'scripts', 'run-tests.sh'), ...args], {
+      cwd: f.dir, env: cleanEnv(f, { ...extra, SL_RUNNER_PID: runnerFile, SL_TEST_PID: testFile }),
+      stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    const exited = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal, out })));
+    let testPid = null;
+    try {
+      waitFor(() => fs.existsSync(runnerFile) && fs.existsSync(testFile), `${label}: fixture did not start`, 15000);
+      const runnerPid = Number(fs.readFileSync(runnerFile, 'utf8'));
+      testPid = Number(fs.readFileSync(testFile, 'utf8'));
+      assert.ok(Number.isInteger(runnerPid) && runnerPid > 1, `${label}: runner pid captured (${runnerPid})`);
+      assert.notEqual(runnerPid, child.pid, `${label}: runner is not the shell`);
+      process.kill(runnerPid, 'SIGKILL');
+      const res = await Promise.race([
+        exited,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`${label}: shell did not exit after runner SIGKILL`)), 15000)),
+      ]);
+      assert.notEqual(res.code, 0, `${label}: SIGKILLed runner must exit nonzero, got ${res.code} (signal ${res.signal}):\n${res.out.slice(-1000)}`);
+      assert.notEqual(res.code, SUITE_GATE_EXIT, `${label}: not a launch-gate refusal`);
+      assert.match(res.out, /without a numeric exit code/, `${label}: names the missing exit code`);
+      return res;
+    } finally {
+      if (testPid) {
+        try { process.kill(-testPid, 'SIGKILL'); } catch { try { process.kill(testPid, 'SIGKILL'); } catch { /* gone */ } }
+      }
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* shell already gone */ }
+    }
+  }
+
+  const one = makeFixture('l8-one');
+  await runKilled(one, ['tests/one.test.mjs'], {}, 'one');
+
+  const full = makeFixture('l8-full');
+  await runKilled(full, [], { RUN_TESTS_SUITE_LOCK_DIR: path.join(full.base, 'full-lock') }, 'full');
+
+  // Nested pass first: when the outer runner did not pass its rcfile handoff down, the nested
+  // pass exits 0 cleanly and the outer rcfile is still empty when the outer runner is killed.
+  const nested = makeFixture('l8-nested');
+  fs.writeFileSync(path.join(nested.dir, 'tests', 'nested-pass.test.mjs'), GREEN);
+  fs.writeFileSync(path.join(nested.dir, 'tests', 'one.test.mjs'), [
+    'import { test } from "node:test";',
+    'import fs from "node:fs";',
+    'import { spawnSync } from "node:child_process";',
+    FIND_RUNNER,
+    'test("NESTED_PASS_THEN_HANG", async () => {',
+    '  const r = spawnSync(process.execPath, ["scripts/run-test-files.mjs", "tests/nested-pass.test.mjs"], { cwd: process.cwd(), stdio: "ignore" });',
+    '  fs.writeFileSync(process.env.SL_NESTED_RC, String(r.status));',
+    '  fs.writeFileSync(process.env.SL_RUNNER_PID, String(findRunner()));',
+    '  fs.writeFileSync(process.env.SL_TEST_PID, String(process.pid));',
+    '  await new Promise(() => setInterval(() => {}, 1000));',
+    '});',
+  ].join('\n'));
+  const nestedRcFile = path.join(nested.base, 'nested-rc');
+  await runKilled(nested, ['tests/one.test.mjs'], { SL_NESTED_RC: nestedRcFile }, 'nested', { prewritten: true });
+  assert.equal(fs.readFileSync(nestedRcFile, 'utf8'), '0', 'the nested pass itself exited 0');
 });
 
 // ── L7: scheduled watch distinguishes launch refusals from RED and host-guard aborts ───────

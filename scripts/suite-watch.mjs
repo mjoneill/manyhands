@@ -103,9 +103,9 @@ process.env.RUN_TESTS_RUN_ID = runId;
 
 /**
  * #1588 slice 1 — the scheduled full-suite watch obeys the same LOCAL FULL launch gate as
- * scripts/run-tests.sh, BEFORE cloning/installing anything: launch hours (weekdays 21:00–07:00
- * local, weekends anytime; force bypasses hours only and says so) and the one atomic host-wide
- * lock. CI is unchanged (openSuiteGate skips both under CI). A live ancestor run's lock is
+ * scripts/run-tests.sh, BEFORE cloning/installing anything: launch hours from the machine
+ * setting ~/.config/manyhands/test-hours.json (no file = no rule; force bypasses hours only and
+ * says so) and the one atomic host-wide lock. CI is unchanged (openSuiteGate skips both under CI). A live ancestor run's lock is
  * inherited so nested test fixtures / wrappers do not double-acquire. A refusal is reported by
  * the watcher as its own launch-refusal state (inc:suite-lock / inc:suite-hours), never as a
  * test RED and never as a host-guard abort.

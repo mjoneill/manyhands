@@ -32,3 +32,20 @@ If a write fails, the run says so on stderr and its verdict is unchanged — a s
 Under `file://`, Chromium refuses cross-origin module imports and `fetch`, so module-backed features genuinely cannot load there. That lane is not a claim that the app works without a server — it guards the narrow core workflow (the page renders from the fallback roster, a card can be created, it survives a reload) so that "renders" never quietly means "renders only when our server dressed it."
 
 The expected `file://` errors are enumerated in `run-tests.js`, each with a reason, and a bare `Failed to load resource` is allowed only up to the number of requests known to have been CORS-blocked. **An unexpected page error fails the run even when every test passes** — because for a while it didn't, and a runner that prints errors while exiting 0 is a runner that has taught you to ignore it.
+
+## One full suite at a time on this Mac
+
+`scripts/run-tests.sh` with no arguments (and the local browser lane, `run-tests.js`) takes one host-wide lock before it starts, shared by every clone, worktree and seat on the machine. Two full runs started together cannot both launch: the second stops at once and names the lock's owner, folder, commit, pid and start time. `node scripts/suite-lock.mjs status` shows the current holder without changing anything. Explicit file subsets and CI do not take the lock. A lock left by a dead process is recovered only after confirming none of the old run's processes remain, and the recovery line names the dead owner.
+
+Launch hours are a per-machine setting, `~/.config/manyhands/test-hours.json`, next to `model-addresses.json`. The file names the weekday and weekend windows in local time; a window may cross midnight:
+
+```json
+{
+  "weekdays": { "start": "21:00", "end": "07:00" },
+  "weekends": "any"
+}
+```
+
+If the file is missing there is no hours rule and the run prints one line saying so. If it cannot be read, parsed or validated, the launch is refused and the file is named. Outside the allowed hours a full run is refused with exit 75; `RUN_TESTS_FORCE_HOURS=1` bypasses launch hours only (never the lock or host guard) and says it was forced.
+
+A run whose runner is killed hard (SIGKILL) is reported as a failure, never as a pass.

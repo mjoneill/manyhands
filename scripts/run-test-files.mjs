@@ -62,11 +62,16 @@ delete process.env.RUN_TESTS_SUITE_TOKEN;
 // shell forwards reaches it even under restrictive process-signalling sandboxes), and this exit hook
 // records the runner's own exit code for the shell instead of a wrapper subshell's echo.
 const rcfilePath = process.env.RUN_TESTS_RCFILE;
+// #1588 review: once read, do not pass the handoff to test children. A nested runner would
+// otherwise write its own exit code (e.g. a passing subset) into the OUTER run's rcfile.
+delete process.env.RUN_TESTS_RCFILE;
 if (rcfilePath) {
   process.on('exit', (code) => { try { fs.writeFileSync(rcfilePath, String(code ?? 0)); } catch { /* shell falls back to nonzero */ } });
 }
 const suite = createSuiteTmp(requestedSuiteToken || undefined);
-if (process.env.RUN_TESTS_PIDFILE) { try { fs.writeFileSync(process.env.RUN_TESTS_PIDFILE, String(process.pid)); } catch { /* the runner then cannot forward a signal; the run itself is unaffected */ } }
+const pidfilePath = process.env.RUN_TESTS_PIDFILE;
+delete process.env.RUN_TESTS_PIDFILE;
+if (pidfilePath) { try { fs.writeFileSync(pidfilePath, String(process.pid)); } catch { /* the runner then cannot forward a signal; the run itself is unaffected */ } }
 let tornDown = false;
 function settleTmp() {
   if (tornDown) return false;

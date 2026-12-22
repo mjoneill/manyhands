@@ -34,11 +34,14 @@ function env(extra) {
   roots.push(scratch);
   const load = path.join(scratch, 'load');
   fs.writeFileSync(load, '0');
+  const hours = path.join(scratch, 'test-hours.json');
+  fs.writeFileSync(hours, JSON.stringify({ weekdays: { start: '21:00', end: '07:00' }, weekends: 'any' }));
   const e = {
     ...process.env, ...extra,
     SCRUM_VERDICT_LEDGER: path.join(scratch, 'l.jsonl'),
     RUN_TESTS_SUITE_LOCK_DIR: path.join(scratch, 'suite-lock'),
     RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_HOURS_FILE: hours,
     RUN_TESTS_LOAD_PROBE: load,
     RUN_TESTS_LOAD_CEILING: '100',
   };
@@ -48,6 +51,8 @@ function env(extra) {
   delete e.RUN_TESTS_SUITE_LOCK_TOKEN;
   delete e.RUN_TESTS_SUITE_TOKEN;
   delete e.RUN_TESTS_FORCE_HOURS;
+  delete e.RUN_TESTS_HOURS_FILE;
+  e.RUN_TESTS_HOURS_FILE = hours;
   return e;
 }
 const runHelper = (extra) => spawnSync('sh', [HELPER, 'tests/run-tests-node-pin-2334.fixture.mjs'], { cwd: ROOT, env: env(extra), encoding: 'utf8', timeout: 120000 });

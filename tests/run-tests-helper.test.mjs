@@ -37,6 +37,8 @@ const SCRATCH_LEDGER = path.join(SCRATCH_670_DIR, 'ledger.jsonl');
 const SCRATCH_LOCK_DIR = path.join(SCRATCH_670_DIR, 'suite-lock');
 const SCRATCH_LOAD = path.join(SCRATCH_670_DIR, 'load');
 fs.writeFileSync(SCRATCH_LOAD, '0');   // #1588: host guard is on for full fixtures; keep it quiet and deterministic
+const SCRATCH_HOURS = path.join(SCRATCH_670_DIR, 'test-hours.json');
+fs.writeFileSync(SCRATCH_HOURS, JSON.stringify({ weekdays: { start: '21:00', end: '07:00' }, weekends: 'any' }));
 
 // The inner `node --test` must not inherit the OUTER runner's context, or it
 // reports to our runner instead of exiting on its own verdict — the harness
@@ -48,6 +50,7 @@ function cleanEnv() {
     // a quiet host probe; never inherit an ancestor run's lock or hit the real host lock.
     RUN_TESTS_SUITE_LOCK_DIR: SCRATCH_LOCK_DIR,
     RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_HOURS_FILE: SCRATCH_HOURS,
     RUN_TESTS_LOAD_PROBE: SCRATCH_LOAD,
     RUN_TESTS_LOAD_CEILING: '100',
   };
@@ -57,6 +60,8 @@ function cleanEnv() {
   delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
   delete env.RUN_TESTS_SUITE_TOKEN;
   delete env.RUN_TESTS_FORCE_HOURS;
+  delete env.RUN_TESTS_HOURS_FILE;
+  env.RUN_TESTS_HOURS_FILE = SCRATCH_HOURS;
   return env;
 }
 

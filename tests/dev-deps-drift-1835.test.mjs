@@ -28,6 +28,8 @@ const SCRATCH_LEDGER = path.join(TMP, 'ledger.jsonl');
 const SCRATCH_LOCK = path.join(TMP, 'suite-lock');
 const LOAD_PROBE = path.join(TMP, 'load');
 fs.writeFileSync(LOAD_PROBE, '0');   // #1588: host guard is on for full fixtures; deterministic quiet host
+const HOURS = path.join(TMP, 'test-hours.json');
+fs.writeFileSync(HOURS, JSON.stringify({ weekdays: { start: '21:00', end: '07:00' }, weekends: 'any' }));
 
 // The inner `node --test` must not inherit the outer runner's context (see run-tests-helper.test.mjs).
 function cleanEnv() {
@@ -35,6 +37,7 @@ function cleanEnv() {
     ...process.env, SCRUM_VERDICT_LEDGER: SCRATCH_LEDGER,
     RUN_TESTS_SUITE_LOCK_DIR: SCRATCH_LOCK,
     RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_HOURS_FILE: HOURS,
     RUN_TESTS_LOAD_PROBE: LOAD_PROBE,
     RUN_TESTS_LOAD_CEILING: '100',
   };
@@ -44,6 +47,8 @@ function cleanEnv() {
   delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
   delete env.RUN_TESTS_SUITE_TOKEN;
   delete env.RUN_TESTS_FORCE_HOURS;
+  delete env.RUN_TESTS_HOURS_FILE;
+  env.RUN_TESTS_HOURS_FILE = HOURS;
   return env;
 }
 

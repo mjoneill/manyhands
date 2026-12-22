@@ -64,6 +64,8 @@ const RED = 'import { test } from "node:test"; import a from "node:assert/strict
 const LOCK_SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger746-lock-'));
 const LOAD_PROBE = path.join(LOCK_SCRATCH, 'load');
 fs.writeFileSync(LOAD_PROBE, '0');
+const HOURS_FILE = path.join(LOCK_SCRATCH, 'test-hours.json');
+fs.writeFileSync(HOURS_FILE, JSON.stringify({ weekdays: { start: '21:00', end: '07:00' }, weekends: 'any' }));
 after(() => fs.rmSync(LOCK_SCRATCH, { recursive: true, force: true }));
 
 function baseEnv(ledger, extra = {}) {
@@ -72,6 +74,7 @@ function baseEnv(ledger, extra = {}) {
     // #1588 slice 1 — hermetic launch gate for fixture runs, never the real lock/hours/host load.
     RUN_TESTS_SUITE_LOCK_DIR: path.join(LOCK_SCRATCH, 'suite-lock'),
     RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_HOURS_FILE: HOURS_FILE,
     RUN_TESTS_LOAD_PROBE: LOAD_PROBE,
     RUN_TESTS_LOAD_CEILING: '100',
   };
@@ -81,6 +84,8 @@ function baseEnv(ledger, extra = {}) {
   delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
   delete env.RUN_TESTS_SUITE_TOKEN;
   delete env.RUN_TESTS_FORCE_HOURS;
+  delete env.RUN_TESTS_HOURS_FILE;
+  env.RUN_TESTS_HOURS_FILE = HOURS_FILE;
   return env;
 }
 

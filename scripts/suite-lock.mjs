@@ -6,9 +6,12 @@
  * suite-watch that invokes it, and the local browser-lane entrypoint run-tests.js) is heavy enough to
  * make the host unfit for production and for another run. So:
  *
- *   HOURS  weekdays only 21:00–07:00 local, and weekends anytime. The hours are checked at LAUNCH
- *          only: this is not a kill-at-07 deadline. RUN_TESTS_FORCE_HOURS=1 bypasses launch hours
- *          only, says so on stdout, and never disables the lock or the host guard (#1588).
+ *   HOURS  read per machine from ~/.config/manyhands/test-hours.json (override for tests with
+ *          RUN_TESTS_HOURS_FILE). The file names the weekdays and weekends windows in local time;
+ *          a machine without the file has NO hours rule and one line says so. A file that cannot
+ *          be read, parsed or validated refuses the launch and names the file. Hours are checked
+ *          at LAUNCH only: this is not a kill-at-07 deadline. RUN_TESTS_FORCE_HOURS=1 bypasses
+ *          launch hours only, says so on stdout, and never disables the lock or the host guard.
  *   LOCK   one atomic host-wide lock, shared by every clone, worktree and seat on this Mac. The
  *          default is /private/tmp/manyhands-full-suite.lock on macOS (a fixed host path, never a
  *          checkout-relative or per-tempdir one). Tests override it with RUN_TESTS_SUITE_LOCK_DIR
@@ -67,8 +70,8 @@
  *       release (or already-free no-op); nonzero and leaves the lock on refusal.
  *
  * Test seams (documented, no credentials): RUN_TESTS_SUITE_LOCK_DIR / RUN_TESTS_SUITE_LOCK choose
- * the lock path; RUN_TESTS_NOW (ISO local timestamp) stands in for the clock; RUN_TESTS_FORCE_HOURS=1
- * is the documented hours-only bypass.
+ * the lock path; RUN_TESTS_HOURS_FILE chooses the hours setting file; RUN_TESTS_NOW (ISO local
+ * timestamp) stands in for the clock; RUN_TESTS_FORCE_HOURS=1 is the documented hours-only bypass.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -104,30 +107,116 @@ export function resolveNow(env = process.env, fallback = new Date()) {
   return fallback;
 }
 
+/** The per-machine hours setting; also the tests' own path via RUN_TESTS_HOURS_FILE. */
+export function defaultHoursPath(env = process.env) {
+  if (env.RUN_TESTS_HOURS_FILE) return path.resolve(env.RUN_TESTS_HOURS_FILE);
+  return path.join(os.homedir(), '.config', 'manyhands', 'test-hours.json');
+}
+
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const pad2 = (n) => String(n).padStart(2, '0');
 const localStamp = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())} local (${DAYS[d.getDay()]})`;
 
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const toMinutes = (s) => {
+  const m = HHMM_RE.exec(s);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
 /**
- * Launch-hours policy, pure. Returns { allowed, forced, weekend, line }.
- * Weekdays (Mon–Fri): allowed from 21:00 inclusive until 07:00 exclusive local.
- * Weekends (Sat/Sun): allowed anytime. Force bypasses hours ONLY and says so.
+ * Read the machine's launch-hours setting. Shape:
+ *   { "weekdays": "any" | { "start": "HH:MM", "end": "HH:MM" },
+ *     "weekends": "any" | { "start": "HH:MM", "end": "HH:MM" } }
+ * A window with start > end crosses midnight. No file means no rule; an unreadable, malformed
+ * or invalid file is returned as invalid so the caller refuses and names it.
+ */
+export function readHoursPolicy(env = process.env) {
+  const file = defaultHoursPath(env);
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (e) {
+    if (e.code === 'ENOENT') return { state: 'none', file };
+    return { state: 'invalid', file, why: `cannot read it (${e.code || e.message})` };
+  }
+  let obj;
+  try { obj = JSON.parse(raw); }
+  catch (e) { return { state: 'invalid', file, why: `invalid JSON (${e.message})` }; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { state: 'invalid', file, why: 'expected a JSON object' };
+  }
+  const unknown = Object.keys(obj).filter((k) => k !== 'weekdays' && k !== 'weekends');
+  if (unknown.length) return { state: 'invalid', file, why: `unknown key(s): ${unknown.join(', ')}` };
+  const parseWindow = (spec, key) => {
+    if (spec === 'any') return { any: true, text: 'anytime' };
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+      throw new Error(`"${key}" must be "any" or {"start":"HH:MM","end":"HH:MM"}`);
+    }
+    const extra = Object.keys(spec).filter((k) => k !== 'start' && k !== 'end');
+    if (extra.length) throw new Error(`"${key}" has unknown key(s): ${extra.join(', ')}`);
+    if (typeof spec.start !== 'string' || typeof spec.end !== 'string') {
+      throw new Error(`"${key}" needs "start" and "end" as HH:MM strings`);
+    }
+    const start = toMinutes(spec.start);
+    const end = toMinutes(spec.end);
+    if (start === null) throw new Error(`"${key}.start" is not a valid HH:MM time: ${JSON.stringify(spec.start)}`);
+    if (end === null) throw new Error(`"${key}.end" is not a valid HH:MM time: ${JSON.stringify(spec.end)}`);
+    if (start === end) return { any: true, text: 'anytime' };
+    return { any: false, start, end, text: `${spec.start}–${spec.end}` };
+  };
+  try {
+    if (!('weekdays' in obj)) throw new Error('missing "weekdays"');
+    if (!('weekends' in obj)) throw new Error('missing "weekends"');
+    const weekdays = parseWindow(obj.weekdays, 'weekdays');
+    const weekends = parseWindow(obj.weekends, 'weekends');
+    return { state: 'set', file, weekdays, weekends };
+  } catch (e) {
+    return { state: 'invalid', file, why: e.message };
+  }
+}
+
+function inHoursWindow(rule, minutes) {
+  if (rule.any) return true;
+  if (rule.start < rule.end) return minutes >= rule.start && minutes < rule.end;
+  return minutes >= rule.start || minutes < rule.end;
+}
+
+const describeHours = (p) => `weekdays ${p.weekdays.text}, weekends ${p.weekends.text} local`;
+
+/**
+ * Launch-hours policy from the machine setting. Returns { allowed, forced, weekend, line }.
+ * Weekday/weekend windows are read from the file; a missing file means no hours rule (and one
+ * line says so). Force bypasses hours ONLY and says so. An invalid file refuses even when forced.
  */
 export function launchHours(now = new Date(), env = process.env) {
-  const day = now.getDay();
-  const weekend = day === 0 || day === 6;
-  const hour = now.getHours();
-  const inWindow = weekend || hour >= 21 || hour < 7;
   const forceRaw = env.RUN_TESTS_FORCE_HOURS;
   const forced = forceRaw === '1' || forceRaw === 'true';
-  const forceLine = forced
-    ? `# suite hours: FORCED by RUN_TESTS_FORCE_HOURS=${forceRaw} at ${localStamp(now)} — bypasses launch hours ONLY; the suite lock and host guard still apply.`
-    : null;
-  if (forced) return { allowed: true, forced: true, weekend, line: forceLine };
+  const policy = readHoursPolicy(env);
+  if (policy.state === 'invalid') {
+    return {
+      allowed: false, forced: false, weekend: false,
+      line: `# suite hours: REFUSED — cannot use launch-hours file ${policy.file}: ${policy.why}; nothing was run.`,
+    };
+  }
+  if (policy.state === 'none') {
+    const line = forced
+      ? `# suite hours: no rule — ${policy.file} was not found, so there are no launch hours to bypass; RUN_TESTS_FORCE_HOURS=${forceRaw} changes nothing else.`
+      : `# suite hours: no rule — ${policy.file} was not found, so local full suites may launch at any time on this machine.`;
+    return { allowed: true, forced, weekend: false, line };
+  }
+  const day = now.getDay();
+  const weekend = day === 0 || day === 6;
+  const rule = weekend ? policy.weekends : policy.weekdays;
+  const inWindow = inHoursWindow(rule, now.getHours() * 60 + now.getMinutes());
+  if (forced) {
+    return {
+      allowed: true, forced: true, weekend,
+      line: `# suite hours: FORCED by RUN_TESTS_FORCE_HOURS=${forceRaw} at ${localStamp(now)} — bypasses launch hours ONLY (${describeHours(policy)} per ${policy.file}); the suite lock and host guard still apply.`,
+    };
+  }
   if (inWindow) return { allowed: true, forced: false, weekend, line: null };
   return {
     allowed: false, forced: false, weekend,
-    line: `# suite hours: REFUSED to launch a local full suite at ${localStamp(now)} — allowed weekdays 21:00–07:00 local and weekends anytime; set RUN_TESTS_FORCE_HOURS=1 to bypass launch hours only (never the lock or host guard). Nothing was run.`,
+    line: `# suite hours: REFUSED to launch a local full suite at ${localStamp(now)} — allowed ${describeHours(policy)} (per ${policy.file}); set RUN_TESTS_FORCE_HOURS=1 to bypass launch hours only (never the lock or host guard). Nothing was run.`,
   };
 }
 

@@ -45,6 +45,8 @@ fs.mkdirSync(SCRATCH_ARTIFACTS);
 const SCRATCH_LOCK = path.join(SCRATCH_SW, 'suite-lock');
 const SCRATCH_LOAD = path.join(SCRATCH_SW, 'load');
 fs.writeFileSync(SCRATCH_LOAD, '0');
+const SCRATCH_HOURS = path.join(SCRATCH_SW, 'test-hours.json');
+fs.writeFileSync(SCRATCH_HOURS, JSON.stringify({ weekdays: { start: '21:00', end: '07:00' }, weekends: 'any' }));
 after(() => fs.rmSync(SCRATCH_SW, { recursive: true, force: true }));
 
 function cleanEnv(extra) {
@@ -55,6 +57,7 @@ function cleanEnv(extra) {
     // #1588 slice 1 — hermetic local full-suite launch gate for fixture watches/runs.
     RUN_TESTS_SUITE_LOCK_DIR: SCRATCH_LOCK,
     RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_HOURS_FILE: SCRATCH_HOURS,
     RUN_TESTS_LOAD_PROBE: SCRATCH_LOAD,
     RUN_TESTS_LOAD_CEILING: '100',
     ...extra,
@@ -65,6 +68,8 @@ function cleanEnv(extra) {
   delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
   delete env.RUN_TESTS_SUITE_TOKEN;
   delete env.RUN_TESTS_FORCE_HOURS;
+  delete env.RUN_TESTS_HOURS_FILE;
+  env.RUN_TESTS_HOURS_FILE = SCRATCH_HOURS;
   return env;
 }
 

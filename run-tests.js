@@ -43,10 +43,11 @@
  * defect. A growing list is the check being switched off quietly.
  *
  * #1588 slice 1 — this local full browser-lane entrypoint obeys the same
- * host-wide full-suite launch gate as scripts/run-tests.sh: launch hours
- * (weekdays 21:00–07:00 local, weekends anytime; RUN_TESTS_FORCE_HOURS=1
- * bypasses hours only) and the one atomic host-wide lock. CI is unchanged and
- * skips both. A live ancestor run's lock is inherited (no double-acquire) when
+ * host-wide full-suite launch gate as scripts/run-tests.sh: launch hours from
+ * the per-machine setting ~/.config/manyhands/test-hours.json (no file means
+ * no rule; RUN_TESTS_FORCE_HOURS=1 bypasses hours only) and the one atomic
+ * host-wide lock. CI is unchanged and skips both. A live ancestor run's lock is
+ * inherited (no double-acquire) when
  * this entrypoint is nested inside a wrapper. Global `node --test` immutability
  * at RUNTIME is NOT locked — only launch. The lock is released only after
  * Chromium (and any browser descendants) are closed and verified gone.
