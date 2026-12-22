@@ -140,9 +140,10 @@ const NUMS = [...Array.from({ length: 399 }, (_, i) => i + 1), ...Array.from({ l
 const TOMB = new Set(NUMS.filter((n) => n >= 560 && n % 5 !== 0));   // 560..600: only multiples of 5 stay live (9 posts)
 
 test('#2379 W1 — board/status and ?limit=N give the newest live posts without sorting every post, over a sparse, redacted top', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)' }, async (t) => {
-  const exec = await startExecutor({ store: tmpStore('bsw-2379-'), datasetId: DSID, create: true });
+  const store = tmpStore('bsw-2379-');
+  const exec = await startExecutor({ store, datasetId: DSID, create: true });
   const proxy = await startRecordingProxy(exec.baseUrl);
-  t.after(async () => { await proxy.stop(); await killExecutor(exec); });
+  t.after(async () => { await proxy.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); });   // after the executor has exited
   const gc = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: DSID });
   const at = (n) => new Date(Date.UTC(2026, 5, 1) + n * 60000).toISOString();
   for (const n of NUMS) {
@@ -178,9 +179,10 @@ test('#2379 W1 — board/status and ?limit=N give the newest live posts without 
 });
 
 test('#2379 W2 — a top too sparse for the widest window falls back to the full sort and still answers right', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)' }, async (t) => {
-  const exec = await startExecutor({ store: tmpStore('bsw2-2379-'), datasetId: DSID, create: true });
+  const store = tmpStore('bsw2-2379-');
+  const exec = await startExecutor({ store, datasetId: DSID, create: true });
   const proxy = await startRecordingProxy(exec.baseUrl);
-  t.after(async () => { await proxy.stop(); await killExecutor(exec); });
+  t.after(async () => { await proxy.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); });   // after the executor has exited
   const gc = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: DSID });
   const nums = [1, 2, 3, 4, 5, 5001, 5002, 5003, 5004, 5005];   // 4,995 missing numbers between: wider than the 3,200 cap
   const at = (n) => new Date(Date.UTC(2026, 5, 1) + n * 60000).toISOString();
