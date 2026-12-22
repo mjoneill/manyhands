@@ -555,6 +555,16 @@ function buildMcpServer() {
       console.warn(`[#410 register] REJECTED seatId=${seatId}: no session bound to this request`);
       return { ok: false, reason: 'no-session' };
     }
+    // #2530 item 2 — a session registers only its OWN seat's lanes. The lane id names a seat (`s`, or `s.<lane>`) and so
+    // does `author`; registering supersedes whoever held the lane, and the lane's replay goes to the new holder. A session
+    // bound to a key may name only that key's seat; a session with no key may not name a seat that has a key.
+    const laneOf = (s) => seatId === s || seatId.startsWith(`${s}.`) || author === s;
+    const boundSeat = sessionMeta.get(sessionId)?.seat ?? null;
+    if (boundSeat ? !(seatId === boundSeat || seatId.startsWith(`${boundSeat}.`)) || (author !== undefined && author !== boundSeat)
+      : [...seatCredentials().seats.keys()].some(laneOf)) {
+      console.warn(`[#2530 register] REJECTED seatId=${seatId} author=${author ?? '(none)'} sid=${sessionId}: ${boundSeat ? `this session holds ${boundSeat}'s key` : 'no key, and that seat has one'}`);
+      return { ok: false, reason: boundSeat ? 'not-your-seat' : 'key-required' };
+    }
     const result = seatRegistry.register({ seatId, sessionId, author, surfaces });
     if (!result.ok) {
       console.warn(`[#410 register] REJECTED seatId=${seatId} sid=${sessionId}: ${result.reason} (heldBy=${result.heldBy ?? '-'})`);
