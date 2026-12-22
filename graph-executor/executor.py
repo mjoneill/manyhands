@@ -1646,6 +1646,13 @@ def make_handler(ex):
                 if not op:
                     ex.log(None, 'update', 'REFUSED-NO-OPID', 0, sha)
                     return self._send(400, {'error': 'x-op-id header required'})
+                # #2527 BEFORE the parser, as /query: SERVICE or LOAD would make this executor call out of the machine, and an
+                # update nested or chained past what the stack survives kills the process. No token limit here: real writes
+                # are large, and the body limit above already bounds them.
+                refused = sparql_scan.refusal(body, nbytes=len(raw), update=True)
+                if refused:
+                    ex.log(op, 'update', 'REFUSED-' + refused[0], (time.perf_counter() - t0) * 1000, sha)
+                    return self._send(400, {'error': refused[0], 'applied': False, 'reason': refused[1] + ' (#2527)'})
                 declared = self.headers.get_all(PROTOCOL_HEADER) or []
                 try:
                     rec = ex.update(body, op, self.headers.get('x-epoch'), protocol=declared, if_revision=self.headers.get('x-if-write-revision'))
