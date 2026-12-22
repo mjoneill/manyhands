@@ -160,6 +160,10 @@ rcfile=$(mktemp "${TMPDIR:-/tmp}/run-tests-rc.XXXXXX")
 pidfile=$(mktemp "${TMPDIR:-/tmp}/run-tests-pid.XXXXXX")
 RUN_TESTS_PIDFILE=$pidfile
 export RUN_TESTS_PIDFILE
+
+# #2539: a test server on a graph store has no backups folder, so two minutes after it starts it would post a warning
+# into its own scratch board, and a slow test that counts posts would count one too many. Its own tests set the folder.
+export SCRUM_BACKUP_WATCH_DIR=off
 # The trap only RECORDS the signal. All the work (wait for node's pid, forward, wait, clean up) runs in the main flow,
 # outside the trap: a handler that ran commands could fire before `pipeline=$!` was assigned, and in that window the
 # shell was seen to stall inside the handler (#1672 RJ: SIGTERM 30 ms after start hung the run in 2 of 80 tries). With a
