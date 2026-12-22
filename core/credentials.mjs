@@ -183,13 +183,23 @@ export function authDecision({ binding, mode, need }) {
  * relay is a real act — #125's criterion 4b, the way conversation_post already
  * records it); a missing one is filled. Not called in `observe`.
  */
+// #2530 item 1 — EVERY writer field the body carries is the key's seat. This used to rewrite one field (`author` when the
+// body had one, else `by`), so a body carrying both kept a typed `by`, and a blocker's recordedBy/openedBy are stamped
+// from `by`: one key could record a review clear or a deploy yes as another seat's. The typed name is kept once, as
+// onBehalfOf (`author`'s when both differ, as before).
+const WRITER_FIELDS = ['author', 'by'];
 export function assertActor(body, seat) {
   if (!seat || !body || typeof body !== 'object' || Array.isArray(body)) return body;
-  const field = Object.prototype.hasOwnProperty.call(body, 'author') ? 'author' : 'by';
-  const declared = body[field];
-  if (declared === seat) return body;
-  if (typeof declared === 'string' && declared.length > 0) return { ...body, [field]: seat, onBehalfOf: declared };
-  return { ...body, [field]: seat };
+  const present = WRITER_FIELDS.filter((f) => Object.prototype.hasOwnProperty.call(body, f));
+  if (present.length === 0) return { ...body, by: seat };
+  let out = body, declared = null;
+  for (const f of present) {
+    if (body[f] === seat) continue;
+    if (declared === null && typeof body[f] === 'string' && body[f].length > 0) declared = body[f];
+    out = { ...out, [f]: seat };
+  }
+  if (out === body) return body;
+  return declared === null ? out : { ...out, onBehalfOf: declared };
 }
 
 /**
