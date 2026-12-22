@@ -14,9 +14,12 @@
  *   T5  waiters with time left send their own query after the leader warms the model (the leader vector is private);
  *       waiters whose deadlines pass never send an abandoned query
  *   T6  once warm, concurrent searches stay concurrent
+ *   T7  a warm flag after the model unloaded: two callers with different budgets, the older attempt stays alive
+ *   T8  a refused leader (400) does not fail a waiter with time left; the waiter sends its own request
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 
@@ -260,4 +263,98 @@ test('T6 once warm, concurrent searches still run concurrently', async () => {
     assert.equal(b.top.shortId, 3);
     assert.equal(emb.st.maxActive, 2, 'both warm queries were in flight at the same time');
   } finally { await srv.stop(); await emb.stop(); }
+});
+
+// ── T7/T8 exercise embedTexts directly, with different caller budgets: the REST route fixes one budget per
+// server, so these pull the embed block out of server.js the way the review did.
+const SERVER_SRC = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+function embedTextsFor(url, { timeoutMs = 4000, backgroundTimeoutMs = 4000 } = {}) {
+  const a = SERVER_SRC.indexOf('let _embedWarm = false;');
+  const b = SERVER_SRC.indexOf('// #898 — a graph call at or above this wall time');
+  assert.ok(a > 0 && b > a, 'embedTexts block found in server.js');
+  return new Function('SEARCH_EMBED_URL', 'SEARCH_EMBED_MODEL', 'SEARCH_EMBED_TIMEOUT_MS', 'SEARCH_EMBED_BACKGROUND_TIMEOUT_MS',
+    `${SERVER_SRC.slice(a, b)}\nreturn embedTexts;`)(url, 'fake', timeoutMs, backgroundTimeoutMs);
+}
+const settled = (p) => p.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error: error.message }));
+// One shared load, owned by the first request that arrived; a disconnect of that owner cancels the load.
+async function ownerLoadEmbedder({ loadMs = 900 } = {}) {
+  const st = { calls: 0, loads: 0, cancelled: 0, loaded: false, inputs: [], refuse: null };
+  let queue = [];
+  let loading = null;
+  const pump = () => {
+    if (st.loaded) { for (const x of queue.splice(0)) x.answer(); return; }
+    if (loading || !queue.length) return;
+    const owner = queue[0];
+    st.loads += 1;
+    loading = { owner, timer: setTimeout(() => { loading = null; st.loaded = true; pump(); }, loadMs) };
+  };
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      st.calls += 1;
+      const input = JSON.parse(raw).input;
+      st.inputs.push(input);
+      const waiter = { answer: () => {
+        if (st.refuse && st.refuse(input)) { res.statusCode = 400; res.end('{}'); return; }
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ embeddings: input.map(() => [1]) }));
+      } };
+      res.on('close', () => {
+        if (res.writableEnded) return;
+        queue = queue.filter((x) => x !== waiter);
+        if (loading?.owner === waiter) { clearTimeout(loading.timer); loading = null; st.cancelled += 1; pump(); }
+      });
+      queue.push(waiter);
+      pump();
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    st,
+    url: `http://127.0.0.1:${server.address().port}/api/embed`,
+    unload: () => { st.loaded = false; loading = null; },
+    stop: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
+  };
+}
+
+test('T7 after the model unloads, the caller that started first keeps its load when two callers time out', async () => {
+  const emb = await ownerLoadEmbedder({ loadMs: 900 });
+  const embed = embedTextsFor(emb.url);
+  try {
+    await embed(['warm up'], { timeoutMs: 2000 });
+    emb.unload();
+    emb.st.loads = 0; emb.st.cancelled = 0;
+    const a = settled(embed(['first'], { timeoutMs: 700 }));
+    await sleep(100);
+    const b = settled(embed(['second'], { timeoutMs: 300 }));
+    const rb = await b;
+    assert.equal(rb.ok, false);
+    assert.match(rb.error, /embedder timed out after 300 ms/);
+    const ra = await a;   // A times out later; its request started first and must stay alive
+    assert.equal(ra.ok, false);
+    assert.match(ra.error, /embedder timed out after 700 ms/);
+    await until(() => emb.st.loaded, 3000);
+    assert.equal(emb.st.loads, 1, 'one load started');
+    assert.equal(emb.st.cancelled, 0, 'the oldest request was not cancelled');
+    const third = await embed(['third'], { timeoutMs: 500 });
+    assert.ok(Array.isArray(third) && third.length === 1, 'the next search uses the loaded model');
+  } finally { await emb.stop(); }
+});
+
+test('T8 a refused leader does not fail a waiter with time left; the waiter sends its own request and is answered', async () => {
+  const emb = await ownerLoadEmbedder({ loadMs: 300 });
+  const embed = embedTextsFor(emb.url);
+  emb.st.refuse = (input) => input.includes('BAD');
+  try {
+    const leader = settled(embed(['q', 'BAD'], { timeoutMs: 2000 }));
+    await sleep(30);
+    const waiter = settled(embed(['a good question'], { timeoutMs: 2000 }));
+    const l = await leader;
+    assert.equal(l.ok, false);
+    assert.match(l.error, /embedder answered 400/);
+    const w = await waiter;
+    assert.equal(w.ok, true, JSON.stringify(w));
+    assert.deepEqual(w.value, [[1]]);
+  } finally { await emb.stop(); }
 });

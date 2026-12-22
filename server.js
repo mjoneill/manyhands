@@ -1745,7 +1745,8 @@ async function loadSearchModule() {
 // loads once. A request that succeeded marks the embedder warm and ordinary concurrent calls flow as before.
 // Ownership of the single attempt is released on success, failure, and its background deadline.
 let _embedWarm = false;
-let _embedBackground = null;   // { outcome: Promise<{ ok: true, value } | { ok: false, error }> }
+let _embedBackground = null;   // { request, outcome: Promise<{ ok: true, value } | { ok: false, error }> }
+let _embedSeq = 0;             // which request started first, so a timeout keeps the oldest attempt alive
 const _embedSettled = (promise) => promise.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
 function _startEmbedRequest(texts) {
   const ctrl = new AbortController();
@@ -1771,7 +1772,7 @@ function _startEmbedRequest(texts) {
     if (!Array.isArray(j.embeddings) || j.embeddings.length !== texts.length) throw new Error('embedder returned the wrong number of vectors');
     return j.embeddings;
   })().finally(() => clearTimeout(timer));
-  return { promise, abort: () => ctrl.abort() };
+  return { seq: ++_embedSeq, promise, abort: () => ctrl.abort() };
 }
 function _waitEmbedOutcome(outcomePromise, ms) {
   let timer;
@@ -1779,7 +1780,7 @@ function _waitEmbedOutcome(outcomePromise, ms) {
   return Promise.race([outcomePromise, late]).finally(() => clearTimeout(timer));
 }
 function _trackEmbedFlight(request) {
-  const flight = { outcome: _embedSettled(request.promise) };
+  const flight = { request, outcome: _embedSettled(request.promise) };
   _embedBackground = flight;
   flight.outcome.then((o) => {
     if (_embedBackground === flight) _embedBackground = null;
@@ -1798,20 +1799,27 @@ async function embedTexts(texts, { timeoutMs = SEARCH_EMBED_TIMEOUT_MS, refresh 
   const timedOut = () => new Error(`embedder timed out after ${budget} ms on a batch of ${batch.length} text(s), ${batch.reduce((n, t) => n + t.length, 0)} chars`);
   for (;;) {
     if (_embedBackground) {
+      const flight = _embedBackground;
       const ms = deadline - Date.now();
       if (ms <= 0) throw timedOut();
-      const outcome = await _waitEmbedOutcome(_embedBackground.outcome, ms);
+      const outcome = await _waitEmbedOutcome(flight.outcome, ms);
       if (!outcome) throw timedOut();
-      if (!outcome.ok) throw outcome.error;
-      if (refresh) {
-        // The caller that held the leader awaits the same result and, on this tick, writes its batch to the index;
-        // yield one event-loop turn so a follower re-plans against the new rows and sends only its own query.
-        await new Promise((r) => setImmediate(r));
+      if (outcome.ok) {
+        if (refresh) {
+          // The caller that held the leader awaits the same result and, on this tick, writes its batch to the index;
+          // yield one event-loop turn so a follower re-plans against the new rows and sends only its own query.
+          await new Promise((r) => setImmediate(r));
+        }
+        const next = refresh ? refresh() : null;
+        if (Array.isArray(next)) batch = next;
+        continue;   // a load has finished; the embedder is warm now — send this caller's own batch
       }
-      const next = refresh ? refresh() : null;
-      if (Array.isArray(next)) batch = next;
-      continue;   // a load has finished; the embedder is warm now — send this caller's own batch
+      // The leader's refusal was about its own texts (a 400 batch, say), not about ours: go round the loop with
+      // time left and send our own request. With our time up, this times out like any other caller.
+      if (_embedBackground === flight) _embedBackground = null;
+      continue;
     }
+    if (deadline - Date.now() <= 0) throw timedOut();
     const request = _startEmbedRequest(batch);
     if (!_embedWarm) {
       const flight = _trackEmbedFlight(request);   // the one cold-start attempt
@@ -1827,8 +1835,14 @@ async function embedTexts(texts, { timeoutMs = SEARCH_EMBED_TIMEOUT_MS, refresh 
       return outcome.value;
     }
     _embedWarm = false;
-    if (!_embedBackground) _trackEmbedFlight(request);
-    else request.abort();   // another attempt already holds the single background slot
+    const held = _embedBackground;
+    if (!held) _trackEmbedFlight(request);
+    else if (request.seq < held.request.seq) {
+      // Two requests have timed out and the model load belongs to whichever started first: keep that one and
+      // stop the later attempt (a stale warm flag after the model unloaded is the everyday case).
+      held.request.abort();
+      _trackEmbedFlight(request);
+    } else request.abort();
     throw timedOut();
   }
 }
