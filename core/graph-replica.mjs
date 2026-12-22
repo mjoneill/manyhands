@@ -19,6 +19,7 @@
  */
 
 import oxigraph from 'oxigraph';
+import { sparqlRefusal } from './sparql-scan.mjs';
 import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
 import { REL_TYPES, MENTIONS_CARD, POST_MENTIONS_CARD, columnIri } from './jsonld.mjs';
@@ -2663,9 +2664,14 @@ export function prepareGraphQuery(sparql, { limit, vocabulary = GRAPH_VOCABULARY
   // executor's own /query, which is NOT confined to the public dataset), so it can reach the bookkeeping graph the public
   // read path keeps out of reach. Checked on the literal- and IRI-stripped text like the keyword check above; the lookbehind
   // / lookahead keep a prefixed name (`ex:service`, `service:x`) or a variable (`?service`) from being read as the keyword.
-  if (/(?<![:\w?$-])SERVICE(?![:\w-])/i.test(withoutLiterals)) {
+  // #2527 — read by a TOKENIZER, not on the regex-stripped text: `<[^>]*>` read `FILTER(1 < 2) SERVICE <x>` as one IRI and
+  // hid the keyword, and so did a quote inside a `#` comment. The same scan refuses a query too deep, too long or too large
+  // for the parser before it reaches it (the executor applies the same rule from its Python twin).
+  const refused = sparqlRefusal(sparql);
+  if (refused?.code === 'SERVICE_REFUSED') {
     throw Object.assign(new Error('graph_query refuses SERVICE: a query is answered from this store alone, never forwarded to another endpoint. Rewrite it without a SERVICE clause.'), { code: 'SERVICE_REFUSED' });
   }
+  if (refused) throw Object.assign(new Error(`graph_query refuses this query before parsing it: ${refused.reason}.`), { code: refused.code });
 
   // #885 — REFUSE AN UNBOUNDED PROPERTY PATH, BEFORE IT RUNS.
   //

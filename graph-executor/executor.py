@@ -17,6 +17,7 @@ usage: python executor.py --store DIR --port N --dataset-id ID [--create] [--log
 import argparse, hashlib, json, os, re, sys, threading, time, urllib.parse, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import pyoxigraph as px
+import sparql_scan   # #2527 the pre-parse scan (beside this file; the twin of core/sparql-scan.mjs)
 
 NS = 'urn:ex:'
 DATASET = px.NamedNode(NS + 'dataset')
@@ -1569,8 +1570,28 @@ def make_handler(ex):
                              'If it is reached by another local name, list it in SCRUM_ALLOWED_HOSTS (comma-separated). (#2243, #1338)'})
             return True
 
+        def _browser_refused(self, drain=False):
+            """#2527 True when a BROWSER sent this request; the 403 is already sent. No page of ours talks to the executor
+            (the board reads it through REST), and our own callers (Node's fetch and http, Python) send neither header: a
+            browser always sends Sec-Fetch-Site, and Origin on any cross-origin POST, including a no-preflight text/plain
+            one. So either header means a page, of any site, and the request is refused before its body is read."""
+            if self.headers.get('origin') is None and self.headers.get('sec-fetch-site') is None:
+                return False
+            if drain:
+                try:
+                    n = int(self.headers.get('content-length', 0) or 0)
+                except ValueError:
+                    n = 0
+                if 0 < n <= 16 * 1024 * 1024:
+                    self.rfile.read(n)
+            ex.log(None, self.path.split('?')[0].lstrip('/') or 'root', 'REFUSED-BROWSER', 0, '-')
+            self.close_connection = True
+            self._send(403, {'error': 'BROWSER_REFUSED', 'reason': 'the executor answers this machine\'s programs, never a web page: '
+                             'a request carrying Origin or Sec-Fetch-Site came from a browser. (#2527)'})
+            return True
+
         def do_GET(self):
-            if self._host_refused():
+            if self._host_refused() or self._browser_refused():
                 return
             if self.path == '/health':
                 return self._send(200, ex.health())
@@ -1583,7 +1604,7 @@ def make_handler(ex):
             self._send(404, {'error': 'not found'})
 
         def do_POST(self):
-            if self._host_refused(drain=True):   # #2243 before the body is parsed or anything is run
+            if self._host_refused(drain=True) or self._browser_refused(drain=True):   # #2243, #2527 before the body is parsed or anything is run
                 return
             t0 = time.perf_counter()
             try:
@@ -1603,6 +1624,17 @@ def make_handler(ex):
                                         'reason': f'an /update body may be at most {UPDATE_BODY_LIMIT_BYTES} bytes; this one is {n}. '
                                                   'Nothing was applied. Send it in smaller updates (#2397: a body past the limit can '
                                                   'recurse past the request thread\'s stack and kill the executor).'})
+            if self.path in ('/query', '/query?dataset=public') and n > sparql_scan.MAX_BYTES:   # #2527 refused before it is read
+                left = n if n <= UPDATE_TOO_LARGE_DRAIN_MAX else 0
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1024 * 1024))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+                ex.log(self.headers.get('x-op-id'), 'query', 'REFUSED-TOO-LARGE', (time.perf_counter() - t0) * 1000, '-')
+                self.close_connection = True
+                return self._send(413, {'error': 'QUERY_TOO_LARGE', 'limitBytes': sparql_scan.MAX_BYTES, 'bytes': n,
+                                        'reason': f'a /query body may be at most {sparql_scan.MAX_BYTES} bytes; this one is {n} (#2527)'})
             raw = self.rfile.read(n)
             sha = hashlib.sha256(raw).hexdigest()
             body = raw.decode()
@@ -1668,6 +1700,12 @@ def make_handler(ex):
                 ex.log(op, 'checkpoint', 'OK', (time.perf_counter() - t0) * 1000, sha)
                 return self._send(200, cp)
             if self.path in ('/query', '/query?dataset=public'):
+                # #2527 BEFORE the parser: a query nested or chained past what its stack survives kills the process (measured:
+                # braces 100k deep), and SERVICE makes this executor call out of the machine. Both refused here, never parsed.
+                refused = sparql_scan.refusal(body, nbytes=len(raw))
+                if refused:
+                    ex.log(op, 'query', 'REFUSED-' + refused[0], (time.perf_counter() - t0) * 1000, sha)
+                    return self._send(400, {'error': refused[0], 'reason': refused[1] + ' (#2527)'})
                 try:
                     out = ex.query(body, public=self.path == '/query?dataset=public')
                 except Exception as e:
