@@ -142,3 +142,28 @@ test('#2530 item 1 W6c in observe mode too, a moot clear of an anyoneBut blocker
   assert.equal(c.status, 400, `a clearing with no writer cannot be checked against "anyone but", so it is refused (${c.status} ${c.text.slice(0, 160)})`);
   assert.equal((await call('tok-bo', 'GET', `/api/cards/${made.body.id}`)).body.blockers[0].status, 'open', 'and the wait is still open');
 });
+
+// The same missing writer, the rest of the card write (found in audit of 1875d41a): the Done guard's mover and the
+// Done-move stamps read `patch.by`, which a body carrying only `author` left empty.
+for (const [label, extra] of [['`author` naming the builder', { author: 'bo' }], ['`author` naming another seat', { author: 'ada' }]]) {
+  test(`#2530 item 1 W7 with keys required, the seat that cleared its own review cannot then move the card to Done: ${label}`, async (t) => {
+    const { call } = await serve(t);
+    const m = await call('tok-bo', 'POST', '/api/cards', { title: 'x', description: 'x', by: 'bo', blockers: [{ person: 'bo', kind: 'review', status: 'open', note: 'n' }] });
+    assert.equal(m.status, 201, m.text.slice(0, 200));
+    const v = async () => (await call('tok-bo', 'GET', `/api/cards/${m.body.id}`)).body.version;
+    const c1 = await call('tok-bo', 'PATCH', `/api/cards/${m.body.id}`, { ifVersion: await v(), by: 'bo', blockers: [{ person: 'bo', kind: 'review', status: 'cleared', object: '1cf677d06f5294e1c75affd4c45ddccd48dafa7a', note: 'n' }] });
+    assert.equal(c1.status, 200, `precondition: bo records the review clear (${c1.status} ${c1.text.slice(0, 160)})`);
+    const d = await call('tok-bo', 'PATCH', `/api/cards/${m.body.id}`, { ifVersion: await v(), ...extra, column: 'done' });
+    assert.equal(d.status, 409, `the Done move by the seat that cleared its own review is refused, as it is with \`by: bo\` (${d.status} ${d.text.slice(0, 160)})`);
+  });
+}
+
+test('#2530 item 1 W8 with keys required, a Done move\'s doneWithout stamp names the key\'s seat, not a typed `author`', async (t) => {
+  const { call } = await serve(t);
+  const m = await call('tok-bo', 'POST', '/api/cards', { title: 'x', description: 'x', by: 'bo', type: 'task' });
+  assert.equal(m.status, 201, m.text.slice(0, 200));
+  const d = await call('tok-cleo', 'PATCH', `/api/cards/${m.body.id}`, { ifVersion: m.body.version, author: 'ada', column: 'done', doneWithout: { demonstration: 'nothing to show' } });
+  assert.equal(d.status, 200, `the Done move answers (${d.status} ${d.text.slice(0, 200)})`);
+  const back = (await call('tok-cleo', 'GET', `/api/cards/${m.body.id}`)).body;
+  assert.equal(back.doneWithout?.recordedBy, 'cleo', `the stamp names cleo, whose key moved it, not ${JSON.stringify(back.doneWithout?.recordedBy)}`);
+});

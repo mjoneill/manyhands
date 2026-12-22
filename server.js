@@ -12866,6 +12866,10 @@ async function handleUpdateCard(req, res, idOrShortId) {
   try {
     const raw = await readBody(req);
     const patch = JSON.parse(raw);
+    // #2530 item 1 — ONE writer for the whole card write. With keys required it is the key's seat, whatever the body
+    // names: a body carrying only `author` used to leave `patch.by` empty, and every reader of it below (the blocker
+    // records, the Done guard's mover, the doneWithout / regression stamps, the nudge and the event's writer) got no writer.
+    if (req.auth?.enforced && req.auth.seat && patch && typeof patch === 'object' && !Array.isArray(patch)) patch.by = req.auth.seat;
     // #844 — the stored relationships are needed to tell an ECHO of a derived
     // type from an ASSERTION of one.
     const _existing = (() => {
@@ -13220,10 +13224,9 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // #2112 slice 3 — after the fields and the upserts, so it sees the blockers this write composed,
       // and before anything is written, so a refusal leaves the card as it was.
       if (patch.blockers !== undefined || patch.blockersUpsert !== undefined) {
-        // #2530 item 1 — with keys required the writer is the key's seat, whatever the body names (a body carrying only
-        // `author` used to reach here with no `by`, and the anyoneBut check below was skipped).
+        // #2530 item 1 — `patch.by` is the key's seat when keys are required (set where the body is parsed).
         const blockerError = finishBlockerRecords(data, card.blockers, prevBlockers,
-          req.auth?.enforced && req.auth.seat ? req.auth.seat : (typeof patch.by === 'string' && patch.by ? patch.by : null));
+          typeof patch.by === 'string' && patch.by ? patch.by : null);
         if (blockerError) return { blockerError };
         const roster = currentRoster(data);
         waitAsks = humanWaitsOpened(card.blockers, prevBlockers, roster).map((b) => waitAskPost(card, b, roster));
