@@ -160,6 +160,38 @@
           "at": "2026-12-22T16:01:42.651Z"
         }
       }
+    },
+    {
+      "file": "tests/recall-claims-cache-2568.test.mjs",
+      "rows": [
+        "#2568 K1 two posts in a row with no new extraction cost ONE claims read"
+      ],
+      "cards": {
+        "#2568 K1 two posts in a row with no new extraction cost ONE claims read": 2568
+      },
+      "proven": {
+        "#2568 K1 two posts in a row with no new extraction cost ONE claims read": {
+          "red": "501cd65ce7c3b53b07aa8207cfbd6a8b5fd66e65",
+          "green": "6827e4bbe9f806dbf4586ad5128300158547832e",
+          "at": "2026-12-22T23:19:48.800Z"
+        }
+      }
+    },
+    {
+      "file": "tests/search-warmup-2538.test.mjs",
+      "rows": [
+        "T1 caller timeout on a cold load does not abort it; the next search uses the warm model"
+      ],
+      "cards": {
+        "T1 caller timeout on a cold load does not abort it; the next search uses the warm model": 2538
+      },
+      "proven": {
+        "T1 caller timeout on a cold load does not abort it; the next search uses the warm model": {
+          "red": "963e36c16d4a1f30c10e6651e349bcbd3ebff670",
+          "green": "87800cf557fc553fa9da9880bfee5b49ace5c0dc",
+          "at": "2026-12-22T23:19:51.005Z"
+        }
+      }
     }
   ]
 }
