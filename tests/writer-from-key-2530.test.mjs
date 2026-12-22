@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hashToken } from '../core/credentials.mjs';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
+import { readEvents } from '../core/event-log.mjs';
 
 async function serve(t) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'writer2530-'));
@@ -17,14 +18,17 @@ async function serve(t) {
   fs.writeFileSync(tokens, JSON.stringify({ seats: { ada: { credentials: [row('tok-ada')] }, bo: { credentials: [row('tok-bo')] }, cleo: { credentials: [row('tok-cleo')] } } }));
   const roster = path.join(d, 'roster.json');
   fs.writeFileSync(roster, JSON.stringify({ seats: { ada: { name: 'Ada', color: '#7cc4a0', kind: 'human' }, bo: { name: 'Bo', color: '#336699' }, cleo: { name: 'Cleo', color: '#993366' } } }));
-  const s = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_AUTH: 'required', SCRUM_SEAT_TOKENS: tokens, SCRUM_ROSTER_FILE: roster } });
+  const events = path.join(d, 'events');
+  const s = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_AUTH: 'required', SCRUM_SEAT_TOKENS: tokens, SCRUM_ROSTER_FILE: roster, SCRUM_EVENT_LOG_DIR: events } });
   t.after(async () => { await s.stop(); fs.rmSync(d, { recursive: true, force: true }); });
   const call = async (tok, method, url, body) => {
     const r = await fetch(s.baseUrl + url, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` }, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
     return { status: r.status, body: json, text };
   };
-  return { s, call };
+  /** The actor the event log recorded for the newest event about this entity id. */
+  const actorOf = (id, op) => { const rows = readEvents(events).filter((e) => JSON.stringify(e.entity ?? {}).includes(id) && (!op || e.op === op)); return rows.length ? rows[rows.length - 1].actor : undefined; };
+  return { s, call, actorOf };
 }
 
 test('#2530 item 1 W1 a blocker cleared by one key is recorded as cleared by that key, even when the body also names someone in `author`', async (t) => {
@@ -66,4 +70,44 @@ test('#2530 item 1 W0 assertActor rewrites every writer field the body carries, 
   assert.deepEqual(assertActor({ by: 'ada' }, 'cleo'), { by: 'cleo', onBehalfOf: 'ada' }, 'CONTROL: `by` alone, as before');
   assert.deepEqual(assertActor({ author: 'ada' }, 'cleo'), { author: 'cleo', onBehalfOf: 'ada' }, 'CONTROL: `author` alone, as before');
   assert.deepEqual(assertActor({ title: 't' }, 'cleo'), { title: 't', by: 'cleo' }, 'CONTROL: no writer field is filled as `by`, as before');
+});
+
+test('#2530 item 1 W2 a card created by one key records that key as its creator, whatever `createdBy` the body typed', async (t) => {
+  const { call, actorOf } = await serve(t);
+  const made = await call('tok-bo', 'POST', '/api/cards', { title: 'mine', description: 'x', createdBy: 'ada', by: 'bo', blockers: [{ person: 'ada', kind: 'review', status: 'open' }] });
+  assert.equal(made.status, 201, made.text.slice(0, 200));
+  assert.equal(made.body.createdBy, 'bo', `the card's creator is bo, whose key made it, not "${made.body.createdBy}"`);
+  assert.equal(made.body.blockers?.[0]?.openedBy, 'bo', `and a blocker it opens is opened by bo, not "${made.body.blockers?.[0]?.openedBy}"`);
+  assert.equal(actorOf(made.body.id, 'create'), 'bo', 'and the event log names bo as the writer');
+  // CONTROL: the key's own name typed as createdBy is kept as it is
+  const own = await call('tok-bo', 'POST', '/api/cards', { title: 'mine too', description: 'x', createdBy: 'bo' });
+  assert.equal(own.body.createdBy, 'bo', 'CONTROL: createdBy that names the key is unchanged');
+});
+
+test('#2530 item 1 W3 a page created by one key records that key as its creator', async (t) => {
+  const { call } = await serve(t);
+  const made = await call('tok-bo', 'POST', '/api/nodes', { title: 'a page', body: 'text', createdBy: 'ada' });
+  assert.ok(made.status === 201 || made.status === 200, `the page is created (${made.status} ${made.text.slice(0, 200)})`);
+  // the node route answers in schema.org shape: `creator` is the page's creator
+  const creator = made.body?.creator;
+  const who = typeof creator === 'string' ? creator : (creator?.identifier ?? creator?.['@id'] ?? JSON.stringify(creator));
+  assert.match(String(who), /\bbo$|^bo\b|\/bo$/, `the page's creator is bo, whose key made it, not ${JSON.stringify(creator)}`);
+});
+
+test('#2530 item 1 W4 a card deleted by one key is recorded as deleted by that key, whatever `?by=` said', async (t) => {
+  const { call, actorOf } = await serve(t);
+  const made = await call('tok-bo', 'POST', '/api/cards', { title: 'to go', description: 'x' });
+  assert.equal(made.status, 201);
+  const del = await call('tok-cleo', 'DELETE', `/api/cards/${made.body.id}?by=ada`);
+  assert.ok(del.status === 200 || del.status === 204, `the delete answers (${del.status} ${del.text.slice(0, 200)})`);
+  assert.equal(actorOf(made.body.id, 'delete'), 'cleo', `the delete is recorded as cleo's, whose key made it, not "${actorOf(made.body.id, 'delete')}"`);
+});
+
+test('#2530 item 1 W5 a decision recorded by one key names the key as the event\'s writer; `decidedBy` stays whose decision it is', { todo: 'the flag-ON (log-born) change feed also reports decidedBy as the writer; both paths must move together (#1561 PARITY pins them equal)' }, async (t) => {
+  const { call, actorOf } = await serve(t);
+  const made = await call('tok-cleo', 'POST', '/api/decisions', { statement: 'we do X', decidedBy: 'ada', constrains: ['x'], reopensIf: 'a test fails', by: 'cleo' });
+  assert.equal(made.status, 201, made.text.slice(0, 200));
+  const id = made.body.id;
+  assert.equal(made.body.decidedBy ?? made.body['scrum:decidedBy'], 'ada', 'CONTROL: the decision is still recorded as ada\'s (a relayed ruling), a field that grants nothing');
+  assert.equal(actorOf(id), 'cleo', `the event that recorded it names cleo, whose key wrote it, not "${actorOf(id)}"`);
 });

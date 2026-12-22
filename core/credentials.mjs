@@ -188,10 +188,15 @@ export function authDecision({ binding, mode, need }) {
 // from `by`: one key could record a review clear or a deploy yes as another seat's. The typed name is kept once, as
 // onBehalfOf (`author`'s when both differ, as before).
 const WRITER_FIELDS = ['author', 'by'];
-export function assertActor(body, seat) {
+// A route whose body names its writer in a field of its own (`createdBy` on a card or page create). Never a prefix match:
+// POST /api/kinds also carries `createdBy`, and there it is a verb label, not a person.
+export function writerFieldsFor(method, urlPath) {
+  return String(method).toUpperCase() === 'POST' && (urlPath === '/api/cards' || urlPath === '/api/nodes') ? ['createdBy'] : [];
+}
+export function assertActor(body, seat, { extra = [] } = {}) {
   if (!seat || !body || typeof body !== 'object' || Array.isArray(body)) return body;
-  const present = WRITER_FIELDS.filter((f) => Object.prototype.hasOwnProperty.call(body, f));
-  if (present.length === 0) return { ...body, by: seat };
+  const present = [...WRITER_FIELDS, ...extra].filter((f) => Object.prototype.hasOwnProperty.call(body, f));
+  if (!present.some((f) => WRITER_FIELDS.includes(f))) { const filled = { ...body, by: seat }; return present.length ? assertActor(filled, seat, { extra }) : filled; }
   let out = body, declared = null;
   for (const f of present) {
     if (body[f] === seat) continue;

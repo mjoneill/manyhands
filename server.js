@@ -137,7 +137,7 @@ import { writeSnapshot, readSnapshot, sweepSnapshotTemps, snapshotPaths } from '
 import { staleClaims, STALE_CLAIM_HOURS } from './core/stale-claims.mjs';   // #455
 import { readStoreMeter, meterLine, meterCeilings } from './core/store-meter.mjs';   // #1386
 import { roleShortening, roleExpiryRows } from './core/role-expiry.mjs';   // #1400
-import { loadCredentials, resolveBearer, authDecision, needFor, assertActor, credentialExpiryRows, lapsedCredentialSeats, readAuthMode } from './core/credentials.mjs';   // #1343
+import { loadCredentials, resolveBearer, authDecision, needFor, assertActor, writerFieldsFor, credentialExpiryRows, lapsedCredentialSeats, readAuthMode } from './core/credentials.mjs';   // #1343
 import { createWouldRefuseLog } from './core/would-refuse.mjs';   // #310
 import { isLogbornWriteRoute } from './core/graph-auth.mjs';   // #1561 launch — the unit's write routes need a key in observe too
 // #683 — the deafness cure's server half. REST owns the event log, so it owns
@@ -975,7 +975,7 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
         if (req.auth?.seat && raw) {
           try {
             const parsed = JSON.parse(raw);
-            const asserted = assertActor(parsed, req.auth.seat);
+            const asserted = assertActor(parsed, req.auth.seat, { extra: writerFieldsFor(req.method, (req.url || '').split('?')[0]) });   // #2530 item 1
             if (asserted !== parsed) {
               // #1413 B — a FILL (no actor field) is silent; only a non-empty
               // declared actor that differs from the seat is a mismatch.
@@ -13446,7 +13446,9 @@ async function handleDeleteCard(req, res, idOrShortId) {
   try {
     // #675 — a DELETE has no body by convention; the declared deleter rides
     // the query string. Optional, same trust model as every actor here.
-    const by = parseQuery(req.url).by || null;
+    // #2530 item 1 — under keys required the deleter is the key's seat; the typed `?by=` is kept only as who it was for.
+    const typedBy = parseQuery(req.url).by || null;
+    const by = req.auth?.enforced && req.auth.seat ? req.auth.seat : typedBy;
     const found = await withWriteLock(async () => {
       const data = readBoard();
       const idx = findCardIndex(data, idOrShortId);
