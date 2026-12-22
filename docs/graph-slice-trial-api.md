@@ -16,6 +16,7 @@ listed on #1559:
 | env | meaning |
 |---|---|
 | `SCRUM_GRAPH_EXECUTOR_URL` | `http://127.0.0.1:<port>` of the graph executor. Turns the slice on. |
+| `SCRUM_BACKUP_WATCH_DIR` | The folder your graph-store backups are written to. The server reads it every 10 minutes and posts to the commons when the newest good backup is over 5 hours old, or there is none. Unset, it posts that nobody is checking; `off` turns the check off. |
 | `SCRUM_GRAPH_DATASET_ID` | Expected dataset identity. A store holding another identity is refused (fencing). |
 | `SCRUM_TRIAL_EXECUTOR_STORE` | Optional. A store directory the server's own executor opens (and the trial controls below become available). The store must already carry its dataset marker. |
 | `SCRUM_TRIAL_EXECUTOR_LOG` | Optional. The executor's request log: `ts opId kind status ms sha256(body)` per request. |

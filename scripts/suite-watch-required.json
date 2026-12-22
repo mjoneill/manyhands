@@ -288,5 +288,6 @@
   "tests/knowledge-extraction-run-unread-images-2486.test.mjs",
   "tests/graph-executor-body-limit-2397.test.mjs",
   "tests/goal-clear-2466.test.mjs",
-  "tests/goal-command-2448.test.mjs"
+  "tests/goal-command-2448.test.mjs",
+  "tests/backup-age-watch-2539.test.mjs"
 ]

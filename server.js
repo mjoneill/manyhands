@@ -97,6 +97,7 @@ import * as READING from './core/knowledge-reading.mjs';   // #1894
 import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferProjection, createRecallHook, publicItem as recallPublicItem, RECALL_COUNTS_MEANS,
   POST_IRI as RECALL_POST_IRI, offerIri as recallOfferIri, offerIntention as recallOfferIntention, openIntention as recallOpenIntention, readIntention as recallReadIntention,
   offersQuery as recallOffersQuery, offersOfRows, RECALL_TERMS } from './core/knowledge-recall.mjs';   // #1689
+import { createBackupAgeWatch } from './core/backup-age-watch.mjs';   // #2539 — is there a recent backup of the graph store?
 import { createExecutorMeter, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
 import { postFeed, DiscoveryError } from './core/post-discovery.mjs';   // #1574 R3
 import { createReadGate } from './core/read-admission.mjs';   // #1574 A1–A5
@@ -1288,6 +1289,8 @@ const DEFAULT_COLUMNS = [
 const requestContext = new AsyncLocalStorage();
 /** #1570 — the executor-call meter (core/executor-meter.mjs); null when there is no executor. */
 let EXECUTOR_METER = null;
+/** #2539 — the backup-age check (core/backup-age-watch.mjs); null on a server with no graph store and no folder set. */
+let BACKUP_WATCH = null;
 /** #1570 — the ROUTE an executor call was made for, kept apart from requestContext so it covers the readiness checks that
  * run before a handler's own context exists, and changes nothing about how a request reads. */
 const meterRoute = new AsyncLocalStorage();
@@ -9142,6 +9145,8 @@ async function handleHealth(req, res) {
     // #1574 1b — successful board-document writes since this process booted (one per writeBoard). Monotonic, starts
     // at 0: the instrument for "exactly one document write" rows, and for #1617's write-load probes.
     documentWrites: _documentWrites,
+    // #2539 — the newest good backup of the graph store, read from the folder itself; null when there is no graph store
+    backups: BACKUP_WATCH ? BACKUP_WATCH.status() : null,
     // #1574 1b — pending announcement obligations (legacy and publisher). Above zero means: run
     // `scripts/announce-publisher.mjs --once` by hand, or the cards migration will discharge them.
     announcementsPending: _announcementsPending,
@@ -11126,7 +11131,8 @@ function waitAskPost(card, b, roster) {
 /**
  * #2151 (PO, 78b4767a: best-effort after the commit) — send a board post through the ordinary POST /api/conversations
  * handler, in a request context of its own, after the card write has landed. Not awaited by the write: a failed post
- * never costs the write, and is logged with the card so a loss is findable. The handler is the same one every post
+ * never costs the write, and is logged with the card so a loss is findable (it resolves true when the post was stored,
+ * false when it was not, for a caller that retries). The handler is the same one every post
  * takes, so the document path and the graph path (conversations unit on) both apply, with their checks.
  */
 function postAsBoardAfterWrite(payload, why) {
@@ -11137,8 +11143,8 @@ function postAsBoardAfterWrite(payload, why) {
   const res = { req, writeHead: (code) => { status = code; return res; }, setHeader() {}, end: (b) => { out = b == null ? '' : String(b); } };
   return Promise.resolve()
     .then(() => requestContext.run({ method: 'POST', shares: false, read: null }, () => handleCreateConversation(req, res)))
-    .then(() => { if (status !== 201 && status !== 200) console.error(`${why}: the post was not written (${status}): ${out.slice(0, 300)}`); })
-    .catch((e) => console.error(`${why}: the post was not written: ${e?.message ?? e}`));
+    .then(() => { const ok = status === 201 || status === 200; if (!ok) console.error(`${why}: the post was not written (${status}): ${out.slice(0, 300)}`); return ok; })
+    .catch((e) => { console.error(`${why}: the post was not written: ${e?.message ?? e}`); return false; });
 }
 
 /**
@@ -16706,6 +16712,14 @@ if (logbornUnitConfig(process.env, { sliceEnabled: GRAPH_SLICE.enabled }).enable
 // Like the log-born unit it refuses to start without the fenced graph slice: a
 // publisher-mode post would otherwise have nowhere to go. OFF ⇒ /publish writes
 // the post into the board document, as before the flag.
+// #2539 — a server with a graph store checks that its backups are recent, by reading SCRUM_BACKUP_WATCH_DIR itself, and posts
+// to the commons as `board` when they aren't. Unset is a warning too; `off` turns it off. The two *_MS names are test seams.
+if (process.env.SCRUM_GRAPH_EXECUTOR_URL || process.env.SCRUM_BACKUP_WATCH_DIR) {
+  BACKUP_WATCH = createBackupAgeWatch({ dir: process.env.SCRUM_BACKUP_WATCH_DIR, stateFile: path.join(DATA_DIR, 'backup-age-watch.json'),
+    post: (body, requestId) => postAsBoardAfterWrite({ author: 'board', body, requestId }, '#2539 backup check') });
+  const check = () => { BACKUP_WATCH.tick().catch((e) => console.error(`#2539 backup check failed: ${e?.message ?? e}`)); };
+  setTimeout(() => { check(); setInterval(check, Number(process.env.SCRUM_BACKUP_WATCH_EVERY_MS ?? 600_000)).unref(); }, Number(process.env.SCRUM_BACKUP_WATCH_FIRST_MS ?? 120_000)).unref();
+}
 // #1570 — measure what REST asks the executor and REST's own event-loop delay, one line a minute (core/executor-meter.mjs).
 // On by default wherever there is an executor; SCRUM_EXECUTOR_METER=0 turns it off. SIGUSR2 takes ONE bounded CPU profile
 // of this process in-process (no debugger port) into SCRUM_CPU_PROFILE_DIR (default: the OS temp dir).
