@@ -177,7 +177,7 @@ function generate(n, seed, target) {
   // language tags, numbers with dots, comments, and the glue between the last term and a SERVICE or LOAD. Random junk
   // would be syntax errors the engine never runs, and would prove nothing.
   const rnd = mulberry32(seed); const pick = (a) => a[Math.floor(rnd() * a.length)];
-  const TERM = ['?s', '?o', '$v', 'ex:s', 'ex:s.t', '<http://e/x>', '<http://e/\\u0070>', '<http://e/p\u00a0q>', 'ex:p\\#b', "ex:p\\'b", 'ex:p\\.b',
+  const TERM = ['?s', '?o', '$v', 'ex:s', 'ex:s.t', '<http://e/x>', '<http://e/\\u0070>', '<http://#e/o\\u0027>', '<http://e/#\\u0070x>', '<http://e/p\u00a0q>', 'ex:p\\#b', "ex:p\\'b", 'ex:p\\.b',
     '"a"', "'b'", '"a"@en', '"a"@en-gb', '"x\\"y"', '"""c"""', "'''d'''", '1', '1.5', '1e0', '-2', 'true', 'false', '"a"^^ex:t', '"a"^^<http://e/t>'];
   const PRED = ['ex:p', 'a', '<http://e/p>', 'ex:p\\#b', 'ex:p/ex:q', '^ex:p', 'ex:p|ex:q', 'ex:serviceType'];
   const VARP = ['?p', ...PRED];

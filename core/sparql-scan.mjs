@@ -64,6 +64,7 @@ function blankPass(s) {
       let j = i + 1;
       while (j < n && !IRI_BAD.test(s[j])) j += 1;
       if (j < n && s[j] === '>') { blank(i, j + 1); i = j + 1; continue; }   // an IRI
+      if (j < n && s[j] === '\\') escape = true;   // the engine may read on past an escape as ONE address (`<http://#e/o\u0027>`): refused
       out.push(c); i += 1; continue;                                         // the operator < (or <=)
     }
     if (c === '(' || c === '{' || c === '[') { depth += 1; if (depth > maxDepth) maxDepth = depth; }

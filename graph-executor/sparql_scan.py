@@ -77,6 +77,8 @@ def _blank_pass(s):
                 out.append(' ' * (j + 1 - i))
                 i = j + 1
                 continue
+            if j < n and s[j] == '\\':     # the engine may read on past an escape as ONE address: refused
+                escape = True
             out.append(c)                  # the operator < (or <=)
             i += 1
             continue

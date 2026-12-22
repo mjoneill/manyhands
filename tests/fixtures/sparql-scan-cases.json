@@ -293,6 +293,21 @@ null
 "SELECT * WHERE { ?s <http://e/p q> ?o }",
 false,
 null
+],
+[
+"SELECT * WHERE { ?s <http://#e/o\\u0027> ?o . SERVICE <http://x.test/> {} }",
+false,
+"QUERY_UNSCANNABLE"
+],
+[
+"INSERT DATA { <http://#e/s> <http://#e/p\\u0027> 1 }; LOAD <http://x.test/doc>",
+true,
+"QUERY_UNSCANNABLE"
+],
+[
+"SELECT * WHERE { ?s <http://e/a#b> ?o FILTER(?o < 3) }",
+false,
+null
 ]
 ]
 }
