@@ -19,6 +19,7 @@
  * What it does NOT do, and says in every report: it is a LEXICAL GUARD, NOT A PROOF. It cannot follow a date computed at run time or read from data, a date defined in another
  * file (an import is not followed), a date written as numbers (Date.UTC(2026, 8, 18), new Date(2026, 8, 18), an epoch literal), with a field list a field set by assignment or under a computed key, or a default argument that every caller overrides (so a fixed-then-fixed file may still be flagged). A clean report is not a clearance.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -338,4 +339,4 @@ function main(argv) {
   return code;
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('scan-fixed-dates-1696.mjs')) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));

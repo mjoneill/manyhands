@@ -24,10 +24,10 @@
  *
  * The decision is the pure function `decide`; everything with a side effect is in `tick`.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_MIN_INTERVAL_MS = 10 * 60 * 1000;
 const KEEP_RESTARTS = 50;
@@ -128,7 +128,7 @@ function parseArgs(argv) {
 
 const EXIT = { OK: 0, UNAVAILABLE: 3, 'DEGRADED-RESTART': 4, 'DEGRADED-HELD': 5 };
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   tick({ ...a, restart: commandRestart(a) }).then((r) => {

@@ -44,6 +44,7 @@
  * Print: the report lines (empty when every receiving seat came back)
  * Exit:  0 report produced (even if seats are named) · 2 unmeasured
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 
 const asSnapshot = (x, label) => {
@@ -163,7 +164,7 @@ export function formatRecheck({ returned, still, unmeasured, unboundStreams = 0 
   return lines.join('\n');
 }
 
-if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'recheck') {
+if (isMain(import.meta.url) && process.argv[2] === 'recheck') {
   // node scripts/deploy-seat-check.mjs recheck <before.json> <after.json> <restart-iso> <status-url> <window-s> [interval-s]
   const [beforePath, afterPath, restartAt, url, windowS = '300', intervalS = '10'] = process.argv.slice(3);
   try {
@@ -183,7 +184,7 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'rech
     process.stderr.write(`deploy-seat-check: ${e.message}\n`);
     process.exit(2);
   }
-} else if (import.meta.url === `file://${process.argv[1]}`) {
+} else if (isMain(import.meta.url)) {
   const [beforePath, afterPath, restartAt, settle = '0'] = process.argv.slice(2);
   try {
     const read = (p, label) => {

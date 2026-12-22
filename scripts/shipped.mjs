@@ -22,6 +22,7 @@
  * Exit: 0 on main and live · 1 on main, not live · 2 not on main · 3 unknown.
  * Output: one human line, or with --json {sha, onMain, live, inLive, fetchedAt, why?}.
  */
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,7 +137,7 @@ function parseArgs(argv) {
   return o;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   if (!o.sha) { process.stderr.write('usage: shipped.mjs <sha> [--repo dir] [--version-url url] [--json]\n'); process.exit(3); }
   const r = await shipped(o);

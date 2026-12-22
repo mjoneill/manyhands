@@ -42,6 +42,7 @@
  * fire on every deploy forever.
  */
 
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -295,7 +296,7 @@ export function render(result, { ignoreFile } = {}) {
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const api = process.env.SCRUM_API || 'http://localhost:3141';
   const ref = process.argv[2] || 'main';
   const ignoreFile = process.env.BOARD_LINT_IGNORE

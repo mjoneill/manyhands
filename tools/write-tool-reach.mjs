@@ -21,6 +21,7 @@
 //
 // It prints its own n. A run that mapped zero write tools, or could not map
 // one, is a FAILURE of the instrument, never a pass (#1162).
+import { isMain } from '../core/is-main.mjs';
 
 export const WRITE_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
@@ -218,7 +219,7 @@ export function formatReport(r) {
 }
 
 // CLI: node tools/write-tool-reach.mjs --mcp http://127.0.0.1:3001/mcp
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const { readFileSync } = await import('node:fs');
   const { fileURLToPath } = await import('node:url');
   const { dirname, join } = await import('node:path');

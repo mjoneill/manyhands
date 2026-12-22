@@ -33,6 +33,7 @@
 //       [--confine-reads <dir> [--read-also <path>]...] [--egress-port <p>]
 // prints the profile and runs nothing.
 
+import { isMain } from '../core/is-main.mjs';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -117,7 +118,7 @@ export function parseArgs(argv) {
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   try { process.stdout.write(buildProfile(parseArgs(process.argv.slice(2)))); }
   catch (e) {
     process.stderr.write(`${e.message}\nusage: builder-sandbox.mjs [--protect-ports p,...] --worktree <dir> --tmp <dir> [--write-also <dir>]... [--confine-reads <dir> [--read-also <path>]...] [--egress-port <p>]\n`);

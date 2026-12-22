@@ -41,6 +41,7 @@
  *   node tools/release-notes.mjs --repo <clone> --next-tag       # prints the next tag name
  */
 
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync } from 'node:child_process';
 import { commitsBetween } from './deploy-drift.mjs';
 
@@ -153,7 +154,7 @@ export function existingReleaseTags(repoDir) {
   return out ? out.split('\n').filter(Boolean) : [];
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const arg = (name, dflt) => {
     const i = process.argv.indexOf(`--${name}`);
     return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : dflt;

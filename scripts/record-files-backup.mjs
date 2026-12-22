@@ -58,11 +58,11 @@
  * notCovered, ok, error }. Exit 0 exactly when ok · 1 not ok · 2 refusal · 7 skipped (DEST/.records.lock is held: by
  * another run, or by a dead one, which is never reaped and needs an operator).
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { stampOf, parseStamp, removeWithin } from './graph-store-backup-schedule.mjs';
 import { NOT_COVERED as DRILL_NOT_COVERED, resolveSource, sourceExecutor } from './attachments-drill.mjs';
 import { capture } from '../core/attachment-capture.mjs';
@@ -651,4 +651,4 @@ export async function main(argv) {
   } finally { lock.release(); }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

@@ -58,9 +58,9 @@
  * Exit: 0 tick ok · 1 backup failed / unverified / a refusal · 2 usage · 7 skipped (another
  * tick holds DEST/.tick.lock).
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { backupStore, DEFAULT_PYTHON, MANIFEST } from './graph-store-backup.mjs';
 import { uniqueBytesSync } from './graph-store-backup-space.mjs';
 
@@ -377,7 +377,7 @@ function parseArgs(argv) {
   return a;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   if (a.pruneOnly) {

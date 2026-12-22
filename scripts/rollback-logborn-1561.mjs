@@ -68,9 +68,9 @@
  *     --executor http://127.0.0.1:<port> --dataset-id <id> \
  *     [--run --pending <file> | --verify] [--snapshot-dir <dir>]
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { loadDomain } from '../core/store.mjs';
 import { readEvents, appendEvent, nextSeq } from '../core/event-log.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
@@ -462,7 +462,7 @@ export async function rollback({ board, events, client, mode = 'dry-run', pendin
 }
 
 // ── CLI ──
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
   const board = opt('--board'), executor = opt('--executor'), datasetId = opt('--dataset-id'), pendingFile = opt('--pending');

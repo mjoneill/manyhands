@@ -21,6 +21,7 @@
  * Read-only, pure over its inputs, exits 0. It REPORTS; it does not gate —
  * a report that fails its caller teaches the caller to stop calling it.
  */
+import { isMain } from '../core/is-main.mjs';
 
 const HOUR = 3600_000;
 
@@ -250,7 +251,7 @@ export function flowReport({ cards, roster = [], now = Date.now(), windowHours =
 }
 
 // ── CLI ────────────────────────────────────────────────────────────────────
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : d; };
   const base = arg('base', process.env.SCRUM_API_BASE || 'http://127.0.0.1:3141');
   const windowHours = Number(arg('window', 24));

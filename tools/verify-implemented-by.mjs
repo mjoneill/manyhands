@@ -29,6 +29,7 @@
  * not landed is REPORTED and exits 0 — a branch mid-flight is a normal state.
  */
 
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync } from 'node:child_process';
 
 const API = (() => {
@@ -182,4 +183,4 @@ async function main() {
   if (bad.length) process.exitCode = 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+if (isMain(import.meta.url)) await main();

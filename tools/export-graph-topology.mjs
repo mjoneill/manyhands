@@ -26,6 +26,7 @@
  *    the served tree, not this checkout. This tool only READS data; it writes
  *    nothing to the board.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 
 const REL_TYPES = ['relatedTo', 'blockedBy', 'supersedes', 'derivedFrom', 'supersededBy'];
@@ -157,7 +158,7 @@ export function toCytoscape({ nodes, edges, isolated }, source, drawnAt = new Da
 }
 
 // ---- CLI -------------------------------------------------------------------
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const arg = (name, def) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] ? args[i + 1] : def; };
   const DATA = arg('--data', process.env.SCRUM_BOARD_FILE || null);

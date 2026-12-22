@@ -37,9 +37,9 @@
  * exit 10 (budgetUnknown; budgetAlert stays false): an unmeasured budget must never read as a quiet "within". Delivery to a human is NOT built: under launchd the line
  * lands in the job's log only.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { uniqueBytesSync } from './graph-store-backup-space.mjs';
 import { scanDest, readState, STATE_FILE, steadyStateCount, destinationLine, DEFAULT_POLICY } from './graph-store-backup-schedule.mjs';
 import { verifyBackup, DEFAULT_PYTHON } from './graph-store-backup.mjs';
@@ -186,7 +186,7 @@ function parseArgs(argv) {
   return a;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   const r = monitor(a);

@@ -37,6 +37,7 @@
  *   node tools/backfill-implemented-by.mjs [--apply] [--api http://127.0.0.1:3141]
  */
 
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
@@ -148,4 +149,4 @@ async function main() {
   if (failed) process.exitCode = 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+if (isMain(import.meta.url)) await main();

@@ -20,10 +20,10 @@
  *
  * Exit: 0 proven · 2 refused (the reason says which half failed) · 4 could not run (nothing was judged).
  */
+import { isMain } from '../core/is-main.mjs';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { extractTree, parseTap } from './inventory-check.mjs';
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -139,7 +139,7 @@ function parseArgs(argv) {
   return o;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   if (o.bad) { console.error(`unknown argument: ${o.bad}`); process.exit(4); }
   const r = proveRegression({ repo: o.repo, fix: o.fix, file: o.file, row: o.row, card: o.card ?? null, allowLoadRed: o.allowLoadRed ?? null });

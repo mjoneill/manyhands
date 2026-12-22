@@ -32,6 +32,7 @@
  * NEW epoch (x-epoch, read back with Q_POSITION). This command never starts an executor. Exit 0 exactly when ok, 1 when the
  * copy or its checks failed, 2 on a refusal.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -198,4 +199,4 @@ export function main(argv) {
   return r.ok ? 0 : 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));

@@ -43,6 +43,7 @@
  * paths; the two run side by side, each with its own destination, until each unit's own
  * cutover says otherwise.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -265,7 +266,7 @@ function parseArgs(argv) {
   return a;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   if (a.verify) {

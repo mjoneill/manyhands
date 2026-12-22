@@ -15,8 +15,8 @@
  *
  * Exit: 0 read complete · 3 unknown (bad key, failed read, truncated read).
  */
+import { isMain } from '../core/is-main.mjs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // A line that STARTS with the marker: markdown emphasis, quote, list dash, heading # or a number may come first.
 // The person's own key is accepted in place of him/her/them (a seat writing about a person often uses the name).
@@ -132,7 +132,7 @@ function parseArgs(argv) {
   return o;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   const r = await ownerWaits(o);
   process.stdout.write((o.json ? JSON.stringify(r) : humanLines(r).join('\n')) + '\n');

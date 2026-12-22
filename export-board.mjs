@@ -41,6 +41,7 @@
  * to write)
  */
 
+import { isMain } from './core/is-main.mjs';
 import {
   transformManyForExport,
   describeConfig,
@@ -662,6 +663,6 @@ async function main() {
 }
 
 // Only run when invoked directly — the renderers above are imported by tests.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   main().catch((err) => die(err.stack || err.message));
 }

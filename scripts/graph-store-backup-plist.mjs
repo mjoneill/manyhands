@@ -17,6 +17,7 @@
  * board and no key (the watcher sends nothing). The watcher finds this plist again by the script
  * named in ProgramArguments, so the plist must sit in --plist-dir under a *.plist name.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -127,7 +128,7 @@ function parseArgs(argv) {
   return a;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   try {
     const a = parseArgs(process.argv.slice(2));
     const xml = renderPlist(a);

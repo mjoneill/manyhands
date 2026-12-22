@@ -16,10 +16,10 @@
  *
  *   node scripts/maintenance-declaration.mjs declare <by> <text…>     exit 0 written · 1 not written (callers treat it as best-effort)
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { MAINTENANCE_MARKER } from './fanout-decide.mjs';
 
 export function maintenanceFilePath(env = process.env) {
@@ -50,7 +50,7 @@ export function maintenanceFromFile({ file = maintenanceFilePath(), now = Date.n
   return { at, by: typeof j.by === 'string' ? j.by : null, text, source: 'file' };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const [cmd, by, ...words] = process.argv.slice(2);
   if (cmd !== 'declare' || !by || !words.length) {
     process.stderr.write('usage: maintenance-declaration.mjs declare <by> <text…>\n');

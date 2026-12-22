@@ -33,6 +33,7 @@
  * writes — never from git in production.
  */
 
+import { isMain } from '../core/is-main.mjs';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -184,7 +185,7 @@ export function driftReport({ repoDir, servedDir, ref = 'origin/main' } = {}) {
 // ── CLI ────────────────────────────────────────────────────────────────────
 // Read-only. Exits 0 whether or not there is drift: this REPORTS, it does not
 // gate. A report that fails the caller teaches the caller to stop calling it.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const arg = (name, dflt) => {
     const i = process.argv.indexOf(`--${name}`);
     return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : dflt;

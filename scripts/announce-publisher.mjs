@@ -45,9 +45,9 @@
  *
  * The key file holds the board bearer token. It is sent as `Authorization: Bearer …` and never printed.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 /**
  * PURE schedule. A side that has never run is due; otherwise it is due when now - last >= every.
@@ -373,6 +373,6 @@ async function main(argv) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isMain(import.meta.url)) {
   main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error(`announce-publisher: ${e?.stack || e}`); process.exit(1); });
 }

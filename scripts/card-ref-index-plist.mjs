@@ -12,6 +12,7 @@
  * STATED LIMIT: this is MONITORING, not continuous protection; consistent corruption can evade the runtime checks
  * between runs. The per-deploy run belongs in the deploy procedure and is not rendered here.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +48,7 @@ ${args.map((a) => `    <string>${a}</string>`).join('\n')}
 `;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
   try {
     const out = renderPlist({ url: arg('--url'), dataset: arg('--dataset'), log: arg('--log'), hour: arg('--hour') ?? 4, minute: arg('--minute') ?? 17,

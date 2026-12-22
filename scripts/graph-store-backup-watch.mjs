@@ -45,10 +45,10 @@
  * open episodes it held are lost with it (the next run says earlierDurationUnknown and, if the
  * condition persists, opens a new episode). A consumer that has already seen an id keeps it.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { scanDest, stampOf, STATE_FILE } from './graph-store-backup-schedule.mjs';
 
 const MIN = 60_000, SEC = 1000;
@@ -388,7 +388,7 @@ export function parseArgs(argv) {
   return a;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   const nowMs = a.nowMs ?? Date.now();

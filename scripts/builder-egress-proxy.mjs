@@ -18,6 +18,7 @@
 // allowlisted name (it does not pin addresses), and it sees only the CONNECT target, never the TLS contents, so what a
 // build sends TO the allowlisted host is not inspected.
 
+import { isMain } from '../core/is-main.mjs';
 import net from 'node:net';
 import fs from 'node:fs';
 
@@ -90,7 +91,7 @@ export function startProxy({ allow, ports = [443], log = null, port = 0 }) {
   return new Promise((res, rej) => { server.once('error', rej); server.listen(port, '127.0.0.1', () => res(server)); });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   let opts;
   try { opts = parseArgs(process.argv.slice(2)); } catch (e) {
     process.stderr.write(`${e.message}\nusage: builder-egress-proxy.mjs --allow host[,host...] --log <file> [--port 0]\n`); process.exit(64);

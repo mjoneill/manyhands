@@ -27,6 +27,7 @@
  *
  * Exit: 0 pushed, or nothing to push · 2 refused before pushing · 3 the push was refused · 4 could not measure.
  */
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -187,7 +188,7 @@ function parseArgs(argv) {
   return o;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   if (!o.target) { process.stderr.write('usage: push-main.mjs <sha|branch> [--repo dir] [--partial] [--json]\n'); process.exit(4); }
   const r = pushMain(o);

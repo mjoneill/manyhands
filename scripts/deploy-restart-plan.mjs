@@ -27,6 +27,7 @@
  * CLI:   node scripts/deploy-restart-plan.mjs <repo-dir> <prev-sha|-> <new-sha>
  * Print: rest=0|1 mcp=0|1 reason.rest=<path|-> reason.mcp=<path|-> prev=<sha|unknown>
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -134,7 +135,7 @@ export function planLine(repo, prev, next) {
   return `rest=${plan.rest ? 1 : 0} mcp=${plan.mcp ? 1 : 0} reason.rest=${r(plan.reason.rest)} reason.mcp=${r(plan.reason.mcp)} prev=${plan.unknown ? 'unknown' : prev} changed=${changed ? changed.length : '-'}`;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const [repo, prev, next] = process.argv.slice(2);
   if (!repo || !prev || !next) {
     console.error('usage: deploy-restart-plan.mjs <repo-dir> <prev-sha|-> <new-sha>');

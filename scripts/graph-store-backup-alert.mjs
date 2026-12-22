@@ -37,10 +37,10 @@
  * be written first (fail-closed); 2 usage. A failed
  * post does not change the exit code; it is printed as `ALERT-DELIVERY FAILED`.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { monitor, DEFAULT_INTERVAL_MS } from './graph-store-backup-monitor.mjs';
 
 const MIN = 60_000;
@@ -178,7 +178,7 @@ function parseArgs(argv) {
   return a;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   const r = await alertOnce(a);

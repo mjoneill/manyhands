@@ -31,11 +31,11 @@
  * Every requested --live-root must be readable all the way down: a missing root, an unreadable one, or a directory that
  * fails part-way through the scan fails live-inode with the root named. A readable, empty root is valid.
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { PY_READ, MANIFEST as BACKUP_MANIFEST } from './graph-store-backup.mjs';
 import { checkRestore } from './attachments-restore-check.mjs';
 
@@ -289,7 +289,7 @@ function parseArgs(argv) {
   return a;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) {
     console.error(`usage: node scripts/record-files-verify.mjs --set DIR --live-root R [--live-root R ...] [--python PY]\n${e.message}`);

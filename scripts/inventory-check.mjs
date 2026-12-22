@@ -16,6 +16,7 @@
  *
  * Exit: 0 every listed row passed · 2 a listed row did not pass · 4 the check could not run (nothing was judged).
  */
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -180,7 +181,7 @@ function parseArgs(argv) {
   return o;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   const r = runInventory(o);
   process.stdout.write((o.json ? JSON.stringify(r) : humanReport(r)) + '\n');

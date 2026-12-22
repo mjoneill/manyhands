@@ -31,10 +31,10 @@
  *   - a post's attachment node: ?a scrum:attachmentOf ?post ; schema:identifier ?id ; schema:contentSize ?size
  *   - an entity's JSON in the bookkeeping graph (a card's entityJson): its `attachments` array of { id, size }
  */
+import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { capture } from '../core/attachment-capture.mjs';
 import { BK } from '../core/graph-vocab.mjs';
 import { checkRestore } from './attachments-restore-check.mjs';
@@ -191,4 +191,4 @@ export async function main(argv) {
   return report.check.ok ? 0 : 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

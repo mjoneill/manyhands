@@ -34,6 +34,7 @@
  *
  * Exit: 0 no new leak (or no test file changed) · 2 a new leak, or a changed file not measured · 4 the check could not run.
  */
+import { isMain } from '../core/is-main.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -159,7 +160,7 @@ function parseArgs(argv) {
   return o;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   const r = runLeakCheck(o);
   process.stdout.write((o.json ? JSON.stringify(r) : humanReport(r)) + '\n');
