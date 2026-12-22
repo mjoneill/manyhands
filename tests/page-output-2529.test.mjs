@@ -280,6 +280,7 @@ test('#2529 P1 every page answers with the policy: scripts by hash only, no inli
       assert.deepEqual(d['object-src'], ["'none'"], `${p}: object-src 'none'`);
       assert.deepEqual(d['base-uri'], ["'none'"], `${p}: base-uri 'none'`);
       assert.deepEqual(d['connect-src'], ["'self'"], `${p}: connect-src 'self'`);
+      assert.deepEqual(d['form-action'], ["'self'"], `${p}: form-action 'self'`);
     }
     const api = await fetch(`${s.baseUrl}/api/cards`);
     assert.equal(api.headers.get('content-security-policy'), null, 'CONTROL: a JSON route carries no page policy, so the check reads pages, not every response');
@@ -351,4 +352,22 @@ test('#2529 P4 when the roster escape is broken, the stray script it lets into t
       assert.ok(v.some((x) => /script-src/.test(x)), `the browser reports refusing it (${JSON.stringify(v)})`);
     }, { server: { board, projectDir: dir }, launch: { headless: 'new' } });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2529 L2 a card moves into and out of a column already saved with an odd id', async () => {
+  const legacy = 'old col';
+  const board = {
+    cards: [card(1, 'Mover')],
+    columns: [{ id: 'backlog', name: 'Backlog', order: 0 }, { id: legacy, name: 'Old column', order: 1 }, { id: 'done', name: 'Done', order: 2 }],
+    conversations: [], nextShortId: 2,
+  };
+  const s = await startRestServer({ board });
+  try {
+    const into = await patch(s.baseUrl, '/api/cards/c1', { column: legacy, by: 'tester' });
+    assert.equal(into.status, 200, `moving the card INTO the legacy column is accepted (${into.status})`);
+    assert.equal((await (await fetch(`${s.baseUrl}/api/cards/c1`)).json()).column, legacy, 'and it reads back in that column');
+    const out = await patch(s.baseUrl, '/api/cards/c1', { column: 'backlog', by: 'tester' });
+    assert.equal(out.status, 200, `moving it back OUT is accepted (${out.status})`);
+    assert.equal((await (await fetch(`${s.baseUrl}/api/cards/c1`)).json()).column, 'backlog', 'and it reads back in backlog');
+  } finally { await s.stop(); }
 });
