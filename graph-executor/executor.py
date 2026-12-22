@@ -14,7 +14,7 @@ usage: python executor.py --store DIR --port N --dataset-id ID [--create] [--log
                            [--checkpoint-dir DIR] [--promote-epoch] [--adopt-home] [--read-only]
                            [--install-write-floor PROTOCOL] [--reconcile-postseq FILE]
 """
-import argparse, hashlib, json, os, re, sys, threading, time, urllib.parse, uuid
+import argparse, errno, hashlib, json, os, re, socket, sys, threading, time, urllib.parse, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import pyoxigraph as px
 import sparql_scan   # #2527 the pre-parse scan (beside this file; the twin of core/sparql-scan.mjs)
@@ -246,6 +246,28 @@ class Degraded(Exception):
     def __init__(self, info):
         super().__init__(info.get('reason'))
         self.info = info
+
+
+class NetworkUpdateError(OSError):
+    """#2548 — the update failed on a network call (LOAD/SERVICE) that got past the scan. The store is still writable, so
+    this fails only this update and never latches `degraded`. Anything we cannot name as a network error stays a storage
+    fault, as before."""
+
+
+_NETWORK_ERRNOS = frozenset(e for e in (
+    getattr(errno, 'ECONNREFUSED', None), getattr(errno, 'ECONNRESET', None), getattr(errno, 'ECONNABORTED', None),
+    getattr(errno, 'EPIPE', None), getattr(errno, 'ETIMEDOUT', None), getattr(errno, 'EHOSTUNREACH', None),
+    getattr(errno, 'ENETUNREACH', None), getattr(errno, 'ENETDOWN', None), getattr(errno, 'EHOSTDOWN', None),
+    getattr(errno, 'EADDRNOTAVAIL', None),
+) if e is not None)
+
+
+def is_network_error(e):
+    """#2548 — true only for a network failure we can name: the connection errors, a timeout, a lookup failure, or an
+    OSError carrying one of the network errno values. Everything else is left to the storage-fault latch."""
+    if isinstance(e, (ConnectionError, TimeoutError, socket.gaierror)):
+        return True
+    return isinstance(e, OSError) and getattr(e, 'errno', None) in _NETWORK_ERRNOS
 
 
 class MarkerUnsound(Exception):
@@ -1401,6 +1423,10 @@ class Executor:
                 self.store.flush()
                 self.flushes += 1
             except OSError as e:
+                if is_network_error(e):
+                    # #2548 — a refused connection, timeout or lookup failure while the update's LOAD/SERVICE ran is
+                    # not evidence that this store cannot be written. Fail this update only; do not latch.
+                    raise NetworkUpdateError(f'network error during update (not a storage fault): {e}') from e
                 # a storage fault: LATCH. The op may or may not have committed: never assume.
                 self.degraded = {'since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                                  'reason': str(e)[:300], 'failedOpId': op_iri,
