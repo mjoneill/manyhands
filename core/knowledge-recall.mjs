@@ -204,7 +204,7 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
   let reading = null;        // the claims read in flight, shared
   const readRows = (version) => {
     if (!reading) {
-      reading = Promise.resolve().then(() => queryClaims()).then((rows) => { kept = { version, rows, at: now() }; return rows; })
+      reading = Promise.resolve().then(() => queryClaims()).then((rows) => { const t = now(); kept = { version, rows, at: t, confirmedAt: t }; return rows; })
         .finally(() => { reading = null; });
       reading.catch(() => {});   // a failed read is reported to the post that awaits it; a late one, to nobody
     }
@@ -215,12 +215,19 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     let version;
     try { version = await within(claimsVersion(), left()); } catch (e) { version = undefined; log(`[#2568] the claims version could not be read: ${e?.message ?? e}`); }
     if (version === LATE) version = undefined;
-    if (kept && (version === undefined || (version === kept.version && now() - kept.at < maxClaimsAgeMs))) return kept.rows;
     if (!kept) return within(readRows(version ?? null), left());
-    // a re-read (new run, or the copy aged): the post waits for it until its deadline, and if it is late or fails, the
-    // post is answered from the kept copy; a late read still lands in the cache for the next post
+    if (version === undefined) return kept.rows;   // could not check: the copy, unconfirmed (its age keeps running)
+    if (version === kept.version) {
+      // unchanged: the check CONFIRMS the copy (a quiet hour is healthy, never "out of date"); the 15-minute backstop
+      // re-read runs in the background, never on this post's time
+      kept.confirmedAt = now();
+      if (now() - kept.at >= maxClaimsAgeMs && !reading) readRows(version);
+      return kept.rows;
+    }
+    // moved (a new run): wait for the re-read for HALF of what is left, so the embedding always has time, then answer
+    // from the copy; a late re-read still lands for the next post
     try {
-      const got = await within(readRows(version ?? null), left());
+      const got = await within(readRows(version), Math.floor(left() / 2));
       return got === LATE ? kept.rows : got;
     } catch (e) { log(`[#2568] claims re-read failed, answering from the kept copy: ${e?.message ?? e}`); return kept.rows; }
   }
@@ -332,7 +339,8 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     const kk = allSources ? Infinity : (k ?? cfg.maxItems);
     const items = recallItems({ queryVec: qv, claims, rows: searchable, minScore: cfg.minScore, k: kk, text: String(text) });
     // #2568 — answered from a kept copy that has not been refreshed for over outOfDateAfterMs: say how old it is
-    const copyAt = kept && rows === kept.rows && now() - kept.at > outOfDateAfterMs ? new Date(kept.at).toISOString() : null;
+    // counted from the last time the copy was read OR confirmed by an unchanged version (#2568 audit of 5a702b5b)
+    const copyAt = kept && rows === kept.rows && now() - Math.max(kept.at, kept.confirmedAt ?? kept.at) > outOfDateAfterMs ? new Date(kept.at).toISOString() : null;
     return { available: true, bar: cfg.minScore, partial: embedded < claims.length, items, searched: { claims: claims.length, embedded, sources }, means: RECALL_MEANS, ...(copyAt ? { copyAt } : {}) };
   }
   return { recall, warm, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };

@@ -269,3 +269,50 @@ test('#2568 O5 the two lines never mix: a failed post carries only `failing`, an
     assert.equal(queue.outOfDateOf('p2'), undefined, 'a failed post never also says out of date');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
+
+// ── audit of 5a702b5b: with an embedder that takes real time, a waited-for re-read left nothing for the embedding ──
+const slowEmbed = async (texts) => { await sleep(50); return texts.map(vec); };
+
+test('#2568 A1 a new run whose re-read is slower than the post\'s limit: the post is still answered from the copy (real clock, a 50 ms embedder)', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  let v = 'v1'; let delay = 0;
+  const e = createRecallEngine({ readConfig: () => ({ ...CFG, deadlineMs: 1000 }), queryClaims: async () => { if (delay) await sleep(delay); return [row('kiwi', 'SK')]; },
+    claimsVersion: async () => v, embed: slowEmbed, model: 'fake', indexFile: path.join(d, 'i.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+  assert.equal((await e.recall(TEXT)).available, true, 'precondition: a copy is kept');
+  v = 'v2'; delay = 1500;
+  const r = await e.recall(TEXT);
+  assert.equal(r.available, true, `answered from the copy, with time left to embed (${JSON.stringify(r).slice(0, 160)})`);
+  await sleep(1600);   // let the re-read land before the test ends
+});
+
+test('#2568 B1 the first post after eight quiet hours (version unchanged) is answered at once and printed as neither failing nor out of date', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  let clock = Date.parse('2026-12-22T01:00:00Z'); let delay = 0; const reads = { n: 0 };
+  const e = createRecallEngine({ readConfig: () => ({ ...CFG, deadlineMs: 1000 }), now: () => clock,
+    queryClaims: async () => { reads.n++; if (delay) await sleep(delay); return [row('kiwi', 'SK')]; },
+    claimsVersion: async () => 'v1', embed: slowEmbed, model: 'fake', indexFile: path.join(d, 'i.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+  await e.recall(TEXT);
+  clock = Date.parse('2026-12-22T09:00:00Z'); delay = 1500;
+  const t0 = Date.now();
+  const r = await e.recall(TEXT);
+  assert.equal(r.available, true);
+  assert.equal(r.copyAt, undefined, `the version check confirmed the copy, so it is not out of date (${JSON.stringify(r).slice(0, 200)})`);
+  assert.ok(Date.now() - t0 < 900, `it did not wait for the backstop re-read (${Date.now() - t0} ms)`);
+  await sleep(1600);
+  assert.equal(reads.n, 2, 'the backstop re-read ran in the background');
+});
+
+test('#2568 O6 a version check that FAILS does not confirm the copy: after an hour of failed checks the post says out of date', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  let clock = Date.parse('2026-12-22T12:00:00Z'); let checkDown = false;
+  const e = createRecallEngine({ readConfig: () => CFG, now: () => clock, queryClaims: async () => [row('kiwi', 'SK')],
+    claimsVersion: async () => { if (checkDown) throw new Error('the executor answered 503'); return 'v1'; },
+    embed, model: 'fake', indexFile: path.join(d, 'i.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+  await e.recall(TEXT);
+  checkDown = true;
+  clock = Date.parse('2026-12-22T12:30:00Z'); assert.equal((await e.recall(TEXT)).copyAt, undefined, 'half an hour: quiet');
+  clock = Date.parse('2026-12-22T13:05:00Z');
+  const r = await e.recall(TEXT);
+  assert.equal(r.available, true, 'still answered from the copy');
+  assert.equal(r.copyAt, '2026-12-22T12:00:00.000Z', 'but an hour of failed checks is out of date');
+});
