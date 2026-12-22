@@ -230,7 +230,7 @@ export function mountConversationView(opts = {}) {
   let lastTs = null;
   let timer = null;
   let disposed = false;
-  let activePoll = null;
+  const activePolls = new Set();
   let pending = [];   // #238 — uploaded-but-not-yet-sent attachments
   let showFullCardPosts = !!cardPostsInFull;   // #2427 — the room-level "show card posts in full" switch
   const expandedPosts = new Set();              // #2427 — pointer rows opened in place (survive a re-render)
@@ -1138,9 +1138,9 @@ export function mountConversationView(opts = {}) {
       return null;
     }
   }
-  /** Rows past the cursor, following pages until live and empty. Returns {rows, cursor} or null on 409; throws on any other failure. */
-  async function feedRows(ctx) {
-    const out = [];
+  /** Rows past the cursor, following pages until live and empty. Each validated page is applied and its cursor committed
+   *  together, before the next page starts, so a later failure/timeout keeps earlier progress. Returns the cursor, or null on 409. */
+  async function feedRows(ctx, applyPage) {
     let cursor = feedCursor;
     for (let guard = 0; guard < 20 && cursor; guard++) {
       const res = await pollFetch(feedUrl(cursor), ctx);
@@ -1149,11 +1149,14 @@ export function mountConversationView(opts = {}) {
       const page = await res.json();
       if (ctx && (ctx.aborted || disposed)) throw pollAbortError();
       if (!res.ok || !page || !Array.isArray(page.conversations) || typeof page.nextAfterCommit !== 'string') throw new Error('feed unavailable');
-      for (const c of page.conversations) if (c && !c.redacted && c.op !== 'redact') out.push(c);
+      const rows = [];
+      for (const c of page.conversations) if (c && !c.redacted && c.op !== 'redact') rows.push(c);
       cursor = page.nextAfterCommit;
+      feedCursor = cursor;   // advance the cursor with this page, even when it carried only duplicate/redacted/no rows
+      applyPage(rows);
       if (page.phase === 'live' && page.conversations.length === 0) break;
     }
-    return { rows: out, cursor };
+    return cursor;
   }
 
   async function load() {
@@ -1217,72 +1220,73 @@ export function mountConversationView(opts = {}) {
   }
 
   async function pollOnce(ctx) {
+    const alive = () => !(ctx && (ctx.aborted || disposed));
+    const applyRows = (rows) => {
+      if (!alive() || !Array.isArray(rows) || !rows.length) return false;
+      const before = new Set(messages.map((m) => m.id));
+      messages = mergeMessages(messages, rows);
+      const fresh = messages.filter((m) => !before.has(m.id));
+      if (!fresh.length) return false;
+      lastTs = newestTs() || lastTs;
+      appendNew(fresh);
+      if (onMessages) try { onMessages(messages); } catch (_) { /* presence is best-effort */ }
+      return true;
+    };
+    if (feedCursor) {
+      let resync;
+      try { resync = (await feedRows(ctx, applyRows)) === null; }
+      catch (_) { return false; }   // 503 / offline / timeout: earlier pages (and their cursor) stay committed
+      if (!alive()) return false;
+      if (!resync) return true;
+      // 409: another store behind REST — a fresh tip, then the list, merged; adopt the tip only with its list
+      try {
+        const tip = await feedTip(ctx, true);
+        if (!alive()) return false;
+        if (!tip) {
+          if (feedOff) feedCursor = null;
+          return false;
+        }
+        const res = await pollFetch(conversationsUrl({ baseUrl, attachedTo, limit }), ctx);
+        if (!alive()) return false;
+        if (!res.ok) return false;
+        const list = await res.json();
+        if (!alive()) return false;
+        if (!Array.isArray(list)) return false;
+        feedCursor = tip;   // commit the fresh cursor only with its list: a failed resync must not skip the gap
+        applyRows(list);
+        return true;
+      } catch (_) { return false; }
+    }
     let data = [];
     let tickOk = true;
-    const alive = () => !(ctx && (ctx.aborted || disposed));
-    if (feedCursor) {
-      let rows;
-      try { rows = await feedRows(ctx); }
-      catch (_) { return false; }   // 503 / offline / timeout: keep the view, next tick tries again
+    // #1879 — the flag is on but there is no cursor: the load-time `tip` failed. Ask again BEFORE this tick's since read
+    // (the same order as load(): a post committed between the two is in the since rows or the first feed read, and ids
+    // dedupe), and take the cursor only when the since read answered, so a failed read can never skip a gap.
+    let retryTip = null;
+    let tipOk = true;
+    if (useFeed && !feedOff) {
+      try { retryTip = await feedTip(ctx, true); }
+      catch (_) { if (!alive()) return false; tipOk = false; }
       if (!alive()) return false;
-      if (rows === null) {   // 409: another store behind REST — a fresh tip, then the list, merged
-        try {
-          const tip = await feedTip(ctx, true);
-          if (!alive()) return false;
-          if (!tip) {
-            if (feedOff) feedCursor = null;
-            return false;
-          }
-          const res = await pollFetch(conversationsUrl({ baseUrl, attachedTo, limit }), ctx);
-          if (!alive()) return false;
-          if (!res.ok) return false;
-          const list = await res.json();
-          if (!alive()) return false;
-          if (!Array.isArray(list)) return false;
-          feedCursor = tip;   // commit the fresh cursor only with its list: a failed resync must not skip the gap
-          data = list;
-        } catch (_) { return false; }
-      } else {
-        feedCursor = rows.cursor;   // commit the cursor only after every page of the tick answered
-        data = rows.rows;
-      }
-    } else {
-      // #1879 — the flag is on but there is no cursor: the load-time `tip` failed. Ask again BEFORE this tick's since read
-      // (the same order as load(): a post committed between the two is in the since rows or the first feed read, and ids
-      // dedupe), and take the cursor only when the since read answered, so a failed read can never skip a gap.
-      let retryTip = null;
-      let tipOk = true;
-      if (useFeed && !feedOff) {
-        try { retryTip = await feedTip(ctx, true); }
-        catch (_) { if (!alive()) return false; tipOk = false; }
-        if (!alive()) return false;
-      }
-      const url = lastTs
-        ? conversationsUrl({ baseUrl, attachedTo, since: lastTs })
-        : conversationsUrl({ baseUrl, attachedTo, limit });
-      let sinceOk = false;
-      try {
-        const res = await pollFetch(url, ctx);
-        if (!alive()) return false;
-        if (res.ok) {
-          const body = await res.json();
-          if (!alive()) return false;
-          if (Array.isArray(body)) { data = body; sinceOk = true; }
-        }
-      } catch (_) { if (!alive()) return false; }
-      if (!sinceOk) return false;   // a failed since read keeps the view and never adopts the tip
-      if (tipOk && retryTip && !feedCursor) feedCursor = retryTip;   // #1879 — onto the feed from the next tick
-      tickOk = tipOk;
     }
+    const url = lastTs
+      ? conversationsUrl({ baseUrl, attachedTo, since: lastTs })
+      : conversationsUrl({ baseUrl, attachedTo, limit });
+    let sinceOk = false;
+    try {
+      const res = await pollFetch(url, ctx);
+      if (!alive()) return false;
+      if (res.ok) {
+        const body = await res.json();
+        if (!alive()) return false;
+        if (Array.isArray(body)) { data = body; sinceOk = true; }
+      }
+    } catch (_) { if (!alive()) return false; }
+    if (!sinceOk) return false;   // a failed since read keeps the view and never adopts the tip
+    if (tipOk && retryTip && !feedCursor) feedCursor = retryTip;   // #1879 — onto the feed from the next tick
+    tickOk = tipOk;
     if (!alive()) return false;
-    if (!Array.isArray(data) || !data.length) return tickOk;
-    const before = new Set(messages.map((m) => m.id));
-    messages = mergeMessages(messages, data);
-    const fresh = messages.filter((m) => !before.has(m.id));
-    if (!fresh.length) return tickOk;
-    lastTs = newestTs() || lastTs;
-    appendNew(fresh);
-    if (onMessages) try { onMessages(messages); } catch (_) { /* presence is best-effort */ }
+    applyRows(data);
     return tickOk;
   }
 
@@ -1313,11 +1317,11 @@ export function mountConversationView(opts = {}) {
       (c && typeof c.createdAt === 'string' && (m === '' || c.createdAt < m) ? c.createdAt : m), '');
   }
 
-  // #2554 — one automatic tick: pollOnce then refreshReactions, with one AbortSignal and a finite deadline over the
-  // whole tick (including response bodies). The deadline aborts the signal; the race also settles the gate if a
-  // fetch/body ignores it. The context's aborted flag keeps any late response from changing state afterwards.
-  async function runAutomaticTick() {
-    if (disposed) return false;
+  // #2554 — one bounded automatic attempt with its own AbortSignal and finite deadline over the whole read (including
+  // response bodies). The deadline aborts the signal; the race also settles the gate if a fetch/body ignores it. The
+  // context's aborted flag keeps any late response from changing state afterwards.
+  function runBoundedPoll(work) {
+    if (disposed) return Promise.resolve(false);
     const ac = new AbortController();
     const ctx = { signal: ac.signal, aborted: false };
     let timeoutId = null;
@@ -1340,35 +1344,43 @@ export function mountConversationView(opts = {}) {
         stop();
       },
     };
-    activePoll = active;
-    const work = (async () => {
-      try {
-        const postsOk = await pollOnce(ctx);
-        if (!postsOk || ctx.aborted || disposed) return false;
-        const reactionsOk = await refreshReactions(ctx);
-        return reactionsOk === true && !ctx.aborted && !disposed;
-      } catch (_) { return false; }
+    activePolls.add(active);
+    const running = (async () => {
+      try { return (await work(ctx)) === true; } catch (_) { return false; }
     })();
-    try {
-      return (await Promise.race([work, deadline])) === true && !ctx.aborted && !disposed;
-    } finally {
-      clearTimeout(timeoutId);
-      if (activePoll === active) activePoll = null;
-    }
+    return Promise.race([running, deadline])
+      .then((ok) => ok === true && !ctx.aborted && !disposed, () => false)
+      .finally(() => {
+        clearTimeout(timeoutId);
+        activePolls.delete(active);
+      });
+  }
+
+  // #2554 — post ticks and reaction ticks have independent single-flight/backoff gates, so a failing or timed-out
+  // reactions read neither drives the post poll's backoff nor delays the next eligible post read, and reactions retry
+  // on their own bounded (doubling, capped) schedule rather than at full speed. The post poll owns the automatic tick.
+  async function runAutomaticTick() {
+    if (disposed) return false;
+    return runBoundedPoll((ctx) => pollOnce(ctx));
+  }
+  async function runReactionsTick() {
+    if (disposed) return false;
+    return runBoundedPoll((ctx) => refreshReactions(ctx));
   }
   const automaticPoll = poll && doc.defaultView ? serialPoll(runAutomaticTick, pollMs) : null;
+  const automaticReactions = poll && doc.defaultView ? serialPoll(runReactionsTick, pollMs) : null;
 
   // #449 — the reactions of everything loaded are read after the first load and on EVERY tick (pollOnce returns early when
   // no new post arrived, so the refresh is not inside it).
   load().then(() => {
     if (disposed) return;
-    refreshReactions();
+    if (automaticReactions) automaticReactions(); else refreshReactions();
     refreshTop();   // #2026
     // #2321 — a hidden tab skips the tick (24 reads a minute from a tab nobody was looking at, 12-10); becoming visible
     // runs it once at once, and the afterCommit cursor catches up in that one read. #2554 — scheduled and visible-triggered
     // ticks share the single-flight serial gate and its failure backoff; becoming visible is an immediate catch-up only
     // when the gate is eligible (not in flight and past the backoff).
-    if (automaticPoll) timer = visibleInterval(() => { automaticPoll(); }, pollMs, { doc, win: doc.defaultView });
+    if (automaticPoll) timer = visibleInterval(() => { automaticPoll(); automaticReactions(); }, pollMs, { doc, win: doc.defaultView });
   });
 
   return {
@@ -1392,7 +1404,8 @@ export function mountConversationView(opts = {}) {
       if (timer != null) timer.stop();
       timer = null;
       if (automaticPoll) automaticPoll.stop();
-      if (activePoll) { activePoll.cancel(); activePoll = null; }
+      if (automaticReactions) automaticReactions.stop();
+      for (const active of [...activePolls]) { active.cancel(); activePolls.delete(active); }
       mount.innerHTML = '';
     },
   };

@@ -14,12 +14,20 @@
  *       not change the feed; the next eligible tick succeeds and resets the delay.
  *   T3  BACKOFF + RESET: non-OK and rejection both count; waits double 10 s → 20 s → 40 s and cap at 60 s; one
  *       successful empty response resets to the base delay.
- *   T4  FEED PATHS: commit-feed rows advance the cursor atomically; a failed rows read backs off; a 409 resync commits
- *       a fresh tip only when its list read succeeds; a failed resync does not skip the gap; the null-cursor fallback
- *       retries `tip`, adopts it only when the `since` read succeeds, and moves onto the feed.
- *   T5  REACTIONS: a reactions read is part of the tick — its non-OK / rejection / timeout counts, carries the signal,
- *       ignores a late body after timeout, and recovers.
+ *   T4  FEED PATHS: each validated commit-feed page applies its filtered rows and advances the cursor together (a later
+ *       page failure/timeout keeps earlier progress; empty/duplicate rows still advance); a 409 resync commits a fresh
+ *       tip only when its list read succeeds; a failed resync does not skip the gap; the null-cursor fallback retries
+ *       `tip`, adopts it only when the `since` read succeeds, and moves onto the feed.
+ *   T4b NO-NEW-ROWS CURSOR: duplicate-only and empty pages commit their cursor before a later page fails; the retry
+ *       resumes from that cursor.
+ *   T4c PER-PAGE DEADLINE: pages whose individual waits fit but whose total crosses the deadline apply as they arrive;
+ *       first two land once, retry starts at page three, the expired attempt's late page changes nothing, no gaps/repeats.
+ *   T5  REACTIONS: reactions have their own bounded retry/backoff and AbortSignal — its non-OK / rejection / timeout
+ *       neither backs off post polls nor retries reactions at full speed; a stale late body is ignored and it recovers.
  *   T6  DISPOSE: destroy stops the timer/listener and aborts an in-flight tick's signal.
+ *   T7  INDEPENDENT REACTIONS: failing and hung reactions neither delay the next eligible post read nor drive post
+ *       backoff, reaction retries back off independently, and both recover.
+ *   T8  DISPOSE REACTIONS: destroy aborts an in-flight reactions read and stops its retry.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -308,7 +316,7 @@ test('#2554 T4 — feed rows, 409 resync continuity, and null-cursor tip fallbac
     };
     h.calls.length = 0;
 
-    // Two pages of feed rows: cursor advances only after both succeed.
+    // Two feed pages, the second holding an empty live page: both apply and the cursor reaches gc1.latest.
     await tick();
     assert.ok(h.calls.some((c) => c.url.includes('afterCommit=gc1.initial')), 'first frame reads from the load cursor');
     assert.ok(h.calls.some((c) => c.url.includes('afterCommit=gc1.next')), 'second page follows the returned cursor');
@@ -420,7 +428,7 @@ test('#2554 T4 — feed rows, 409 resync continuity, and null-cursor tip fallbac
   }
 });
 
-test('#2554 T5 — reactions reads share the tick signal and count failure/timeout; stale late body is ignored and it recovers', async () => {
+test('#2554 T5 — reactions have independent retry/backoff and signal; posts keep reading; stale late body ignored and recovery works', async () => {
   const realNow = Date.now;
   let now = 5_000_000;
   Date.now = () => now;
@@ -461,9 +469,11 @@ test('#2554 T5 — reactions reads share the tick signal and count failure/timeo
     await tick();
     await tick(0);
     assert.equal(h.calls.filter((c) => c.url.includes('/api/reactions?')).length, 1, 'non-OK reactions read backs off');
+    assert.equal(convCalls(h).length, 2, 'the failing reactions read does not put post reads into backoff');
     await tick(39);
     assert.equal(h.calls.filter((c) => c.url.includes('/api/reactions?')).length, 1);
-    assert.ok(reaction()?.signal, 'the reactions read carries the tick AbortSignal');
+    assert.equal(convCalls(h).length, 3, 'posts still read while reaction retry waits');
+    assert.ok(reaction()?.signal, 'the reactions read carries its own AbortSignal');
 
     mode = 'reject';
     await tick(1);   // at 40 ms (base 20 ms x 2) it retries; rejection doubles the wait to 80 ms
@@ -476,7 +486,7 @@ test('#2554 T5 — reactions reads share the tick signal and count failure/timeo
     assert.equal(h.calls.filter((c) => c.url.includes('/api/reactions?')).length, 3);
     const r3 = h.calls.filter((c) => c.url.includes('/api/reactions?')).at(-1);
     await until(() => r3.signal?.aborted === true, 500);
-    assert.equal(r3.signal.aborted, true, 'a hanging reactions body is aborted at the deadline');
+    assert.equal(r3.signal.aborted, true, 'a hanging reactions body is aborted at its deadline');
     held.resolve({ enabled: true, reactions: { m1: [{ emoji: '👎', by: ['ada'] }] } });
     await settle();
     assert.equal(h.doc.body.textContent.includes('👎'), false, 'a stale late reactions body does not paint');
@@ -519,5 +529,301 @@ test('#2554 T6 — destroy stops polling and aborts an in-flight tick', async ()
   } finally {
     held.resolve(jsonResponse([]));
     try { h.dom.window.close(); } catch { /* gone */ }
+  }
+});
+
+test('#2554 T4b — duplicate-only and empty commit-feed pages still commit their cursor before a later page fails', async () => {
+  const realNow = Date.now;
+  let now = 7_000_000;
+  Date.now = () => now;
+  const h = mountHarness({
+    feed: true, pollMs: 5000, pollTimeoutMs: 10_000,
+    handler: async (c) => {
+      if (c.url.includes('/api/reactions')) return jsonResponse({ enabled: false, reactions: {} });
+      if (c.url.includes('/api/conversations?afterCommit=tip')) return jsonResponse({ nextAfterCommit: 'gc1.initial', conversations: [] });
+      return jsonResponse([]);
+    },
+  });
+  try {
+    await h.ready();
+    const pageM1 = { id: 'm1', author: 'ada', body: 'page one post', createdAt: '2026-12-22T04:00:00.000Z' };
+    const pageM2 = { id: 'm2', author: 'ada', body: 'later page post', createdAt: '2026-12-22T04:01:00.000Z' };
+    let afterEmptyAttempts = 0;
+    h.handler = async (c) => {
+      if (c.url.includes('/api/reactions/top')) return jsonResponse({ top: [] });
+      if (c.url.includes('/api/reactions?')) return jsonResponse({ enabled: false, reactions: {} });
+      if (c.url.includes('afterCommit=gc1.initial')) return jsonResponse({ phase: 'catching-up', conversations: [pageM1], nextAfterCommit: 'gc1.dup' });
+      if (c.url.includes('afterCommit=gc1.dup')) return jsonResponse({ phase: 'catching-up', conversations: [pageM1], nextAfterCommit: 'gc1.empty' });
+      if (c.url.includes('afterCommit=gc1.empty')) return jsonResponse({ phase: 'catching-up', conversations: [], nextAfterCommit: 'gc1.after-empty' });
+      if (c.url.includes('afterCommit=gc1.after-empty')) {
+        afterEmptyAttempts += 1;
+        if (afterEmptyAttempts === 1) return jsonResponse({ error: 'busy' }, { status: 503 });
+        return jsonResponse({ phase: 'live', conversations: [pageM2], nextAfterCommit: 'gc1.live' });
+      }
+      if (c.url.includes('afterCommit=gc1.live')) return jsonResponse({ phase: 'live', conversations: [], nextAfterCommit: 'gc1.live' });
+      return jsonResponse([], { status: 500 });
+    };
+    h.calls.length = 0;
+    h.tick();
+    await until(() => afterEmptyAttempts === 1, 500);
+    await settle();
+    const urls = convCalls(h).map((c) => c.url);
+    for (const cursor of ['gc1.initial', 'gc1.dup', 'gc1.empty', 'gc1.after-empty']) {
+      assert.ok(urls.some((u) => u.includes('afterCommit=' + cursor)), `cursor ${cursor} was followed: ${urls.join(' , ')}`);
+    }
+    assert.deepEqual([...h.doc.querySelectorAll('.cv-msg')].map((e) => e.dataset.id), ['m1'],
+      'the earlier page landed before the later failure, and the duplicate/empty pages added nothing twice');
+    // The failure backed the tick off; the cursor from the duplicate and empty pages is already committed.
+    h.calls.length = 0;
+    now += 9999;
+    h.tick();
+    await settle();
+    assert.equal(convCalls(h).length, 0, 'no post read starts before the failure backoff');
+    h.calls.length = 0;
+    now += 1;
+    h.tick();
+    await until(() => h.doc.body.textContent.includes('later page post'), 500);
+    await settle();
+    assert.equal(convCalls(h)[0]?.url, '/api/conversations?afterCommit=gc1.after-empty&limit=200',
+      'the retry resumes from the no-new-rows pages\' committed cursor');
+    assert.deepEqual([...h.doc.querySelectorAll('.cv-msg')].map((e) => e.dataset.id), ['m1', 'm2'],
+      'the retried later page lands once and earlier rows stay once');
+  } finally {
+    Date.now = realNow;
+    h.destroy();
+  }
+});
+
+test('#2554 T4c — commit-feed pages apply per page before the tick deadline: first two land once, retry resumes at page three, late page ignored, no gaps or repeats', async () => {
+  const realNow = Date.now;
+  let now = 9_000_000;
+  Date.now = () => now;
+  const PAGE_WAIT = 160;   // each page's wait fits the 400 ms deadline on its own...
+  const DEADLINE = 400;    // ...first two land at ~320 ms, the third would land at ~480 ms past it
+  const h = mountHarness({
+    feed: true, pollMs: 5000, pollTimeoutMs: DEADLINE,
+    handler: async (c) => {
+      if (c.url.includes('/api/reactions/top')) return jsonResponse({ top: [] });
+      if (c.url.includes('/api/reactions?')) return jsonResponse({ enabled: false, reactions: {} });
+      if (c.url.includes('/api/conversations?afterCommit=tip')) return jsonResponse({ nextAfterCommit: 'gc1.initial', conversations: [] });
+      return jsonResponse([]);
+    },
+  });
+  try {
+    await h.ready();
+    const post = (id, n) => ({ id, author: 'ada', body: `post ${n}`, createdAt: `2026-12-22T08:00:0${n}.000Z` });
+    let p3Calls = 0;
+    h.handler = async (c) => {
+      if (c.url.includes('/api/reactions/top')) return jsonResponse({ top: [] });
+      if (c.url.includes('/api/reactions?')) return jsonResponse({ enabled: false, reactions: {} });
+      if (c.url.includes('afterCommit=gc1.initial')) {
+        await sleep(PAGE_WAIT);
+        return jsonResponse({ phase: 'catching-up', conversations: [post('m1', 1)], nextAfterCommit: 'gc1.p2' });
+      }
+      if (c.url.includes('afterCommit=gc1.p2')) {
+        await sleep(PAGE_WAIT);
+        return jsonResponse({ phase: 'catching-up', conversations: [post('m2', 2)], nextAfterCommit: 'gc1.p3' });
+      }
+      if (c.url.includes('afterCommit=gc1.p3')) {
+        p3Calls += 1;
+        if (p3Calls === 1) {
+          await sleep(PAGE_WAIT);   // first attempt's page three resolves after the tick expired
+          return jsonResponse({ phase: 'catching-up', conversations: [post('late-only', 99), post('m3', 3)], nextAfterCommit: 'gc1.p4' });
+        }
+        return jsonResponse({ phase: 'catching-up', conversations: [post('m3', 3)], nextAfterCommit: 'gc1.p4' });
+      }
+      if (c.url.includes('afterCommit=gc1.p4')) {
+        return jsonResponse({ phase: 'live', conversations: [post('m4', 4)], nextAfterCommit: 'gc1.live' });
+      }
+      if (c.url.includes('afterCommit=gc1.live')) {
+        return jsonResponse({ phase: 'live', conversations: [], nextAfterCommit: 'gc1.live' });
+      }
+      return jsonResponse([], { status: 500 });
+    };
+    const ids = () => [...h.doc.querySelectorAll('.cv-msg')].map((e) => e.dataset.id);
+    h.calls.length = 0;
+    h.tick();
+    await until(() => p3Calls === 1 && convCalls(h).some((c) => c.url.includes('afterCommit=gc1.p3') && c.signal?.aborted === true), 1000);
+    // Let the expired attempt's late page-three body arrive and settle.
+    await sleep(PAGE_WAIT + 80);
+    await settle();
+    assert.deepEqual(ids(), ['m1', 'm2'], 'the first two pages applied once each before the deadline');
+    assert.equal(h.doc.body.textContent.includes('late-only'), false, 'the late response from the expired attempt changed nothing');
+    assert.equal(h.doc.body.textContent.includes('post 3'), false, 'page three did not apply after expiry');
+
+    // One failure backs the post poll off: base 5000 x 2 = 10000; no retry before it.
+    h.calls.length = 0;
+    now += 9999;
+    h.tick();
+    await settle();
+    assert.equal(p3Calls, 1, 'inside the failure backoff the expired attempt is not retried');
+    assert.equal(convCalls(h).length, 0, 'no post read starts while backed off');
+
+    // At the backoff boundary the retry resumes from the committed page-three cursor.
+    h.calls.length = 0;
+    now += 1;
+    h.tick();
+    await until(() => p3Calls === 2, 500);
+    await settle();
+    const retryUrls = convCalls(h).map((c) => c.url);
+    assert.ok(retryUrls[0]?.includes('afterCommit=gc1.p3'), `the retry starts at page three: ${retryUrls.join(' , ')}`);
+    assert.equal(retryUrls.some((u) => u.includes('gc1.initial') || u.includes('gc1.p2')), false,
+      `the already-committed first two pages are not re-read: ${retryUrls.join(' , ')}`);
+    assert.deepEqual(ids(), ['m1', 'm2', 'm3', 'm4'], 'all posts appear once, in order, with no gaps or repeats');
+    assert.equal(h.doc.body.textContent.includes('late-only'), false, 'the stale row from the expired attempt never appears');
+    assert.equal(h.doc.body.textContent.split('post 1').length - 1, 1, 'post 1 is rendered once');
+    assert.equal(h.doc.body.textContent.split('post 2').length - 1, 1, 'post 2 is rendered once');
+    assert.equal(h.doc.body.textContent.split('post 3').length - 1, 1, 'post 3 is rendered once');
+    assert.equal(h.doc.body.textContent.split('post 4').length - 1, 1, 'post 4 is rendered once');
+  } finally {
+    Date.now = realNow;
+    h.destroy();
+  }
+});
+
+test('#2554 T7 — failing and hung reactions back off independently without delaying the next eligible post read; both recover', async () => {
+  const realNow = Date.now;
+  let now = 8_000_000;
+  Date.now = () => now;
+  const held = deferred();
+  let initial = true;
+  const h = mountHarness({
+    pollMs: 5000, pollTimeoutMs: 120,
+    handler: async (c) => {
+      if (c.url.includes('/api/reactions/top')) return jsonResponse({ top: [] });
+      if (c.url.includes('/api/reactions?')) return jsonResponse({ enabled: true, reactions: {} });
+      if (c.url.includes('/api/conversations')) {
+        if (initial) return jsonResponse([{ id: 'm1', author: 'ada', body: 'initial post', createdAt: '2026-12-22T06:00:00.000Z' }]);
+        return jsonResponse([]);
+      }
+      return jsonResponse([]);
+    },
+  });
+  try {
+    await until(() => h.intervals.size === 1, 1000);
+    initial = false;
+    await settle();
+    h.calls.length = 0;
+    const reactions = () => h.calls.filter((c) => c.url.includes('/api/reactions?'));
+    const posts = () => convCalls(h);
+    let postSeq = 1;
+    let reactionMode = 'fail';
+    h.handler = async (c) => {
+      if (c.url.includes('/api/reactions/top')) return jsonResponse({ top: [] });
+      if (c.url.includes('/api/reactions?')) {
+        if (reactionMode === 'fail') return jsonResponse({ error: 'busy' }, { status: 503 });
+        if (reactionMode === 'hang') return { ok: true, status: 200, json: () => held.promise };
+        return jsonResponse({ enabled: true, reactions: { m1: [{ emoji: '🔥', by: ['ada'] }] } });
+      }
+      postSeq += 1;
+      return jsonResponse([{ id: `m${postSeq}`, author: 'ada', body: `post ${postSeq}`, createdAt: `2026-12-22T06:00:0${postSeq}.000Z` }]);
+    };
+    const tick = async (delta = 0) => { now += delta; h.tick(); await settle(); };
+
+    // Tick 1: post read succeeds and renders; reaction read 503s and backs off (base 5000 x 2^1 = 10000).
+    await tick();
+    assert.equal(posts().length, 1, 'the post read ran');
+    assert.equal(reactions().length, 1, 'the reaction read ran once');
+    assert.equal(h.doc.body.textContent.includes('post 2'), true, 'the post rendered');
+
+    // Next eligible post tick at +pollMs: it must run even though reactions are still in backoff.
+    await tick(5000);
+    assert.equal(posts().length, 2, 'a failing reaction read did not back off the post poll');
+    assert.equal(h.doc.body.textContent.includes('post 3'), true, 'the next post rendered while reactions waited');
+    assert.equal(reactions().length, 1, 'the failing reaction read did not retry at full speed');
+
+    await tick(4999);   // 9999 ms after the reaction failure: still inside its 10000 ms wait
+    assert.equal(posts().length, 3, 'posts still read at the next tick');
+    assert.equal(reactions().length, 1, 'still no early reaction retry');
+
+    // At exactly +10000 the reaction retries, now hanging; the post read on the same tick lands independently.
+    reactionMode = 'hang';
+    await tick(1);
+    assert.equal(posts().length, 4, 'the post read ran on the tick the hung reaction started');
+    assert.equal(reactions().length, 2, 'the reaction retried at its boundary');
+    const hung = reactions()[1];
+    assert.ok(hung && hung.signal, 'the hung reaction read carries its own AbortSignal');
+    assert.equal(h.doc.body.textContent.includes('post 5'), true, 'the post did not wait for the hung reaction');
+
+    // Another eligible post tick while the reaction is still hung must not be delayed by it.
+    await tick();
+    assert.equal(posts().length, 5, 'the next eligible post read is not delayed by the hung reaction');
+    assert.equal(reactions().length, 2, 'the hung reaction is single-flight, not stacked');
+
+    // The reaction deadline aborts its own signal; its late body changes nothing.
+    await until(() => hung.signal?.aborted === true, 500);
+    assert.equal(hung.signal.aborted, true, 'the hung reaction is aborted at its deadline');
+    held.resolve({ enabled: true, reactions: { m1: [{ emoji: '👎', by: ['ada'] }] } });
+    await settle();
+    assert.equal(h.doc.body.textContent.includes('👎'), false, 'the stale late reaction body is ignored');
+
+    // Timeout failure #2 doubles the reaction wait to 5000 x 2^2 = 20000 from the timeout (fake now unchanged).
+    reactionMode = 'ok';
+    await tick(5000);
+    assert.equal(posts().length, 6, 'posts keep reading during the reaction backoff');
+    assert.equal(reactions().length, 2, 'the timed-out reaction is backed off, not retried every tick');
+    await tick(14_999);
+    assert.equal(posts().length, 7, 'posts still read just before the reaction retry');
+    assert.equal(reactions().length, 2, 'one ms before the doubled reaction wait nothing retries');
+    await tick(1);
+    assert.equal(posts().length, 8, 'the post read recovers on the same tick');
+    assert.equal(reactions().length, 3, 'the reaction read retries when its own backoff expires');
+    assert.equal(h.doc.body.textContent.includes('🔥'), true, 'the successful reaction repaints and recovers');
+
+    // Success reset the reaction backoff too: the next tick reads both again.
+    await tick();
+    assert.equal(posts().length, 9, 'posts continue after recovery');
+    assert.equal(reactions().length, 4, 'the successful reaction reset its backoff');
+  } finally {
+    held.resolve({ enabled: true, reactions: {} });
+    Date.now = realNow;
+    h.destroy();
+  }
+});
+
+test('#2554 T8 — destroy aborts an in-flight reactions read and stops its retry', async () => {
+  const held = deferred();
+  let initial = true;
+  const h = mountHarness({
+    pollMs: 60_000, pollTimeoutMs: 10_000,
+    handler: async (c) => {
+      if (c.url.includes('/api/reactions/top')) return jsonResponse({ top: [] });
+      if (c.url.includes('/api/reactions?')) {
+        return initial ? jsonResponse({ enabled: true, reactions: {} }) : { ok: true, status: 200, json: () => held.promise };
+      }
+      if (c.url.includes('/api/conversations')) {
+        return initial
+          ? jsonResponse([{ id: 'm1', author: 'ada', body: 'reactable post', createdAt: '2026-12-22T07:00:00.000Z' }])
+          : jsonResponse([]);
+      }
+      return jsonResponse([]);
+    },
+  });
+  try {
+    await h.ready();
+    initial = false;
+    h.calls.length = 0;
+    h.tick();
+    const reactionCall = await until(() => {
+      const c = h.calls.find((x) => x.url.includes('/api/reactions?'));
+      return c && c.signal ? c : null;
+    }, 500);
+    assert.ok(reactionCall, 'the reaction read started with an AbortSignal');
+    await until(() => h.doc.body.textContent.includes('reactable post'), 500);
+    h.view.destroy();
+    await until(() => reactionCall.signal.aborted === true, 500);
+    assert.equal(reactionCall.signal.aborted, true, 'destroy aborts the hanging reactions read');
+    assert.equal(h.intervals.size, 0, 'destroy removed the automatic timer');
+    const before = h.calls.length;
+    held.resolve({ enabled: true, reactions: { m1: [{ emoji: '💎', by: ['ada'] }] } });
+    await settle();
+    assert.equal(h.doc.body.textContent.includes('💎'), false, 'the late reaction body after destroy paints nothing');
+    h.setVisibility('visible');
+    h.tick();
+    await settle();
+    assert.equal(h.calls.length, before, 'no wake or tick starts reaction or post work after destroy');
+  } finally {
+    held.resolve({ enabled: true, reactions: {} });
+    h.destroy();
   }
 });
