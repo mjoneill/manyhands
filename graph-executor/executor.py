@@ -256,18 +256,26 @@ class NetworkUpdateError(OSError):
 
 _NETWORK_ERRNOS = frozenset(e for e in (
     getattr(errno, 'ECONNREFUSED', None), getattr(errno, 'ECONNRESET', None), getattr(errno, 'ECONNABORTED', None),
-    getattr(errno, 'EPIPE', None), getattr(errno, 'ETIMEDOUT', None), getattr(errno, 'EHOSTUNREACH', None),
-    getattr(errno, 'ENETUNREACH', None), getattr(errno, 'ENETDOWN', None), getattr(errno, 'EHOSTDOWN', None),
-    getattr(errno, 'EADDRNOTAVAIL', None),
+    getattr(errno, 'EHOSTUNREACH', None), getattr(errno, 'ENETUNREACH', None), getattr(errno, 'ENETDOWN', None),
+    getattr(errno, 'EHOSTDOWN', None), getattr(errno, 'EADDRNOTAVAIL', None),
 ) if e is not None)
 
 
 def is_network_error(e):
-    """#2548 — true only for a network failure we can name: the connection errors, a timeout, a lookup failure, or an
-    OSError carrying one of the network errno values. Everything else is left to the storage-fault latch."""
-    if isinstance(e, (ConnectionError, TimeoutError, socket.gaierror)):
+    """#2548 — true only for a network failure we can name: refused/reset/aborted connections, a lookup failure, or an
+    OSError carrying one of the network errno values. A timeout (ETIMEDOUT) and EPIPE are deliberately NOT here: a
+    failing disk can say either, so they stay storage faults. Everything else is left to the storage-fault latch too."""
+    if isinstance(e, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError, socket.gaierror)):
         return True
     return isinstance(e, OSError) and getattr(e, 'errno', None) in _NETWORK_ERRNOS
+
+
+def update_uses_network(sparql):
+    """#2548 — only an update that names LOAD or SERVICE can fail on a network call; without either, every OSError is a
+    disk fault. Uses the same scanner as the /update route. A LOAD that gets a 404, an unknown host or a TLS error
+    raises a plain OSError in pyoxigraph and still latches, as before."""
+    scanned = sparql_scan.scan(sparql, update=True)
+    return bool(scanned.get('load') or scanned.get('service'))
 
 
 class MarkerUnsound(Exception):
@@ -1420,14 +1428,22 @@ class Executor:
             try:
                 self._update_guarded(sparql)
                 self.updates += 1
-                self.store.flush()
-                self.flushes += 1
             except OSError as e:
-                if is_network_error(e):
-                    # #2548 — a refused connection, timeout or lookup failure while the update's LOAD/SERVICE ran is
+                if is_network_error(e) and update_uses_network(sparql):
+                    # #2548 — a refused/dropped connection or lookup failure while this update's LOAD/SERVICE ran is
                     # not evidence that this store cannot be written. Fail this update only; do not latch.
                     raise NetworkUpdateError(f'network error during update (not a storage fault): {e}') from e
                 # a storage fault: LATCH. The op may or may not have committed: never assume.
+                self.degraded = {'since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                                 'reason': str(e)[:300], 'failedOpId': op_iri,
+                                 'recovery': 'restart the executor; reconcile failedOpId by its receipt before any retry'}
+                raise
+            try:
+                self.store.flush()
+                self.flushes += 1
+            except OSError as e:
+                # #2548 — flush touches only the store: ANY error from it is a storage fault. A timeout or EPIPE here
+                # can come from a failing disk, so it latches even when the update named LOAD or SERVICE.
                 self.degraded = {'since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                                  'reason': str(e)[:300], 'failedOpId': op_iri,
                                  'recovery': 'restart the executor; reconcile failedOpId by its receipt before any retry'}

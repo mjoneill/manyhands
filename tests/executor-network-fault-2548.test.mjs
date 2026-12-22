@@ -10,8 +10,12 @@
  *   N1  the refused LOAD fails with NetworkUpdateError, stores nothing, leaves `degraded` None, and the next write applies.
  *   N2  CONTROL: a real OSError we cannot name as a network error (a PermissionError from a read-only store directory) still
  *       latches `degraded`, as today.
- *   N3  `is_network_error` says yes only to the named network shapes: ConnectionError/TimeoutError/gaierror and a network
- *       errno; a generic OSError and PermissionError are false.
+ *   N3  `is_network_error` says yes only to the named network shapes: refused/reset/aborted connections, gaierror and a
+ *       network errno. TimeoutError, BrokenPipeError, a generic OSError and PermissionError are false.
+ *   N4  a flush that times out (ETIMEDOUT) latches even for an ordinary INSERT — flush has no network path.
+ *   N5  an ordinary INSERT (no LOAD/SERVICE) whose update times out latches — only LOAD/SERVICE can be a network failure.
+ *   N6  an ordinary INSERT whose update raises ConnectionRefusedError latches too: without LOAD/SERVICE it is a disk fault.
+ *   N7  an INSERT before a failed LOAD is rolled back with it (all-or-nothing): own error, nothing stored, next write works.
  *
  * Without a python with pyoxigraph the rows are SKIPPED, and a skip is not a pass.
  */
@@ -97,12 +101,126 @@ sys.path.insert(0, sys.argv[2])
 import executor as exmod
 assert exmod.is_network_error(ConnectionRefusedError('Connection refused'))
 assert exmod.is_network_error(ConnectionResetError('Connection reset'))
-assert exmod.is_network_error(TimeoutError('timed out'))
+assert exmod.is_network_error(ConnectionAbortedError('connection aborted'))
 assert exmod.is_network_error(socket.gaierror('name not known'))
 assert exmod.is_network_error(OSError(errno.EHOSTUNREACH, 'no route'))
+assert not exmod.is_network_error(TimeoutError('timed out'))
+assert not exmod.is_network_error(TimeoutError(errno.ETIMEDOUT, 'Operation timed out'))
+assert not exmod.is_network_error(BrokenPipeError(errno.EPIPE, 'Broken pipe'))
 assert not exmod.is_network_error(PermissionError('disk permission denied'))
 assert not exmod.is_network_error(OSError('disk I/O error'))
 assert not exmod.is_network_error(OSError(errno.EIO, 'I/O error'))
 assert not exmod.is_network_error(ValueError('not an OS error'))
+`, store);
+});
+
+const PROXY = String.raw`
+class P:
+    def __init__(self, real, where, err):
+        self.real, self.where, self.err, self.on = real, where, err, True
+    def __getattr__(self, k):
+        f = getattr(self.real, k)
+        if k == self.where and self.on:
+            def g(*a, **kw):
+                self.on = False
+                raise self.err
+            return g
+        return f
+    def __len__(self):
+        return len(self.real)
+INS = 'INSERT DATA { GRAPH <urn:ex:g> { <urn:ex:s> <urn:ex:p> "v" } }'
+`;
+
+test('N4 (#2548) a flush that times out still latches for an ordinary INSERT', { skip: SKIP, timeout: 60000 }, () => {
+  const store = mkStore();
+  run(String.raw`
+import errno, sys
+sys.path.insert(0, sys.argv[2])
+import executor as exmod
+` + PROXY + String.raw`
+e = exmod.Executor(sys.argv[1], 'net-2548', create=True)
+real = e.store
+n = len(real)
+e.store = P(real, 'flush', TimeoutError(errno.ETIMEDOUT, 'Operation timed out'))
+try:
+    e.update(INS, 'urn:ex:op/net-4')
+    raise AssertionError('the INSERT unexpectedly succeeded')
+except exmod.NetworkUpdateError as err:
+    raise AssertionError(f'a flush timeout was classified as a network error: {err}')
+except OSError:
+    pass
+assert e.degraded is not None, 'a flush timeout did not latch degraded'
+assert e.degraded.get('failedOpId') == 'urn:ex:op/net-4', e.degraded
+assert len(real) == n + 1, f'the row and failed flush are not both measured ({len(real)} != {n + 1})'
+`, store);
+});
+
+test('N5 (#2548) an ordinary INSERT whose update times out latches: only LOAD/SERVICE can be a network error', { skip: SKIP, timeout: 60000 }, () => {
+  const store = mkStore();
+  run(String.raw`
+import errno, sys
+sys.path.insert(0, sys.argv[2])
+import executor as exmod
+` + PROXY + String.raw`
+e = exmod.Executor(sys.argv[1], 'net-2548', create=True)
+real = e.store
+n = len(real)
+e.store = P(real, 'update', TimeoutError(errno.ETIMEDOUT, 'Operation timed out'))
+try:
+    e.update(INS, 'urn:ex:op/net-5')
+    raise AssertionError('the INSERT unexpectedly succeeded')
+except exmod.NetworkUpdateError as err:
+    raise AssertionError(f'an ordinary INSERT timeout was classified as a network error: {err}')
+except OSError:
+    pass
+assert e.degraded is not None, 'an ordinary INSERT timeout did not latch degraded'
+assert len(real) == n, 'the failed stand-in update stored something'
+`, store);
+});
+
+test('N6 (#2548) an ordinary INSERT whose update raises ConnectionRefusedError still latches: no LOAD/SERVICE in the text', { skip: SKIP, timeout: 60000 }, () => {
+  const store = mkStore();
+  run(String.raw`
+import sys
+sys.path.insert(0, sys.argv[2])
+import executor as exmod
+` + PROXY + String.raw`
+e = exmod.Executor(sys.argv[1], 'net-2548', create=True)
+real = e.store
+n = len(real)
+e.store = P(real, 'update', ConnectionRefusedError('Connection refused'))
+try:
+    e.update(INS, 'urn:ex:op/net-6')
+    raise AssertionError('the INSERT unexpectedly succeeded')
+except exmod.NetworkUpdateError as err:
+    raise AssertionError(f'an ordinary INSERT connection error was classified as network: {err}')
+except OSError:
+    pass
+assert e.degraded is not None, 'an ordinary INSERT connection error did not latch degraded'
+assert len(real) == n, 'the failed stand-in update stored something'
+`, store);
+});
+
+test('N7 (#2548) an INSERT before a failed LOAD is rolled back with it: nothing stored, degraded stays None', { skip: SKIP, timeout: 60000 }, () => {
+  const store = mkStore();
+  run(String.raw`
+import socket, sys
+sys.path.insert(0, sys.argv[2])
+import executor as exmod
+e = exmod.Executor(sys.argv[1], 'net-2548', create=True)
+before = len(e.store)
+s = socket.socket(); s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]; s.close()
+body = ('INSERT DATA { GRAPH <urn:ex:g> { <urn:ex:x> <urn:ex:p> "before-load" } } ;\n'
+        f'LOAD <http://127.0.0.1:{port}/x> INTO GRAPH <urn:ex:g>')
+try:
+    e.update(body, 'urn:ex:op/net-7')
+    raise AssertionError('the insert+LOAD unexpectedly succeeded')
+except exmod.NetworkUpdateError as err:
+    assert 'network error' in str(err), str(err)
+assert e.degraded is None, e.degraded
+assert len(e.store) == before, f'the INSERT before the failed LOAD was not rolled back ({len(e.store)} != {before})'
+e.update('INSERT DATA { GRAPH <urn:ex:g> { <urn:ex:s> <urn:ex:p> "ok" } }', 'urn:ex:op/net-8')
+assert len(e.store) == before + 1, 'the next write did not land'
+assert e.degraded is None
 `, store);
 });
