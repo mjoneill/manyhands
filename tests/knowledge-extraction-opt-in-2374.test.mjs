@@ -152,7 +152,8 @@ test('#2374 O4 — a 📚 by the owner asks for the post it is on; a 👍, or a 
   assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).booksSince, later, 'the cursor moved to the newest reaction read');
   const t2 = await intake.tick();
   assert.deepEqual(t2.started, [], 'the same reactions again start nothing');
-  assert.ok(t2.skipped.some((s) => s.url === U4 && /known/.test(s.reason)), JSON.stringify(t2.skipped));
+  assert.equal(t2.books.again, 3, `the board answers at-or-after since, so all three come back; each is recognised as already handled (${JSON.stringify(t2.books)})`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).booksSeen.length, 3, 'the handled keys at the cursor are kept');
   assert.equal(model.bodies.length, 1, 'no second model call');
 });
 
@@ -183,4 +184,49 @@ test('#2374 O7 — every "how to get it read" line names a post the intake reall
   for (const line of [RERUN_HOW, EXTRACT_HOW, hollowReason('short')]) assert.equal(askedToExtract(typed(line)), true, `what it says to type asks: ${typed(line)}`);
   assert.match(typed(RERUN_HOW), /\bre-run\b/, 'and the re-run advice still says re-run, so the intake treats it as one');
   assert.ok(hollowReason('short').includes(RERUN_HOW), 'the too-short message carries the shared line, not its own copy');
+});
+
+for (const inclusive of [true, false]) {
+  test(`AUDIT — a 📚 on a link that cannot be fetched is tried and reported once (${inclusive ? 'the real board: at or after since' : 'CONTROL: strictly after since'})`, { skip: SKIP }, async () => {
+    const U = `https://example.test/articles/dead-${inclusive}`; const stateFile = path.join(DIR, `state-audit-${inclusive}.json`);
+    fs.writeFileSync(stateFile, JSON.stringify({ cursor: await cursorNow(), booksSince: '2026-12-22T03:00:00.000Z' }));
+    const p = await post('seat-x', `found: ${U}`); const at = '2026-12-22T03:01:00.000Z';
+    const f = async (url, init) => { const u = String(url); if (!u.includes('/api/reactions/recent')) return fetch(url, init);
+      const since = new URL(u).searchParams.get('since'); const hit = inclusive ? at >= since : at > since;
+      return new Response(JSON.stringify({ enabled: true, reactions: hit ? [{ post: p.id, emoji: BOOKS, by: 'owner', at }] : [] }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+    const fetched = [], reports = [];
+    const extractor = createExtractor({ graphClient: client, runs: fakeRuns(), model: fakeModel(), registry: new Set(['scrum:relatedTo']), actor: 'extractor' });
+    const intake = createIntake({ boardUrl: SRV.baseUrl, stateFile, sourcesDir: path.join(DIR, 'sources'), extractor, modelKey: 'fake-a', prompt: 'p', sharers: new Set(['owner']), log: () => {}, fetchImpl: f,
+      fetchSource: async (u) => { fetched.push(u); throw new Error('fetch: 404'); }, report: async (e) => { reports.push(e); return { ok: true }; } });
+    for (let i = 0; i < 4; i += 1) await intake.tick();
+    assert.deepEqual([fetched.length, reports.length], [1, 1], `4 ticks: fetched ${fetched.length} times, told the room ${reports.length} times`);
+  });
+}
+
+test('#2374 O8 — a second 📚 made in the same millisecond as one already handled is still acted on, once', { skip: SKIP }, async () => {
+  const U1 = 'https://example.test/articles/same-ms-1', U2 = 'https://example.test/articles/same-ms-2';
+  const stateFile = path.join(DIR, 'state-o8.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ cursor: await cursorNow(), booksSince: '2026-12-22T03:00:00.000Z' }));
+  const p1 = await post('seat-x', `one: ${U1}`), p2 = await post('seat-x', `two: ${U2}`); const at = '2026-12-22T03:02:00.000Z';
+  const list = { value: [{ post: p1.id, emoji: BOOKS, by: 'owner', at }] }; const { f } = withReactions(list); const fetched = [];
+  const intake = intakeOver(f, stateFile, fakeModel(), fetched);
+  await intake.tick();
+  list.value = [{ post: p1.id, emoji: BOOKS, by: 'owner', at }, { post: p2.id, emoji: BOOKS, by: 'owner', at }];   // the board answers at-or-after
+  await intake.tick(); await intake.tick();
+  assert.deepEqual(fetched, [U1, U2], 'each fetched once, the late one in the same millisecond included');
+});
+
+test('#2374 O9 — a network error reading a reacted post fails that post only: the tick saves its cursor and the next tick does not repeat it', { skip: SKIP }, async () => {
+  const stateFile = path.join(DIR, 'state-o9.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ cursor: await cursorNow(), booksSince: '2026-12-22T03:00:00.000Z' }));
+  const at = '2026-12-22T03:03:00.000Z';
+  const list = { value: [{ post: 'post-that-errors', emoji: BOOKS, by: 'owner', at }] }; const { f: inner } = withReactions(list);
+  let gets = 0;
+  const f = async (url, init) => { if (String(url).includes('/api/conversations/post-that-errors')) { gets += 1; throw new Error('socket hang up'); } return inner(url, init); };
+  const intake = intakeOver(f, stateFile, fakeModel(), []);
+  const t1 = await intake.tick();
+  assert.ok(t1.failed.some((x) => /post-that-errors: socket hang up/.test(x.reason)), JSON.stringify(t1.failed));
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).booksSince, at, 'the cursor moved: the tick finished and saved');
+  await intake.tick();
+  assert.equal(gets, 1, 'not tried again on the next tick');
 });

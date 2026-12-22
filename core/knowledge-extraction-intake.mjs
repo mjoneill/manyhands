@@ -219,8 +219,9 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       // #2396: the jobs given up, newest last. An entry that is not one is dropped; a file written before it existed has none.
       const dropped = (Array.isArray(s.dropped) ? s.dropped : []).filter((e) => e && typeof e.jobId === 'string' && typeof e.url === 'string');
       const books = typeof s.booksSince === 'string' && !Number.isNaN(Date.parse(s.booksSince)) ? s.booksSince : null;   // #2374
-      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks, dropped, booksSince: books };
-    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [], dropped: [], booksSince: null }; }
+      const seen = books && Array.isArray(s.booksSeen) ? s.booksSeen.filter((k) => typeof k === 'string') : [];
+      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks, dropped, booksSince: books, booksSeen: seen };
+    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [], dropped: [], booksSince: null, booksSeen: [] }; }
   }
   /**
    * #1852 — the runs whose links are still owed, oldest first: { runId, url, tries, lastReason, firstRefusedAt } and, while a
@@ -235,14 +236,18 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
   let droppedLog = [];
   // #2374 — the 📚 reaction cursor: an ISO instant. Held like linkQueue, so every writeState keeps it.
   let booksSince = null;
+  // review 7918ff5e — the board answers reactions AT OR AFTER `since`, so the last one read comes back on the next tick. The
+  // reactions already handled at exactly booksSince are kept here (as keys) and skipped, so each is acted on once; a
+  // millisecond added to the cursor instead could lose a second reaction made in that same millisecond.
+  let booksSeen = [];
   let lastWritten = null;
   function writeState(st) {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     const tmp = `${stateFile}.tmp`;
     const { updatedAt: _stamp, pendingLinks: _own, dropped: _log, ...rest } = st;
-    const { booksSince: _books, ...kept } = rest;
+    const { booksSince: _books, booksSeen: _seen, ...kept } = rest;
     lastWritten = kept;
-    fs.writeFileSync(tmp, JSON.stringify({ ...kept, ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), ...(droppedLog.length ? { dropped: droppedLog } : {}), ...(booksSince ? { booksSince } : {}), updatedAt: now() }, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify({ ...kept, ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), ...(droppedLog.length ? { dropped: droppedLog } : {}), ...(booksSince ? { booksSince } : {}), ...(booksSeen.length ? { booksSeen } : {}), updatedAt: now() }, null, 2));
     fs.renameSync(tmp, stateFile);
   }
   /** Save the queue alone: the file's other fields exactly as this tick last wrote (or read) them. */
@@ -325,6 +330,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     linkQueue = st.pendingLinks;
     droppedLog = st.dropped;
     booksSince = st.booksSince;
+    booksSeen = st.booksSeen;
     lastWritten = { cursor: st.cursor, mode: st.mode, pending: st.pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt };
     const started = [], skipped = [], failed = [], resumed = [];
     let pending = [...st.pending];
@@ -467,22 +473,33 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       } catch (e) { return { error: `reactions: ${e?.message ?? e}` }; }
       if (!res.ok || !Array.isArray(body?.reactions)) return { error: `reactions: GET /api/reactions/recent → ${res.status}${body?.code ? ` ${body.code}` : ''}` };
       if (body.enabled === false) return { error: 'reactions: this board does not record reactions' };
-      let latest = booksSince; let asked = 0;
+      const keyOf = (r) => `${r?.post}|${r?.emoji}|${r?.by}|${r?.at}`;
+      const seenAtCursor = new Set(booksSeen);
+      let latest = booksSince; let asked = 0; let again = 0;
+      const atLatest = new Set(booksSeen);
       for (const r of body.reactions) {
-        if (typeof r?.at === 'string' && r.at > latest) latest = r.at;
+        const at = typeof r?.at === 'string' ? r.at : null;
+        if (at === booksSince && seenAtCursor.has(keyOf(r))) { again += 1; continue; }   // handled on an earlier tick
+        if (at && at > latest) { latest = at; atLatest.clear(); }
+        if (at && at === latest) atLatest.add(keyOf(r));
         if (r?.emoji !== BOOKS || !sharers.has(String(r.by ?? ''))) continue;
-        const g = await fetchImpl(`${base}/api/conversations/${encodeURIComponent(r.post)}`, { headers: headers() });
-        if (!g.ok) { failed.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: GET → ${g.status}` }); continue; }
-        const post = await g.json();
-        const links = linksOf(post?.body, { allowHttp });
-        if (!links.length) { skipped.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: it has no link` }); continue; }
-        asked += 1;
-        await jobsFor(post, links, false);
+        // one post's failure is that post's: a network error here must not throw out of the tick before the state is saved,
+        // or every reaction in the window (failure notices included) is acted on again next tick (review 7918ff5e)
+        try {
+          const g = await fetchImpl(`${base}/api/conversations/${encodeURIComponent(r.post)}`, { headers: headers() });
+          if (!g.ok) { failed.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: GET → ${g.status}` }); continue; }
+          const post = await g.json();
+          const links = linksOf(post?.body, { allowHttp });
+          if (!links.length) { skipped.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: it has no link` }); continue; }
+          asked += 1;
+          await jobsFor(post, links, false);
+        } catch (e) { failed.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: ${e?.message ?? e}` }); }
       }
       booksSince = latest;
+      booksSeen = [...atLatest];
       // the board keeps at most its newest reacted-to posts per answer: a long window (the extractor was down) can lose a 📚,
       // and the cursor has moved past it. Said in the summary, never silent (review 4ed6d05c).
-      return { read: body.reactions.length, asked, ...(body.truncated === true ? { truncated: true, postsDropped: body.postsDropped ?? null } : {}) };
+      return { read: body.reactions.length, asked, ...(again ? { again } : {}), ...(body.truncated === true ? { truncated: true, postsDropped: body.postsDropped ?? null } : {}) };
     }
     const readAt = now();   // the READ happened now; the runs below can take minutes, and the window must open here, not after them
     const seenThisTick = new Set(pending.map((p) => p.jobId));
