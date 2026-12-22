@@ -18,7 +18,7 @@
  *      hyphen-joined letters or digits: `@en1SERVICE` ends the tag at `en`), or inside the local part of a prefixed name before any dot
  *      (`schema:serviceType`). A few legal but odd names are refused too (`ex:a.service`): the price of not matching the
  *      engine's word breaks. The same pass counts chain operators (+ - * / | ^ && || and UNION) outside names, numbers
- *      and the `^^` datatype marker.
+ *      and the `^^` datatype marker, and the limit is on the longest chain in ONE group, not the total.
  * The Python twin is graph-executor/sparql_scan.py; both run tests/fixtures/sparql-scan-cases.json, so they cannot drift.
  */
 export const SCAN_LIMITS = Object.freeze({ maxDepth: 1000, maxTokens: 20000, maxBytes: 1024 * 1024, maxChain: 10000 });
@@ -76,11 +76,18 @@ function unsafeParts(word) {
   return [word.slice(0, colon), dot < 0 ? '' : local.slice(dot)];
 }
 
-/** Pass 2, on the blanked text: guarded keywords outside names, and chain operators. */
+/**
+ * Pass 2, on the blanked text: guarded keywords outside names, and the LONGEST CHAIN, the most chain operators directly
+ * inside any one bracket group (or the top level). What exhausts the parser is one long chain; a real publish carries
+ * two small FILTERs per assertion, thousands of them, each its own group (#2397 B4b, 11,921 operators in all). In a
+ * `{ }` or `[ ]` group a sign straight before a digit is a number's sign, not an operator; inside `( )` it counts.
+ */
 function keywordPass(b, keywords) {
   const n = b.length;
   const found = new Set();
+  const groups = [{ kind: '{', ops: 0 }];
   let chain = 0, i = 0;
+  const op = () => { const g = groups[groups.length - 1]; g.ops += 1; if (g.ops > chain) chain = g.ops; };
   while (i < n) {
     const c = b[i];
     if (c === '?' || c === '$') {   // a variable: its name is never a keyword
@@ -102,11 +109,14 @@ function keywordPass(b, keywords) {
         const up = part.toUpperCase();
         for (const k of keywords) if (up.includes(k)) found.add(k);
       }
-      if (word.toUpperCase() === 'UNION') chain += 1;
+      if (word.toUpperCase() === 'UNION') op();
       i = j; continue;
     }
+    if (c === '(' || c === '{' || c === '[') { groups.push({ kind: c, ops: 0 }); i += 1; continue; }
+    if (c === ')' || c === '}' || c === ']') { if (groups.length > 1) groups.pop(); i += 1; continue; }
     if (c === '^' && b[i + 1] === '^') { i += 2; continue; }   // a datatype marker, not the inverse-path operator
-    if ('+-*/|^&'.includes(c)) chain += 1;
+    if ((c === '-' || c === '+') && groups[groups.length - 1].kind !== '(' && /[0-9.]/.test(b[i + 1] ?? '')) { i += 1; continue; }   // a number's sign
+    if ('+-*/|^&'.includes(c)) op();
     i += 1;
   }
   return { found, chain };

@@ -94,9 +94,16 @@ def _unsafe_parts(word):
 
 
 def _keyword_pass(b, keywords):
+    # the LONGEST chain directly inside one bracket group; see core/sparql-scan.mjs keywordPass
     n = len(b)
     found = set()
+    groups = [['{', 0]]
     chain = i = 0
+
+    def op():
+        nonlocal chain
+        groups[-1][1] += 1
+        chain = max(chain, groups[-1][1])
     while i < n:
         c = b[i]
         if c in '?$':                      # a variable: its name is never a keyword
@@ -127,14 +134,26 @@ def _keyword_pass(b, keywords):
                     if k in up:
                         found.add(k)
             if word.upper() == 'UNION':
-                chain += 1
+                op()
             i = j
+            continue
+        if c in '({[':
+            groups.append([c, 0])
+            i += 1
+            continue
+        if c in ')}]':
+            if len(groups) > 1:
+                groups.pop()
+            i += 1
             continue
         if c == '^' and i + 1 < n and b[i + 1] == '^':   # a datatype marker, not the inverse-path operator
             i += 2
             continue
+        if c in '-+' and groups[-1][0] != '(' and i + 1 < n and b[i + 1] in '0123456789.':   # a number's sign
+            i += 1
+            continue
         if c in '+-*/|^&':
-            chain += 1
+            op()
         i += 1
     return found, chain
 

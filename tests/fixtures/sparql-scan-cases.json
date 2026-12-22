@@ -1,5 +1,5 @@
 {
-"_readme": "#2527 — one corpus for core/sparql-scan.mjs and graph-executor/sparql_scan.py, so the two scanners cannot drift. service: [query, does it contain the SERVICE keyword]. depth: [query, its bracket depth]. update: [request, SERVICE found, LOAD found] read with the /update rule. chain: [request, how many chain operators it holds]. A prefix NAMED service: is refused on purpose (the rule refuses the keyword outside a variable, a language tag or a local part; it does not match word breaks). chain counts include the * of SELECT *.",
+"_readme": "#2527 — one corpus for core/sparql-scan.mjs and graph-executor/sparql_scan.py, so the two scanners cannot drift. service: [query, does it contain the SERVICE keyword]. depth: [query, its bracket depth]. update: [request, SERVICE found, LOAD found] read with the /update rule. chain: [request, the most chain operators directly inside any one bracket group]. A prefix NAMED service: is refused on purpose (the rule refuses the keyword outside a variable, a language tag or a local part; it does not match word breaks). chain counts include the * of SELECT *.",
 "service": [
 [
 "SELECT * WHERE { SERVICE <http://x.test/sparql> { ?s ?p ?o } }",
@@ -211,23 +211,31 @@ false
 "chain": [
 [
 "SELECT * WHERE { FILTER(1 + 2 * 3 - 4 / 5 > 0 && true || false) }",
-9
+8
 ],
 [
 "SELECT * WHERE { { ?s ?p ?o } UNION { ?s ?p ?o } UNION { ?a ?b ?c } }",
-3
+2
 ],
 [
 "SELECT * WHERE { ?s <urn:p>/^<urn:q>|<urn:r> ?o }",
-4
+3
 ],
 [
 "INSERT DATA { <urn:a> <urn:b> \"1\"^^<urn:t> , \"2\"^^<urn:t> , -3 , 1e-5 }",
-1
+0
 ],
 [
 "PREFIX ex: <urn:x:> SELECT * WHERE { ?s ex:foo-bar ?o . ?s ex:a.b ?o }",
 1
+],
+[
+"INSERT { ?s <urn:p> 1 } WHERE { ?s <urn:p> ?o FILTER(?o > 1 && ?o < 9) FILTER(?o != 3 && ?o != 4) FILTER(NOT EXISTS { ?s <urn:q> ?o }) }",
+2
+],
+[
+"SELECT * WHERE { FILTER(?a -1 -2 -3) }",
+3
 ]
 ]
 }
