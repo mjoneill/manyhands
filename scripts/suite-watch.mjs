@@ -37,6 +37,7 @@ import { rmTreeForce, withSystemBins } from './watch-env.mjs';   // #1417
 import { parseTap, classify, loadExclusions, loadRequired, verdictLine } from './suite-watch-verdict.mjs';   // #1637
 import { HOST_GUARD_EXIT } from './host-guard.mjs';   // #1799
 import { hungFilesIn, timeoutReading } from './suite-watch-timeout.mjs';   // #1778
+import { openSuiteGate, releaseSuiteLock, resolveNow, SUITE_GATE_EXIT } from './suite-lock.mjs';   // #1588 slice 1
 import { seatBearerHeaders } from '../core/seat-bearer.mjs';   // #310 the board key when SCRUM_SEAT_TOKEN_FILE names one
 
 const REPO = process.env.SUITE_WATCH_REPO
@@ -92,6 +93,55 @@ const NO_CLONE = process.env.SUITE_WATCH_NO_CLONE === '1'; // tests: fixture rep
 const now = new Date().toISOString();
 
 /**
+ * #746 — the watcher mints the run id so the isolation rerun below can append a
+ * LINKED child event without parsing anything out of the run's own output. The
+ * id has to exist before the first verdict is written, or the link can only be
+ * reconstructed from mutable text.
+ */
+const runId = newRunId();
+process.env.RUN_TESTS_RUN_ID = runId;
+
+/**
+ * #1588 slice 1 — the scheduled full-suite watch obeys the same LOCAL FULL launch gate as
+ * scripts/run-tests.sh, BEFORE cloning/installing anything: launch hours (weekdays 21:00–07:00
+ * local, weekends anytime; force bypasses hours only and says so) and the one atomic host-wide
+ * lock. CI is unchanged (openSuiteGate skips both under CI). A live ancestor run's lock is
+ * inherited so nested test fixtures / wrappers do not double-acquire. A refusal is reported by
+ * the watcher as its own launch-refusal state (inc:suite-lock / inc:suite-hours), never as a
+ * test RED and never as a host-guard abort.
+ */
+let gate;
+try {
+  gate = openSuiteGate({ cwd: REPO, pid: process.pid, runId, env: process.env, now: resolveNow(process.env) });
+} catch (e) {
+  gate = { refused: true, kind: 'lock', exitCode: SUITE_GATE_EXIT, line: `# suite lock: REFUSED — gate failed: ${e?.message || e}. Nothing was run.`, lines: [] };
+}
+let gateRefusal = null;
+if (gate.refused) {
+  gateRefusal = { kind: gate.kind || 'lock', line: gate.line || (gate.lines && gate.lines[0]) };
+  console.log(`${now} ${gateRefusal.line}`);
+} else if (gate.lines?.length) {
+  for (const line of gate.lines) console.log(`${now} ${line}`);
+}
+const watchLock = gate.acquired ? { runId: gate.runId, token: gate.token, kind: null } : null;
+let watchLockReleased = false;
+function releaseWatchLock() {
+  if (!watchLock || watchLockReleased) return { released: true };
+  watchLockReleased = true;
+  try {
+    const r = releaseSuiteLock({
+      runId: watchLock.runId, pid: process.pid, processToken: watchLock.token, cwd: REPO, env: process.env, waitMs: 0,
+    });
+    for (const line of r.lines || []) console.log(`${now} ${line}`);
+    return r;
+  } catch (e) {
+    console.log(`${now} # suite lock: RELEASE REFUSED — ${e?.message || e}; lock left in place.`);
+    return { released: false };
+  }
+}
+process.on('exit', () => { try { releaseWatchLock(); } catch { /* best effort; stale recovery next run */ } });
+
+/**
  * Run in an ISOLATED CLONE, never the live tree. The first live run of this
  * watch (2026-08-04) ran the suite inside the prod tree beside the running
  * server — the exact thing CLAUDE.md forbids — and drew a parallel-load flake
@@ -101,7 +151,7 @@ const now = new Date().toISOString();
  */
 let suiteDir = REPO;
 let cloneDir = null;
-if (!NO_CLONE) {
+if (!NO_CLONE && !gateRefusal) {
   cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-watch-'));
   execFileSync('git', ['clone', '--no-local', '-q', REPO, path.join(cloneDir, 'tree')]);
   suiteDir = path.join(cloneDir, 'tree');
@@ -150,21 +200,36 @@ process.env.PATH = withSystemBins(process.env.PATH);
 const RUN_TIMEOUT_MS = Number(process.env.SUITE_WATCH_RUN_TIMEOUT_MS ?? 60 * 60 * 1000);
 const ISOLATION_TIMEOUT_MS = Number(process.env.SUITE_WATCH_ISOLATION_TIMEOUT_MS ?? 10 * 60 * 1000);
 
-/**
- * #746 — the watcher mints the run id so the isolation rerun below can append a
- * LINKED child event without parsing anything out of the run's own output. The
- * id has to exist before the first verdict is written, or the link can only be
- * reconstructed from mutable text.
- */
-const runId = newRunId();
-process.env.RUN_TESTS_RUN_ID = runId;
-
 let red = false;
-const full = await runBoundedProcessTree({
-  file: 'sh', args: [path.join(suiteDir, 'scripts', 'run-tests.sh')], cwd: suiteDir, timeout: RUN_TIMEOUT_MS,
-});
-const out = full.stdout + '\n' + full.stderr; // #1799: a separator, so an unterminated stdout cannot swallow stderr's first line
+let full;
+if (gateRefusal) {
+  // Gate refused before cloning/launching: nothing ran, no child process exists.
+  full = { stdout: '', stderr: '', code: SUITE_GATE_EXIT, timedOut: false, terminationVerified: true };
+} else {
+  const childEnv = {};
+  if (watchLock) {
+    childEnv.RUN_TESTS_SUITE_LOCK_RUN_ID = watchLock.runId;
+    childEnv.RUN_TESTS_SUITE_LOCK_TOKEN = watchLock.token;
+    childEnv.RUN_TESTS_SUITE_TOKEN = watchLock.token;
+  }
+  full = await runBoundedProcessTree({
+    file: 'sh', args: [path.join(suiteDir, 'scripts', 'run-tests.sh')], cwd: suiteDir, timeout: RUN_TIMEOUT_MS,
+    env: Object.keys(childEnv).length ? childEnv : undefined,
+  });
+}
+const out = gateRefusal
+  ? `${gateRefusal.line}\n`
+  : `${full.stdout}\n${full.stderr}`; // #1799: a separator, so an unterminated stdout cannot swallow stderr's first line
 const timedOut = full.timedOut;
+/**
+ * #1588 slice 1 — a launch-hours / suite-lock refusal from the child (exit 75 + its own
+ * `# suite hours: REFUSED` or `# suite lock: REFUSED` line) is neither a test failure nor a
+ * host-guard abort. Kept distinct on purpose so the watch posts a launch-refusal notice.
+ */
+const childGateLine = !timedOut && !gateRefusal && full.code === SUITE_GATE_EXIT
+  ? (out.split('\n').find((l) => /^# suite (hours|lock): REFUSED/.test(l)) ?? null) : null;
+if (childGateLine) gateRefusal = { kind: /^# suite hours:/.test(childGateLine) ? 'hours' : 'lock', line: childGateLine };
+const gateRefused = gateRefusal !== null;
 /**
  * #1799 — a HOST-GUARD ABORT is "host unfit, no verdict", not a red. The #1588 guard exits 75 and says why on a TAP line of its own (`# self-aborted:` mid-run,
  * `# host guard: REFUSED` at launch); on 2026-10-28 this line read that exit as red, so one designed abort posted "RED ... unparsed" AND a 12 KB INCOMPLETE.
@@ -178,7 +243,7 @@ const num = (re) => { const m = guardLine?.match(re); return m ? Number(m[1]) : 
 const aborted = guardLine === null ? null : {
   load: num(/\bload (?:crossed )?(\d+(?:\.\d+)?)/), ceiling: num(/\bceiling (\d+(?:\.\d+)?)/), rowsRun: /REFUSED/.test(guardLine) ? 0 : num(/\brows run (\d+)/),
 };
-red = timedOut || (full.code !== 0 && !aborted);
+red = timedOut || (full.code !== 0 && !aborted && !gateRefused);
 
 /**
  * #746 — a ledger write that failed must be observable HERE, not merely
@@ -210,7 +275,7 @@ if (verdict.documented) console.log(`${now} documented exclusions applied: ${ver
 for (const p of verdict.problems) console.log(`${now} PROBLEM: ${p}`);
 if (verdict.unclassified) console.log(`${now} unclassified skips (INCOMPLETE until documented in ${path.relative(suiteDir, exclPath)}): ${verdict.unclassified}`);
 const files = verdict.failingFiles;
-const incomplete = Boolean(verdict.incomplete || aborted);   // #1799: an abort is INCOMPLETE even when the rows it did run are clean
+const incomplete = Boolean(verdict.incomplete || aborted || gateRefused);   // #1799: an abort is INCOMPLETE even when the rows it did run are clean; #1588: a lock/hours launch refusal is also incomplete
 if (!red && verdict.failed > 0) red = true;          // the exit code said success but the TAP holds a leaf failure: believe the rows
 const completedFiles = timedOut
   ? new Set([...out.matchAll(/^# file: (.+) complete$/gm)].map((m) => path.basename(m[1])))
@@ -255,6 +320,7 @@ if (red && !timedOut && files.length) {
   const isolated = await runBoundedProcessTree({
     file: 'node', args: ['scripts/run-test-files.mjs', ...files.filter((f) => /\.test\.mjs$/.test(f))],   // #1637: checkout-relative paths already
     cwd: suiteDir, timeout: ISOLATION_TIMEOUT_MS,
+    env: watchLock ? { RUN_TESTS_SUITE_TOKEN: watchLock.token } : undefined,
   });
   isolationOut = isolated.stdout + '\n' + isolated.stderr; // #1799
   if (!isolated.timedOut && isolated.code === 0) {
@@ -294,7 +360,7 @@ if (red && !timedOut && files.length) {
 // ARTIFACT_KEEP window (#746: "a green run writes no artifacts"). A run that fails or is incomplete ALSO keeps coverage.json in its own run directory, next to the TAP it explains.
 const coverageDoc = {
   runId, at: now, required: verdict.coverage.map(({ file, executed, passed, failed, skipped }) => ({ file, executed, passed, failed, skipped })),
-  ran: verdict.required, truncated: verdict.truncated, failed: verdict.failed, incomplete, aborted,
+  ran: verdict.required, truncated: verdict.truncated, failed: verdict.failed, incomplete, aborted, refused: gateRefusal,
 };
 try {
   fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
@@ -309,7 +375,7 @@ if (ARTIFACT_DIR && (fullRunRed || incomplete)) {
     if (isolationOut !== null) fs.writeFileSync(path.join(runDir, 'isolation.tap'), isolationOut);
     fs.writeFileSync(path.join(runDir, 'meta.json'), `${JSON.stringify({
       runId, at: now, files, timedOut, flake, survivedIsolation: !flake && isolationOut !== null,
-      incomplete, aborted, unavailable: verdict.unavailable, unclassified: verdict.unclassified, documented: verdict.documented,
+      incomplete, aborted, refused: gateRefusal, unavailable: verdict.unavailable, unclassified: verdict.unclassified, documented: verdict.documented,
       todo: verdict.todo, failed: verdict.failed, required: verdict.required, truncated: verdict.truncated, problems: verdict.problems,
     }, null, 2)}\n`);
     // Bounded: newest-first by name, since run ids sort chronologically.
@@ -337,7 +403,8 @@ if (flake) console.log(`${now} full-run red did NOT survive isolation — flake,
  */
 const redMembers = red ? (timedOut ? ['timeout'] : (files.length ? files : ['unparsed'])) : [];
 // #1799: an abort's missing coverage IS the abort (no verdict was attempted), so it is one member, not one per file the guard stopped
-const incMembers = aborted ? ['host-guard'] : verdict.incomplete ? [
+// #1588 slice 1: a lock/hours launch refusal is its own incomplete member, distinct from host-guard and from red.
+const incMembers = gateRefused ? [`suite-${gateRefusal.kind}`] : aborted ? ['host-guard'] : verdict.incomplete ? [
   ...verdict.incompleteFiles.map((f) => `skips:${f}`),
   ...verdict.requiredMissing.map((c) => `required:${c.file}`),
   ...verdict.problems.map((p) => `problem:${p.slice(0, 80)}`),
@@ -381,7 +448,13 @@ if (red) {
 if (incomplete) {
   const news = fresh('inc', incMembers);
   console.log(`${now} suite INCOMPLETE members=${incMembers.length} ${news.length ? 'FIRING' : 'muted'} unavailable=${verdict.unavailable} unclassified=${verdict.unclassified}`);
-  if (news.length && aborted) {
+  if (news.length && gateRefused) {
+    const label = gateRefusal.kind === 'hours' ? 'launch hours' : 'suite lock';
+    bodies.push(`🟠 suite watch: the FULL suite did NOT START in ${treeIdentity(REPO)} — ${label} refusal at launch; this is not a test failure and not a host-guard abort, and no test was judged. `
+      + `Refusal: ${gateRefusal.line.replace(/^# /, '').slice(0, 500)} `
+      + `No tests ran from this refusal. (A ${label} refusal mutes for ${Math.round(COOLDOWN_MS / 3600000)}h; a completed run clears it.)`);
+    for (const m of incMembers) if (st.sigTimes[`inc:${m}`] == null) st.sigTimes[`inc:${m}`] = Date.now();
+  } else if (news.length && aborted) {
     bodies.push(`🟠 suite watch: the run is INCOMPLETE in ${treeIdentity(REPO)} — host unfit, no verdict `
       + `(host guard: load ${aborted.load ?? '?'} > ceiling ${aborted.ceiling ?? '?'}, rows run ${aborted.rowsRun ?? '?'}). The host-preservation guard (#1588) stopped it: `
       + `"${guardLine.replace(/^# /, '').slice(0, 400)}" `
@@ -421,4 +494,5 @@ for (const body of bodies) {
 }
 fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
 fs.writeFileSync(STATE_FILE, JSON.stringify(st));
+releaseWatchLock();
 process.exit(0);

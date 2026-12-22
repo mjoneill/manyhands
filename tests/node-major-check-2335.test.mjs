@@ -167,9 +167,13 @@ test('#2335 W9 (review nit): run-tests.sh refuses a ci.yml whose jobs state two 
   const dir = tmp();
   fs.mkdirSync(path.join(dir, 'scripts'));
   fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'scripts', 'run-tests.sh'), path.join(dir, 'scripts', 'run-tests.sh'));
+  for (const f of ['run-tests.sh', 'suite-lock.mjs', 'suite-tmp.mjs', 'proc-env-owned.py']) {
+    fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
+  }
   fs.writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), ci(`node-version: '22'`, `node-version: '24'`));
-  const r = spawnSync('sh', [path.join(dir, 'scripts', 'run-tests.sh')], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+  const r = spawnSync('sh', [path.join(dir, 'scripts', 'run-tests.sh')], { encoding: 'utf8', env: {
+    PATH: process.env.PATH, RUN_TESTS_NOW: '2026-12-19T12:00:00', RUN_TESTS_SUITE_LOCK_DIR: path.join(dir, 'suite-lock'),
+  } });
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stdout + r.stderr, /two Node majors|more than one Node major/);
   assert.equal(wantMajor(ci(`node-version: '22'`, `node-version: '24'`)), null, 'and the check agrees: no single major');

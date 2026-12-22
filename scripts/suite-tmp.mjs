@@ -42,7 +42,15 @@ function isZombie(pid) {
   if (process.platform === 'linux') {
     try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'latin1'); return /^[ZX]/.test(st.slice(st.lastIndexOf(')') + 2)); } catch { return false; }
   }
-  try { return /^Z/.test(execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return false; }
+  try { return /^Z/.test(execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); }
+  catch (e) {
+    // A restricted environment may refuse `ps`; ask libproc directly so a zombie is still not "alive".
+    if (e?.code !== 'EPERM' && e?.code !== 'ENOENT') return false;
+    try {
+      const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), 'proc-env-owned.py');
+      return execFileSync('/usr/bin/python3', [helper, '--zombie', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() === '1';
+    } catch { return false; }
+  }
 }
 const alive = (pid) => {
   try { process.kill(pid, 0); } catch (e) { if (e.code !== 'EPERM') return false; }
@@ -81,12 +89,26 @@ function inspectProcesses(marker) {
     }
     return { argv, owned, undecidable };
   }
+  const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), 'proc-env-owned.py');
+  let pids;
   try {
     const raw = execFileSync('ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
     for (const line of raw.split('\n')) { const r = /^\s*(\d+)\s(.*)$/.exec(line); if (r) argv.set(Number(r[1]), r[2]); }
-    // the marker goes in on stdin, never on the helper's argv (that would make the helper an argv holder of the token)
-    const out = execFileSync('/usr/bin/python3', [path.join(path.dirname(fileURLToPath(import.meta.url)), 'proc-env-owned.py')],
-      { input: `${marker}\n${[...argv.keys()].join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+    pids = [...argv.keys()];
+  } catch (e) {
+    // A sandbox that refuses `ps` (EPERM) can still enumerate pids through libproc; argv is then
+    // unavailable (empty), so stranger-argv checks cannot fire, but owned-process inspection can.
+    if (e?.code !== 'EPERM' && e?.code !== 'ENOENT') return null;
+    try {
+      const list = execFileSync('/usr/bin/python3', [helper, '--list-pids'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      pids = list.split('\n').filter((n) => /^\d+$/.test(n)).map(Number);
+      if (!pids.length) return null;
+    } catch { return null; }
+  }
+  // the marker goes in on stdin, never on the helper's argv (that would make the helper an argv holder of the token)
+  try {
+    const out = execFileSync('/usr/bin/python3', [helper],
+      { input: `${marker}\n${pids.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
     for (const line of out.split('\n')) {
       if (/^\d+$/.test(line)) owned.add(Number(line));
       else if (/^\?\d+$/.test(line)) undecidable.add(Number(line.slice(1)));
@@ -133,11 +155,27 @@ export function loadBaseline(root) {
   return set;
 }
 
-/** Create this run's folder under the outer TMPDIR and its token. */
-export function createSuiteTmp() {
+/** Create this run's folder under the outer TMPDIR and its token (a supplied valid token is kept, #1588). */
+export function createSuiteTmp(token) {
   const outer = os.tmpdir();
   const dir = fs.mkdtempSync(path.join(outer, `manyhands-suite.${process.pid}.`));
-  return { dir, token: randomUUID(), files: new Map(), index: 0 };
+  const use = typeof token === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(token) ? token : randomUUID();
+  return { dir, token: use, files: new Map(), index: 0 };
+}
+
+/**
+ * #1588 — processes this run still owns: their own environment carries this run's exact token entry.
+ * A process table that cannot be read fails closed; a zombie does not count as alive. Only pids are
+ * returned, never environment or argv text.
+ */
+export function ownedProcesses(token) {
+  const marker = `${TOKEN_VAR}=${token}`;
+  const view = inspectProcesses(marker);
+  if (view === null) return { ok: false, why: 'process table unreadable' };
+  const self = process.pid;
+  const pids = [...view.owned].filter((pid) => pid !== self && alive(pid)).sort((a, b) => a - b);
+  const undecidable = [...view.undecidable].filter((pid) => pid !== self && alive(pid)).sort((a, b) => a - b);
+  return { ok: true, pids, undecidable };
 }
 
 /** A fresh TMPDIR for one test file, inside the run's folder. */

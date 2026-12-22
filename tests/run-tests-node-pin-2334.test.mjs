@@ -30,10 +30,24 @@ function wrongNodePath() {
   return `${dir}:/usr/bin:/bin`;
 }
 function env(extra) {
-  const e = { ...process.env, ...extra, SCRUM_VERDICT_LEDGER: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger2334-')), 'l.jsonl') };
-  roots.push(path.dirname(e.SCRUM_VERDICT_LEDGER));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger2334-'));
+  roots.push(scratch);
+  const load = path.join(scratch, 'load');
+  fs.writeFileSync(load, '0');
+  const e = {
+    ...process.env, ...extra,
+    SCRUM_VERDICT_LEDGER: path.join(scratch, 'l.jsonl'),
+    RUN_TESTS_SUITE_LOCK_DIR: path.join(scratch, 'suite-lock'),
+    RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_LOAD_PROBE: load,
+    RUN_TESTS_LOAD_CEILING: '100',
+  };
   for (const k of Object.keys(e)) if (k.startsWith('NODE_TEST')) delete e[k];
   delete e.NODE_OPTIONS;
+  delete e.RUN_TESTS_SUITE_LOCK_RUN_ID;
+  delete e.RUN_TESTS_SUITE_LOCK_TOKEN;
+  delete e.RUN_TESTS_SUITE_TOKEN;
+  delete e.RUN_TESTS_FORCE_HOURS;
   return e;
 }
 const runHelper = (extra) => spawnSync('sh', [HELPER, 'tests/run-tests-node-pin-2334.fixture.mjs'], { cwd: ROOT, env: env(extra), encoding: 'utf8', timeout: 120000 });
@@ -68,7 +82,9 @@ function treeWithCi(ciText) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodepin-ci-2334-'));
   roots.push(dir);
   fs.mkdirSync(path.join(dir, 'scripts'));
-  fs.copyFileSync(HELPER, path.join(dir, 'scripts', 'run-tests.sh'));
+  for (const f of ['run-tests.sh', 'suite-lock.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs']) {
+    fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
+  }
   if (ciText != null) { fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true }); fs.writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), ciText); }
   return dir;
 }

@@ -18,7 +18,7 @@
  *   thing that destroys the evidence.
  */
 
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -38,7 +38,7 @@ function universe(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger746-'));
   fs.mkdirSync(path.join(dir, 'scripts'));
   fs.mkdirSync(path.join(dir, 'tests'));
-  for (const name of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs']) {   // #1672 — the runner imports suite-tmp.mjs, which runs proc-env-owned.py on macOS
+  for (const name of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs', 'suite-lock.mjs']) {   // #1672/#1588 — runner imports suite-tmp and host-guard, and full runs take the launch gate
     fs.copyFileSync(path.join(ROOT, 'scripts', name), path.join(dir, 'scripts', name));
   }
   for (const [name, body] of Object.entries(files)) {
@@ -61,10 +61,26 @@ const GREEN = 'import { test } from "node:test"; test("g", () => {});\n';
 const RED = 'import { test } from "node:test"; import a from "node:assert/strict";'
   + ' test("r", () => a.equal(1, 2));\n';
 
+const LOCK_SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger746-lock-'));
+const LOAD_PROBE = path.join(LOCK_SCRATCH, 'load');
+fs.writeFileSync(LOAD_PROBE, '0');
+after(() => fs.rmSync(LOCK_SCRATCH, { recursive: true, force: true }));
+
 function baseEnv(ledger, extra = {}) {
-  const env = { ...process.env, SCRUM_VERDICT_LEDGER: ledger, ...extra };
+  const env = {
+    ...process.env, SCRUM_VERDICT_LEDGER: ledger, ...extra,
+    // #1588 slice 1 — hermetic launch gate for fixture runs, never the real lock/hours/host load.
+    RUN_TESTS_SUITE_LOCK_DIR: path.join(LOCK_SCRATCH, 'suite-lock'),
+    RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_LOAD_PROBE: LOAD_PROBE,
+    RUN_TESTS_LOAD_CEILING: '100',
+  };
   for (const k of Object.keys(env)) if (k.startsWith('NODE_TEST')) delete env[k];
   delete env.NODE_OPTIONS;
+  delete env.RUN_TESTS_SUITE_LOCK_RUN_ID;
+  delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
+  delete env.RUN_TESTS_SUITE_TOKEN;
+  delete env.RUN_TESTS_FORCE_HOURS;
   return env;
 }
 

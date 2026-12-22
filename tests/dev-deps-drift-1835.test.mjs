@@ -25,12 +25,25 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'deps1835-'));
 after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const SCRATCH_LEDGER = path.join(TMP, 'ledger.jsonl');
+const SCRATCH_LOCK = path.join(TMP, 'suite-lock');
+const LOAD_PROBE = path.join(TMP, 'load');
+fs.writeFileSync(LOAD_PROBE, '0');   // #1588: host guard is on for full fixtures; deterministic quiet host
 
 // The inner `node --test` must not inherit the outer runner's context (see run-tests-helper.test.mjs).
 function cleanEnv() {
-  const env = { ...process.env, SCRUM_VERDICT_LEDGER: SCRATCH_LEDGER };
+  const env = {
+    ...process.env, SCRUM_VERDICT_LEDGER: SCRATCH_LEDGER,
+    RUN_TESTS_SUITE_LOCK_DIR: SCRATCH_LOCK,
+    RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_LOAD_PROBE: LOAD_PROBE,
+    RUN_TESTS_LOAD_CEILING: '100',
+  };
   for (const k of Object.keys(env)) if (k.startsWith('NODE_TEST')) delete env[k];
   delete env.NODE_OPTIONS;
+  delete env.RUN_TESTS_SUITE_LOCK_RUN_ID;
+  delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
+  delete env.RUN_TESTS_SUITE_TOKEN;
+  delete env.RUN_TESTS_FORCE_HOURS;
   return env;
 }
 
@@ -49,7 +62,7 @@ function fixture(name, { lock = LOCK, installed = { prodpkg: '1.0.0', devpkg: '2
   fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
   // the same runner universe run-tests-helper.test.mjs copies, plus the checker this card wires in
   for (const f of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py',
-    'host-guard.mjs', 'deploy-deps-check.mjs']) {
+    'host-guard.mjs', 'suite-lock.mjs', 'deploy-deps-check.mjs']) {
     const src = path.join(ROOT, 'scripts', f);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, 'scripts', f));
   }

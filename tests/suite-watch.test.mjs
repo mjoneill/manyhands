@@ -8,7 +8,7 @@
  * a positive control for an alarm must never touch the live one.
  */
 
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -39,17 +39,32 @@ const SCRATCH_LEDGER = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-s
  * the real instrument, and that now includes the record as well as the state
  * file" — and adding a new record surface did not carry it across.
  */
-const SCRATCH_ARTIFACTS = fs.mkdtempSync(path.join(os.tmpdir(), 'artifacts-sw-'));
+const SCRATCH_SW = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-watch-sw-'));
+const SCRATCH_ARTIFACTS = path.join(SCRATCH_SW, 'artifacts');
+fs.mkdirSync(SCRATCH_ARTIFACTS);
+const SCRATCH_LOCK = path.join(SCRATCH_SW, 'suite-lock');
+const SCRATCH_LOAD = path.join(SCRATCH_SW, 'load');
+fs.writeFileSync(SCRATCH_LOAD, '0');
+after(() => fs.rmSync(SCRATCH_SW, { recursive: true, force: true }));
 
 function cleanEnv(extra) {
   const env = {
     ...process.env,
     SCRUM_VERDICT_LEDGER: SCRATCH_LEDGER,
     SUITE_WATCH_ARTIFACTS: SCRATCH_ARTIFACTS,
+    // #1588 slice 1 — hermetic local full-suite launch gate for fixture watches/runs.
+    RUN_TESTS_SUITE_LOCK_DIR: SCRATCH_LOCK,
+    RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_LOAD_PROBE: SCRATCH_LOAD,
+    RUN_TESTS_LOAD_CEILING: '100',
     ...extra,
   };
   for (const k of Object.keys(env)) if (k.startsWith('NODE_TEST')) delete env[k];
   delete env.NODE_OPTIONS;
+  delete env.RUN_TESTS_SUITE_LOCK_RUN_ID;
+  delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
+  delete env.RUN_TESTS_SUITE_TOKEN;
+  delete env.RUN_TESTS_FORCE_HOURS;
   return env;
 }
 
@@ -66,9 +81,11 @@ function makeUniverse() {
   // #1672 — run-test-files.mjs imports the suite's temp owner too
   const suiteTmp = path.join(ROOT, 'scripts', 'suite-tmp.mjs');
   if (fs.existsSync(suiteTmp)) fs.copyFileSync(suiteTmp, path.join(dir, 'scripts', 'suite-tmp.mjs'));
-  // #1588 — and the host-preservation guard it consults before and during a full suite
+  // #1588 — and the host-preservation guard it consults before and during a full suite, plus launch gate
   const hostGuard = path.join(ROOT, 'scripts', 'host-guard.mjs');
   if (fs.existsSync(hostGuard)) fs.copyFileSync(hostGuard, path.join(dir, 'scripts', 'host-guard.mjs'));
+  const suiteLock = path.join(ROOT, 'scripts', 'suite-lock.mjs');
+  if (fs.existsSync(suiteLock)) fs.copyFileSync(suiteLock, path.join(dir, 'scripts', 'suite-lock.mjs'));
   // ...and suite-tmp.mjs runs proc-env-owned.py on macOS to decide which processes are the run's
   const procEnv = path.join(ROOT, 'scripts', 'proc-env-owned.py');
   if (fs.existsSync(procEnv)) fs.copyFileSync(procEnv, path.join(dir, 'scripts', 'proc-env-owned.py'));

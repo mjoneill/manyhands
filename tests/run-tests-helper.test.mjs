@@ -32,15 +32,31 @@ const LEDGER = path.join(ROOT, 'scripts', 'verdict-ledger.mjs');
 // first thing the flake counter ever said would be a libel of a file doing its
 // job. Set at the ENV level so it covers every invocation here, including ones
 // nobody has written yet.
-const SCRATCH_LEDGER = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger670-')), 'ledger.jsonl');
+const SCRATCH_670_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger670-'));
+const SCRATCH_LEDGER = path.join(SCRATCH_670_DIR, 'ledger.jsonl');
+const SCRATCH_LOCK_DIR = path.join(SCRATCH_670_DIR, 'suite-lock');
+const SCRATCH_LOAD = path.join(SCRATCH_670_DIR, 'load');
+fs.writeFileSync(SCRATCH_LOAD, '0');   // #1588: host guard is on for full fixtures; keep it quiet and deterministic
 
 // The inner `node --test` must not inherit the OUTER runner's context, or it
 // reports to our runner instead of exiting on its own verdict — the harness
 // itself would mask the exit code, which is this card's entire subject.
 function cleanEnv() {
-  const env = { ...process.env, SCRUM_VERDICT_LEDGER: SCRATCH_LEDGER };
+  const env = {
+    ...process.env, SCRUM_VERDICT_LEDGER: SCRATCH_LEDGER,
+    // #1588 slice 1 — every fixture gets its own scratch lock, a fixed allowed launch clock and
+    // a quiet host probe; never inherit an ancestor run's lock or hit the real host lock.
+    RUN_TESTS_SUITE_LOCK_DIR: SCRATCH_LOCK_DIR,
+    RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_LOAD_PROBE: SCRATCH_LOAD,
+    RUN_TESTS_LOAD_CEILING: '100',
+  };
   for (const k of Object.keys(env)) if (k.startsWith('NODE_TEST')) delete env[k];
   delete env.NODE_OPTIONS;
+  delete env.RUN_TESTS_SUITE_LOCK_RUN_ID;
+  delete env.RUN_TESTS_SUITE_LOCK_TOKEN;
+  delete env.RUN_TESTS_SUITE_TOKEN;
+  delete env.RUN_TESTS_FORCE_HOURS;
   return env;
 }
 
@@ -103,9 +119,11 @@ function copyHelper(dir) {
   // ...and suite-tmp.mjs runs proc-env-owned.py on macOS to decide which processes are the run's
   const PROC_ENV = path.join(ROOT, 'scripts', 'proc-env-owned.py');
   if (fs.existsSync(PROC_ENV)) fs.copyFileSync(PROC_ENV, path.join(dir, 'scripts', 'proc-env-owned.py'));
-  // #1588 — and the host-preservation guard it consults before and during a full suite
+  // #1588 — and the host-preservation guard it consults before and during a full suite, plus the launch gate
   const HOST_GUARD = path.join(ROOT, 'scripts', 'host-guard.mjs');
   if (fs.existsSync(HOST_GUARD)) fs.copyFileSync(HOST_GUARD, path.join(dir, 'scripts', 'host-guard.mjs'));
+  const SUITE_LOCK = path.join(ROOT, 'scripts', 'suite-lock.mjs');
+  if (fs.existsSync(SUITE_LOCK)) fs.copyFileSync(SUITE_LOCK, path.join(dir, 'scripts', 'suite-lock.mjs'));
 }
 
 test('positive control: a deliberately failing fixture exits nonzero and shows the failure', async () => {

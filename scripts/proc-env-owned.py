@@ -24,7 +24,43 @@ KERN_ARGMAX = 8
 KERN_PROCARGS2 = 49
 
 
+def list_pids():
+    libc = ctypes.CDLL(ctypes.util.find_library('proc') or '/usr/lib/libproc.dylib')
+    size = libc.proc_listpids(1, 0, None, 0)
+    if size <= 0:
+        return 2
+    buf = (ctypes.c_int * (size // ctypes.sizeof(ctypes.c_int)))()
+    got = libc.proc_listpids(1, 0, buf, size)
+    if got <= 0:
+        return 2
+    sys.stdout.write('\n'.join(str(p) for p in buf[:got // ctypes.sizeof(ctypes.c_int)] if p > 0) + '\n')
+    return 0
+
+
+def proc_status(pid):
+    # proc_pidinfo returns no record for a zombie, so read the kernel's kinfo_proc directly.
+    libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
+    buf = ctypes.create_string_buffer(648)
+    size = ctypes.c_size_t(len(buf))
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID, pid
+    if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value < 37:
+        return None
+    return buf.raw[36]  # kinfo_proc.kp_proc.p_stat; 5 == SZOMB
+
+
 def main():
+    if sys.argv[1:] == ['--list-pids']:
+        try:
+            return list_pids()
+        except Exception:
+            return 2
+    if len(sys.argv) == 3 and sys.argv[1] == '--zombie':
+        try:
+            status = proc_status(int(sys.argv[2]))
+        except Exception:
+            return 2
+        sys.stdout.write('1\n' if status == 5 else '0\n')
+        return 0
     lines = sys.stdin.read().split('\n')
     entry = lines[0].encode('utf-8', 'surrogateescape')
     pids = [int(x) for x in lines[1:] if x.strip().isdigit()]

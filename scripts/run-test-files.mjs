@@ -54,7 +54,18 @@ const live = new Set();
 // #1672 — this run owns its temp space: one folder under the outer TMPDIR, one sub-folder per test file, a token on
 // every process it starts. teardown() settles the process tree, reports what each file left and removes the folder.
 // `run-tests.sh` reads our pid from RUN_TESTS_PIDFILE so a SIGTERM to it reaches us (a shell does not forward signals).
-const suite = createSuiteTmp();
+const requestedSuiteToken = process.env.RUN_TESTS_SUITE_TOKEN;
+// #1588 — a lock owner passes its process-ownership token to this runner; it owns the process marker
+// and must not leak the handoff variable to test children (nested wrappers must mint their own).
+delete process.env.RUN_TESTS_SUITE_TOKEN;
+// #1588 — the shell wrapper's pipeline makes this runner a DIRECT child of the shell (so a TERM the
+// shell forwards reaches it even under restrictive process-signalling sandboxes), and this exit hook
+// records the runner's own exit code for the shell instead of a wrapper subshell's echo.
+const rcfilePath = process.env.RUN_TESTS_RCFILE;
+if (rcfilePath) {
+  process.on('exit', (code) => { try { fs.writeFileSync(rcfilePath, String(code ?? 0)); } catch { /* shell falls back to nonzero */ } });
+}
+const suite = createSuiteTmp(requestedSuiteToken || undefined);
 if (process.env.RUN_TESTS_PIDFILE) { try { fs.writeFileSync(process.env.RUN_TESTS_PIDFILE, String(process.pid)); } catch { /* the runner then cannot forward a signal; the run itself is unaffected */ } }
 let tornDown = false;
 function settleTmp() {

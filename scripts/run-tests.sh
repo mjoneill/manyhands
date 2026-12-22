@@ -21,6 +21,19 @@
 #   scripts/run-tests.sh                    # full suite — the only invocation
 #                                           # that may be reported as "green"
 #   scripts/run-tests.sh tests/foo.test.mjs # subset — banner names the narrowing
+#
+# #1588 slice 1 — a LOCAL FULL run (no args, not CI) is launch-gated before any deps probe or test launch (after the #2334 Node major choice, so the gate runs under the chosen Node):
+#   · launch hours: weekdays 21:00–07:00 local, weekends anytime; outside is refused in one
+#     line with exit 75. RUN_TESTS_FORCE_HOURS=1 bypasses hours ONLY and says so (never the
+#     lock or host guard). Hours are checked at launch; there is no kill-at-07 deadline.
+#   · one atomic host-wide lock (scripts/suite-lock.mjs) shared by every clone/worktree/seat.
+#     Success announces the run prelaunch; refusal names the owner and since. Nested wrappers
+#     (suite-watch -> this script, or a fixture run inside the suite) inherit a live ancestor's
+#     lock through RUN_TESTS_SUITE_LOCK_* env and never double-acquire. CI and explicit file
+#     subsets skip both checks unchanged.
+#   · release happens after the runner's existing ordered teardown, only after confirming no
+#     owned process (including browser descendants) remains. SIGKILL runs no trap; the next
+#     full run safely recovers only a dead/unreused owner with zero verified owned leftovers.
 
 # #1672 — the signal traps go in FIRST, before anything is created: a TERM/INT that lands while the script is still
 # listing tests or making its temp files would otherwise kill the shell by its default action and leave those files
@@ -31,6 +44,29 @@ trap 'got=143' TERM
 trap 'got=130' INT
 
 cd "$(dirname "$0")/.." || exit 2
+repo_root=$(pwd -P)
+lock_owned=0
+lock_run_id=''
+lock_token=''
+suite_token=''
+
+# #1588 — release only after the ordered pipeline/cleanup above has finished, and only after
+# suite-lock.mjs verifies no owned descendants remain. EXIT trap covers every exit path after
+# acquisition (node/deps refusals, signals, normal verdict); SIGKILL cannot run it by design.
+release_suite_lock() {
+  [ "${lock_owned:-0}" = "1" ] || return 0
+  lock_owned=0
+  node "$repo_root/scripts/suite-lock.mjs" release --pid "$$" --run-id "$lock_run_id" --cwd "$repo_root" --wait-ms 1000
+}
+cleanup_on_exit() {
+  rc=$?
+  if release_suite_lock; then :; else
+    rel=$?
+    [ "$rc" -eq 0 ] && rc=$rel
+  fi
+  exit "$rc"
+}
+trap cleanup_on_exit EXIT
 
 # #2334: the tests run under the Node MAJOR that CI and the live server run, or not at all. Measured 2026-12-10: the
 # default local `node` became 24 while CI and production run 22, and Node 24.22.1's built-in fetch (undici 7.30.1)
@@ -77,6 +113,52 @@ if [ -n "$want_major" ]; then
   fi
   PATH="$(dirname "$test_node"):$PATH"; export PATH
   echo "── node: $test_node $("$test_node" --version) (CI and production run $want_major) ──"
+fi
+
+# #1588 slice 1 — launch gate for a LOCAL FULL suite, after Node selection (so the gate runs under
+# the chosen Node) and before any deps probe or test launch. CI (CI=true/1) and explicit subsets
+# (# > 0) skip the gate entirely, unchanged.
+if [ "$#" -eq 0 ]; then
+  case "${CI:-}" in
+    true|1) : ;;
+    *)
+      lock_env=$(mktemp "${TMPDIR:-/tmp}/run-tests-lock.XXXXXX") || { echo "# suite lock: REFUSED — could not allocate lock handoff file; nothing was run."; exit 75; }
+      node "$repo_root/scripts/suite-lock.mjs" acquire --pid "$$" --cwd "$repo_root" --env-out "$lock_env" || {
+        lock_rc=$?
+        rm -f "$lock_env"
+        exit "$lock_rc"
+      }
+      lock_run_id=''
+      lock_token=''
+      lock_inherited='0'
+      while IFS='=' read -r k v; do
+        case "$k" in
+          RUN_ID) lock_run_id=$v ;;
+          TOKEN) lock_token=$v ;;
+          INHERITED) lock_inherited=$v ;;
+        esac
+      done < "$lock_env"
+      rm -f "$lock_env"
+      if [ -z "$lock_run_id" ] || [ -z "$lock_token" ]; then
+        echo "# suite lock: REFUSED — acquisition wrote no ownership record; fail-closed, nothing was run."
+        exit 75
+      fi
+      if [ "$lock_inherited" = "1" ]; then
+        # Nested wrapper under a live ancestor run: do not double-acquire and do not release.
+        # A wrapper such as suite-watch may hand the runner the lock owner's process token.
+        suite_token="${RUN_TESTS_SUITE_TOKEN:-}"
+      else
+        lock_owned=1
+        RUN_TESTS_SUITE_LOCK_RUN_ID=$lock_run_id
+        export RUN_TESTS_SUITE_LOCK_RUN_ID
+        RUN_TESTS_SUITE_LOCK_TOKEN=$lock_token
+        export RUN_TESTS_SUITE_LOCK_TOKEN
+        suite_token=$lock_token
+      fi
+      unset RUN_TESTS_SUITE_TOKEN
+      if [ -n "$got" ]; then exit "$got"; fi
+      ;;
+  esac
 fi
 
 # #1835: the tests run against THIS tree's node_modules. On a worktree that is usually a symlink to a shared tree,
@@ -172,7 +254,7 @@ export SCRUM_MODEL_ADDRESSES_FILE="${SCRUM_MODEL_ADDRESSES_FILE:-$(cd "$(dirname
 # flag, a signal that lands at any point, before the pipeline exists or during `wait`, is seen by the check below.
 # a signal that arrived while the temp files were being made: remove them and stop before anything is started
 if [ -n "$got" ]; then rm -f "$out" "$rcfile" "$pidfile"; exit "$got"; fi
-{ node scripts/run-test-files.mjs "$@" 2>&1; echo $? >"$rcfile"; } | tee "$out" &
+RUN_TESTS_SUITE_TOKEN="$suite_token" RUN_TESTS_RCFILE="$rcfile" node scripts/run-test-files.mjs "$@" 2>&1 | tee "$out" &
 pipeline=$!
 while :; do
   if [ -n "$got" ]; then

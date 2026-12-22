@@ -71,7 +71,7 @@ test('#1417 withSystemBins puts /usr/sbin and /sbin on a PATH that lacks them, o
 test('#1417 the suite the watcher spawns can find lsof — the plist PATH without /usr/sbin is repaired in the watcher, not the plist', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sw1417-'));
   fs.mkdirSync(path.join(dir, 'tests')); fs.mkdirSync(path.join(dir, 'scripts'));
-  for (const f of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs']) {   // #1672 — the runner imports suite-tmp.mjs, which runs proc-env-owned.py on macOS
+  for (const f of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs', 'suite-lock.mjs']) {   // #1672/#1588 — the runner imports suite-tmp, host-guard and the launch gate
     const src = path.join(ROOT, 'scripts', f);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, 'scripts', f));
   }
@@ -84,9 +84,13 @@ test('#1417 the suite the watcher spawns can find lsof — the plist PATH withou
   const state = path.join(dir, 'watch.state');
   const env = { ...process.env, PATH: [path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/bin', '/bin'].join(':'),   // the RUNNING node's dir, not a mac-only path: the runner has no /opt/homebrew
     SUITE_WATCH_REPO: dir, SUITE_WATCH_STATE: state, SUITE_WATCH_DRYRUN: '1', SUITE_WATCH_NO_CLONE: '1',
-    SUITE_WATCH_ARTIFACTS: fs.mkdtempSync(path.join(os.tmpdir(), 'art1417-')), SCRUM_VERDICT_LEDGER: path.join(dir, 'ledger.jsonl') };
+    SUITE_WATCH_ARTIFACTS: fs.mkdtempSync(path.join(os.tmpdir(), 'art1417-')), SCRUM_VERDICT_LEDGER: path.join(dir, 'ledger.jsonl'),
+    RUN_TESTS_SUITE_LOCK_DIR: path.join(dir, 'suite-lock'), RUN_TESTS_NOW: '2026-12-19T12:00:00',
+    RUN_TESTS_LOAD_PROBE: path.join(dir, 'load'), RUN_TESTS_LOAD_CEILING: '100' };
+  fs.writeFileSync(path.join(dir, 'load'), '0');
   for (const k of Object.keys(env)) if (k.startsWith('NODE_TEST')) delete env[k];
   delete env.NODE_OPTIONS;
+  delete env.RUN_TESTS_SUITE_LOCK_RUN_ID; delete env.RUN_TESTS_SUITE_LOCK_TOKEN; delete env.RUN_TESTS_SUITE_TOKEN; delete env.RUN_TESTS_FORCE_HOURS;
   const out = await new Promise((resolve) => {
     const p = spawn(process.execPath, [WATCH], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let o = ''; p.stdout.on('data', (c) => { o += c; }); p.stderr.on('data', (c) => { o += c; });

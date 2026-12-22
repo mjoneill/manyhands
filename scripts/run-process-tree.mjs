@@ -210,9 +210,12 @@ export async function verifyStopped(captured, timeout = 2000, observe = readTabl
  * Runs one suite command in its own group. The tree is sampled while it runs so
  * a descendant that starts its own session remains an explicit kill target.
  */
-export function runBoundedProcessTree({ file, args, cwd, timeout }) {
+export function runBoundedProcessTree({ file, args, cwd, timeout, env }) {
   return new Promise((resolve) => {
-    const child = spawn(file, args, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(file, args, {
+      cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: env ? { ...process.env, ...env } : process.env,
+    });
     let stdout = '';
     let stderr = '';
     let settled = false;
