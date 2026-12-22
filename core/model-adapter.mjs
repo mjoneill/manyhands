@@ -31,6 +31,7 @@
  * nothing about the models.
  */
 
+import { authorizeModelCall, ModelAddressRefused } from './model-addresses.mjs';   // #2530
 import crypto from 'node:crypto';
 
 /** Measured in #58, kept verbatim from the vendored source. */
@@ -315,9 +316,11 @@ function samplingOf(opts = {}) {
  * test drives all three protocols against a stub without a live model, a mock
  * library, or a running GPU. Replaceable per call via `opts.transport`.
  */
-export async function defaultTransport(request) {
+// #2530 — module-private: the only way to it is senderFor(), after the model address decision.
+async function defaultTransport(request) {
   const res = await fetch(request.url, {
     method: 'POST',
+    redirect: 'error',   // #2530 — a listed host may not pass the call (and its key) on to another
     headers: request.headers,
     body: JSON.stringify(request.body),
     signal: request.signal,
@@ -533,21 +536,39 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * problem+json 404 = entitlement. Run a deliberately fake id in the SAME
  * probe run as a control, or a 404 cannot be read.
  */
+/**
+ * #2530 — the one way any function here reaches a model: it returns the sender and the key together, after the model
+ * address decision. On the real network the machine's model address list decides: an unlisted address is refused with
+ * or without a key, and the key is read from the environment there, by the name the list allows, never taken from the
+ * caller. An injected `opts.transport` (tests) never leaves the process, so it keeps the caller's key and skips the list.
+ * `opts.modelAddresses` is the list as a test seam. Throws ModelAddressRefused.
+ */
+function senderFor(agent, opts) {
+  if (opts.transport) return { transport: opts.transport, apiKey: opts.apiKey };
+  const { apiKey } = authorizeModelCall({ baseUrl: agent?.baseUrl || DEFAULT_OLLAMA_URL, apiKeyRef: agent?.apiKeyRef ?? null },
+    { env: opts.env ?? process.env, ...(opts.modelAddresses ? { list: opts.modelAddresses } : {}) });
+  return { transport: defaultTransport, apiKey };
+}
+
 export async function probeModel(agent, opts = {}) {
   const protocol = PROTOCOLS[agent?.protocol];
   if (!protocol) return { status: null, klass: 'unknown-protocol', reason: `unknown protocol ${JSON.stringify(agent?.protocol)}`, bodyHead: null };
-  const transport = opts.transport || defaultTransport;
+  let transport, apiKey;
+  try { ({ transport, apiKey } = senderFor(agent, opts)); }
+  catch (e) { if (e instanceof ModelAddressRefused) return { status: null, klass: 'refused-address', reason: e.message, code: e.code, latencyMs: 0 }; throw e; }
   const { path, body } = protocol.request(agent.model, [{ role: 'user', content: 'ping' }], { maxTokens: 1 });
   const headers = modelRequestHeaders(agent, {
-    apiKey: opts.apiKey, session: opts.session, seatKey: opts.seatKey, wake: opts.wake, wakeId: opts.wakeId, conversation: opts.conversation,
+    apiKey, session: opts.session, seatKey: opts.seatKey, wake: opts.wake, wakeId: opts.wakeId, conversation: opts.conversation,
   });
   const base = String(agent.baseUrl || DEFAULT_OLLAMA_URL).replace(/\/+$/, '');
   withDataPolicy(base, body);   // #1447 — probe under the policy the live calls run under
   const started = Date.now();
   let res;
   try { res = await transport({ url: base + path, headers, body, signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000) }); }
-  catch (e) { return { status: null, klass: 'unreachable', reason: e?.message ?? String(e), bodyHead: null, latencyMs: Date.now() - started }; }
+  catch (e) { return { status: null, klass: 'unreachable', reason: e?.message ?? String(e), latencyMs: Date.now() - started }; }
   const k = classifyStatus(res.status);
+  // #2530 — the reply is READ to classify it and never returned: a probe pointed at an address it should not reach must
+  // not carry that address's answer back to whoever asked. What the room needs from it travels as fields instead.
   const bodyHead = (res.rawBody ?? '').slice(0, 400);
   const contentType = /problem\+json/i.test(bodyHead) || (res.body && typeof res.body === 'object' && ('title' in res.body || 'detail' in res.body)) ? 'problem+json' : (res.body && typeof res.body === 'object' ? 'json' : 'text');
   let klass = k.action === 'ok' ? 'answers' : k.reason;
@@ -560,7 +581,9 @@ export async function probeModel(agent, opts = {}) {
   // says anything else stays a client error, because a malformed request must not
   // read as a missing model.
   else if (res.status === 400 && /not a valid model|model not found|no such model|does not exist|unknown model/i.test(bodyHead)) klass = 'no-such-id';
-  return { status: res.status, klass, reason: k.reason, contentType, bodyHead, latencyMs: Date.now() - started };
+  // #838 — a retired model's reply carries its end-of-life date; only the date travels.
+  const retiredOn = klass === 'retired' ? (bodyHead.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null) : null;
+  return { status: res.status, klass, reason: k.reason, contentType, bodyChars: (res.rawBody ?? '').length, ...(klass === 'retired' ? { retiredOn } : {}), latencyMs: Date.now() - started };
 }
 
 /** #1447 — true for openrouter.ai and its subdomains, by parsed HOST, never by substring. */
@@ -588,7 +611,6 @@ export async function callModel(agent, messages, opts = {}) {
   // Role sampling first, per-call on top: the ROLE owns the defaults and the
   // call may override one knob without restating the rest.
   const sampling = { ...samplingOf(agent.sampling || {}), ...samplingOf(opts) };
-  const transport = opts.transport || defaultTransport;
   const maxRetries = opts.retries ?? 3;
 
   const promptTokens = approxTokens(messages.map((m) => m.content).join('\n'));
@@ -599,9 +621,10 @@ export async function callModel(agent, messages, opts = {}) {
   // widened by an agent's own sampling block. What a colleague may reach is a
   // grant, decided where agents are defined, and it travels on its own channel.
   const grants = { tools: opts.tools ?? agent.tools ?? null, thinking: opts.thinking ?? agent.thinking };
+  const { transport, apiKey } = senderFor(agent, opts);   // #2530 — refused here, before anything is shaped or sent, if the address is not listed
   const { path, body } = protocol.request(agent.model, messages, sampling, grants);
   const headers = modelRequestHeaders(agent, {
-    apiKey: opts.apiKey, session: opts.session, seatKey: opts.seatKey, wake: opts.wake, wakeId: opts.wakeId, conversation: opts.conversation,
+    apiKey, session: opts.session, seatKey: opts.seatKey, wake: opts.wake, wakeId: opts.wakeId, conversation: opts.conversation,
   });
 
   const base = String(agent.baseUrl || DEFAULT_OLLAMA_URL).replace(/\/+$/, '');
@@ -736,8 +759,9 @@ export async function callModel(agent, messages, opts = {}) {
  */
 export async function courtesyUnload(agent, opts = {}) {
   if (agent?.protocol !== 'ollama-native') return { unloaded: false, reason: 'not an Ollama model' };
-  const transport = opts.transport || defaultTransport;
   try {
+    // #2530 — the same decision as every other call; a refusal is an answer here too, since this never throws
+    const { transport } = senderFor(agent, opts);
     const base = String(agent.baseUrl || DEFAULT_OLLAMA_URL).replace(/\/+$/, '');
     const res = await transport({
       url: `${base}/api/generate`,

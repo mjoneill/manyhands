@@ -164,6 +164,8 @@ export RUN_TESTS_PIDFILE
 # #2539: a test server on a graph store has no backups folder, so two minutes after it starts it would post a warning
 # into its own scratch board, and a slow test that counts posts would count one too many. Its own tests set the folder.
 export SCRUM_BACKUP_WATCH_DIR=off
+# #2530: model calls in tests (and the runners they spawn) check the test model address list, never this machine's
+export SCRUM_MODEL_ADDRESSES_FILE="${SCRUM_MODEL_ADDRESSES_FILE:-$(cd "$(dirname "$0")/.." && pwd)/tests/fixtures/model-addresses-test.json}"
 # The trap only RECORDS the signal. All the work (wait for node's pid, forward, wait, clean up) runs in the main flow,
 # outside the trap: a handler that ran commands could fire before `pipeline=$!` was assigned, and in that window the
 # shell was seen to stall inside the handler (#1672 RJ: SIGTERM 30 ms after start hung the run in 2 of 80 tries). With a

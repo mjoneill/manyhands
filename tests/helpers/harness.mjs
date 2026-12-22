@@ -19,6 +19,11 @@ import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+// #2530 — every model call checks this machine's model address list. Tests (and the runners they spawn, which inherit
+// this environment) use the test list unless a test sets its own; the real list is never read by a test.
+export const TEST_MODEL_ADDRESSES = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'fixtures', 'model-addresses-test.json');
+process.env.SCRUM_MODEL_ADDRESSES_FILE ??= TEST_MODEL_ADDRESSES;
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -290,6 +295,9 @@ export async function startRestServer({ board, boardFile: sharedBoardFile, stati
   const env = {
     ...process.env,
     SCRUM_BACKUP_WATCH_DIR: 'off',   // #2539: a scratch server has no backups to watch; a test of the check sets its own folder
+    // #2530: a scratch server never reads this machine's real model address list: it gets the test list (stand-ins on
+    // this machine, keyless). A test of the list itself sets its own.
+    SCRUM_MODEL_ADDRESSES_FILE: TEST_MODEL_ADDRESSES,
     ...(extraEnv || {}),
     SCRUM_BOARD_FILE: boardFile,
     SCRUM_ATTACHMENTS_DIR: attachmentsDir,

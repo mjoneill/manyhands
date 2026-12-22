@@ -96,11 +96,11 @@ test('#1197 the probe distinguishes the four status classes, each beside its fak
       assert.equal(p.body.control.klass, 'no-such-id', 'the control is in the SAME output and reads as absence');
       assert.match(p.body.control.model, /^no-such-model-/);
       assert.equal(p.body.controlReadable, true);
-      assert.equal(typeof p.body.real.bodyHead, 'string', 'the body head travels — #838 was a discarded 410 body');
+      assert.equal(p.body.real.bodyHead, undefined, '#2530: the reply text never comes back; what #838 needed travels as fields');
     }
     // 410's body carries the EOL date; a probe that dropped it would re-create #838.
     const old = await api(srv.baseUrl, 'POST', '/api/models/old/probe', {});
-    assert.match(old.body.real.bodyHead, /2026-01-01/);
+    assert.equal(old.body.real.retiredOn, '2026-01-01', '#838: the retired date travels, as a date');
     // The probe was a ONE-token request, so it cannot bill a real answer.
     const live = provider.seen.find((s) => s.model === 'gemma3:12b');
     assert.ok(live, 'the live id was actually sent');
@@ -113,12 +113,12 @@ test('#1197 the probe distinguishes the four status classes, each beside its fak
   } finally { await srv.stop(); await provider.stop(); }
 });
 
-test('#1197 probeModel sends the REFERENCED key as a bearer and never echoes it; an unreachable base is a class, not a throw', async () => {
+test('#1197 probeModel never echoes a key, and (#2530) gives none to a model on this machine; an unreachable base is a class, not a throw', async () => {
   const provider = await startProvider();
   try {
     const r = await probeModel({ model: 'x', protocol: 'ollama-native', baseUrl: provider.url }, { apiKey: 'sk-test-value' });
     assert.equal(r.klass, 'answers');
-    assert.equal(provider.seen[0].auth, 'Bearer sk-test-value');
+    assert.equal(provider.seen[0].auth, null, '#2530: a model on this machine is never given a key, not even one handed in');
     assert.ok(!JSON.stringify(r).includes('sk-test-value'), 'the probe result must not carry the key');
     const dead = await probeModel({ model: 'x', protocol: 'ollama-native', baseUrl: 'http://127.0.0.1:9' }, { timeoutMs: 2000 });
     assert.equal(dead.klass, 'unreachable'); assert.equal(dead.status, null);

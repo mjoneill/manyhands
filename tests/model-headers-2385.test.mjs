@@ -88,7 +88,8 @@ test('#2385 static User-Agent from the model record and x-opencode-session reach
     assert.equal(seen.length, 1);
     assert.equal(seen[0].headers['user-agent'], 'manyhands-test/2385');
     assert.equal(seen[0].headers['x-opencode-session'], 'manyhands-session-test');
-    assert.equal(seen[0].headers.authorization, 'Bearer SYNTHETIC-2385-NOT-A-REAL-KEY');
+    // #2530: a model on this machine is never given a key, not even one the caller hands in (the list decides)
+    assert.equal(seen[0].headers.authorization, undefined);
   } finally {
     await new Promise((r) => mock.close(r));
   }
@@ -446,17 +447,24 @@ test('#2385 a known fake API key is absent from the persisted record, wire model
     assert.equal(bound.status, 201, JSON.stringify(bound.body));
     assert.ok(!JSON.stringify(bound.body).includes(fakeKey), 'agent wire model must not carry the key');
 
+    // #2530: the keyed record points at a model on this machine, which is never given a key: refused before any call
+    const refusedProbe = await api(srv.baseUrl, 'POST', '/api/models/go-key-test/probe', { by: 'ada', timeoutMs: 5000 });
+    assert.equal(refusedProbe.status, 200, JSON.stringify(refusedProbe.body));
+    assert.equal(refusedProbe.body.real.code, 'KEY_TO_LOCAL');
+    assert.equal(seen.length, 0, 'nothing reached the stand-in');
+    assert.ok(!JSON.stringify(refusedProbe.body).includes(fakeKey), 'probe result must not carry the key');
+    // the same record without its key: the headers still travel, and no Authorization at all
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/models/go-key-test', { apiKeyRef: null, by: 'ada' })).status, 200);
     const probed = await api(srv.baseUrl, 'POST', '/api/models/go-key-test/probe', { by: 'ada', timeoutMs: 5000 });
     assert.equal(probed.status, 200, JSON.stringify(probed.body));
     assert.equal(probed.body.real.klass, 'answers');
     assert.equal(probed.body.control.klass, 'no-such-id');
-    assert.ok(!JSON.stringify(probed.body).includes(fakeKey), 'probe result must not carry the key');
     assert.ok(seen.length >= 2, 'real + control probes were sent');
     const real = seen.find((r) => r.model === 'mock:1b');
     const control = seen.find((r) => String(r.model).startsWith('no-such-model-'));
     assert.ok(real && control, 'both a real and a control request reached the mock provider');
-    assert.equal(real.headers.authorization, `Bearer ${fakeKey}`);
-    assert.equal(control.headers.authorization, `Bearer ${fakeKey}`);
+    assert.equal(real.headers.authorization, undefined);
+    assert.equal(control.headers.authorization, undefined);
     assert.equal(real.headers['user-agent'], 'key-test-ua/2385');
     assert.equal(control.headers['user-agent'], 'key-test-ua/2385');
     assert.match(real.headers['x-opencode-session'], /^manyhands-[0-9a-f]{32}$/);

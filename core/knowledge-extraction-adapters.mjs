@@ -16,6 +16,7 @@
  *   can record a call is the place that made it). The key is read into the header and nowhere else: never logged,
  *   never on the ledger row, never in an error message.
  */
+import { authorizeModelCall } from './model-addresses.mjs';   // #2530
 import crypto from 'node:crypto';
 import { modelRequestHeaders } from './model-adapter.mjs';
 
@@ -132,9 +133,14 @@ export function checkKeyForRecord(keyEnv, record) {
   if (ref && ref !== keyEnv) throw new Error(`model ${JSON.stringify(record?.key ?? record?.model ?? '?')} takes its key from ${ref}, but this run holds ${keyEnv}; refusing to send one provider's key to another (set SCRUM_EXTRACT_API_KEY_ENV=${ref})`);
 }
 
-export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai/api/v1', modelId, record = null, fetchImpl = fetch, ledger = null, by = 'extractor', now = () => new Date().toISOString(), timeoutMs = EXTRACT_TIMEOUT_DEFAULT_MS } = {}) {
+export function createOpenRouterModel({ apiKey, apiKeyRef = null, modelAddresses = null, baseUrl = 'https://openrouter.ai/api/v1', modelId, record = null, fetchImpl = fetch, ledger = null, by = 'extractor', now = () => new Date().toISOString(), timeoutMs = EXTRACT_TIMEOUT_DEFAULT_MS } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error(`timeoutMs must be a positive whole number of milliseconds (got ${JSON.stringify(timeoutMs)})`);
-  const key = need(apiKey, 'apiKey: set the provider key in the service\'s environment (never in a file)');
+  // #2530 — on the real network the machine's model address list decides, on every call (send(), below): the address must
+  // be listed, the key is read from the environment there, by the name the list allows for it, and the value handed in
+  // here is not used. An injected fetchImpl never leaves this process (tests), so it keeps taking `apiKey`.
+  const realNetwork = fetchImpl === fetch;
+  const keyRef = apiKeyRef ?? (typeof record?.apiKeyRef === 'string' ? record.apiKeyRef : null);
+  const key = realNetwork ? null : need(apiKey, 'apiKey: set the provider key in the service\'s environment (never in a file)');
   const id = need(modelId, 'modelId: the provider\'s model id for the registry key');
   const base = need(baseUrl, 'baseUrl').replace(/\/$/, '');
   // #2395: this adapter speaks OpenAI chat completions only; a record for any other wire is refused before any call
@@ -142,7 +148,11 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
   const provider = typeof record?.provider === 'string' && record.provider.trim() ? record.provider.trim() : 'openrouter';
   // #2395: every header from the ONE builder #2385 added (static User-Agent, Go's session, the bearer last). The
   // session is derived from the record's key, so every call of this adapter carries the same one.
-  const headers = modelRequestHeaders({ ...(record || {}), protocol: 'openai-completions', modelKey: record?.key ?? id }, { apiKey: key, seatKey: by });
+  const headersWith = (k) => modelRequestHeaders({ ...(record || {}), protocol: 'openai-completions', modelKey: record?.key ?? id }, { apiKey: k, seatKey: by });
+  if (realNetwork) authorizeModelCall({ baseUrl: base, apiKeyRef: keyRef }, modelAddresses ? { list: modelAddresses } : {});   // refuse at creation too
+  const headersNow = () => (realNetwork
+    ? headersWith(authorizeModelCall({ baseUrl: base, apiKeyRef: keyRef }, modelAddresses ? { list: modelAddresses } : {}).apiKey)
+    : headersWith(key));
 
   async function ledgerRow(row) {
     if (!ledger?.recordModelCall) return;
@@ -172,9 +182,12 @@ export function createOpenRouterModel({ apiKey, baseUrl = 'https://openrouter.ai
       }, timeoutMs);
     });
     let res, text = '';
+    let callHeaders;
+    try { callHeaders = headersNow(); }   // #2530 — refused before the call, never recorded as a transport failure
+    catch (e) { clearTimeout(timer); await ledgerRow({ requestId, by, agent: by, model: id, provider, protocol: 'openai-completions', ...smp, ok: false, error: `refused: ${e.message}`.slice(0, 300), latencyMs: 0, at: now() }); throw e; }
     try {
       text = await Promise.race([deadline, (async () => {
-        res = await fetchImpl(`${base}/chat/completions`, { method: 'POST', headers, body: payload, signal: ac.signal });
+        res = await fetchImpl(`${base}/chat/completions`, { method: 'POST', headers: callHeaders, body: payload, signal: ac.signal, redirect: 'error' });
         return res.text();
       })()]);
     } catch (e) {

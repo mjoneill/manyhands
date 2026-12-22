@@ -21,6 +21,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { callModel, PROTOCOL_NAMES } from '../core/model-adapter.mjs';
+import './helpers/harness.mjs';   // #2530: sets the test model address list (stand-ins on this machine, keyless) for these real calls
 
 const WEATHER_TOOL = {
   type: 'function',

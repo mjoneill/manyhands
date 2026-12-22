@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startRestServer } from './helpers/harness.mjs';
+import { startRestServer, TEST_MODEL_ADDRESSES } from './helpers/harness.mjs';
 import { mintToken, hashToken } from '../core/credentials.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
@@ -85,7 +85,7 @@ before(async () => {
   provider = await fakeProvider(); site = await fakeSite();
   // the registry entry the entry resolves its key through (the board's model registry, #1197)
   const reg = await fetch(`${SRV.baseUrl}/api/models`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${TOK}` },
-    body: JSON.stringify({ key: 'fake-flash', name: 'Fake Flash', model: 'fake/fake-flash-0001', provider: 'openrouter', baseUrl: provider.base, protocol: 'openai-completions', apiKeyRef: 'OPENROUTER_API_KEY', by: 'extractor' }) });
+    body: JSON.stringify({ key: 'fake-flash', name: 'Fake Flash', model: 'fake/fake-flash-0001', provider: 'openrouter', baseUrl: provider.base, protocol: 'openai-completions', by: 'extractor' }) });
   assert.ok(reg.ok, `registry entry created (${reg.status} ${await reg.text()})`);
   // the writer's allow-list comes from the predicate registry; the generic relation must be registered on this board
   const pred = await fetch(`${SRV.baseUrl}/api/predicates`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${TOK}` },
@@ -95,7 +95,7 @@ before(async () => {
 after(async () => { await SRV?.stop(); await provider?.stop(); await site?.stop(); await killExecutor(exec); if (DIR) fs.rmSync(DIR, { recursive: true, force: true }); if (STORE) fs.rmSync(STORE, { recursive: true, force: true }); });   // #1672: store included
 
 const baseEnv = () => ({
-  PATH: process.env.PATH, HOME: process.env.HOME,
+  PATH: process.env.PATH, HOME: process.env.HOME, SCRUM_MODEL_ADDRESSES_FILE: TEST_MODEL_ADDRESSES,   // #2530
   SCRUM_BOARD_URL: SRV.baseUrl, SCRUM_SEAT_TOKEN_FILE: path.join(DIR, 'seat-token'),
   SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_DATASET_ID: 'kx-entry',
   SCRUM_EXTRACT_STATE_FILE: path.join(DIR, 'extract-state.json'), SCRUM_EXTRACT_SOURCES_DIR: path.join(DIR, 'sources'),
@@ -133,7 +133,9 @@ test('#1810 R14 — a fresh install\'s first launch reads nothing older; then on
   assert.equal(summary.started[0].outcome, 'complete');
   assert.equal(site.hits(), 1, 'the article was fetched once');
   assert.equal(provider.seen.length, 1, 'the provider was asked once');
-  assert.equal(provider.seen[0].auth, 'present', 'with the key in the header');
+  // #2530: a stand-in on this machine is never given a key (the model address list's rule); that the key rides the
+  // header to a listed remote host is tested in-process (knowledge-extraction-go-2395, model-addresses-2530).
+  assert.equal(provider.seen[0].auth, 'absent', 'no key to a model on this machine');
   assert.equal(provider.seen[0].body.model, 'fake/fake-flash-0001', 'the registry key resolved to the provider model id');
   assert.deepEqual(provider.seen[0].body.provider, { zdr: true, data_collection: 'deny' });
   assert.ok(!r1.stdout.includes('sk-or-test') && !r1.stderr.includes('sk-or-test'), 'the key is never printed');

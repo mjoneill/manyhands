@@ -26,7 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
+import { startRestServer, makeBoardFixture, TEST_MODEL_ADDRESSES } from './helpers/harness.mjs';
 import { mintToken, hashToken } from '../core/credentials.mjs';
 import { createGraphClient, WRITE_PROTOCOL, WRITE_PROTOCOL_HEADER } from '../core/graph-client.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
@@ -102,7 +102,7 @@ before(async () => {
   DEAF = await startRestServer({ board: board(), env: { SCRUM_SEAT_TOKENS: tokens } });   // no embedder: its search answers available:false
   for (const s of [SRV, DEAF]) {
     const auth = { 'content-type': 'application/json', Authorization: `Bearer ${TOK}` };
-    const reg = await fetch(`${s.baseUrl}/api/models`, { method: 'POST', headers: auth, body: JSON.stringify({ key: 'fake-flash', name: 'Fake Flash', model: 'fake/fake-flash-0001', provider: 'openrouter', baseUrl: provider.base, protocol: 'openai-completions', apiKeyRef: 'OPENROUTER_API_KEY', by: 'extractor' }) });
+    const reg = await fetch(`${s.baseUrl}/api/models`, { method: 'POST', headers: auth, body: JSON.stringify({ key: 'fake-flash', name: 'Fake Flash', model: 'fake/fake-flash-0001', provider: 'openrouter', baseUrl: provider.base, protocol: 'openai-completions', by: 'extractor' }) });
     assert.ok(reg.ok, `registry entry created (${reg.status} ${await reg.text()})`);
     const pred = await fetch(`${s.baseUrl}/api/predicates`, { method: 'POST', headers: auth, body: JSON.stringify({ name: 'scrum:relatedTo', definition: 'SEE ALSO (test registration)', by: 'extractor' }) });
     assert.ok(pred.ok, `predicate registered (${pred.status} ${await pred.text()})`);
@@ -111,7 +111,7 @@ before(async () => {
 after(async () => { await SRV?.stop(); await DEAF?.stop(); await provider?.stop(); await site?.stop(); await emb?.stop(); await killExecutor(exec); if (DIR) fs.rmSync(DIR, { recursive: true, force: true }); if (STORE) fs.rmSync(STORE, { recursive: true, force: true }); });
 
 const envFor = (srv, name) => ({
-  PATH: process.env.PATH, HOME: process.env.HOME, OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key',
+  PATH: process.env.PATH, HOME: process.env.HOME, SCRUM_MODEL_ADDRESSES_FILE: TEST_MODEL_ADDRESSES, OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key',
   SCRUM_BOARD_URL: srv.baseUrl, SCRUM_SEAT_TOKEN_FILE: path.join(DIR, 'seat-token'),
   SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_DATASET_ID: 'kl-entry',
   SCRUM_EXTRACT_STATE_FILE: path.join(DIR, `state-${name}.json`), SCRUM_EXTRACT_SOURCES_DIR: path.join(DIR, 'sources'),

@@ -1,0 +1,2 @@
+{ "_readme": "#2530: the model address list for test runs. Stand-in models listen on a port chosen at start, on this machine only, and are never given a key. Production lists name exact addresses.",
+  "addresses": [ { "url": "http://127.0.0.1", "anyPort": true }, { "url": "http://localhost", "anyPort": true } ] }

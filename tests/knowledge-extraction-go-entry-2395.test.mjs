@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startRestServer } from './helpers/harness.mjs';
+import { startRestServer, TEST_MODEL_ADDRESSES } from './helpers/harness.mjs';
 import { mintToken, hashToken } from '../core/credentials.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 import { readable } from './helpers/readable-article.mjs';
@@ -63,15 +63,18 @@ before(async () => {
   SRV = await startRestServer({ env: { SCRUM_SEAT_TOKENS: tokens } });
   go = await fakeGo(); site = await fakeSite();
   const post = (p, body) => fetch(`${SRV.baseUrl}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${TOK}` }, body: JSON.stringify({ ...body, by: 'extractor' }) });
-  const reg = await post('/api/models', { key: 'go-flash', name: 'Go Flash', model: 'fake-go-flash', provider: 'opencode-go', baseUrl: go.base, protocol: 'openai-completions', apiKeyRef: 'OPENCODE_GO_API_KEY' });
+  const reg = await post('/api/models', { key: 'go-flash', name: 'Go Flash', model: 'fake-go-flash', provider: 'opencode-go', baseUrl: go.base, protocol: 'openai-completions' });   // #2530: a stand-in on this machine is never given a key
   assert.ok(reg.ok, `Go record created (${reg.status} ${await reg.text()})`);
+  // GE2's record names its key, so the record-vs-run check can refuse; it is refused before any call either way
+  const keyed = await post('/api/models', { key: 'go-flash-keyed', name: 'Go Flash (keyed)', model: 'fake-go-flash', provider: 'opencode-go', baseUrl: go.base, protocol: 'openai-completions', apiKeyRef: 'OPENCODE_GO_API_KEY' });
+  assert.ok(keyed.ok, `keyed Go record created (${keyed.status})`);
   const pred = await post('/api/predicates', { name: 'scrum:relatedTo', definition: 'SEE ALSO (test registration for #2395)' });
   assert.ok(pred.ok, `predicate registered (${pred.status})`);
 });
 after(async () => { await SRV?.stop(); await go?.stop(); await site?.stop(); await killExecutor(exec); if (DIR) fs.rmSync(DIR, { recursive: true, force: true }); if (STORE) fs.rmSync(STORE, { recursive: true, force: true }); });
 
 const baseEnv = () => ({
-  PATH: process.env.PATH, HOME: process.env.HOME,
+  PATH: process.env.PATH, HOME: process.env.HOME, SCRUM_MODEL_ADDRESSES_FILE: TEST_MODEL_ADDRESSES,   // #2530
   SCRUM_BOARD_URL: SRV.baseUrl, SCRUM_SEAT_TOKEN_FILE: path.join(DIR, 'seat-token'),
   SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_DATASET_ID: 'kx-go',
   SCRUM_EXTRACT_STATE_FILE: path.join(DIR, 'extract-state.json'), SCRUM_EXTRACT_SOURCES_DIR: path.join(DIR, 'sources'),
@@ -99,7 +102,7 @@ test('#2395 GE1 — a Go record, the key in the variable SCRUM_EXTRACT_API_KEY_E
   assert.equal(summary.started[0].outcome, 'complete', JSON.stringify(summary.started[0]));
   assert.equal(go.seen.length, 1, 'Go was asked once');
   assert.match(go.seen[0].session ?? '', /^manyhands-[0-9a-f]{32}$/, 'with the session header');
-  assert.equal(go.seen[0].auth, `Bearer ${KEY}`, 'and the key from the named variable');
+  assert.equal(go.seen[0].auth, null, '#2530: no key to a model on this machine (the key header is tested in-process, knowledge-extraction-go-2395)');
   assert.equal(go.seen[0].body.model, 'fake-go-flash');
   assert.ok(!r.stdout.includes(KEY) && !r.stderr.includes(KEY), 'the key is never printed');
   const calls = (await (await fetch(`${SRV.baseUrl}/api/model-calls`)).json()).calls.filter((c) => c.agent === 'extractor');
@@ -110,7 +113,7 @@ test('#2395 GE1 — a Go record, the key in the variable SCRUM_EXTRACT_API_KEY_E
 test('#2395 GE2 — the key in a variable the record does not name: refused before any provider call, naming both variables and no value', { skip: SKIP }, async () => {
   const before = go.seen.length;
   await share(`${site.base}/two`);
-  const r = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });
+  const r = await run({ ...baseEnv(), SCRUM_EXTRACT_MODEL_KEY: 'go-flash-keyed', OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });
   assert.notEqual(r.status, 0, 'non-zero exit');
   assert.match(r.stderr, /OPENCODE_GO_API_KEY/);
   assert.match(r.stderr, /OPENROUTER_API_KEY/);

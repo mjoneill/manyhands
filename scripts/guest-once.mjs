@@ -600,7 +600,8 @@ const r = await guestOnce({
   ledgerFile: process.env.SCRUM_MODEL_LEDGER_FILE || `${stateFile}.ledger.jsonl`,
   // #1567 PC5 — harness-only: SCRUM_HANDED_DUMP records every dispatch's exact
   // messages and tools BEFORE the key is added (core/handed-dump.mjs). Off by default.
-  callModel: handedCapture((a, m, o) => callModel(a, m, { ...o, apiKey: a.apiKeyRef ? process.env[a.apiKeyRef] : undefined })),
+  // #2530 — no key is read here: callModel takes it from the machine's model address list, for a listed address only.
+  callModel: handedCapture((a, m, o) => callModel(a, m, o)),
   // #1196 — the executor, bound to THIS board and acting AS this seat. Without
   // it the loop has tools it cannot run, which is indistinguishable from having
   // no tools at all: guestOnce takes the single-call path and a grant on the

@@ -123,7 +123,8 @@ import { extractMentions as extractMentionsFromRoster } from './core/people.mjs'
 // heading that says "no install step". The board does not need a SPARQL replica
 // in order to serve a board, so boot must not require one.
 import { domainToJsonLd } from './core/jsonld.mjs';
-import { probeModel, PROTOCOL_NAMES as MODEL_PROTOCOLS, parseModelHeaders } from './core/model-adapter.mjs'; // #1197; #2385
+import { probeModel, PROTOCOL_NAMES as MODEL_PROTOCOLS, parseModelHeaders, DEFAULT_OLLAMA_URL } from './core/model-adapter.mjs'; // #1197; #2385
+import { authorizeModelCall } from './core/model-addresses.mjs';   // #2530
 import { deriveGraph, personByKey, EXCLUDED_IDENTITIES } from './core/people.mjs';   // EXCLUDED_IDENTITIES: #1689
 import { queryCards, facetCards, excerptOf, EXCERPT_CEILING } from './core/cards-query.mjs';
 import { similarCards } from './core/similar-cards.mjs';
@@ -5598,6 +5599,7 @@ async function handlePatchModel(req, res, key) {
       const updated = { ...m, ...patch, dateModified: new Date().toISOString() };
       data.models = modelsOf(data).map((x) => (x['@id'] === m['@id'] ? updated : x));
       writeBoard(data, [modelEvent('update', updated, by)]);
+      announceModelAddressChange(`model ${JSON.stringify(key)}`, m, updated, by);   // #2530
       return { status: 200, wire: modelToWire(updated) };
     });
     sendJSON(res, result.status, result.wire);
@@ -5610,6 +5612,24 @@ async function handlePatchModel(req, res, key) {
  * same status. The result rides the node (last probe class/status/time) so the
  * graph can answer "which models answered, last time anyone asked".
  */
+/**
+ * #2530 — a change to where a model is called, or to which key name it asks for, is said in the room, once, by `board`.
+ * The address list on the machine still decides whether the call is made; this makes the change visible to the people
+ * who would otherwise learn of it only when a call was refused, or worse, was not. Best-effort after the write.
+ * `before`/`after` are a model record (scrum:baseUrl / scrum:apiKeyRef) or an agent's model spec (baseUrl / apiKeyRef).
+ */
+function announceModelAddressChange(what, before, after, by) {
+  const get = (o, k) => o?.[`scrum:${k}`] ?? o?.[k] ?? null;
+  const changes = [];
+  for (const [k, label] of [['baseUrl', 'address'], ['apiKeyRef', 'key name']]) {
+    const a = get(before, k); const b = get(after, k);
+    if ((a ?? null) !== (b ?? null)) changes.push(`its ${label} from ${a ? `\`${a}\`` : 'none'} to ${b ? `\`${b}\`` : 'none'}`);
+  }
+  if (!changes.length) return;
+  const body = `🔁 ${by} changed ${what}: ${changes.join(', and ')}. A call goes out only if this machine's model address list allows it. (#2530)`;
+  postAsBoardAfterWrite({ author: 'board', body: inertHandles(body) }, '#2530 model address change');
+}
+
 async function handleProbeModel(req, res, key) {
   try {
     const body = JSON.parse((await readBody(req)) || '{}');
@@ -5617,17 +5637,19 @@ async function handleProbeModel(req, res, key) {
     const data = readBoard();
     const m = findModel(data, key);
     if (!m) return sendJSON(res, 404, { error: `no model with key "${key}"` });
-    const apiKey = m['scrum:apiKeyRef'] ? process.env[m['scrum:apiKeyRef']] : undefined;
     const spec = modelSpecOf(m);
+    // #2530 — no key is read here: probeModel takes it from the machine's model address list, for a listed address only.
+    let keyPresent = false;
+    try { keyPresent = !!authorizeModelCall({ baseUrl: spec.baseUrl || DEFAULT_OLLAMA_URL, apiKeyRef: m['scrum:apiKeyRef'] ?? null }).apiKey; } catch { keyPresent = false; }
     const timeoutMs = Number(body.timeoutMs ?? m['scrum:timeoutMs'] ?? 20_000);
     const fakeId = `no-such-model-${crypto.randomBytes(4).toString('hex')}`;
     const [real, control] = await Promise.all([
-      probeModel(spec, { apiKey, timeoutMs }),
-      probeModel({ ...spec, model: fakeId }, { apiKey, timeoutMs }),
+      probeModel(spec, { timeoutMs }),
+      probeModel({ ...spec, model: fakeId }, { timeoutMs }),
     ]);
     const at = new Date().toISOString();
     const wire = {
-      key, model: spec.model, protocol: spec.protocol, baseUrl: spec.baseUrl, apiKeyRef: m['scrum:apiKeyRef'] ?? null, keyPresent: !!apiKey, at,
+      key, model: spec.model, protocol: spec.protocol, baseUrl: spec.baseUrl, apiKeyRef: m['scrum:apiKeyRef'] ?? null, keyPresent, at,
       real: { ...real, model: spec.model },
       control: { ...control, model: fakeId },
       // A control that does NOT read as no-such-id means the endpoint cannot be
@@ -6026,6 +6048,7 @@ async function handlePatchAgent(req, res, seat) {
       const warning = reconcilePromptGrants(data, updated, updated.dateModified); // #1242
       data.agents = agentsOf(data).map((a) => (a['@id'] === agent['@id'] ? updated : a));
       writeBoard(data, [agentEvent('update', updated, by), ...releasedEvents]);
+      announceModelAddressChange(`${seat}'s model`, agent['scrum:modelSpec'] || {}, updated['scrum:modelSpec'] || {}, by);   // #2530
       if (agentPub) raisePostSeqMark(agentPub.nextMark);   // only after the write succeeded
       return { status: 200, wire: withWarning({ ...agentToWire(data, updated), released: releasedCards.map((c) => c.shortId) }, warning) };
     });
