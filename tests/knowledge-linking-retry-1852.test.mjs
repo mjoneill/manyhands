@@ -295,7 +295,7 @@ test('P5 a state file from before this change loads and ticks; one written now k
   // what the reader before this change takes from the file: every one of these is still there, in the shape it had
   assert.equal(typeof now.cursor, 'string'); assert.equal(now.mode, 'seq'); assert.deepEqual(now.pending, []); assert.deepEqual(now.resyncs, []);
   assert.match(now.updatedAt, ISO); assert.match(now.lastReadAt, ISO);
-  assert.deepEqual(Object.keys(now).sort(), ['cursor', 'lastReadAt', 'mode', 'pending', 'pendingLinks', 'resyncs', 'updatedAt'], 'one new key, nothing renamed');
+  assert.deepEqual(Object.keys(now).sort(), ['booksSince', 'cursor', 'lastReadAt', 'mode', 'pending', 'pendingLinks', 'resyncs', 'updatedAt'], 'one new key, nothing renamed (#2374 later added booksSince, the 📚 reaction cursor)');
   // junk in the new field is dropped on read, never thrown on
   fs.writeFileSync(t.stateFile, JSON.stringify({ ...now, pendingLinks: [null, 7, { runId: 5 }, { runId: 'https://scrumboard.local/activity/run-x', url: 'u', tries: 'two' }, now.pendingLinks[0]] }));
   assert.deepEqual(t.intake.readState().pendingLinks, [now.pendingLinks[0]]);

@@ -12,6 +12,10 @@
  *   O3  a tick over: the owner's real 12-22 post (bare link, "not for extraction"), then `/extract <url>`, then
  *       `/extract <artifact link>` → exactly ONE job, for the asked url. The unasked link is not fetched and no report is
  *       sent for it; the artifact is not fetched and no report is sent for it either. Both are in `skipped`, saying why.
+ *   O4  📚: a fresh intake seeds its reaction cursor at NOW (no old reaction is paid for). Then a 📚 by the owner on a
+ *       seat's bare-link post asks for that post: one job. A 👍 by the owner, and a 📚 by someone not a sharer, ask for
+ *       nothing. The same reactions read again cost nothing (the job is known). The cursor is kept in the state file.
+ *   O5  a board that cannot answer for reactions: the summary says so (`books.error`), the cursor stays, nothing runs.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +27,7 @@ import { startRestServer } from './helpers/harness.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
 import { createExtractor } from '../core/knowledge-extraction.mjs';
-import { createIntake, askedToExtract, ownPage } from '../core/knowledge-extraction-intake.mjs';
+import { createIntake, askedToExtract, ownPage, BOOKS } from '../core/knowledge-extraction-intake.mjs';
 import { readable } from './helpers/readable-article.mjs';
 
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
@@ -104,4 +108,56 @@ test('#2374 O2b — the test-only loopback flag leaves loopback and the board ho
   const board = 'http://127.0.0.1:3141';
   assert.equal(ownPage('http://127.0.0.1:5555/article', { boardUrl: board, allowLoopback: true }), false, 'a loopback test site, under the flag that exists for it');
   assert.equal(ownPage(ART1, { boardUrl: board, allowLoopback: true }), true, 'an artifact is ours whatever the flag');
+});
+
+/** A fetch over the real board that answers /api/reactions/recent itself: the reactions this row says were given. */
+function withReactions(list, { status = 200 } = {}) {
+  const asked = [];
+  const f = async (url, init) => {
+    const u = String(url);
+    if (u.includes('/api/reactions/recent')) { asked.push(u); return new Response(JSON.stringify(status === 200 ? { enabled: true, reactions: list.value } : { error: 'down', code: 'GRAPH_UNAVAILABLE' }), { status, headers: { 'content-type': 'application/json' } }); }
+    return fetch(url, init);
+  };
+  return { f, asked };
+}
+function intakeOver(fetchImpl, stateFile, model, fetched) {
+  const extractor = createExtractor({ graphClient: client, runs: fakeRuns(), model, registry: new Set(['scrum:relatedTo']), actor: 'extractor' });
+  return createIntake({ boardUrl: SRV.baseUrl, stateFile, sourcesDir: path.join(DIR, 'sources'), extractor, modelKey: 'fake-a', prompt: 'p', sharers: new Set(['owner']), log: () => {}, fetchImpl,
+    fetchSource: async (u) => { fetched.push(u); return { text: ARTICLE, encodingFormat: 'text/plain' }; } });
+}
+
+test('#2374 O4 — a 📚 by the owner asks for the post it is on; a 👍, or a 📚 by a non-sharer, asks for nothing; a re-read is free', { skip: SKIP }, async () => {
+  const U4 = 'https://example.test/articles/books', U5 = 'https://example.test/articles/thumbs', U6 = 'https://example.test/articles/stranger';
+  const stateFile = path.join(DIR, 'state-o4.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ cursor: await cursorNow() }));
+  const list = { value: [] }; const { f, asked } = withReactions(list); const model = fakeModel(); const fetched = [];
+  const intake = intakeOver(f, stateFile, model, fetched);
+  const t0 = await intake.tick();
+  assert.ok(t0.books?.seeded, `the first tick seeds the reaction cursor and reads none (${JSON.stringify(t0.books)})`);
+  assert.equal(asked.length, 0, 'a seeding tick asks the board for no reactions');
+  const seeded = JSON.parse(fs.readFileSync(stateFile, 'utf8')).booksSince;
+  assert.equal(seeded, t0.books.seeded, 'the reaction cursor is in the state file');
+  const p4 = await post('seat-x', `found this: ${U4}`), p5 = await post('seat-x', `and ${U5}`), p6 = await post('seat-x', `also ${U6}`);
+  const later = new Date(Date.parse(seeded) + 60_000).toISOString();
+  list.value = [{ post: p4.id, emoji: BOOKS, by: 'owner', at: later }, { post: p5.id, emoji: '👍', by: 'owner', at: later }, { post: p6.id, emoji: BOOKS, by: 'stranger', at: later }];
+  const t1 = await intake.tick();
+  assert.deepEqual(t1.started.map((j) => j.url), [U4], `one job, for the post the owner marked 📚 (${JSON.stringify(t1)})`);
+  assert.deepEqual(fetched, [U4]); assert.equal(model.bodies.length, 1);
+  assert.equal(t1.books.asked, 1);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).booksSince, later, 'the cursor moved to the newest reaction read');
+  const t2 = await intake.tick();
+  assert.deepEqual(t2.started, [], 'the same reactions again start nothing');
+  assert.ok(t2.skipped.some((s) => s.url === U4 && /known/.test(s.reason)), JSON.stringify(t2.skipped));
+  assert.equal(model.bodies.length, 1, 'no second model call');
+});
+
+test('#2374 O5 — a board that cannot answer for reactions: said in the summary, the cursor stays, nothing runs', { skip: SKIP }, async () => {
+  const stateFile = path.join(DIR, 'state-o5.json');
+  const since = '2026-12-22T03:00:00.000Z';
+  fs.writeFileSync(stateFile, JSON.stringify({ cursor: await cursorNow(), booksSince: since }));
+  const { f } = withReactions({ value: [] }, { status: 503 }); const fetched = [];
+  const t = await intakeOver(f, stateFile, fakeModel(), fetched).tick();
+  assert.match(String(t.books?.error), /503/, JSON.stringify(t.books));
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).booksSince, since, 'the window will be read again');
+  assert.deepEqual(fetched, []);
 });

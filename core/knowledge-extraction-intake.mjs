@@ -62,6 +62,8 @@ export const jobIdFor = (url) => `job-${sha256(url)}`;
  * already an explicit ask). Words that merely MENTION extraction do not ask: "not for extraction" must stay quiet.
  */
 export const EXTRACT_COMMAND = '/extract';
+/** #2374 — the one-tap ask: a 📚 reaction by a configured sharer on a post with a link. */
+export const BOOKS = '📚';
 const COMMAND_RE = new RegExp(`^\\s*${EXTRACT_COMMAND.replace('/', '\\/')}(?=\\s|$)`, 'i');
 const LEGACY_ASK_RE = /\brun (?:this|these|it|them) through (?:our|the) (?:research )?process\b/i;
 export function askedToExtract(body) {
@@ -215,8 +217,9 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       const pendingLinks = (Array.isArray(s.pendingLinks) ? s.pendingLinks : []).filter((e) => e && typeof e.runId === 'string' && e.runId && typeof e.url === 'string' && Number.isInteger(e.tries) && e.tries >= 1);
       // #2396: the jobs given up, newest last. An entry that is not one is dropped; a file written before it existed has none.
       const dropped = (Array.isArray(s.dropped) ? s.dropped : []).filter((e) => e && typeof e.jobId === 'string' && typeof e.url === 'string');
-      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks, dropped };
-    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [], dropped: [] }; }
+      const books = typeof s.booksSince === 'string' && !Number.isNaN(Date.parse(s.booksSince)) ? s.booksSince : null;   // #2374
+      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks, dropped, booksSince: books };
+    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [], dropped: [], booksSince: null }; }
   }
   /**
    * #1852 — the runs whose links are still owed, oldest first: { runId, url, tries, lastReason, firstRefusedAt } and, while a
@@ -229,13 +232,16 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
   // #2396 — the given-up jobs, held like linkQueue: loaded when a tick begins and written by EVERY writeState, so a caller
   // that builds its own state object cannot erase the record of what was dropped. Bounded at MAX_DROPPED, newest last.
   let droppedLog = [];
+  // #2374 — the 📚 reaction cursor: an ISO instant. Held like linkQueue, so every writeState keeps it.
+  let booksSince = null;
   let lastWritten = null;
   function writeState(st) {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     const tmp = `${stateFile}.tmp`;
     const { updatedAt: _stamp, pendingLinks: _own, dropped: _log, ...rest } = st;
-    lastWritten = rest;
-    fs.writeFileSync(tmp, JSON.stringify({ ...rest, ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), ...(droppedLog.length ? { dropped: droppedLog } : {}), updatedAt: now() }, null, 2));
+    const { booksSince: _books, ...kept } = rest;
+    lastWritten = kept;
+    fs.writeFileSync(tmp, JSON.stringify({ ...kept, ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), ...(droppedLog.length ? { dropped: droppedLog } : {}), ...(booksSince ? { booksSince } : {}), updatedAt: now() }, null, 2));
     fs.renameSync(tmp, stateFile);
   }
   /** Save the queue alone: the file's other fields exactly as this tick last wrote (or read) them. */
@@ -317,6 +323,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     reportErrors = 0;
     linkQueue = st.pendingLinks;
     droppedLog = st.dropped;
+    booksSince = st.booksSince;
     lastWritten = { cursor: st.cursor, mode: st.mode, pending: st.pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt };
     const started = [], skipped = [], failed = [], resumed = [];
     let pending = [...st.pending];
@@ -385,17 +392,8 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: r.cursor, mode: r.mode, read: 0, resync: r.record, announced }, linkRetries));
     }
     const { conversations, next } = got;
-    const readAt = now();   // the READ happened now; the runs below can take minutes, and the window must open here, not after them
-    const seenThisTick = new Set(pending.map((p) => p.jobId));
-    for (const post of conversations) {
-      const author = String(post.author ?? '');
-      if (NON_SOURCE_AUTHORS.includes(author)) continue;
-      const links = linksOf(post.body, { allowHttp });
-      if (!links.length) continue;
-      if (!sharers.has(author)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: 'author is not a configured sharer' }); continue; }
-      // #2374: an unasked link is SILENT: skipped with its reason in the tick's summary, never fetched, never reported
-      if (!askedToExtract(post.body)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: `not asked: start the post with ${EXTRACT_COMMAND} to have it read` }); continue; }
-      const asksRerun = RERUN_RE.test(String(post.body ?? ''));
+    /** #2374 — the jobs for one post's links, asked for (by its words, or by a 📚 on it): the same path either way. */
+    async function jobsFor(post, links, asksRerun) {
       for (const url of links) {
         let jobId = jobIdFor(url);
         if (ownPage(url, { boardUrl: base, allowLoopback: allowHttp })) { skipped.push({ url, jobId, reason: 'our own page: never a source, even when asked' }); continue; }
@@ -453,8 +451,53 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         } catch (e) { failed.push({ url, jobId, reason: `run: ${e?.message ?? e} (pending: the next tick resumes it)` }); await tell({ kind: 'fail', url, reason: failed.at(-1).reason, retry: true }); }
       }
     }
+    /**
+     * #2374 — read the 📚 reactions since the reaction cursor. One by a configured sharer asks for the post it is on: its
+     * links take the same path as a post that asked in words (its author need not be a sharer: the reactor is the one
+     * asking). A board that cannot answer is reported in the summary as `booksError` and the cursor stays, so the next
+     * tick reads the same window again; a job already known is skipped as known, so a window read twice costs nothing.
+     */
+    async function readBooks() {
+      if (!booksSince) { booksSince = now(); return { seeded: booksSince }; }
+      let res, body = null;
+      try {
+        res = await fetchImpl(`${base}/api/reactions/recent?since=${encodeURIComponent(booksSince)}`, { headers: headers() });
+        try { body = await res.json(); } catch { body = null; }
+      } catch (e) { return { error: `reactions: ${e?.message ?? e}` }; }
+      if (!res.ok || !Array.isArray(body?.reactions)) return { error: `reactions: GET /api/reactions/recent → ${res.status}${body?.code ? ` ${body.code}` : ''}` };
+      if (body.enabled === false) return { error: 'reactions: this board does not record reactions' };
+      let latest = booksSince; let asked = 0;
+      for (const r of body.reactions) {
+        if (typeof r?.at === 'string' && r.at > latest) latest = r.at;
+        if (r?.emoji !== BOOKS || !sharers.has(String(r.by ?? ''))) continue;
+        const g = await fetchImpl(`${base}/api/conversations/${encodeURIComponent(r.post)}`, { headers: headers() });
+        if (!g.ok) { failed.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: GET → ${g.status}` }); continue; }
+        const post = await g.json();
+        const links = linksOf(post?.body, { allowHttp });
+        if (!links.length) { skipped.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: it has no link` }); continue; }
+        asked += 1;
+        await jobsFor(post, links, false);
+      }
+      booksSince = latest;
+      return { read: body.reactions.length, asked };
+    }
+    const readAt = now();   // the READ happened now; the runs below can take minutes, and the window must open here, not after them
+    const seenThisTick = new Set(pending.map((p) => p.jobId));
+    for (const post of conversations) {
+      const author = String(post.author ?? '');
+      if (NON_SOURCE_AUTHORS.includes(author)) continue;
+      const links = linksOf(post.body, { allowHttp });
+      if (!links.length) continue;
+      if (!sharers.has(author)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: 'author is not a configured sharer' }); continue; }
+      // #2374: an unasked link is SILENT: skipped with its reason in the tick's summary, never fetched, never reported
+      if (!askedToExtract(post.body)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: `not asked: start the post with ${EXTRACT_COMMAND} to have it read` }); continue; }
+      await jobsFor(post, links, RERUN_RE.test(String(post.body ?? '')));
+    }
+    // 3. #2374 — a 📚 reaction by a configured sharer asks for a read of the post it is on: a link shared in passing that
+    // turned out to matter. The cursor is its own (an instant); a fresh one starts NOW, so old reactions are never paid for.
+    const books = await readBooks();
     writeState({ cursor: next, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: readAt });   // a successful read, stamped when it happened
-    return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: next, mode: st.mode, read: conversations.length, announced }, linkRetries));
+    return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: next, mode: st.mode, read: conversations.length, announced, books: books.error ? { error: books.error } : books }, linkRetries));
   }
 
   /**
