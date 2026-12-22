@@ -114,7 +114,7 @@ const run = (env) => new Promise((resolve) => {
 const q = async (s) => { const r = await client.query(s); assert.ok(r.ok, r.reason); return r.rows; };
 
 test('#1810 R14 — a fresh install\'s first launch reads nothing older; then one shared link, one launch: exit 0, a summary naming the job, a run on the board, a model-call row, assertions in the graph, the cursor persisted; a second launch does nothing', { skip: SKIP }, async () => {
-  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `shared before the service existed: ${site.url}-older` }) });
+  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract shared before the service existed: ${site.url}-older` }) });
   const r0 = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });   // no state file yet: the service begins at the head (#1837)
   assert.equal(r0.status, 0, `first launch exit 0 (stderr: ${r0.stderr.slice(0, 800)})`);
   const s0 = JSON.parse(r0.stdout.trim().split('\n').pop());
@@ -123,7 +123,7 @@ test('#1810 R14 — a fresh install\'s first launch reads nothing older; then on
   assert.ok(fs.existsSync(path.join(DIR, 'extract-state.json')), 'the head cursor persisted');
   assert.ok(['commit', 'seq'].includes(JSON.parse(fs.readFileSync(path.join(DIR, 'extract-state.json'), 'utf8')).mode), 'with its family');
 
-  const p = await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `worth a read: ${site.url}` }) }).then((r) => r.json());
+  const p = await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract worth a read: ${site.url}` }) }).then((r) => r.json());
   assert.ok(p.id);
   const r1 = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });
   assert.equal(r1.status, 0, `exit 0 (stderr: ${r1.stderr.slice(0, 800)})`);
@@ -156,7 +156,7 @@ test('#1810 R14 — a fresh install\'s first launch reads nothing older; then on
 test('#1810 R14d — a link by HOSTNAME (not an IP literal): the entry resolves it, checks the address and connects through the pinned lookup; the article is fetched and the job completes', { skip: SKIP }, async () => {
   const named = await fakeSiteByName();
   try {
-  const p = await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `and by name: ${named.url}` }) }).then((r) => r.json());
+  const p = await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract and by name: ${named.url}` }) }).then((r) => r.json());
   assert.ok(p.id);
   const r = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });
   assert.equal(r.status, 0, `exit 0 (stderr: ${r.stderr.slice(0, 800)})`);
@@ -215,7 +215,7 @@ fs.copyFileSync(${JSON.stringify(path.join(DIR, 'fake.vtt'))}, out);
 `, { mode: 0o755 });
   const before = { site: site.hits(), provider: provider.seen.length };
   const url = `https://youtu.be/${ID}?si=shared`;
-  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `watch this: ${url}` }) });
+  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract watch this: ${url}` }) });
   const r = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key', SCRUM_EXTRACT_YTDLP: fake });
   assert.equal(r.status, 0, `exit 0 (stderr: ${r.stderr.slice(0, 800)})`);
   const summary = JSON.parse(r.stdout.trim().split('\n').pop());
@@ -257,7 +257,7 @@ test('#2256 R14p — a shared link to a PDF is read: the entry converts it here 
   try {
     const url = `http://127.0.0.1:${pdfSite.address().port}/paper.pdf`;
     const before = provider.seen.length;
-    await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `the paper: ${url}` }) });
+    await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract the paper: ${url}` }) });
     const r = await run({ ...baseEnv(), OPENROUTER_API_KEY: 'sk-or-test-not-a-real-key' });
     assert.equal(r.status, 0, `exit 0 (stderr: ${r.stderr.slice(0, 800)})`);
     const summary = JSON.parse(r.stdout.trim().split('\n').pop());

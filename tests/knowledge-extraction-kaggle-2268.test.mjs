@@ -73,7 +73,7 @@ test('#2268 W5 through intake: a failed job, told once, no run', async () => {
   const extractor = { state: async () => ({}), run: async () => assert.fail('no run for a withheld source'), resume: async () => assert.fail('no resume') };
   const intake = createIntake({ boardUrl: SRV.baseUrl, stateFile, sourcesDir: path.join(DIR, 'sources'), fetchSource: withKaggleWhitepaper(shellPage), extractor,
     modelKey: 'fake', prompt: 'p', sharers: new Set(['person-a']), report: async (e) => { told.push(e); return { ok: true }; } });
-  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `read this ${WP}` }) });
+  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract read this ${WP}` }) });
   const tick = await intake.tick();
   assert.equal(tick.started.length, 0);
   const f = tick.failed.find((x) => x.url === WP);

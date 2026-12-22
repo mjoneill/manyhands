@@ -45,7 +45,8 @@ before(async () => {
 });
 after(async () => { await SRV?.stop(); await killExecutor(exec); if (DIR) fs.rmSync(DIR, { recursive: true, force: true }); if (STORE) fs.rmSync(STORE, { recursive: true, force: true }); });   // #1672: this file's own temp only, store included
 
-const post = async (author, body) => (await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body }) })).json();
+// #2374: a link is read only when the post ASKS. Every share in this file asks, so its rows test what an asked link does.
+const post = async (author, body) => (await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body: `/extract ${body}` }) })).json();
 const postCount = async () => (await (await fetch(`${SRV.baseUrl}/api/conversations`)).json()).length;
 const q = async (s) => { const r = await client.query(s); assert.ok(r.ok, r.reason); return r.rows; };
 const count = async (where) => Number((await q(`SELECT (COUNT(*) AS ?n) WHERE { ${where} }`))[0].n.value);

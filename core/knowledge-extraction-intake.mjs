@@ -11,7 +11,8 @@
  * every read, so a saved `ps1.` token is always refused and the board's own advice, "resync from afterSeq=start", would
  * page the whole commons and pay for every link ever shared. A refused cursor re-seeds at the head and ANNOUNCES the
  * skipped window (state file, stderr, one commons post by this seat) so a share made in it can be re-shared.
- * It finds `https://` links in posts by a CONFIGURED SHARER (the PO's ruling, 51192:
+ * It finds `https://` links in posts that ASK for a read (#2374: a post starting `/extract`, see askedToExtract) by a
+ * CONFIGURED SHARER (the PO's ruling, 51192:
  * what the owner shares, not what seats post all night; the roster cannot tell a person from a seat, so the list is
  * configuration the owner sets), and for each URL it has not seen starts a LangGraph job whose thread id is derived
  * from the URL. The saver's state IS the queue and the dedupe: a finished job reads back with its outcome and is
@@ -51,6 +52,39 @@ export function linksOf(text, { allowHttp = false } = {}) {
   return out;
 }
 export const jobIdFor = (url) => `job-${sha256(url)}`;
+
+/**
+ * #2374 — the extractor reads a link only when someone ASKS it to. Until this, every https link a configured sharer posted
+ * became a paid extraction; on 2026-12-22 the owner wrote "not for extraction" beside a link and it was extracted anyway.
+ * A post asks when it STARTS with the command (a leading word, so it works from every client with no client change; one
+ * constant, so a real client slash command can replace it later), or uses the legacy phrase the owner has used for real
+ * reads ("run this through our process", kept until he is used to the command), or asks for a re-run (RERUN_RE, below:
+ * already an explicit ask). Words that merely MENTION extraction do not ask: "not for extraction" must stay quiet.
+ */
+export const EXTRACT_COMMAND = '/extract';
+const COMMAND_RE = new RegExp(`^\\s*${EXTRACT_COMMAND.replace('/', '\\/')}(?=\\s|$)`, 'i');
+const LEGACY_ASK_RE = /\brun (?:this|these|it|them) through (?:our|the) (?:research )?process\b/i;
+export function askedToExtract(body) {
+  const text = String(body ?? '');
+  return COMMAND_RE.test(text) || LEGACY_ASK_RE.test(text) || RERUN_RE.test(text);
+}
+/**
+ * #2374 — our OWN pages are never sources, even when asked: a claude.ai artifact is a page we derived from sources the graph
+ * already holds (extracting it files our synthesis as outside material: the two 12-15 misfires), and the board, localhost
+ * and loopback are us. An unparseable link is not this rule's: the fetcher refuses it with its own reason.
+ * `allowLoopback` is the intake's `allowHttp`: the one flag that already says "a test site on loopback is a source"
+ * (production never sets it), so loopback and the board's host are left to it then. A claude.ai artifact is refused always.
+ */
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+export function ownPage(url, { boardUrl = null, allowLoopback = false } = {}) {
+  let u; try { u = new URL(url); } catch { return false; }
+  const host = u.hostname.toLowerCase();
+  if (host === 'claude.ai' && u.pathname.startsWith('/artifact/')) return true;
+  if (allowLoopback) return false;
+  if (LOOPBACK.has(host)) return true;
+  if (boardUrl) { try { if (new URL(boardUrl).hostname.toLowerCase() === host) return true; } catch { /* no board host to compare */ } }
+  return false;
+}
 /**
  * #1841: a sharer's post saying "re-run" asks for ONE fresh attempt at a link whose job FAILED. Attempts are `.r1`, `.r2`, …
  * up to MAX_RERUNS. #1900: the same post also covers a PARTIAL job (some items rejected), ONCE: that re-run closes the
@@ -359,9 +393,12 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       const links = linksOf(post.body, { allowHttp });
       if (!links.length) continue;
       if (!sharers.has(author)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: 'author is not a configured sharer' }); continue; }
+      // #2374: an unasked link is SILENT: skipped with its reason in the tick's summary, never fetched, never reported
+      if (!askedToExtract(post.body)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: `not asked: start the post with ${EXTRACT_COMMAND} to have it read` }); continue; }
       const asksRerun = RERUN_RE.test(String(post.body ?? ''));
       for (const url of links) {
         let jobId = jobIdFor(url);
+        if (ownPage(url, { boardUrl: base, allowLoopback: allowHttp })) { skipped.push({ url, jobId, reason: 'our own page: never a source, even when asked' }); continue; }
         if (seenThisTick.has(jobId)) { skipped.push({ url, jobId, reason: 'same tick: already handled' }); continue; }
         seenThisTick.add(jobId);
         let known = await extractor.state({ jobId });

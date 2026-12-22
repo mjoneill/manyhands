@@ -49,8 +49,9 @@ before(async () => {
 });
 after(async () => { await DOC?.stop(); await GRAPH?.stop(); await killExecutor(exec); if (DIR) fs.rmSync(DIR, { recursive: true, force: true }); if (STORE) fs.rmSync(STORE, { recursive: true, force: true }); });
 
+// #2374: a link is read only when the post ASKS. Every share in this file asks, so its rows test what an asked link does.
 const post = async (srv, author, body) => {
-  const r = await fetch(`${srv.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body }) });
+  const r = await fetch(`${srv.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body: `/extract ${body}` }) });
   const text = await r.text();
   assert.equal(r.status, 201, `post → ${r.status} ${text}`);
   return JSON.parse(text);
@@ -277,7 +278,7 @@ test('#1810 R9k — lastReadAt is the moment the page was READ, not the end of t
     if (/[?&]afterSeq=/.test(u)) {
       if (refuseNext) return json(409, { code: 'POST_CURSOR_EPOCH_CHANGED', resync: 'afterSeq=start' });
       clock.ms += 1_000;   // the read itself takes a second
-      return decodeURIComponent(u).includes(C0) ? json(200, { conversations: [{ id: 'post-slow', author: 'person-a', body: `read this ${U}`, createdAt: now() }], nextAfterSeq: C1 }) : json(200, { conversations: [], nextAfterSeq: C1 });
+      return decodeURIComponent(u).includes(C0) ? json(200, { conversations: [{ id: 'post-slow', author: 'person-a', body: `/extract read this ${U}`, createdAt: now() }], nextAfterSeq: C1 }) : json(200, { conversations: [], nextAfterSeq: C1 });
     }
     throw new Error(`unexpected request ${u}`);
   });

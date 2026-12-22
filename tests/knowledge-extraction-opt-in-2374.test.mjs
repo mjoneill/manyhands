@@ -1,0 +1,107 @@
+/**
+ * #2374 slice 1 — the extractor reads a link only when someone ASKS it to, and never reads our own pages.
+ *
+ * Before this, every https link a configured sharer posted became a paid extraction. On 2026-12-22 the owner shared a link
+ * with the words "not for extraction" beside it, and it was extracted two minutes later. The ask is now explicit:
+ *
+ *   O1  askedToExtract: a post that STARTS with `/extract` asks (any case, then whitespace); the legacy phrase "run this
+ *       through our process" and an explicit "re-run" still ask; a bare link, a link with "not for extraction" beside it,
+ *       `/extract` mid-sentence, and `/extractor` do not.
+ *   O2  ownPage: our own pages are never sources, even when asked: claude.ai/artifact links (the two 12-15 misfires), the
+ *       board's own host, localhost and loopback. An outside page is not one.
+ *   O3  a tick over: the owner's real 12-22 post (bare link, "not for extraction"), then `/extract <url>`, then
+ *       `/extract <artifact link>` → exactly ONE job, for the asked url. The unasked link is not fetched and no report is
+ *       sent for it; the artifact is not fetched and no report is sent for it either. Both are in `skipped`, saying why.
+ */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startRestServer } from './helpers/harness.mjs';
+import { createGraphClient } from '../core/graph-client.mjs';
+import { HAVE_PY, PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
+import { createExtractor } from '../core/knowledge-extraction.mjs';
+import { createIntake, askedToExtract, ownPage } from '../core/knowledge-extraction-intake.mjs';
+import { readable } from './helpers/readable-article.mjs';
+
+const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY}`;
+const ARTICLE = readable(['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.']);
+const MOTION = 'https://claude.com/changelog/claude-motion-is-now-generally-available';
+const ASKED = 'https://example.test/articles/asked';
+const ART1 = 'https://claude.ai/artifact/EDJehoqtYwqXCU6teVFHEV';
+const ART2 = 'https://claude.ai/artifact/PeKwzUxuuvWt1weaViwHnc';
+/** The owner's real post, 2026-12-22T03:30:39Z (66c47365), byte for byte apart from the link it carried. */
+const REAL_UNASKED = `btw, since you asked and didn't know what this was. (not for extraction/teaching me...but for teaching YOU. :P ) ${MOTION}`;
+
+test('#2374 O1 — a post asks only when it STARTS with /extract, or uses the legacy phrase, or asks for a re-run', () => {
+  assert.equal(askedToExtract(`/extract ${ASKED}`), true);
+  assert.equal(askedToExtract(`  /Extract\n${ASKED} --graph`), true, 'leading whitespace and any case');
+  assert.equal(askedToExtract(`/extract`), true, 'the command alone still asks; the link check is the intake\'s');
+  assert.equal(askedToExtract(`please run this through our process: ${ASKED}`), true, 'the legacy phrase, until it is retired');
+  assert.equal(askedToExtract(`re-run ${ASKED}`), true, 'an explicit re-run is an ask');
+  assert.equal(askedToExtract(ASKED), false, 'a bare link');
+  assert.equal(askedToExtract(REAL_UNASKED), false, 'the 12-22 post: "not for extraction" beside a link is not an ask');
+  assert.equal(askedToExtract(`I'd say /extract ${ASKED} later`), false, 'the command mid-sentence is talk, not a command');
+  assert.equal(askedToExtract(`/extractor ${ASKED}`), false, 'another word that starts the same');
+  assert.equal(askedToExtract(''), false); assert.equal(askedToExtract(null), false);
+});
+
+test('#2374 O2 — our own pages are never sources: claude.ai artifacts, the board itself, localhost and loopback', () => {
+  const board = 'http://127.0.0.1:3141';
+  for (const u of [ART1, ART2, 'https://claude.ai/artifact/x?v=2', 'https://localhost/x', 'https://127.0.0.1:3141/reading.html', 'https://[::1]/x']) assert.equal(ownPage(u, { boardUrl: board }), true, u);
+  assert.equal(ownPage('https://board.example.test/reading.html?run=x', { boardUrl: 'https://board.example.test' }), true, 'the board\'s own host');
+  for (const u of [ASKED, MOTION, 'https://claude.ai/new', 'https://notclaude.ai/artifact/x', 'https://example.test/artifact/x']) assert.equal(ownPage(u, { boardUrl: board }), false, u);
+  assert.equal(ownPage('not a url', { boardUrl: board }), false, 'an unparseable link is the fetcher\'s to refuse, not this rule\'s');
+});
+
+let exec, client, SRV, DIR, STORE;
+before(async () => {
+  if (SKIP) return;
+  DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kx-optin-2374-'));
+  STORE = tmpStore('kx-optin-');
+  exec = await startExecutor({ store: STORE, datasetId: 'kx-optin', create: true });
+  client = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: 'kx-optin', timeoutMs: 30000 });
+  SRV = await startRestServer({});
+});
+after(async () => { await SRV?.stop(); await killExecutor(exec); if (DIR) fs.rmSync(DIR, { recursive: true, force: true }); if (STORE) fs.rmSync(STORE, { recursive: true, force: true }); });
+
+const post = async (author, body) => (await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body }) })).json();
+async function cursorNow() { return (await (await fetch(`${SRV.baseUrl}/api/conversations?afterSeq=start&limit=500`)).json()).nextAfterSeq; }
+function fakeModel() {
+  return { bodies: [], async send(body) { this.bodies.push(body); return { status: 200, json: { items: [{ block: 1, type: 'definition', span: 'A harness is the layer between a model and the world.', subject: 'harness', predicate: 'scrum:relatedTo', object: 'model' }] } }; } };
+}
+function fakeRuns() {
+  return { async ensureProcedureVersion() { return 'https://scrumboard.local/procedure-version/pv1'; },
+    async createRun() { return `https://scrumboard.local/activity/run-${crypto.randomUUID()}`; },
+    async generated() { return { recorded: false }; } };
+}
+
+test('#2374 O3 — one tick: the unasked link and the asked artifact are not fetched and not reported; the asked link is one job', { skip: SKIP }, async () => {
+  const cursor = await cursorNow();
+  await post('owner', REAL_UNASKED);
+  await post('owner', `/extract ${ASKED}`);
+  await post('owner', `/extract ${ART1}`);
+  const stateFile = path.join(DIR, 'state-o3.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ cursor }));
+  const fetched = []; const reports = []; const model = fakeModel();
+  const extractor = createExtractor({ graphClient: client, runs: fakeRuns(), model, registry: new Set(['scrum:relatedTo']), actor: 'extractor' });
+  const intake = createIntake({ boardUrl: SRV.baseUrl, stateFile, sourcesDir: path.join(DIR, 'sources'), extractor, modelKey: 'fake-a', prompt: 'p', sharers: new Set(['owner']), log: () => {},
+    fetchSource: async (u) => { fetched.push(u); return { text: ARTICLE, encodingFormat: 'text/plain' }; },
+    report: async (e) => { reports.push(e); return { ok: true }; } });
+  const t = await intake.tick();
+  assert.deepEqual(t.started.map((j) => j.url), [ASKED], `one job, for the asked link (${JSON.stringify(t)})`);
+  assert.deepEqual(fetched, [ASKED], 'only the asked link was fetched');
+  assert.equal(model.bodies.length, 1, 'one model call');
+  assert.deepEqual([...new Set(reports.map((r) => r.url))], [ASKED], 'reports name only the asked link: the room hears nothing about the other two');
+  const why = (u) => t.skipped.find((s) => s.url === u)?.reason ?? '';
+  assert.match(why(MOTION), /not asked/, 'the unasked link is skipped, and says why');
+  assert.match(why(ART1), /our own page/, 'the artifact is skipped, and says why');
+});
+
+test('#2374 O2b — the test-only loopback flag leaves loopback and the board host to it; an artifact is refused even then', () => {
+  const board = 'http://127.0.0.1:3141';
+  assert.equal(ownPage('http://127.0.0.1:5555/article', { boardUrl: board, allowLoopback: true }), false, 'a loopback test site, under the flag that exists for it');
+  assert.equal(ownPage(ART1, { boardUrl: board, allowLoopback: true }), true, 'an artifact is ours whatever the flag');
+});

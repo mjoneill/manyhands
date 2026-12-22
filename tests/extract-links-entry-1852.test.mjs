@@ -127,7 +127,7 @@ const run = (script, args, env) => new Promise((resolve) => {
   child.on('close', (status) => { clearTimeout(killer); resolve({ status, stdout, stderr }); });
 });
 const q = async (s) => { const r = await client.query(s); assert.ok(r.ok, r.reason); return r.rows; };
-const share = (srv, body) => fetch(`${srv.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body }) }).then((r) => r.json());
+const share = (srv, body) => fetch(`${srv.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract ${body}` }) }).then((r) => r.json());
 const posts = async (srv) => (await (await fetch(`${srv.baseUrl}/api/conversations`)).json());
 const linksOf = (runId) => q(`SELECT ?c ?st ?min ?by ?m WHERE { ?l <${RDF}type> <${RS}BearsOn> ; <${RS}fromAssertion> ?a ; <${RS}bearsOnCard> ?c ; <${RS}status> ?st ; <${RS}minScore> ?min ; <${PROV}wasAssociatedWith> ?by ; <${RS}model> ?m . ?a <${RS}ofRun> <${runId}> } ORDER BY ?c`);
 /** One launch to seat the cursor at the head, then the share, then the launch that does the work. */

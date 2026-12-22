@@ -85,7 +85,7 @@ const run = (env) => new Promise((resolve) => {
   const killer = setTimeout(() => child.kill('SIGKILL'), 120_000);
   child.on('close', (status) => { clearTimeout(killer); resolve({ status, stdout, stderr }); });
 });
-const share = (url) => fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `worth a read: ${url}` }) }).then((r) => r.json());
+const share = (url) => fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract worth a read: ${url}` }) }).then((r) => r.json());
 
 test('#2395 GE1 — a Go record, the key in the variable SCRUM_EXTRACT_API_KEY_ENV names: the job completes through the session header, and the row says opencode-go', { skip: SKIP }, async () => {
   const env = { ...baseEnv(), SCRUM_EXTRACT_API_KEY_ENV: 'OPENCODE_GO_API_KEY', OPENCODE_GO_API_KEY: KEY };

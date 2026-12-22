@@ -4,7 +4,8 @@
  * shape (scripts/launchd/com.scrumboard.extractor.plist.template): the OpenRouter key arrives in the ENVIRONMENT,
  * loaded from the Keychain by the job's own shell line, and nothing here reads it from a file or prints it.
  *
- * A tick: read the commons posts since the cursor, find https links shared by people, and for each new URL fetch the
+ * A tick: read the commons posts since the cursor, find https links shared by people in posts that ASK for a read (#2374:
+ * the post starts with `/extract`; a bare link is never read), and for each new URL fetch the
  * bytes, keep them on disk, and run the extraction as a checkpointed LangGraph job (core/knowledge-extraction.mjs);
  * the job's assertions reach the graph as quoted reifiers, its run record reaches the board, every model call lands
  * in the ledger. Then print one JSON summary on stdout and exit 0. Any failure to START prints one line on stderr

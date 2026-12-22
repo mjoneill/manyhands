@@ -56,7 +56,8 @@ before(async () => {
   client = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: 'kx-chars', timeoutMs: 30000 });
 });
 after(async () => { await SRV?.stop(); await killExecutor(exec); if (DIR) fs.rmSync(DIR, { recursive: true, force: true }); if (STORE) fs.rmSync(STORE, { recursive: true, force: true }); });
-const post = async (author, body) => (await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body }) })).json();
+// #2374: a link is read only when the post ASKS. Every share in this file asks, so its rows test what an asked link does.
+const post = async (author, body) => (await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body: `/extract ${body}` }) })).json();
 const cursorNow = async () => (await (await fetch(`${SRV.baseUrl}/api/conversations?afterSeq=start&limit=200`)).json()).nextAfterSeq;
 
 test('#2265 I1 a tick tells the finish post how many characters it read, and keeps the count for a resume', { skip: SKIP }, async () => {

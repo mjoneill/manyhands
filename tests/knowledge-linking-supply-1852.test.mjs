@@ -77,7 +77,8 @@ async function raw(body) {
     headers: { 'x-op-id': `urn:ex:op/seed-${crypto.randomUUID()}`, 'content-type': 'application/sparql-update', [WRITE_PROTOCOL_HEADER]: WRITE_PROTOCOL } });
   assert.equal(res.status, 200, `fixture applied (${res.status} ${await res.text()})`);
 }
-const post = async (author, body) => (await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body }) })).json();
+// #2374: a link is read only when the post ASKS. Every share in this file asks, so its rows test what an asked link does.
+const post = async (author, body) => (await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body: `/extract ${body}` }) })).json();
 const cursorNow = async () => (await (await fetch(`${SRV.baseUrl}/api/conversations?afterSeq=start&limit=200`)).json()).nextAfterSeq;
 
 /** The first claim has a gist, the second has none (it is searched by its span). `items: []` is a run that publishes nothing. */

@@ -80,7 +80,7 @@ test('#2290 I1 a real intake tick on an HTML source leaves its text and its raw 
     extractor, modelKey: 'fake', prompt: 'p', sharers: new Set(['person-a']), report: async () => ({ ok: true }) });
   const cursor = (await (await fetch(`${SRV.baseUrl}/api/conversations?afterSeq=start&limit=200`)).json()).nextAfterSeq;
   fs.writeFileSync(stateFile, JSON.stringify({ cursor }));
-  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `Worth a read: ${url}` }) });
+  await fetch(`${SRV.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-a', body: `/extract Worth a read: ${url}` }) });
   const tick = await intake.tick();
   assert.equal(tick.started.length, 1, JSON.stringify(tick));
   assert.deepEqual(fs.readdirSync(sourcesDir).sort(), [`${sha(TEXT)}.html`, `${sha(TEXT)}.txt`]);
