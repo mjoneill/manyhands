@@ -129,6 +129,7 @@ function copyHelper(dir) {
   if (fs.existsSync(HOST_GUARD)) fs.copyFileSync(HOST_GUARD, path.join(dir, 'scripts', 'host-guard.mjs'));
   const SUITE_LOCK = path.join(ROOT, 'scripts', 'suite-lock.mjs');
   if (fs.existsSync(SUITE_LOCK)) fs.copyFileSync(SUITE_LOCK, path.join(dir, 'scripts', 'suite-lock.mjs'));
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
 }
 
 test('positive control: a deliberately failing fixture exits nonzero and shows the failure', async () => {

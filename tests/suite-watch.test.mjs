@@ -91,6 +91,7 @@ function makeUniverse() {
   if (fs.existsSync(hostGuard)) fs.copyFileSync(hostGuard, path.join(dir, 'scripts', 'host-guard.mjs'));
   const suiteLock = path.join(ROOT, 'scripts', 'suite-lock.mjs');
   if (fs.existsSync(suiteLock)) fs.copyFileSync(suiteLock, path.join(dir, 'scripts', 'suite-lock.mjs'));
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   // ...and suite-tmp.mjs runs proc-env-owned.py on macOS to decide which processes are the run's
   const procEnv = path.join(ROOT, 'scripts', 'proc-env-owned.py');
   if (fs.existsSync(procEnv)) fs.copyFileSync(procEnv, path.join(dir, 'scripts', 'proc-env-owned.py'));

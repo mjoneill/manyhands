@@ -90,6 +90,7 @@ function treeWithCi(ciText) {
   for (const f of ['run-tests.sh', 'suite-lock.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
   }
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   if (ciText != null) { fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true }); fs.writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), ciText); }
   return dir;
 }

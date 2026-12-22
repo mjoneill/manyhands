@@ -71,6 +71,7 @@ function fixture(name, { lock = LOCK, installed = { prodpkg: '1.0.0', devpkg: '2
     const src = path.join(ROOT, 'scripts', f);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, 'scripts', f));
   }
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   if (lock) fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
   for (const [pkg, version] of Object.entries(installed)) {
     if (version === null) continue;

@@ -85,6 +85,7 @@ function makeFixture(tag, body = GREEN, { git = false } = {}) {
   for (const f of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs', 'suite-lock.mjs']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
   }
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   fs.chmodSync(path.join(dir, 'scripts', 'run-tests.sh'), 0o755);
   fs.writeFileSync(path.join(dir, 'tests', 'one.test.mjs'), body);
   let commit = 'unknown';
@@ -341,10 +342,16 @@ test('#1588 L4 — status is read-only/credential-free and displays holder; refu
     assert.ok(s.out.includes(fs.realpathSync(f.dir)), `status names canonical cwd: ${s.out}`);
     assert.ok(s.out.includes(f.commit), `status names commit ${f.commit}: ${s.out}`);
     assert.ok(s.out.includes(`pid ${process.pid}`), 'status names holder pid');
-    assert.match(s.out, /process start \d+\.\d+/);
+    const ownStart = probeProcess(process.pid).start;   // macOS: seconds.micros; Linux: boot id:ticks
+    assert.ok(ownStart, 'this host reports a process start');
+    assert.ok(s.out.includes(`process start ${ownStart} `), `status names the holder's start identity ${ownStart}: ${s.out}`);
     assert.ok(s.out.includes(since.toISOString()), 'status names since');
     assert.match(s.out, /owner process alive/);
     assert.doesNotMatch(s.out, new RegExp(held.owner.runToken), 'status never prints the internal ownership token');
+    // Through a symlinked folder, as the live serve folder is (#2438/#2539): it must answer, never exit 0 in silence.
+    const linked = path.join(f.base, 'linked-tree'); fs.symlinkSync(f.dir, linked);
+    const viaLink = spawnSync(process.execPath, [path.join(linked, 'scripts', 'suite-lock.mjs'), 'status'], { encoding: 'utf8', env: lockEnv });
+    assert.match(viaLink.stdout, /suite lock: HELD by run owner-l4-run/, 'status answers when started through a symlink');
     assert.equal(fs.readFileSync(lockPath, 'utf8'), before, 'status is read-only');
     assert.equal(fs.existsSync(f.ledger), false, 'status touches no ledger/state');
 

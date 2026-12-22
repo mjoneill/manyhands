@@ -170,6 +170,7 @@ test('#2335 W9 (review nit): run-tests.sh refuses a ci.yml whose jobs state two 
   for (const f of ['run-tests.sh', 'suite-lock.mjs', 'suite-tmp.mjs', 'proc-env-owned.py']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
   }
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   fs.writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), ci(`node-version: '22'`, `node-version: '24'`));
   const r = spawnSync('sh', [path.join(dir, 'scripts', 'run-tests.sh')], { encoding: 'utf8', env: {
     PATH: process.env.PATH, RUN_TESTS_NOW: '2026-12-19T12:00:00', RUN_TESTS_SUITE_LOCK_DIR: path.join(dir, 'suite-lock'),

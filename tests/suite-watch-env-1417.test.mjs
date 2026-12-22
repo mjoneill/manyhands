@@ -75,6 +75,7 @@ test('#1417 the suite the watcher spawns can find lsof — the plist PATH withou
     const src = path.join(ROOT, 'scripts', f);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, 'scripts', f));
   }
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   fs.chmodSync(path.join(dir, 'scripts', 'run-tests.sh'), 0o755);
   // #1637 — the watch fails closed without a required-coverage manifest; this universe is about the PATH, so it states an explicit empty list
   fs.writeFileSync(path.join(dir, 'scripts', 'suite-watch-required.json'), '[]\n');

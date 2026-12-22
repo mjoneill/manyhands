@@ -41,6 +41,7 @@ function universe(files) {
   for (const name of ['run-tests.sh', 'run-test-files.mjs', 'verdict-ledger.mjs', 'suite-tmp.mjs', 'proc-env-owned.py', 'host-guard.mjs', 'suite-lock.mjs']) {   // #1672/#1588 — runner imports suite-tmp and host-guard, and full runs take the launch gate
     fs.copyFileSync(path.join(ROOT, 'scripts', name), path.join(dir, 'scripts', name));
   }
+  fs.mkdirSync(path.join(dir, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(dir, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   for (const [name, body] of Object.entries(files)) {
     fs.writeFileSync(path.join(dir, 'tests', name), body);
   }

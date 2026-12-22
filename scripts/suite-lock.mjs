@@ -78,8 +78,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { ownedProcesses } from './suite-tmp.mjs';
+import { isMain } from '../core/is-main.mjs';
 
 export const SUITE_GATE_EXIT = 75;   // EX_TEMPFAIL: not launched (hours or lock); no test was judged
 export const RECOVERY_WAIT_MS = 1000;
@@ -721,8 +721,7 @@ function main(argv) {
   return 2;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isMain(import.meta.url)) {
   try { process.exitCode = main(process.argv.slice(2)); }
   catch (e) { console.error(`# suite lock: REFUSED — internal error: ${e?.message || e}`); process.exitCode = 2; }
 }

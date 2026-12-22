@@ -768,6 +768,7 @@ test('RT a TERM that lands after the flag check and before the wait is still act
 function runnerWithHandshake(w) {
   const root = path.join(w.base, 'uni-ru'); fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'scripts'), path.join(root, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'core'), { recursive: true }); fs.copyFileSync(path.join(ROOT, 'core', 'is-main.mjs'), path.join(root, 'core', 'is-main.mjs'));   // #1588 — suite-lock.mjs imports it (#2539)
   const file = path.join(root, 'scripts', 'suite-tmp.mjs');
   const text = fs.readFileSync(file, 'utf8');
   const marker = 'const recheckUntil = Date.now() + SETTLE_MS;';
