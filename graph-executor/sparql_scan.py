@@ -7,7 +7,7 @@ MAX_DEPTH = 1000
 MAX_TOKENS = 20000
 MAX_BYTES = 1024 * 1024
 MAX_CHAIN = 10000
-_IRI_BAD = set(' \t\n\r\f\v<>"{}|^`\\')
+_IRI_BAD = set(chr(c) for c in range(0x21)) | set('<>"{}|^`\\')   # the grammar's IRIREF exclusions, exactly
 
 
 def _name_char(c):          # a variable's characters: no dot, no hyphen
@@ -27,6 +27,7 @@ def _blank_pass(s):
     out = []
     i = depth = max_depth = tokens = 0
     unterminated = None
+    escape = False
     while i < n:
         c = s[i]
         if c in ' \t\n\r':
@@ -40,6 +41,11 @@ def _blank_pass(s):
             out.append(' ' * (i - st))
             continue
         tokens += 1
+        if c == '\\':                      # outside a string: refused (see core/sparql-scan.mjs)
+            escape = True
+            out.append(' ')
+            i += 1
+            continue
         if c in '"\'':
             long_ = s.startswith(c * 3, i)
             q = c * 3 if long_ else c
@@ -81,7 +87,7 @@ def _blank_pass(s):
             depth = max(0, depth - 1)
         out.append(c)
         i += 1
-    return ''.join(out), max_depth, tokens, unterminated
+    return ''.join(out), max_depth, tokens, unterminated, escape
 
 
 def _unsafe_parts(word):
@@ -159,10 +165,10 @@ def _keyword_pass(b, keywords):
 
 
 def scan(text, update=False):
-    blanked, max_depth, tokens, unterminated = _blank_pass(text or '')
+    blanked, max_depth, tokens, unterminated, escape = _blank_pass(text or '')
     found, chain = _keyword_pass(blanked, ('SERVICE', 'LOAD') if update else ('SERVICE',))
     return {'service': 'SERVICE' in found, 'load': 'LOAD' in found, 'chain': chain, 'maxDepth': max_depth,
-            'tokens': tokens, 'unterminated': unterminated}
+            'tokens': tokens, 'unterminated': unterminated, 'escape': escape}
 
 
 def refusal(text, nbytes=None, update=False):
@@ -172,6 +178,10 @@ def refusal(text, nbytes=None, update=False):
     if not update and size > MAX_BYTES:
         return 'QUERY_TOO_LARGE', f'a query may be at most {MAX_BYTES} bytes; this one is {size}'
     r = scan(text, update=update)
+    if r['escape']:
+        return 'QUERY_UNSCANNABLE', 'a backslash outside a string cannot be checked before parsing: write that name as a full <address> instead'
+    if r['unterminated']:
+        return 'QUERY_UNSCANNABLE', 'a string in this request never closes, so what follows it cannot be checked before parsing'
     if r['maxDepth'] > MAX_DEPTH:
         return 'QUERY_TOO_DEEP', f'a request may nest brackets at most {MAX_DEPTH} deep; this one nests {r["maxDepth"]}'
     if r['chain'] > MAX_CHAIN:

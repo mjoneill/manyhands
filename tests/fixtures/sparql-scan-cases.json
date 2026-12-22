@@ -1,5 +1,5 @@
 {
-"_readme": "#2527 — one corpus for core/sparql-scan.mjs and graph-executor/sparql_scan.py, so the two scanners cannot drift. service: [query, does it contain the SERVICE keyword]. depth: [query, its bracket depth]. update: [request, SERVICE found, LOAD found] read with the /update rule. chain: [request, the most chain operators directly inside any one bracket group]. A prefix NAMED service: is refused on purpose (the rule refuses the keyword outside a variable, a language tag or a local part; it does not match word breaks). chain counts include the * of SELECT *.",
+"_readme": "#2527 — one corpus for core/sparql-scan.mjs and graph-executor/sparql_scan.py, so the two scanners cannot drift. service: [query, does it contain the SERVICE keyword]. depth: [query, its bracket depth]. update: [request, SERVICE found, LOAD found] read with the /update rule. chain: [request, the most chain operators directly inside any one bracket group]. A prefix NAMED service: is refused on purpose (the rule refuses the keyword outside a variable, a language tag or a local part; it does not match word breaks). chain counts include the * of SELECT *. refusal: [request, read with the /update rule, the refusal code or null], the same code from both copies.",
 "service": [
 [
 "SELECT * WHERE { SERVICE <http://x.test/sparql> { ?s ?p ?o } }",
@@ -236,6 +236,63 @@ false
 [
 "SELECT * WHERE { FILTER(?a -1 -2 -3) }",
 3
+]
+],
+"refusal": [
+[
+"PREFIX ex: <http://e/> SELECT * WHERE { ?s ex:p\\#b ?o . SERVICE <http://x.test/> {} }",
+false,
+"QUERY_UNSCANNABLE"
+],
+[
+"PREFIX ex: <http://e/> SELECT * WHERE { ?s ex:p\\'b ?o . SERVICE <http://x.test/> {} }",
+false,
+"QUERY_UNSCANNABLE"
+],
+[
+"SELECT * WHERE { ?s <http://e/\\u0070#x> ?o . SERVICE <http://x.test/> {} }",
+false,
+"QUERY_UNSCANNABLE"
+],
+[
+"PREFIX ex: <http://e/> INSERT DATA { ex:s ex:p\\#b 1 }; LOAD <http://x.test/doc>",
+true,
+"QUERY_UNSCANNABLE"
+],
+[
+"SELECT * WHERE { ?s ?p \"never closes . SERVICE <http://x.test/> {} }",
+false,
+"QUERY_UNSCANNABLE"
+],
+[
+"SELECT * WHERE { ?s <http://e/p #x> ?o . SERVICE <http://x.test/> {} }",
+false,
+"SERVICE_REFUSED"
+],
+[
+"SELECT * WHERE { ?s <http://e/p #x> ?o . SERVICE <http://x.test/> {} }",
+false,
+"SERVICE_REFUSED"
+],
+[
+"SELECT * WHERE { ?s <http://e/p﻿#x> ?o . SERVICE <http://x.test/> {} }",
+false,
+"SERVICE_REFUSED"
+],
+[
+"SELECT * WHERE { ?s ?p \"a \\\" b\" }",
+false,
+null
+],
+[
+"SELECT * WHERE { ?s <http://e/a#b> ?o }",
+false,
+null
+],
+[
+"SELECT * WHERE { ?s <http://e/p q> ?o }",
+false,
+null
 ]
 ]
 }

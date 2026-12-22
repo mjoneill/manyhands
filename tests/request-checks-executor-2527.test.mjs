@@ -13,6 +13,7 @@
  *   X5  the two scanners agree: core/sparql-scan.mjs and graph-executor/sparql_scan.py on the shared corpus
  *   X6  /update refuses SERVICE, LOAD, too deep and too chained before parsing; nothing is called and it stays up
  *   X7  CONTROL: a large ordinary write still goes through /update
+ *   X8  generated requests: the copies agree, nothing the scanner passes calls out; CONTROL: a bare engine does call out
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +22,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { HAVE_PY, PY, ROOT, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
-import { scanSparql } from '../core/sparql-scan.mjs';
+import { scanSparql, sparqlRefusal } from '../core/sparql-scan.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
 const T = { skip: SKIP, timeout: 60000 };
@@ -145,14 +146,99 @@ test('#2527 X7 — CONTROL: a large ordinary write still goes through /update (t
 
 test('#2527 X5 — the two scanners agree on the shared corpus', T, () => {
   const js = { service: CASES.service.map(([q]) => scanSparql(q).service), depth: CASES.depth.map(([q]) => scanSparql(q).maxDepth),
-    update: CASES.update.map(([q]) => { const r = scanSparql(q, { update: true }); return [r.service, r.load]; }), chain: CASES.chain.map(([q]) => scanSparql(q).chain) };
+    update: CASES.update.map(([q]) => { const r = scanSparql(q, { update: true }); return [r.service, r.load]; }), chain: CASES.chain.map(([q]) => scanSparql(q).chain),
+    refusal: CASES.refusal.map(([q, u]) => sparqlRefusal(q, { update: u })?.code ?? null) };
   assert.deepEqual(js.service, CASES.service.map(([, w]) => w), 'the JS scanner matches the corpus');
   assert.deepEqual(js.depth, CASES.depth.map(([, w]) => w));
   assert.deepEqual(js.update, CASES.update.map(([, a, b]) => [a, b]));
   assert.deepEqual(js.chain, CASES.chain.map(([, c]) => c));
+  assert.deepEqual(js.refusal, CASES.refusal.map(([, , c]) => c), 'escapes, unclosed strings and odd spaces get the expected code');
   const py = spawnSync(PY, ['-c', `import json,sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'graph-executor'))}); import sparql_scan as s
 d=json.load(open(${JSON.stringify(path.join(ROOT, 'tests', 'fixtures', 'sparql-scan-cases.json'))}))
-print(json.dumps({'service':[s.scan(q)['service'] for q,_ in d['service']],'depth':[s.scan(q)['maxDepth'] for q,_ in d['depth']],'update':[[s.scan(q,update=True)['service'],s.scan(q,update=True)['load']] for q,_,_ in d['update']],'chain':[s.scan(q)['chain'] for q,_ in d['chain']]}))`], { encoding: 'utf8' });
+print(json.dumps({'service':[s.scan(q)['service'] for q,_ in d['service']],'depth':[s.scan(q)['maxDepth'] for q,_ in d['depth']],'update':[[s.scan(q,update=True)['service'],s.scan(q,update=True)['load']] for q,_,_ in d['update']],'chain':[s.scan(q)['chain'] for q,_ in d['chain']],'refusal':[(lambda r: r[0] if r else None)(s.refusal(q, update=u)) for q,u,_ in d['refusal']]}))`], { encoding: 'utf8' });
   assert.equal(py.status, 0, py.stderr);
   assert.deepEqual(JSON.parse(py.stdout), js, 'the Python scanner reads every case the same way');
+});
+
+/**
+ * X8 — GENERATED requests, not a list someone thought of (audit round 2: a gap was found in each of three rounds by
+ * thinking of spellings). Requests are built from small pieces — names, escapes, quotes, comments, addresses, dots, tags,
+ * SERVICE and LOAD — with a fixed seed, so a failure repeats. Every piece is short and nothing repeats a bracket, so no
+ * request can come near a depth the parser cannot survive.
+ *   1. the two copies of the scanner give every generated request the same verdict;
+ *   2. every request the scanner PASSES is sent to the running executor (/query, or /update for the update kind), and the
+ *      local listener must never be called;
+ *   3. CONTROL: the generator does make requests that call out. The refused requests are run on a bare engine in a child
+ *      process (no scanner), and the listener must be called — otherwise step 2 proves nothing.
+ */
+function mulberry32(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function generate(n, seed, target) {
+  // Mostly VALID requests, varied exactly where a pre-parse scan can be misled: escapes in names and addresses, quotes,
+  // language tags, numbers with dots, comments, and the glue between the last term and a SERVICE or LOAD. Random junk
+  // would be syntax errors the engine never runs, and would prove nothing.
+  const rnd = mulberry32(seed); const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const TERM = ['?s', '?o', '$v', 'ex:s', 'ex:s.t', '<http://e/x>', '<http://e/\\u0070>', '<http://e/p\u00a0q>', 'ex:p\\#b', "ex:p\\'b", 'ex:p\\.b',
+    '"a"', "'b'", '"a"@en', '"a"@en-gb', '"x\\"y"', '"""c"""', "'''d'''", '1', '1.5', '1e0', '-2', 'true', 'false', '"a"^^ex:t', '"a"^^<http://e/t>'];
+  const PRED = ['ex:p', 'a', '<http://e/p>', 'ex:p\\#b', 'ex:p/ex:q', '^ex:p', 'ex:p|ex:q', 'ex:serviceType'];
+  const VARP = ['?p', ...PRED];
+  const SEP = [' . ', '.', ' .\n', ' . #c\n', ' .#c\n', ' ; ex:p ?o . '];
+  const GLUE = ['', ' ', '\n', ' . ', '.', ' #c\n', '#c\n', '\t'];
+  const SVC = [`SERVICE <${target}> { ?a ?b ?c }`, `SERVICE SILENT <${target}> { ?a ?b ?c }`, `service <${target}> { ?a ?b ?c }`];
+  const CONST = TERM.filter((t) => !t.startsWith('?') && !t.startsWith('$'));
+  const triples = (k) => Array.from({ length: k }, () => `${pick(TERM)} ${pick(VARP)} ${pick(TERM)}`).join(pick(SEP));
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    const body = triples(1 + Math.floor(rnd() * 3));
+    const tail = rnd() < 0.7 ? pick(GLUE) + pick(SVC) : '';
+    const r = rnd();
+    if (r < 0.55) out.push({ kind: 'query', text: `PREFIX ex: <http://e/> SELECT * WHERE { ${body}${tail} }` });
+    else if (r < 0.7) out.push({ kind: 'query', text: `PREFIX ex: <http://e/> ASK { ${body}${tail} }` });
+    else if (r < 0.85) out.push({ kind: 'update', text: `PREFIX ex: <http://e/> INSERT { ?s ex:p 1 } WHERE { ${body}${tail} }` });
+    else {
+      const load = rnd() < 0.7 ? `${pick([';', ' ;', ';\n', ' ; #c\n'])} ${pick(['LOAD', 'load', 'LOAD SILENT'])} <${target}>` : '';
+      out.push({ kind: 'update', text: `PREFIX ex: <http://e/> INSERT DATA { ex:s ex:p ${pick(CONST)} }${load}` });
+    }
+  }
+  return out;
+}
+
+test('#2527 X8 — generated requests: the copies agree, nothing the scanner passes calls out, and (CONTROL) the generator does make requests that call out', { skip: SKIP, timeout: 600000 }, async () => {
+  const SEED = Number(process.env.X8_SEED || 2527);   // a failure names its seed and its request: replay with X8_SEED=<seed>
+  const reqs = generate(3000, SEED, target);
+  const js = reqs.map((r) => sparqlRefusal(r.text, { update: r.kind === 'update' })?.code ?? null);
+  // 1. both copies, the same verdict on every request
+  const py = spawnSync(PY, ['-c', `import json,sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'graph-executor'))}); import sparql_scan as s
+reqs=json.load(sys.stdin)
+print(json.dumps([(lambda r: r[0] if r else None)(s.refusal(x['text'], update=x['kind']=='update')) for x in reqs]))`], { input: JSON.stringify(reqs), encoding: 'utf8', maxBuffer: 1 << 26 });
+  assert.equal(py.status, 0, py.stderr);
+  const pyCodes = JSON.parse(py.stdout);
+  const differ = reqs.map((r, i) => ({ r, js: js[i], py: pyCodes[i] })).filter((x) => x.js !== x.py);
+  assert.deepEqual(differ.slice(0, 3), [], `seed ${SEED}: ${differ.length} generated requests read differently by the two copies`);
+  // 2. everything the scanner passes goes to the running executor; the listener must stay silent
+  const before0 = hits; const passed = reqs.filter((_, i) => js[i] === null); let n = 0;
+  for (const r of passed) {
+    const res = r.kind === 'update' ? await sendUpdate(r.text, `x8-${n += 1}`) : await call({ body: r.text });
+    assert.ok(Number.isInteger(res.status), `the executor answered a passed request: ${JSON.stringify(r.text)}`);   // most are syntax errors; the claim is about calls out
+    assert.equal(hits, before0, `seed ${SEED}: a passed request called out: ${JSON.stringify(r.text)}`);
+  }
+  assert.ok(passed.length > 300, `enough requests passed to mean something (${passed.length})`);
+  assert.equal(await alive(), true, 'the executor is still up');
+  // 3. CONTROL: the refused ones, on a bare engine with no scanner, DO call the listener
+  const refused = reqs.filter((_, i) => js[i] !== null);
+  const ctl0 = hits;
+  // async, not spawnSync: the listener lives in THIS process, and a blocked event loop could not answer the call
+  const { spawn } = await import('node:child_process');
+  const bare = await new Promise((resolve) => { const ch = spawn(PY, ['-c', `import json,sys,pyoxigraph as px
+st=px.Store()
+for x in json.load(sys.stdin):
+    try:
+        if x['kind']=='update': st.update(x['text'])
+        else:
+            r=st.query(x['text'])
+            bool(r) if type(r).__name__ == 'QueryBoolean' else list(r)   # a query runs lazily: SERVICE is called only when its answer is read
+    except Exception:
+        pass`], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = ''; ch.stderr.on('data', (d) => { err += d; }); ch.on('close', (status) => resolve({ status, stderr: err })); ch.stdin.end(JSON.stringify(refused.slice(0, 400))); });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.ok(hits > ctl0, `CONTROL: the bare engine called the listener for some refused request (${hits - ctl0} calls), so step 2 could have failed`);
 });

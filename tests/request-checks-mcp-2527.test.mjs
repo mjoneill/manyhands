@@ -8,6 +8,7 @@
  *       (read from the server's log: the push goes only to the author's bound session, and this test session is unbound)
  *   M5  CONTROL: a real post written through REST still reaches a live session, carrying its board text
  *   M7  a post the board cannot be read back for is retried, then counted as readBackMisses in /channel/status, never sent
+ *   M8  unreadable at first, then readable: delivered once by the background retry, not counted as a miss
  *   M6  CONTROL: an MCP client with no Origin, or one whose Origin names this server, is served on /mcp; a foreign web
  *       Origin is refused there
  */
@@ -116,4 +117,39 @@ test('#2527 M7 — a post the board cannot be read back for is retried, then cou
     assert.ok(st2.messages.some((m) => JSON.stringify(m).includes(real.id)), 'CONTROL: a post the board holds is still fanned out');
     assert.equal(await misses(), 1, 'and is not counted');
   } finally { await p2.stop(); }
+});
+
+test('#2527 M8 — a post the board cannot be read back for at first, then can, is delivered exactly once by the background retry and not counted as a miss', async () => {
+  // The MCP server reaches REST through this relay. The relay refuses the first TWO reads of each post (the read-back
+  // and its one foreground retry), so delivery can only come from a background retry.
+  const http = await import('node:http');
+  let target = null; const refusedReads = new Map();
+  const relay = http.createServer((req, res) => {
+    if (!target) { req.resume(); res.writeHead(503); return res.end(); }   // REST's address is known only once the pair is up
+    const m = /^\/api\/conversations\/([^/?]+)$/.exec(req.url);
+    if (req.method === 'GET' && m) {
+      const n = refusedReads.get(m[1]) ?? 0;
+      if (n < 2) { refusedReads.set(m[1], n + 1); req.resume(); res.writeHead(503); return res.end('{"error":"busy"}'); }
+    }
+    const up = http.request(`${target}${req.url}`, { method: req.method, headers: { ...req.headers, host: new URL(target).host } }, (u) => { res.writeHead(u.statusCode, u.headers); u.pipe(res); });
+    up.on('error', () => { res.writeHead(502); res.end(); });
+    req.pipe(up);
+  });
+  await new Promise((r) => relay.listen(0, '127.0.0.1', r));
+  const p2 = await startPair({ mcpEnv: { SCRUM_READ_BACK_WAITS_MS: '50,300,600', SCRUM_BOARD_API: `http://127.0.0.1:${relay.address().port}` } });
+  try {
+    target = p2.rest.baseUrl;
+    const s2 = await mcpSession(p2.mcp.mcpUrl);
+    const st2 = await openChannelStream(p2.mcp.mcpUrl, s2.sessionId);
+    const root = p2.mcp.mcpUrl.replace(/\/mcp$/, '');
+    const misses = async () => (await (await fetch(`${root}/channel/status?brief=1`)).json()).readBackMisses;
+    const real = await (await fetch(`${p2.rest.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-b', body: 'late but real m8' }) })).json();
+    const got = () => st2.messages.filter((m) => m.method === 'notifications/claude/channel' && JSON.stringify(m).includes(real.id));
+    for (let i = 0; i < 40 && got().length === 0; i += 1) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 1200));   // past every remaining retry, so a second delivery would have arrived
+    assert.equal(refusedReads.get(real.id), 2, 'the read-back and its foreground retry were both refused');
+    const mcpLog = () => (typeof p2.mcp.stdoutText === 'function' ? p2.mcp.stdoutText() : String(p2.mcp.stdoutText ?? '')).split('\n').filter((l) => /notify|read-back/.test(l)).slice(-6).join(' | ');
+    assert.equal(got().length, 1, `delivered exactly once, by a background retry (${got().length}); MCP log: ${mcpLog()}`);
+    assert.equal(await misses(), 0, 'a post that was read in the end is not a miss');
+  } finally { await p2.stop(); relay.close(); }
 });

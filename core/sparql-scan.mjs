@@ -10,8 +10,13 @@
  * keyword while a word-matching scan read each as one name.
  *   1. A tokenizer finds strings (single, double, and the triple-quoted forms, backslash escapes honoured), IRIs (`<`,
  *      then no whitespace or any of <>"{}|^`\, then `>`; otherwise `<` is the operator) and `#` comments. It counts
- *      tokens and bracket depth, and BLANKS all three out. (The engine decodes \u escapes only inside strings: measured,
- *      a \u outside one is a syntax error, so nothing outside a string can be spelled with one.)
+ *      tokens and bracket depth, and BLANKS all three out. The IRI rule is the grammar's own (IRIREF: no character at or
+ *      below U+0020 and none of <>"{}|^`\), spelled the same in both copies.
+ *      REFUSE WHEN UNSURE (audit round 2): the engine reads a backslash OUTSIDE a string as part of a name (`ex:p\#b`,
+ *      `ex:p\'b`), so the `#` or quote after it would blank the rest from this scan while the engine still reads it. A
+ *      backslash anywhere outside a string, and a string this scan cannot see close, are refused (QUERY_UNSCANNABLE):
+ *      everything after either is text this scan would be blind to. A name holding an escape must be written as a full
+ *      address instead.
  *   2. In what is left, a guarded keyword (SERVICE; LOAD as well for an update) is refused wherever it appears and
  *      whatever it is glued to (`1SERVICE`, `trueSERVICE`, `SERVICESILENT`, `SERVICEex:x`), EXCEPT inside a variable's
  *      name (?x $x, which cannot hold a dot), inside a language tag read exactly as the grammar does (@ letters, then
@@ -23,7 +28,7 @@
  */
 export const SCAN_LIMITS = Object.freeze({ maxDepth: 1000, maxTokens: 20000, maxBytes: 1024 * 1024, maxChain: 10000 });
 
-const IRI_BAD = /[\s<>"{}|^`\\]/;
+const IRI_BAD = /[\u0000-\u0020<>"{}|^`\\]/;   // the grammar's IRIREF exclusions, exactly
 const isNameChar = (c) => /[\p{L}\p{N}_]/u.test(c);            // a variable's characters: no dot, no hyphen
 const isWordChar = (c) => /[\p{L}\p{N}_\-:.\u00B7]/u.test(c);   // what a bare word, number or prefixed name may hold
 const isWordStart = (c) => /[\p{L}\p{N}_:]/u.test(c);
@@ -34,13 +39,14 @@ const isAsciiAlnum = (c) => /[A-Za-z0-9]/.test(c ?? '');
 function blankPass(s) {
   const n = s.length;
   const out = [];
-  let i = 0, depth = 0, maxDepth = 0, tokens = 0, unterminated = null;
+  let i = 0, depth = 0, maxDepth = 0, tokens = 0, unterminated = null, escape = false;
   const blank = (from, to) => { for (let k = from; k < to; k += 1) out.push(' '); };
   while (i < n) {
     const c = s[i];
     if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { out.push(' '); i += 1; continue; }
     if (c === '#') { const st = i; while (i < n && s[i] !== '\n' && s[i] !== '\r') i += 1; blank(st, i); continue; }
     tokens += 1;
+    if (c === '\\') { escape = true; out.push(' '); i += 1; continue; }   // outside a string: refused, see the note above
     if (c === '"' || c === "'") {
       const long = s.startsWith(c.repeat(3), i);
       const q = long ? c.repeat(3) : c;
@@ -64,7 +70,7 @@ function blankPass(s) {
     else if (c === ')' || c === '}' || c === ']') depth = Math.max(0, depth - 1);
     out.push(c); i += 1;
   }
-  return { blanked: out.join(''), maxDepth, tokens, unterminated };
+  return { blanked: out.join(''), maxDepth, tokens, unterminated, escape };
 }
 
 /** The stretches of one bare word a keyword may not hide in: all of it, except a prefixed name's local part up to its first dot. */
@@ -125,7 +131,7 @@ function keywordPass(b, keywords) {
 export function scanSparql(text, { update = false } = {}) {
   const p = blankPass(String(text ?? ''));
   const k = keywordPass(p.blanked, update ? ['SERVICE', 'LOAD'] : ['SERVICE']);
-  return { service: k.found.has('SERVICE'), load: k.found.has('LOAD'), chain: k.chain, maxDepth: p.maxDepth, tokens: p.tokens, unterminated: p.unterminated };
+  return { service: k.found.has('SERVICE'), load: k.found.has('LOAD'), chain: k.chain, maxDepth: p.maxDepth, tokens: p.tokens, unterminated: p.unterminated, escape: p.escape };
 }
 
 /**
@@ -137,6 +143,8 @@ export function sparqlRefusal(text, { limits = SCAN_LIMITS, bytes = null, update
   const size = bytes ?? Buffer.byteLength(String(text ?? ''), 'utf8');
   if (!update && size > limits.maxBytes) return { code: 'QUERY_TOO_LARGE', reason: `a query may be at most ${limits.maxBytes} bytes; this one is ${size}` };
   const r = scanSparql(text, { update });
+  if (r.escape) return { code: 'QUERY_UNSCANNABLE', reason: 'a backslash outside a string cannot be checked before parsing: write that name as a full <address> instead' };
+  if (r.unterminated) return { code: 'QUERY_UNSCANNABLE', reason: 'a string in this request never closes, so what follows it cannot be checked before parsing' };
   if (r.maxDepth > limits.maxDepth) return { code: 'QUERY_TOO_DEEP', reason: `a request may nest brackets at most ${limits.maxDepth} deep; this one nests ${r.maxDepth}` };
   if (r.chain > limits.maxChain) return { code: 'QUERY_TOO_LONG', reason: `a request may chain at most ${limits.maxChain} operators; this one chains ${r.chain}` };
   if (!update && r.tokens > limits.maxTokens) return { code: 'QUERY_TOO_LONG', reason: `a query may have at most ${limits.maxTokens} tokens; this one has ${r.tokens}` };
