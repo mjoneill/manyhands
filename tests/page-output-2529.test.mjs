@@ -371,3 +371,50 @@ test('#2529 L2 a card moves into and out of a column already saved with an odd i
     assert.equal((await (await fetch(`${s.baseUrl}/api/cards/c1`)).json()).column, 'backlog', 'and it reads back in backlog');
   } finally { await s.stop(); }
 });
+
+test('#2529 P5 a page checked out with Windows line endings still runs its own scripts', async () => {
+  // Git for Windows converts LF to CRLF on checkout by default. A browser turns CRLF
+  // (and a lone CR) into LF before hashing a script, so a hash of the raw bytes on
+  // disk would never match and every page would be dead.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p5-2529-'));
+  try {
+    for (const f of ['index.html', 'settings.html']) {
+      const lf = fs.readFileSync(path.join(PROJECT_DIR, f), 'utf8');
+      fs.writeFileSync(path.join(dir, f), lf.replace(/\r?\n/g, '\r\n'));
+    }
+    assert.ok(fs.readFileSync(path.join(dir, 'index.html'), 'utf8').includes('\r\n'), 'precondition: the copy really has CRLF endings');
+    await withBrowserServer(async ({ server, browser }) => {
+      for (const p of ['/', '/settings.html']) {
+        const { page, refused } = await watchedPage(browser);
+        await page.goto(`${server.baseUrl}${p}`, { waitUntil: 'networkidle0' });
+        await new Promise((r) => setTimeout(r, 300));
+        const v = await page.evaluate(() => window.__violations);
+        assert.deepEqual([...v, ...refused], [], `${p} (CRLF): no policy refusals`);
+        // A name each page's OWN file declares (not one the server injects), so this proves the on-disk script ran.
+        const own = p === '/' ? 'ROSTER' : 'esc';
+        assert.ok(await page.evaluate((n) => { try { return typeof (0, eval)(n) !== 'undefined'; } catch { return false; } }, own), `${p} (CRLF): the page's own script ran (${own} is defined)`);
+        await page.close();
+      }
+    }, { server: { board: plainBoard(), staticDir: dir }, launch: { headless: 'new' } });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2529 S4 the roster save refuses markup in a seat name or glyph; a roster file that already holds one still loads', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's4-2529-'));
+  const file = path.join(dir, 'roster.json');
+  const odd = 'Old <b>seat</b>';
+  fs.writeFileSync(file, JSON.stringify({ seats: { ada: { name: 'Ada', color: '#7cc4a0' }, old: { name: odd, glyph: '"', color: '#336699' } } }, null, 2));
+  const s = await startRestServer({ board: plainBoard(), env: { SCRUM_ROSTER_FILE: file } });
+  const post = (seats) => fetch(`${s.baseUrl}/api/roster`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seats }) });
+  try {
+    const loaded = (await (await fetch(`${s.baseUrl}/api/roster`)).json()).seats || {};
+    assert.equal(loaded.old?.name, odd, 'an existing roster file holding markup in a name still loads, unchanged');
+    for (const [label, seat] of [['name', { name: 'a<b', color: '#7cc4a0' }], ['name quote', { name: 'say "hi"', color: '#7cc4a0' }], ['glyph', { name: 'Ada', glyph: '<', color: '#7cc4a0' }], ['glyph backtick', { name: 'Ada', glyph: '`', color: '#7cc4a0' }]]) {
+      const r = await post({ ada: seat });
+      assert.equal(r.status, 400, `a save with markup in the ${label} is refused (${r.status})`);
+    }
+    const ok = await post({ ada: { name: "Robin's helper — 2nd", glyph: '🦊', color: '#7cc4a0' } });
+    assert.equal(ok.status, 200, `CONTROL: a plain name with an apostrophe, a dash and an emoji glyph is saved (${ok.status})`);
+    assert.equal((await (await fetch(`${s.baseUrl}/api/roster`)).json()).seats?.ada?.name, "Robin's helper — 2nd", 'and reads back');
+  } finally { await s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

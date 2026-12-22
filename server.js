@@ -11888,6 +11888,16 @@ function handleGetRoster(req, res) {
 async function handleSetRoster(req, res) {
   try {
     const body = JSON.parse(await readBody(req));
+    // #2529 — the same rule as an agent's name and emoji: what every page shows is text, never markup. Checked at THIS
+    // door only (a save); a roster file that already holds such a name still loads, and the pages encode it.
+    { const seats = body && typeof body === 'object' && body.seats ? body.seats : body;
+      if (seats && typeof seats === 'object' && !Array.isArray(seats)) {
+        for (const [key, seat] of Object.entries(seats)) {
+          if (!seat || typeof seat !== 'object' || seat.agent === true) continue;
+          const err = shownTextError(`seat "${key}" name`, seat.name, 64) || shownTextError(`seat "${key}" glyph`, seat.glyph, 16);
+          if (err) return sendJSON(res, 400, { error: err });
+        }
+      } }
     let clean;
     let savedRoles = null;
     if (rosterHeld()) {
@@ -17190,7 +17200,9 @@ function handleLoad(req, res) {
 // inserted) and the three scripts injected below, each hashed where it is built.
 // The final HTML is never scanned for scripts to approve: a block that got in by
 // mistake (a broken escape) must stay blocked, not be added to the allowlist.
-const scriptHash = (body) => `'sha256-${crypto.createHash('sha256').update(body, 'utf8').digest('base64')}'`;
+// A browser normalises CRLF and a lone CR to LF before it hashes a script, so the hash is taken the same way: a page
+// checked out with Windows line endings (Git for Windows' default) must still run its own scripts.
+const scriptHash = (body) => `'sha256-${crypto.createHash('sha256').update(body.replace(/\r\n?/g, '\n'), 'utf8').digest('base64')}'`;
 const INLINE_SCRIPT_RE = /<script(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script\s*>/gi;
 const onDiskScriptHashes = new Map(); // realPath -> { mtimeMs, size, hashes }
 function fileScriptHashes(realPath, html) {
