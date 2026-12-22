@@ -58,8 +58,8 @@ test('#2374 O1 — a post asks only when it STARTS with /extract; no phrase in t
 });
 
 test('#2374 O2 — our own pages are never sources: claude.ai artifacts, the board itself, localhost and loopback', () => {
-  const board = 'http://127.0.0.1:3141';
-  for (const u of [ART1, ART2, 'https://claude.ai/artifact/x?v=2', 'https://localhost/x', 'https://127.0.0.1:3141/reading.html', 'https://[::1]/x']) assert.equal(ownPage(u, { boardUrl: board }), true, u);
+  const board = 'http://127.0.0.1:4999';
+  for (const u of [ART1, ART2, 'https://claude.ai/artifact/x?v=2', 'https://localhost/x', 'https://127.0.0.1:4999/reading.html', 'https://[::1]/x']) assert.equal(ownPage(u, { boardUrl: board }), true, u);
   assert.equal(ownPage('https://board.example.test/reading.html?run=x', { boardUrl: 'https://board.example.test' }), true, 'the board\'s own host');
   for (const u of [ASKED, MOTION, 'https://claude.ai/new', 'https://notclaude.ai/artifact/x', 'https://example.test/artifact/x']) assert.equal(ownPage(u, { boardUrl: board }), false, u);
   assert.equal(ownPage('not a url', { boardUrl: board }), false, 'an unparseable link is the fetcher\'s to refuse, not this rule\'s');
@@ -110,7 +110,7 @@ test('#2374 O3 — one tick: the unasked link and the asked artifact are not fet
 });
 
 test('#2374 O2b — the test-only loopback flag leaves loopback and the board host to it; an artifact is refused even then', () => {
-  const board = 'http://127.0.0.1:3141';
+  const board = 'http://127.0.0.1:4999';
   assert.equal(ownPage('http://127.0.0.1:5555/article', { boardUrl: board, allowLoopback: true }), false, 'a loopback test site, under the flag that exists for it');
   assert.equal(ownPage(ART1, { boardUrl: board, allowLoopback: true }), true, 'an artifact is ours whatever the flag');
 });
