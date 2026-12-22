@@ -4368,10 +4368,15 @@ const httpServer = http.createServer(async (req, res) => {
       // #707 — sticky: a connection that has EVER presented a drifted token is
       // config drift until it reconnects, even between requests.
       if (m && binding?.unknownToken) m.unknownToken = true;
+      // #2530 item 2 — a session tied to one seat, sent ANOTHER seat's live key, is refused before anything is changed or
+      // served: it would act through that seat's session and pull its lane. (#703 Q3's log-only ruling was about a typed name,
+      // not a second key.) A new key for the SAME seat, or a session's first key, is fine. The refusal names neither seat.
+      if (m && m.seat && binding?.seat && m.seat !== binding.seat) {
+        authStats.refused++;
+        console.error(`[#2530] REFUSED sid=${sessionId}: a different seat's key on a session tied to ${m.seat} (${binding.seat}); the binding is unchanged`);
+        return jsonRpcError(res, 403, -32001, 'KEY_MISMATCH: this session belongs to another key\'s seat; open a new session with this key');
+      }
       if (m && binding?.seat) {
-        if (m.seat && m.seat !== binding.seat) {
-          console.error(`[#703] binding CHANGED on sid=${sessionId}: ${m.seat} → ${binding.seat} (log-only per Q3)`);
-        }
         m.seat = binding.seat;
         m.heartbeatS = binding.heartbeat_s;
         m.unknownToken = false;   // it produced a good token; the drift is over
