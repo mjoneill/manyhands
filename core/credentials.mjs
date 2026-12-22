@@ -149,7 +149,9 @@ export function needFor(method, urlPath) {
   const m = String(method || 'GET').toUpperCase();
   if (m === 'GET' && urlPath === '/api/health') return null;
   if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return 'read';
-  if (/^\/api\/(roles|agents|config|credentials)(\/|$)/.test(urlPath)) return 'admin';
+  // #2530 — the roster was named above as an owner's switch and missing here: it decides who counts as human (browser
+  // sign-in, questions for a person, /goal), so replacing it is an owner's act, never an ordinary key's.
+  if (/^\/api\/(roles|roster|agents|config|credentials)(\/|$)/.test(urlPath)) return 'admin';
   return 'act';
 }
 
