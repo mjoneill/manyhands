@@ -203,7 +203,10 @@ test('R4 a cookie write with a foreign, wrong-port or missing Origin is refused,
   for (const [name, h] of cases) {
     const r = await write('POST', '/api/memories', memory(`r4-${name}`, { by: 'hu' }), { cookie: s.value, ...h });
     assert.equal(r.status, 403, `${name}: ${JSON.stringify(r.body)}`);
-    assert.equal(r.body.code, 'CSRF_ORIGIN', name);
+    // #2527: a request carrying another site's Origin is now refused one step earlier, by the browser guard in front of
+    // every route (BROWSER_REFUSED); a cookie write with no Origin still reaches this route's own check (CSRF_ORIGIN).
+    // Both are a 403 before anything is read, and the rows below prove nothing was stored.
+    assert.equal(r.body.code, h.origin ? 'BROWSER_REFUSED' : 'CSRF_ORIGIN', name);
   }
   const ct = await fetch(`${base}/api/seats/hu/state`, { method: 'DELETE', headers: { origin: base, cookie: `mh_session=${s.value}` } });
   assert.equal(ct.status, 415, 'a cookie write must be application/json, DELETE included');
