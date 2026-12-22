@@ -56,19 +56,19 @@ export const jobIdFor = (url) => `job-${sha256(url)}`;
 /**
  * #2374 — the extractor reads a link only when someone ASKS it to. Until this, every https link a configured sharer posted
  * became a paid extraction; on 2026-12-22 the owner wrote "not for extraction" beside a link and it was extracted anyway.
- * A post asks when it STARTS with the command (a leading word, so it works from every client with no client change; one
- * constant, so a real client slash command can replace it later), or uses the legacy phrase the owner has used for real
- * reads ("run this through our process", kept until he is used to the command), or asks for a re-run (RERUN_RE, below:
- * already an explicit ask). Words that merely MENTION extraction do not ask: "not for extraction" must stay quiet.
+ * A post asks ONLY when it STARTS with the command (a leading word, so it works from every client with no client change;
+ * one constant, so a real client slash command can replace it later), or when a sharer reacts 📚 to it (readBooks, in
+ * the tick). Nothing in the prose asks: the old phrases fired by accident on the very sentences that dread them ("can
+ * you check if we've run this through the process? … for fear of starting the process", 12-20; "no need to re-run
+ * this one"), and the owner asked for a command so nothing runs unintentionally (12-22). A re-run is a command too:
+ * `/extract re-run <url>`; the word alone does nothing.
  */
 export const EXTRACT_COMMAND = '/extract';
 /** #2374 — the one-tap ask: a 📚 reaction by a configured sharer on a post with a link. */
 export const BOOKS = '📚';
 const COMMAND_RE = new RegExp(`^\\s*${EXTRACT_COMMAND.replace('/', '\\/')}(?=\\s|$)`, 'i');
-const LEGACY_ASK_RE = /\brun (?:this|these|it|them) through (?:our|the) (?:research )?process\b/i;
 export function askedToExtract(body) {
-  const text = String(body ?? '');
-  return COMMAND_RE.test(text) || LEGACY_ASK_RE.test(text) || RERUN_RE.test(text);
+  return COMMAND_RE.test(String(body ?? ''));
 }
 /**
  * #2374 — our OWN pages are never sources, even when asked: a claude.ai artifact is a page we derived from sources the graph
@@ -479,7 +479,9 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         await jobsFor(post, links, false);
       }
       booksSince = latest;
-      return { read: body.reactions.length, asked };
+      // the board keeps at most its newest reacted-to posts per answer: a long window (the extractor was down) can lose a 📚,
+      // and the cursor has moved past it. Said in the summary, never silent (review 4ed6d05c).
+      return { read: body.reactions.length, asked, ...(body.truncated === true ? { truncated: true, postsDropped: body.postsDropped ?? null } : {}) };
     }
     const readAt = now();   // the READ happened now; the runs below can take minutes, and the window must open here, not after them
     const seenThisTick = new Set(pending.map((p) => p.jobId));

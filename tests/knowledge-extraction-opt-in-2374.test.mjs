@@ -4,9 +4,9 @@
  * Before this, every https link a configured sharer posted became a paid extraction. On 2026-12-22 the owner shared a link
  * with the words "not for extraction" beside it, and it was extracted two minutes later. The ask is now explicit:
  *
- *   O1  askedToExtract: a post that STARTS with `/extract` asks (any case, then whitespace); the legacy phrase "run this
- *       through our process" and an explicit "re-run" still ask; a bare link, a link with "not for extraction" beside it,
- *       `/extract` mid-sentence, and `/extractor` do not.
+ *   O1  askedToExtract: only a post that STARTS with `/extract` asks (any case, then whitespace; `/extract re-run <url>`
+ *       for a re-run). A bare link, "not for extraction" beside one, `/extract` mid-sentence, `/extractor`, and the
+ *       four sentences review 4ed6d05c found the old phrases firing on, do not.
  *   O2  ownPage: our own pages are never sources, even when asked: claude.ai/artifact links (the two 12-15 misfires), the
  *       board's own host, localhost and loopback. An outside page is not one.
  *   O3  a tick over: the owner's real 12-22 post (bare link, "not for extraction"), then `/extract <url>`, then
@@ -16,6 +16,7 @@
  *       seat's bare-link post asks for that post: one job. A 👍 by the owner, and a 📚 by someone not a sharer, ask for
  *       nothing. The same reactions read again cost nothing (the job is known). The cursor is kept in the state file.
  *   O5  a board that cannot answer for reactions: the summary says so (`books.error`), the cursor stays, nothing runs.
+ *   O6  a reaction answer the board cut short (`truncated`) is said in the summary: a 📚 in a long window can be lost.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,16 +40,20 @@ const ART2 = 'https://claude.ai/artifact/PeKwzUxuuvWt1weaViwHnc';
 /** The owner's real post, 2026-12-22T03:30:39Z (66c47365), byte for byte apart from the link it carried. */
 const REAL_UNASKED = `btw, since you asked and didn't know what this was. (not for extraction/teaching me...but for teaching YOU. :P ) ${MOTION}`;
 
-test('#2374 O1 — a post asks only when it STARTS with /extract, or uses the legacy phrase, or asks for a re-run', () => {
+test('#2374 O1 — a post asks only when it STARTS with /extract; no phrase in the prose asks, not even the old ones', () => {
   assert.equal(askedToExtract(`/extract ${ASKED}`), true);
   assert.equal(askedToExtract(`  /Extract\n${ASKED} --graph`), true, 'leading whitespace and any case');
   assert.equal(askedToExtract(`/extract`), true, 'the command alone still asks; the link check is the intake\'s');
-  assert.equal(askedToExtract(`please run this through our process: ${ASKED}`), true, 'the legacy phrase, until it is retired');
-  assert.equal(askedToExtract(`re-run ${ASKED}`), true, 'an explicit re-run is an ask');
+  assert.equal(askedToExtract(`/extract re-run ${ASKED}`), true, 'a re-run is a command too');
   assert.equal(askedToExtract(ASKED), false, 'a bare link');
   assert.equal(askedToExtract(REAL_UNASKED), false, 'the 12-22 post: "not for extraction" beside a link is not an ask');
   assert.equal(askedToExtract(`I'd say /extract ${ASKED} later`), false, 'the command mid-sentence is talk, not a command');
   assert.equal(askedToExtract(`/extractor ${ASKED}`), false, 'another word that starts the same');
+  // review 4ed6d05c: the old phrases fired on the very sentences that dread them. Each must stay quiet.
+  assert.equal(askedToExtract(`can you check if we've run this through the process? ${ASKED} (I don't want to drop it in there for fear of starting the process)`), false, 'the owner\'s own words, 12-20');
+  assert.equal(askedToExtract(`please don't run this through our process ${ASKED}`), false);
+  assert.equal(askedToExtract(`no need to re-run this one ${ASKED}`), false, 'the word re-run alone does nothing');
+  assert.equal(askedToExtract(`the CI re-run went green https://github.com/example/repo/actions/runs/1`), false);
   assert.equal(askedToExtract(''), false); assert.equal(askedToExtract(null), false);
 });
 
@@ -115,7 +120,7 @@ function withReactions(list, { status = 200 } = {}) {
   const asked = [];
   const f = async (url, init) => {
     const u = String(url);
-    if (u.includes('/api/reactions/recent')) { asked.push(u); return new Response(JSON.stringify(status === 200 ? { enabled: true, reactions: list.value } : { error: 'down', code: 'GRAPH_UNAVAILABLE' }), { status, headers: { 'content-type': 'application/json' } }); }
+    if (u.includes('/api/reactions/recent')) { asked.push(u); return new Response(JSON.stringify(status === 200 ? { enabled: true, reactions: list.value, ...(list.truncated ? { truncated: true, postsDropped: list.truncated } : {}) } : { error: 'down', code: 'GRAPH_UNAVAILABLE' }), { status, headers: { 'content-type': 'application/json' } }); }
     return fetch(url, init);
   };
   return { f, asked };
@@ -160,4 +165,13 @@ test('#2374 O5 — a board that cannot answer for reactions: said in the summary
   assert.match(String(t.books?.error), /503/, JSON.stringify(t.books));
   assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).booksSince, since, 'the window will be read again');
   assert.deepEqual(fetched, []);
+});
+
+test('#2374 O6 — a reaction answer the board cut short is said in the summary, never silent', { skip: SKIP }, async () => {
+  const stateFile = path.join(DIR, 'state-o6.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ cursor: await cursorNow(), booksSince: '2026-12-22T03:00:00.000Z' }));
+  const { f } = withReactions({ value: [], truncated: 7 });
+  const t = await intakeOver(f, stateFile, fakeModel(), []).tick();
+  assert.equal(t.books?.truncated, true, JSON.stringify(t.books));
+  assert.equal(t.books?.postsDropped, 7);
 });
