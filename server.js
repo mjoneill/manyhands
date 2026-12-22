@@ -1731,32 +1731,106 @@ const SEARCH_MAX_EMBED = Math.max(1, Math.floor(numEnv('SEARCH_MAX_EMBED', 50)))
 const SEARCH_MAX_EMBED_CHARS = Math.max(1, Math.floor(numEnv('SEARCH_MAX_EMBED_CHARS', 60000)));
 // Below undici's own 300 s so the failure is NAMED here rather than surfacing as "fetch failed".
 const SEARCH_EMBED_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_TIMEOUT_MS', 240000)));
+// #2538 — a caller whose budget runs out must not cancel the model load underneath it: the OLLAMA request keeps
+// running in the background until this deadline (the slowest load measured was 87.5 s).
+const SEARCH_EMBED_BACKGROUND_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_BACKGROUND_TIMEOUT_MS', 240000)));
 let _searchModule = null;
 async function loadSearchModule() {
   if (!_searchModule) _searchModule = await import('./core/semantic-search.mjs');
   return _searchModule;
 }
-// #1689: recall passes a shorter timeout for the one text it is answering, so a request that has given up also stops the fetch.
-async function embedTexts(texts, { timeoutMs = SEARCH_EMBED_TIMEOUT_MS } = {}) {
-  let r;
-  try {
-    r = await fetch(SEARCH_EMBED_URL, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      // truncate:true is Ollama's default, said out loud: an over-context input
-      // is embedded from its head, never refused.
-      body: JSON.stringify({ model: SEARCH_EMBED_MODEL, input: texts, truncate: true }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (e) {
-    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
-      throw new Error(`embedder timed out after ${timeoutMs} ms on a batch of ${texts.length} text(s), ${texts.reduce((n, t) => n + t.length, 0)} chars`);
+// #2538 (slice 1) — the embedder's cold load outlives the caller that started it. While the embedder is not
+// known warm, at most ONE request is in flight: other callers wait for it (up to their own budget) instead of
+// starting their own, and a caller whose budget expires leaves it running to its own deadline, so the model
+// loads once. A request that succeeded marks the embedder warm and ordinary concurrent calls flow as before.
+// Ownership of the single attempt is released on success, failure, and its background deadline.
+let _embedWarm = false;
+let _embedBackground = null;   // { outcome: Promise<{ ok: true, value } | { ok: false, error }> }
+const _embedSettled = (promise) => promise.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
+function _startEmbedRequest(texts) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), SEARCH_EMBED_BACKGROUND_TIMEOUT_MS);
+  const promise = (async () => {
+    let r;
+    try {
+      r = await fetch(SEARCH_EMBED_URL, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        // truncate:true is Ollama's default, said out loud: an over-context input
+        // is embedded from its head, never refused.
+        body: JSON.stringify({ model: SEARCH_EMBED_MODEL, input: texts, truncate: true }),
+        signal: ctrl.signal,
+      });
+    } catch (e) {
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+        throw new Error(`embedder timed out after ${SEARCH_EMBED_BACKGROUND_TIMEOUT_MS} ms on a batch of ${texts.length} text(s), ${texts.reduce((n, t) => n + t.length, 0)} chars`);
+      }
+      throw e;
     }
-    throw e;
+    if (!r.ok) throw new Error(`embedder answered ${r.status}`);
+    const j = await r.json();
+    if (!Array.isArray(j.embeddings) || j.embeddings.length !== texts.length) throw new Error('embedder returned the wrong number of vectors');
+    return j.embeddings;
+  })().finally(() => clearTimeout(timer));
+  return { promise, abort: () => ctrl.abort() };
+}
+function _waitEmbedOutcome(outcomePromise, ms) {
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, ms)); });
+  return Promise.race([outcomePromise, late]).finally(() => clearTimeout(timer));
+}
+function _trackEmbedFlight(request) {
+  const flight = { outcome: _embedSettled(request.promise) };
+  _embedBackground = flight;
+  flight.outcome.then((o) => {
+    if (_embedBackground === flight) _embedBackground = null;
+    if (o.ok) _embedWarm = true;
+  });
+  return flight;
+}
+// #1689/#2538: the caller's timeoutMs is a READ budget — the caller gets the same unavailable/timeout answer as
+// before, while the request to the embedder stays alive until SEARCH_EMBED_BACKGROUND_TIMEOUT_MS.
+// `refresh` lets a caller that waited on someone else's cold load re-plan what it needs embedded after the
+// model is warm (denseCardSearch re-reads the index, so the follower sends just its own query).
+async function embedTexts(texts, { timeoutMs = SEARCH_EMBED_TIMEOUT_MS, refresh = null } = {}) {
+  let batch = texts;
+  const budget = Math.max(1, timeoutMs);
+  const deadline = Date.now() + budget;
+  const timedOut = () => new Error(`embedder timed out after ${budget} ms on a batch of ${batch.length} text(s), ${batch.reduce((n, t) => n + t.length, 0)} chars`);
+  for (;;) {
+    if (_embedBackground) {
+      const ms = deadline - Date.now();
+      if (ms <= 0) throw timedOut();
+      const outcome = await _waitEmbedOutcome(_embedBackground.outcome, ms);
+      if (!outcome) throw timedOut();
+      if (!outcome.ok) throw outcome.error;
+      if (refresh) {
+        // The caller that held the leader awaits the same result and, on this tick, writes its batch to the index;
+        // yield one event-loop turn so a follower re-plans against the new rows and sends only its own query.
+        await new Promise((r) => setImmediate(r));
+      }
+      const next = refresh ? refresh() : null;
+      if (Array.isArray(next)) batch = next;
+      continue;   // a load has finished; the embedder is warm now — send this caller's own batch
+    }
+    const request = _startEmbedRequest(batch);
+    if (!_embedWarm) {
+      const flight = _trackEmbedFlight(request);   // the one cold-start attempt
+      const outcome = await _waitEmbedOutcome(flight.outcome, Math.max(1, deadline - Date.now()));
+      if (!outcome) throw timedOut();
+      if (!outcome.ok) throw outcome.error;
+      return outcome.value;
+    }
+    const outcome = await _waitEmbedOutcome(_embedSettled(request.promise), Math.max(1, deadline - Date.now()));
+    if (outcome) {
+      if (!outcome.ok) throw outcome.error;
+      _embedWarm = true;
+      return outcome.value;
+    }
+    _embedWarm = false;
+    if (!_embedBackground) _trackEmbedFlight(request);
+    else request.abort();   // another attempt already holds the single background slot
+    throw timedOut();
   }
-  if (!r.ok) throw new Error(`embedder answered ${r.status}`);
-  const j = await r.json();
-  if (!Array.isArray(j.embeddings) || j.embeddings.length !== texts.length) throw new Error('embedder returned the wrong number of vectors');
-  return j.embeddings;
 }
 
 // #898 — a graph call at or above this wall time records the process's state
@@ -2279,11 +2353,21 @@ async function denseCardSearch(q, k, S, thresholds) {
     } catch (e) {
       return { available: false, reason: e.message, ...thresholds, k };
     }
-    const plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
+    let plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
     // ONE embedder call: the query first, then this batch of changed cards.
     let vectors;
     try {
-      vectors = await embedTexts([q, ...plan.toEmbed.map((t) => t.text)]);
+      vectors = await embedTexts([q, ...plan.toEmbed.map((t) => t.text)], {
+        // #2538: if this search waited on another caller's cold load, that caller has written the batch it
+        // embedded by the time we wake; re-read the index and plan again so we send only our own query.
+        refresh: () => {
+          try {
+            index = readSearchIndex(S);
+            plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
+            return [q, ...plan.toEmbed.map((t) => t.text)];
+          } catch { return null; }
+        },
+      });
     } catch (e) {
       return { available: false, reason: `embedder unavailable — ${e.message}. Nothing was searched.`, ...thresholds, k };
     }
