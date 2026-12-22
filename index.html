@@ -2812,7 +2812,7 @@ function assigneeCheckboxes(nameAttr) {
   const attr = nameAttr ? ` name="${nameAttr}"` : '';
   return [...assignableSeats(), ['unassigned', ROSTER.unassigned]]
     .map(([key, v]) =>
-      `<label class="assignee-cb"><input type="checkbox"${attr} value="${key}" /> ${v.glyph} ${v.name}</label>`)
+      `<label class="assignee-cb"><input type="checkbox"${attr} value="${escapeAttr(key)}" /> ${escapeHTML(v.glyph)} ${escapeHTML(v.name)}</label>`)
     .join('\n');
 }
 
@@ -2850,7 +2850,7 @@ function populateRosterUI() {
   const author = document.getElementById('convs-author');
   if (author) {
     author.innerHTML = humanSeats()
-      .map(([key, v]) => `<option value="${key}">${v.glyph} ${v.name}</option>`).join('\n');
+      .map(([key, v]) => `<option value="${escapeAttr(key)}">${escapeHTML(v.glyph)} ${escapeHTML(v.name)}</option>`).join('\n');
     // #631 — restore the last CHOSEN identity into the picker, and record every
     // change. Without this the select sits on the first roster seat forever.
     const remembered = chosenIdentity();
@@ -3378,7 +3378,7 @@ function renderCard(card) {
     // whole board. A chip on THIS card changing what you can see of OTHER cards
     // is a state-changing affordance disguised as an indicator. It is an
     // indicator now; filtering lives in the header control.
-    return `<span class="card-assignee${activeClass}"${mindStyle} data-assignee="${escapeAttr(aKey)}" title="${escapeAttr(n)}"><span class="assignee-emoji">${e}</span>${escapeHTML(n)}</span>`;
+    return `<span class="card-assignee${activeClass}"${mindStyle} data-assignee="${escapeAttr(aKey)}" title="${escapeAttr(n)}"><span class="assignee-emoji">${escapeHTML(e)}</span>${escapeHTML(n)}</span>`;
   }).join('') + '</span>';
 
   // Relationship badges (Card #42)
@@ -3391,12 +3391,12 @@ function renderCard(card) {
       const c = cards.find(cc => cc.shortId === sid);
       return c ? `#${sid}: ${c.title}` : `#${sid} (not found)`;
     }).join('; ');
-    blockedBadge = `<span class="relationship-badge-blocked" title="Blocked by ${escapeHTML(blockerDescs)}" aria-label="Blocked by ${escapeHTML(blockerDescs)}">●</span>`;
+    blockedBadge = `<span class="relationship-badge-blocked" title="Blocked by ${escapeAttr(blockerDescs)}" aria-label="Blocked by ${escapeAttr(blockerDescs)}">●</span>`;
   }
   const blockingList = (typeof card.shortId === 'number') ? getBlockingCards(card.shortId) : [];
   if (blockingList.length > 0) {
     const blockedDescs = blockingList.map(c => `#${c.shortId}: ${c.title}`).join('; ');
-    blockingBadge = `<span class="relationship-badge-blocking" title="Blocking ${escapeHTML(blockedDescs)}" aria-label="Blocking ${escapeHTML(blockedDescs)}">●</span>`;
+    blockingBadge = `<span class="relationship-badge-blocking" title="Blocking ${escapeAttr(blockedDescs)}" aria-label="Blocking ${escapeAttr(blockedDescs)}">●</span>`;
   }
 
   const priorityBadge = card.priority
@@ -4636,8 +4636,8 @@ function _buildColumnElement(col) {
   header.innerHTML =
     `<button class="column-collapse-btn" data-action="toggle-column-collapse" data-column-id="${escapeAttr(col.id)}" title="Collapse / expand column" aria-label="Collapse or expand column">▾</button>` +
     `<span class="column-name-text">${emoji} ${escapeHTML(displayName)}</span>` +
-    `<button class="column-edit-btn" data-action="edit-column" data-column-id="${col.id}" title="Edit column">✏️</button>` +
-    `<span class="count" id="${col.id}-count">0</span>`;
+    `<button class="column-edit-btn" data-action="edit-column" data-column-id="${escapeAttr(col.id)}" title="Edit column">✏️</button>` +
+    `<span class="count" id="${escapeAttr(col.id)}-count">0</span>`;
 
   const body = document.createElement('div');
   body.className = 'column-body';
@@ -6037,7 +6037,7 @@ function syncCardAuthorPicker() {
   // author the board does not know is recorded as absent; inventing one is
   // worse than admitting we do not have it (#631).
   sel.innerHTML = ['<option value="">— nobody chosen —</option>']
-    .concat(seats.map(([key, v]) => `<option value="${escapeAttr(key)}">${v.glyph} ${escapeHTML(v.name)}</option>`))
+    .concat(seats.map(([key, v]) => `<option value="${escapeAttr(key)}">${escapeHTML(v.glyph)} ${escapeHTML(v.name)}</option>`))
     .join('\n');
   sel.value = (chosen && seats.some(([k]) => k === chosen)) ? chosen : '';
   sel.closest('.form-author')?.classList.toggle('unset', !sel.value);

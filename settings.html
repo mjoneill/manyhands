@@ -944,6 +944,9 @@ $('roster-save').addEventListener('click', async () => {
 // visible so the event log records a person rather than a hard-coded name.
 const by = () => ($('settings-by').value.trim() || 'michael');
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// #2529 — a number field shows a number or nothing. A stored value that is not a
+// finite number (an old record, a direct file edit) renders as empty, never as text.
+const numAttr = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
 // The tool descriptions are written for the model and shout. A human wants the
 // first sentence; the whole text stays on hover.
 const firstSentence = (t) => { const m = String(t || '').match(/^.*?[.!?](\s|$)/); return m ? m[0].trim() : String(t || ''); };
@@ -983,12 +986,12 @@ function modelRow(m) {
         <label>Protocol <select data-f="protocol">${['ollama-native', 'openai-completions', 'mlx'].map((p) => `<option${p === m.protocol ? ' selected' : ''}>${p}</option>`).join('')}</select></label>
         <label>Base URL <input data-f="baseUrl" value="${esc(m.baseUrl)}"></label>
         <label>API key env var (name only) <input data-f="apiKeyRef" value="${esc(m.apiKeyRef)}"></label>
-        <label>Context window <input data-model-ctx data-f="contextWindow" type="number" min="0" value="${m.contextWindow ?? ''}"></label>
-        <label>Ollama num_ctx <input data-f="numCtx" type="number" min="0" value="${m.numCtx ?? ''}"></label>
-        <label>Max output tokens <input data-f="maxOutputTokens" type="number" min="0" value="${m.maxOutputTokens ?? ''}"></label>
-        <label>Timeout ms <input data-f="timeoutMs" type="number" min="0" value="${m.timeoutMs ?? ''}"></label>
-        <label>Cost in / 1M <input data-f="costIn" type="number" min="0" step="0.000001" value="${m.costIn ?? ''}"></label>
-        <label>Cost out / 1M <input data-f="costOut" type="number" min="0" step="0.000001" value="${m.costOut ?? ''}"></label>
+        <label>Context window <input data-model-ctx data-f="contextWindow" type="number" min="0" value="${numAttr(m.contextWindow)}"></label>
+        <label>Ollama num_ctx <input data-f="numCtx" type="number" min="0" value="${numAttr(m.numCtx)}"></label>
+        <label>Max output tokens <input data-f="maxOutputTokens" type="number" min="0" value="${numAttr(m.maxOutputTokens)}"></label>
+        <label>Timeout ms <input data-f="timeoutMs" type="number" min="0" value="${numAttr(m.timeoutMs)}"></label>
+        <label>Cost in / 1M <input data-f="costIn" type="number" min="0" step="0.000001" value="${numAttr(m.costIn)}"></label>
+        <label>Cost out / 1M <input data-f="costOut" type="number" min="0" step="0.000001" value="${numAttr(m.costOut)}"></label>
         <label>Thinking <select data-model-thinking>${THINKING_OPTS(m.thinking)}</select><span class="hint">three states: unset sends no flag at all</span></label>
         <label>Deprecates on <input data-f="deprecatesOn" type="date" value="${esc(m.deprecatesOn)}"></label>
         <label class="check"><input type="checkbox" data-model-free${m.freeTier ? ' checked' : ''}> Free tier</label>
@@ -1109,7 +1112,7 @@ function agentRow(a) {
           ${TOOLS.length ? TOOLS.map((t) => `<label class="grant"><input type="checkbox" value="${esc(t.name)}"${grants.has(t.name) ? ' checked' : ''}><span title="${esc(t.description)}"><code>${esc(t.name)}</code><div class="desc">${esc(firstSentence(t.description))}</div></span></label>`).join('') : '<p class="hint">the tool list could not be loaded, so grants cannot be edited from here</p>'}
           <p class="hint" data-agent-link-hint hidden></p>
           <div class="form-grid" style="margin-top:14px">
-            <label>Hop ceiling <input data-agent-maxhops type="number" min="1" max="20" value="${a.maxHops ?? ''}" placeholder="default"><span class="hint">how many times it may look before it must answer</span></label>
+            <label>Hop ceiling <input data-agent-maxhops type="number" min="1" max="20" value="${numAttr(a.maxHops)}" placeholder="default"><span class="hint">how many times it may look before it must answer</span></label>
             <label>Thinking <select data-agent-thinking>${THINKING_OPTS(a.thinking)}</select><span class="hint">unset sends no flag at all</span></label>
             <label>Context <select data-agent-context>${opt(['artifact-only', 'thread'], a.contextPolicy)}</select><span class="hint">can it see the conversation it answers in</span></label>
             <label class="check" style="align-self:end"><input type="checkbox" data-agent-participation${a.participationClause ? ' checked' : ''}> Tell it when to speak<span class="hint">#1271 — adds a sentence asking it to judge whether it has something worth saying. DEFAULT OFF: the delivery rules (REPLY:, NO_REPLY) are always sent and are what stop reasoning leaking; this is separate policy and it measurably quietened three seats.</span></label>
@@ -1117,8 +1120,8 @@ function agentRow(a) {
           </div>
           <h4 style="margin-top:14px">How it samples <span class="hint" style="font-weight:normal">(#1258 — per seat, read on every wake; empty sends nothing, never zero)</span></h4>
           <div class="form-grid" data-agent-sampling>
-            <label>Temperature <input data-agent-temperature type="number" step="0.05" min="0" max="2" value="${sampling.temperature ?? ''}" placeholder="engine default"></label>
-            <label>Max tokens <input data-agent-maxtokens type="number" min="1" step="1" value="${sampling.maxTokens ?? ''}" placeholder="${registeredModel && registeredModel.maxOutputTokens != null ? `model ceiling ${registeredModel.maxOutputTokens}` : 'engine default'}"><span class="hint">${registeredModel && registeredModel.maxOutputTokens != null ? `unset ⇒ inherits the model's ceiling of ${registeredModel.maxOutputTokens}` : 'unset ⇒ the engine decides'}</span></label>
+            <label>Temperature <input data-agent-temperature type="number" step="0.05" min="0" max="2" value="${numAttr(sampling.temperature)}" placeholder="engine default"></label>
+            <label>Max tokens <input data-agent-maxtokens type="number" min="1" step="1" value="${numAttr(sampling.maxTokens)}" placeholder="${registeredModel && registeredModel.maxOutputTokens != null ? `model ceiling ${esc(registeredModel.maxOutputTokens)}` : 'engine default'}"><span class="hint">${registeredModel && registeredModel.maxOutputTokens != null ? `unset ⇒ inherits the model's ceiling of ${esc(registeredModel.maxOutputTokens)}` : 'unset ⇒ the engine decides'}</span></label>
             <label>Keep alive <input data-agent-keepalive value="${esc(sampling.keepAlive ?? '')}" placeholder="e.g. 5m"><span class="hint">how long a local engine keeps the weights loaded</span></label>
             ${Object.keys(sampling).filter((k) => !['temperature', 'maxTokens', 'keepAlive'].includes(k)).length ? `<span class="hint">also set by REST, kept as-is: ${esc(Object.keys(sampling).filter((k) => !['temperature', 'maxTokens', 'keepAlive'].includes(k)).map((k) => `${k}=${JSON.stringify(sampling[k])}`).join(', '))}</span>` : ''}
           </div>

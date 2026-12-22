@@ -255,7 +255,9 @@ function ownBoardDirAtExit(dir) {
   boardDirsToRemove.add(dir);
 }
 
-export async function startRestServer({ board, boardFile: sharedBoardFile, staticDir, port, mcpNotifyUrl = '', env: extraEnv, allocatePort, channelConfigFile } = {}) {
+// #2529 — `projectDir` runs server.js from ANOTHER tree (a scratch copy with one line mutated), so a test can show what a
+// defence does when the code in front of it is broken. Default: this checkout.
+export async function startRestServer({ board, boardFile: sharedBoardFile, staticDir, port, mcpNotifyUrl = '', env: extraEnv, allocatePort, channelConfigFile, projectDir } = {}) {
   const explicitPort = port;
   // #988 — the board file gets its OWN directory, not a bare file in the shared
   // tmpdir. server.js derives sibling paths from `dirname(SCRUM_BOARD_FILE)`
@@ -326,7 +328,7 @@ export async function startRestServer({ board, boardFile: sharedBoardFile, stati
     label: 'REST server',
     spawnOnce(p, nonce) {
       const child = spawn('node', ['server.js'], {
-        cwd: PROJECT_DIR,
+        cwd: projectDir || PROJECT_DIR,
         env: { ...env, SCRUM_PORT: String(p), SCRUM_INSTANCE_ID: nonce },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

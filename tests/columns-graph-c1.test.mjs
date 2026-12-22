@@ -101,11 +101,15 @@ function rollback({ boardFile, execUrl, dsid, dryRun = false }) {
   });
 }
 /** `columns`: the unit under test (the four columns are migrated into the executor first, with the server stopped, as the builder said). `cards`: the cards unit, ON in production today, so the rows that touch cards run as production does. */
-async function serve({ columns, cards = false }, body, dsid = 'c1k-test') {
+// #2529 — `seedColumns` are written into the board FILE before the server starts: since #2529 the REST door refuses a
+// new id outside letters, digits, - and _, but a column already saved with an odd id (a legacy board) must still be
+// read, encoded and joined correctly. Seeding is how those rows keep protecting the graph encoding.
+async function serve({ columns, cards = false, seedColumns = [] }, body, dsid = 'c1k-test') {
   const exec = await startExecutor({ store: tmpStore('c1k-store-'), datasetId: dsid, create: true });
   const proxy = await startProxy(exec.baseUrl);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c1k-board-')); const boardFile = path.join(dir, 'board.json');
-  fs.writeFileSync(boardFile, JSON.stringify(makeBoardFixture(), null, 2));
+  const fixture = makeBoardFixture(); if (seedColumns.length) fixture.columns = [...fixture.columns, ...seedColumns];
+  fs.writeFileSync(boardFile, JSON.stringify(fixture, null, 2));
   let rest = null;
   try {
     if (columns) { const m = await migrate({ boardFile, execUrl: exec.baseUrl, dsid, apply: true }); assert.equal(m.code, 0, `precondition: the migration entry point applies (exit ${m.code}): ${m.out.slice(0, 300)}`); }
@@ -343,17 +347,23 @@ async function oddColumns(base, tag, items) {
   return { statuses: out, listStatus: list.status, list: (list.body ?? []).map((c) => JSON.stringify({ id: c.id, order: c.order, name: String(c.name).replace(tag, '<tag>') })).sort() };
 }
 
-test('C11 AN ID THE FILE ACCEPTS, THE GRAPH ACCEPTS: ids with a space, a slash, a hash, a question mark, non-ASCII or angle brackets answer the same on unit on and unit off, and read back whole', { skip: SKIP, timeout: 300000 }, async () => {
+test('C11 AN ODD ID IS REFUSED AT THE DOOR THE SAME WAY ON BOTH PATHS, AND ONE ALREADY SAVED READS BACK WHOLE ON BOTH: ids with a space, a slash, a hash, a question mark, non-ASCII, angle brackets or a quote (changed on purpose by #2529: new ids are plain tokens; legacy ones must keep working)', { skip: SKIP, timeout: 300000 }, async () => {
   const tag = ALNUM(); const ids = [['space', 'has space'], ['slash', 'a/b'], ['hash', 'x#y'], ['query', 'a?b'], ['unicode', 'ünï-çøl'], ['angle', '<tag>'], ['quote', 'say"hi"']];
   const items = ids.map(([label, id]) => [label, { id: `${tag}${id}` }]);
+  // 1. The door: both paths refuse every one of these as a NEW id, with the same status.
   const off = await serve({ columns: false }, ({ base }) => oddColumns(base, tag, items), 'c1k-odd-off');
-  assert.ok(off.statuses.every(([, s]) => s === 201), `CONTROL: the file path accepts every one of these ids today (${JSON.stringify(off.statuses)})`);
-  assert.equal(off.list.filter((x) => x.includes(tag)).length, ids.length, 'CONTROL: and lists every one of them');
+  assert.ok(off.statuses.every(([, s]) => s === 400), `CONTROL: the file path refuses every one of these as a new id (${JSON.stringify(off.statuses)})`);
   await serve({ columns: true }, async ({ base }) => {
     const on = await oddColumns(base, tag, items);
-    assert.deepEqual(on.statuses, off.statuses, 'every create answers the same status as the file path (a 500 here is a column the file would have taken)');
-    assert.deepEqual(on.list, off.list, 'and the list is the same set');
+    assert.deepEqual(on.statuses, off.statuses, 'every create answers the same status as the file path');
   }, 'c1k-odd-on');
+  // 2. Legacy: the same ids already SAVED in the board file read back whole, and the same, on both paths.
+  const seedColumns = ids.map(([label, id], i) => ({ id: `${tag}${id}`, name: `${tag} ${label}`, order: 50 + i }));
+  const listOf = (base) => api(base, 'GET', '/api/columns').then((l) => (l.body ?? []).filter((c) => String(c.id).startsWith(tag)).map((c) => JSON.stringify({ id: c.id, name: c.name })).sort());
+  const seededOff = await serve({ columns: false, seedColumns }, ({ base }) => listOf(base), 'c1k-odd-seed-off');
+  assert.equal(seededOff.length, ids.length, `CONTROL: the file path lists every saved odd id (${seededOff.length} of ${ids.length})`);
+  const seededOn = await serve({ columns: true, seedColumns }, ({ base }) => listOf(base), 'c1k-odd-seed-on');
+  assert.deepEqual(seededOn, seededOff, 'the graph path lists the same saved odd ids, read back whole');
 });
 
 test('C12 AN ORDER THE FILE ACCEPTS, THE GRAPH ACCEPTS: fractional, negative, zero and large orders answer the same and read back as the number that was sent', { skip: SKIP, timeout: 300000 }, async () => {
@@ -606,10 +616,11 @@ test('C20 A DELETE THAT MOVES A CARD, LEFT UNKNOWN: the column is gone and the c
 });
 
 test('C21 ONE IRI RULE FOR A COLUMN: a column whose id needs encoding (space, slash), a card moved into it, and graph_query JOINS them: the card is found through its column node, and per-column counts include it (#1639 review, 08:21Z on 3ba32dc)', { skip: SKIP, timeout: 300000 }, async () => {
-  await serve({ columns: true, cards: true }, async ({ base, exec }) => {
-    const tag = ALNUM();
-    for (const [label, rawId] of [['space', `${tag} has space`], ['slash', `${tag}a/b`]]) {
-      assert.equal((await api(base, 'POST', '/api/columns', { id: rawId, name: `${tag} ${label}`, order: 20 })).status, 201, `precondition (${label}): the column is created`);
+  // #2529 — the odd-id columns are SAVED in the board file (a legacy board): the REST door now refuses them as new ids.
+  const tag = ALNUM(); const odd = [['space', `${tag} has space`], ['slash', `${tag}a/b`]];
+  await serve({ columns: true, cards: true, seedColumns: odd.map(([label, id], i) => ({ id, name: `${tag} ${label}`, order: 20 + i })) }, async ({ base, exec }) => {
+    for (const [label, rawId] of odd) {
+      assert.ok(((await api(base, 'GET', '/api/columns')).body ?? []).some((c) => c.id === rawId), `precondition (${label}): the saved column is listed`);
       const card = (await api(base, 'POST', '/api/cards', { title: `${tag} in ${label}`, description: 'x', createdBy: 'ada', column: rawId })).body;
       assert.ok(card?.id, `precondition (${label}): a card is created in it`);
       assert.equal((await api(base, 'GET', `/api/cards/${card.id}`)).body?.column, rawId, `precondition (${label}): the card reads back in the column by its plain id`);
@@ -626,9 +637,10 @@ test('C21 ONE IRI RULE FOR A COLUMN: a column whose id needs encoding (space, sl
 });
 
 test('C22 THE READY VERDICT NAMES THE COLUMN BY ITS ID: a card in a column whose id needs encoding is reported by GET /api/ready with the plain id, not the IRI`s percent-encoded tail, and a card blocked by it stays blocked (probe on 9af4935, 08:32Z)', { skip: SKIP, timeout: 300000 }, async () => {
-  await serve({ columns: true, cards: true }, async ({ base }) => {
-    const tag = ALNUM(); const colId = `${tag}wip/done`;
-    assert.equal((await api(base, 'POST', '/api/columns', { id: colId, name: `${tag} WIP done`, order: 21 })).status, 201, 'precondition: the column is created');
+  // #2529 — the odd-id column is SAVED in the board file (a legacy board): the REST door now refuses it as a new id.
+  const tag = ALNUM(); const colId = `${tag}wip/done`;
+  await serve({ columns: true, cards: true, seedColumns: [{ id: colId, name: `${tag} WIP done`, order: 21 }] }, async ({ base }) => {
+    assert.ok(((await api(base, 'GET', '/api/columns')).body ?? []).some((c) => c.id === colId), 'precondition: the saved column is listed');
     const blocker = (await api(base, 'POST', '/api/cards', { title: `${tag} blocker`, description: 'x', createdBy: 'ada', column: colId })).body;
     const blocked = (await api(base, 'POST', '/api/cards', { title: `${tag} blocked`, description: 'x', createdBy: 'ada', column: 'backlog' })).body;
     assert.ok(blocker?.shortId && blocked?.shortId, 'precondition: two cards are created');

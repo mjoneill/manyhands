@@ -499,9 +499,9 @@ function validAgentAliases(list, seat, data) {
  * `<` is escaped because a name containing `</script>` would otherwise close the
  * tag and turn a roster entry into markup.
  */
-const rosterScript = () => `<script>globalThis.__SCRUM_ROSTER__=${
+const rosterScript = () => `globalThis.__SCRUM_ROSTER__=${
   JSON.stringify(currentRoster()).replace(/</g, '\\u003c')
-};</script>`;
+};`;
 
 // #1510 — an open tab never learns the UI was redeployed, so the owner tested the OLD
 // page (#1509: "those play bars were not present on my first view, but appear now").
@@ -528,7 +528,7 @@ const DEPLOY_WATCH_MS = Number(process.env.SCRUM_DEPLOY_WATCH_MS) > 0 ? Number(p
 // handed to String.replace and a dollar sequence in a replacement means something else.
 // #2325 — a hidden tab skips the poll; the visibilitychange listener checks the moment it is shown,
 // so a hidden skip loses nothing.
-const deployWatchScript = () => `<script>(function(){
+const deployWatchScript = () => `(function(){
 var LOADED=${JSON.stringify(deployedSha())};
 if(!LOADED)return;
 var shown=false;
@@ -557,7 +557,7 @@ function check(){
 }
 setInterval(check,${DEPLOY_WATCH_MS});
 document.addEventListener('visibilitychange',function(){if(!document.hidden)check();});
-})();</script>`;
+})();`;
 
 // #119 — autonomous room. On a new commons post, fire a best-effort notify
 // to the MCP server, which emits a Channels notification to live sessions.
@@ -5752,6 +5752,25 @@ function reconcilePromptGrants(data, node, now) {
   return promptGrantWarning(c, node['scrum:toolGrant'] || []);
 }
 const withWarning = (wire, warning) => (warning ? { ...wire, warning } : wire);
+// #2529 — a seat's name and emoji are shown on every page, so they are text, never
+// markup: refuse the characters that open a tag or close an attribute. A refusal
+// names the field; nothing is stored. Pages also encode at render, so an old
+// record holding these still shows as text (the two defences are tested apart).
+const SHOWN_TEXT_FORBIDDEN = /[<>"`]/;
+function shownTextError(field, v, max) {
+  if (v == null) return null;
+  if (typeof v !== 'string') return `${field} must be a string`;
+  if (SHOWN_TEXT_FORBIDDEN.test(v)) return `${field} may not contain < > " or \` — it is shown on every page as text`;
+  if (v.length > max) return `${field} exceeds ${max} characters`;
+  return null;
+}
+// #2529 — sampling can arrive inside an inline model spec too, not only as the
+// top-level field, and Settings renders whatever is stored. Same check, both doors.
+function modelSpecSamplingError(model) {
+  if (!model || typeof model !== 'object' || model.sampling === undefined || model.sampling === null) return null;
+  const err = samplingError(model.sampling);
+  return err ? `model.${err}` : null;
+}
 async function handleCreateAgent(req, res) {
   try {
     const body = JSON.parse(await readBody(req));
@@ -5766,6 +5785,7 @@ async function handleCreateAgent(req, res) {
     const model = body.model && typeof body.model === 'object' ? body.model : null;
     if (!modelKey && (!model || typeof model.model !== 'string' || !model.model || typeof model.protocol !== 'string')) return sendJSON(res, 400, { error: 'modelKey (a registered scrum:Model) or model {model, protocol, baseUrl?, apiKeyRef?, sampling?} is required. NEVER a key: apiKeyRef names an env var.' });
     if (model && Object.keys(model).some((k) => /key|token|secret/i.test(k) && k !== 'apiKeyRef')) return sendJSON(res, 400, { error: 'a model spec must not carry a key — this document is snapshotted on every write. Use apiKeyRef (an env var NAME).' });
+    { const err = shownTextError('name', body.name, 80) || shownTextError('emoji', body.emoji, 16) || modelSpecSamplingError(model); if (err) return sendJSON(res, 400, { error: err }); }   // #2529
     if (model && model.headers !== undefined) {
       const parsed = parseModelHeaders(model.headers);
       if (parsed.error) return sendJSON(res, 400, { error: parsed.error });
@@ -5952,6 +5972,7 @@ async function handlePatchAgent(req, res, seat) {
     if (body.contextPolicy != null && !AGENT_CONTEXT_POLICIES.has(body.contextPolicy)) return sendJSON(res, 400, { error: 'contextPolicy must be artifact-only or thread' });
     if (body.prompt !== undefined) return sendJSON(res, 400, { error: 'the prompt is not a field of the agent — POST /api/agents/:seat/prompt mints a new VERSION; overwriting would lose which prompt wrote which post' });
     if (body.sampling !== undefined && body.sampling !== null) { const err = samplingError(body.sampling); if (err) return sendJSON(res, 400, { error: err }); }
+    { const err = shownTextError('name', body.name, 80) || shownTextError('emoji', body.emoji, 16) || modelSpecSamplingError(body.model); if (err) return sendJSON(res, 400, { error: err }); }   // #2529
     if (body.model && typeof body.model === 'object' && typeof body.model.model === 'string' && body.model.headers !== undefined) {
       const parsed = parseModelHeaders(body.model.headers);
       if (parsed.error) return sendJSON(res, 400, { error: parsed.error });
@@ -14307,6 +14328,7 @@ async function handleCreateColumn(req, res) {
     }
     const verr = validateColumnFields(body); // #299 — same shape rules as PATCH
     if (verr) return sendJSON(res, 400, { error: verr });
+    if (body.id !== undefined && (typeof body.id !== 'string' || !COLUMN_ID_RE.test(body.id))) return sendJSON(res, 400, { error: 'id must be 1–64 letters, digits, - or _' });   // #2529
     const created = await withWriteLock(async () => {
       const data = readBoard();
       const id = body.id || ('col-' + Math.random().toString(36).slice(2, 10) + '-' + Math.random().toString(36).slice(2, 7));
@@ -14340,6 +14362,11 @@ function validateColumnFields(body) {
   if (body.order !== undefined && typeof body.order !== 'number') return 'order must be a number';
   return null;
 }
+// #2529 — a NEW column id is written into element ids and attributes on the board
+// page, so it is a plain token: letters, digits, - and _. Checked when an id is
+// CREATED, never when one is read or renamed: a column already saved with an odd id
+// on someone's board keeps showing, taking cards and taking name edits.
+const COLUMN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 async function handleUpdateColumn(req, res, columnId) {
   try {
@@ -17158,6 +17185,34 @@ function handleLoad(req, res) {
 /**
  * Serve a static file from the project directory
  */
+// #2529 — THE PAGE POLICY. A page may run only the scripts the server knows it
+// wrote: the inline blocks of the file ON DISK (read before anything is
+// inserted) and the three scripts injected below, each hashed where it is built.
+// The final HTML is never scanned for scripts to approve: a block that got in by
+// mistake (a broken escape) must stay blocked, not be added to the allowlist.
+const scriptHash = (body) => `'sha256-${crypto.createHash('sha256').update(body, 'utf8').digest('base64')}'`;
+const INLINE_SCRIPT_RE = /<script(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script\s*>/gi;
+const onDiskScriptHashes = new Map(); // realPath -> { mtimeMs, size, hashes }
+function fileScriptHashes(realPath, html) {
+  const st = fs.statSync(realPath);
+  const hit = onDiskScriptHashes.get(realPath);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.hashes;
+  const hashes = [...html.matchAll(INLINE_SCRIPT_RE)].map((m) => scriptHash(m[1]));
+  onDiskScriptHashes.set(realPath, { mtimeMs: st.mtimeMs, size: st.size, hashes });
+  return hashes;
+}
+function pagePolicy(scriptHashes) {
+  return [
+    `script-src 'self' ${[...new Set(scriptHashes)].join(' ')}`.trim(),
+    "connect-src 'self'",
+    "img-src 'self' data: blob:",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ].join('; ');
+}
+
 function serveStaticFile(req, res) {
   let urlPath = req.url.split('?')[0]; // strip query string
   if (urlPath === '/') urlPath = '/index.html';
@@ -17225,6 +17280,7 @@ function serveStaticFile(req, res) {
 
   try {
     let content = fs.readFileSync(realPath);
+    let policy = null; // #2529 — set for every HTML page, below
 
     // Inline the roster into HTML so the page has it before first paint. Done
     // here rather than in each page so a new page can never forget to ask.
@@ -17236,8 +17292,10 @@ function serveStaticFile(req, res) {
       // #1607 — whether the commit-ordered feed is served here, told to the page BEFORE it asks for anything: the board
       // page's conversation poll uses `afterCommit=tip` only when this is true, so a board without the unit never sends an
       // afterCommit request (which it would refuse with a 400 the browser logs as an error).
-      const commitFeed = `<script>window.__SCRUM_COMMIT_FEED__=${ANNOUNCE_EXECUTOR ? 'true' : 'false'};</script>`;
-      const injected = `${rosterScript()}${deployWatchScript()}${commitFeed}`;
+      const commitFeed = `window.__SCRUM_COMMIT_FEED__=${ANNOUNCE_EXECUTOR ? 'true' : 'false'};`;
+      const bodies = [rosterScript(), deployWatchScript(), commitFeed];
+      const injected = bodies.map((b) => `<script>${b}</script>`).join('');
+      policy = pagePolicy([...fileScriptHashes(realPath, html), ...bodies.map(scriptHash)]);
       content = Buffer.from(
         html.includes(marker) ? html.replace(marker, () => `${injected}${marker}`) : injected + html,
         'utf8',
@@ -17247,6 +17305,7 @@ function serveStaticFile(req, res) {
     res.writeHead(200, {
       'Content-Type': contentType,
       'Content-Length': content.length,
+      ...(policy ? { 'Content-Security-Policy': policy } : {}),
     });
     res.end(content);
   } catch (e) {
