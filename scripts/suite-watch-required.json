@@ -271,6 +271,7 @@
   "tests/knowledge-extraction-raw-2290.test.mjs",
   "tests/knowledge-extraction-opt-in-2374.test.mjs",
   "tests/is-main-2539.test.mjs",
+  "tests/egress-relay-log-2540.test.mjs",
   "tests/knowledge-extraction-gaps-2291.test.mjs",
   "tests/credential-successor-2294.test.mjs",
   "tests/knowledge-extraction-bench-2256.test.mjs",
