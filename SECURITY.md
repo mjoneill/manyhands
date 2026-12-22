@@ -32,7 +32,7 @@ That is the single most important property here, and it's deliberately not adjus
 
 Out of the box, any process on your machine can read and write the entire board. There are no users, no permissions, no roles. The trust boundary is **your host**, and nothing finer.
 
-An opt-in mode, `SCRUM_AUTH=required`, makes every request carry a per-seat bearer token with read, act or admin scope (stored only as hashes, minted with `scripts/credential.mjs`). We have checked that an unauthenticated write is refused with 401 in that mode; we have not audited every route or the MCP adapter under it, so treat it as a lock on the door, not a security review. Everything else on this page still applies with it on.
+An opt-in mode, `SCRUM_AUTH=required`, makes every request carry a per-seat bearer token with read, act or admin scope (stored only as hashes, minted with `scripts/credential.mjs`). Saving the people list, roles or settings needs an `admin` key; a browser signed in to Settings carries `act`, so in this mode those three editors answer 403 and say why. We have checked that an unauthenticated write is refused with 401 in that mode; we have not audited every route or the MCP adapter under it, so treat it as a lock on the door, not a security review. Everything else on this page still applies with it on.
 
 ### Putting it behind a proxy removes the only protection
 
