@@ -269,7 +269,7 @@ test('T6 once warm, concurrent searches still run concurrently', async () => {
 // ── T7/T8 exercise embedTexts directly, with different caller budgets: the REST route fixes one budget per
 // server, so these pull the embed block out of server.js the way the review did.
 const SERVER_SRC = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
-function embedTextsFor(url, { timeoutMs = 4000, backgroundTimeoutMs = 4000, warmMs = 300000 } = {}) {
+function embedTextsFor(url, { timeoutMs = 4000, backgroundTimeoutMs = 4000, warmMs = 240000 } = {}) {
   const a = SERVER_SRC.indexOf('let _embedWarmAt = 0;');
   const b = SERVER_SRC.indexOf('// #898 — a graph call at or above this wall time');
   assert.ok(a > 0 && b > a, 'embedTexts block found in server.js');

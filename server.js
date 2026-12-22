@@ -1734,10 +1734,10 @@ const SEARCH_EMBED_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_TIME
 // #2538 — a caller whose budget runs out must not cancel the model load underneath it: the OLLAMA request keeps
 // running in the background until this deadline (the slowest load measured was 87.5 s).
 const SEARCH_EMBED_BACKGROUND_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_BACKGROUND_TIMEOUT_MS', 240000)));
-// #2538 — how long after a successful embed the model is assumed to still be loaded. Ollama unloads after its
-// keep-alive (5 minutes by default) of quiet; past this spell the embedder is treated as cold again, so the next
-// burst goes through one leader rather than every caller starting a load.
-const SEARCH_EMBED_WARM_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_WARM_MS', 300000)));
+// #2538 — how long after a successful embed the model is assumed to still be loaded. Ollama's keep-alive default
+// is 5 minutes; this default is a little shorter (4 minutes) so the next burst after an unload goes through one
+// leader again rather than every caller starting a load.
+const SEARCH_EMBED_WARM_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_WARM_MS', 240000)));
 let _searchModule = null;
 async function loadSearchModule() {
   if (!_searchModule) _searchModule = await import('./core/semantic-search.mjs');
