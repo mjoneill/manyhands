@@ -316,3 +316,16 @@ test('#2568 O6 a version check that FAILS does not confirm the copy: after an ho
   assert.equal(r.available, true, 'still answered from the copy');
   assert.equal(r.copyAt, '2026-12-22T12:00:00.000Z', 'but an hour of failed checks is out of date');
 });
+
+test('#2568 V1 with a copy in hand, a version check slower than the post\'s limit still leaves the post answered (real clock, 50 ms embedder)', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  let checkMs = 0;
+  const e = createRecallEngine({ readConfig: () => ({ ...CFG, deadlineMs: 1000 }), queryClaims: async () => [row('kiwi', 'SK')],
+    claimsVersion: async () => { if (checkMs) await sleep(checkMs); return 'v1'; },
+    embed: slowEmbed, model: 'fake', indexFile: path.join(d, 'i.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+  assert.equal((await e.recall(TEXT)).available, true, 'precondition: a copy is kept');
+  checkMs = 1500;
+  const r = await e.recall(TEXT);
+  assert.equal(r.available, true, `answered from the copy, unconfirmed (${JSON.stringify(r).slice(0, 160)})`);
+  await sleep(1600);
+});

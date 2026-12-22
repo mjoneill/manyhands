@@ -213,7 +213,10 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
   async function claimRows(left) {
     if (!claimsVersion) return within(readRows(null), left());
     let version;
-    try { version = await within(claimsVersion(), left()); } catch (e) { version = undefined; log(`[#2568] the claims version could not be read: ${e?.message ?? e}`); }
+    // with a copy in hand the check gets a FIFTH of what is left, so a slow database can't spend the post's whole limit on
+    // it (a late check leaves the copy unconfirmed); with no copy, the claims must be read anyway, so it may take its time
+    const checkMs = kept ? Math.floor(left() / 5) : left();
+    try { version = await within(claimsVersion(), checkMs); } catch (e) { version = undefined; log(`[#2568] the claims version could not be read: ${e?.message ?? e}`); }
     if (version === LATE) version = undefined;
     if (!kept) return within(readRows(version ?? null), left());
     if (version === undefined) return kept.rows;   // could not check: the copy, unconfirmed (its age keeps running)
