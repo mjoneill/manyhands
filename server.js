@@ -153,6 +153,7 @@ import { setCursorsDataDir, setCursorsOwnedFile, cursorsPath, loadCursors, CURSO
 import { lanePageFromHistory } from './core/history-lane.mjs';   // #1762 S4 — the proven lane log half past F   // #1762 S4 — the relocated lane state
 import { configureIdentities, usingDefaultRoster, canonicalKey, spellingsOf } from './core/identity.mjs';
 import { hostAllowed, parseAllowedHosts, refuseHost } from './core/host-guard.mjs';
+import { fromOtherSite, refuseBrowser } from './core/browser-guard.mjs';
 import { createSessionReader, cookieValue, originAllowed, updateStore as updateSessionStore, redeemCode, addSession, endSession, findSession, listSessions, readSessionEvents, appendSessionEvent, isHumanSeat, sessionCookie, clearedCookie, HONEST_LIMIT } from './core/browser-sessions.mjs';   // #1906
 import { agentConstraints, unseenLayers } from './core/agent-constraints.mjs';   // #1350
 import { assembleMemories } from './core/memory-assemble.mjs';   // #1406
@@ -17209,6 +17210,9 @@ function handleRequest(req, res) {
   if (!hostAllowed(req.headers.host, { port: BOUND_PORT, extra: ALLOWED_HOSTS })) {
     return refuseHost(res, req.headers.host);
   }
+  // #2527 — a request a page on ANOTHER site sent (a correct Host, so the guard above passes it) is refused here, before
+  // its body is read. The board's own pages are same-origin, and a link from elsewhere is a navigation, which still opens.
+  if (fromOtherSite(req)) { req.resume(); return refuseBrowser(res); }
 
   const method = req.method.toUpperCase();
   const urlPath = req.url.split('?')[0];

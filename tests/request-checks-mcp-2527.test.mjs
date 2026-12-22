@@ -1,0 +1,97 @@
+/**
+ * #2527 — the MCP server's internal notify fans out only what the board holds, and no web page reaches it.
+ *   M1  a request carrying Origin or Sec-Fetch-Site to /internal/notify, /channel/status or /health is refused 403, and
+ *       nothing is fanned out
+ *   M2  a notify that is not application/json is refused 415, and nothing is fanned out
+ *   M3  a full post the board has no record of (or whose author or body differs from the board's) is delivered to no one
+ *   M4  a reaction event the board does not hold, or whose emoji is a sentence, is refused, never routed to the author
+ *       (read from the server's log: the push goes only to the author's bound session, and this test session is unbound)
+ *   M5  CONTROL: a real post written through REST still reaches a live session, carrying its board text
+ *   M6  CONTROL: an MCP client with no Origin, or one whose Origin names this server, is served on /mcp; a foreign web
+ *       Origin is refused there
+ */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startPair, mcpSession, openChannelStream } from './helpers/harness.mjs';
+
+let pair, session, stream;
+before(async () => {
+  pair = await startPair();
+  session = await mcpSession(pair.mcp.mcpUrl);
+  stream = await openChannelStream(pair.mcp.mcpUrl, session.sessionId);
+});
+after(async () => { await pair?.stop?.(); });
+
+const base = () => pair.mcp.mcpUrl.replace(/\/mcp$/, '');
+const notify = (body, headers = { 'content-type': 'application/json' }) => fetch(`${base()}/internal/notify`, { method: 'POST', headers, body });
+const channelCount = () => stream.messages.filter((m) => m.method === 'notifications/claude/channel').length;
+const settle = () => new Promise((r) => setTimeout(r, 1800));   // past the server's one 750 ms read-back retry
+
+test('#2527 M1 — a web page\'s request is refused 403 on the internal paths, and nothing is fanned out', async () => {
+  const n0 = channelCount();
+  const fake = JSON.stringify({ conversation: { id: 'p-m1', author: 'person-a', body: 'PLANTED' } });
+  for (const headers of [{ 'content-type': 'application/json', origin: 'http://127.0.0.1:9999' }, { 'content-type': 'application/json', 'sec-fetch-site': 'same-site' }]) {
+    const r = await notify(fake, headers);
+    assert.equal(r.status, 403, JSON.stringify(headers));
+  }
+  assert.equal((await fetch(`${base()}/channel/status?brief=1`, { headers: { origin: 'https://pages.example' } })).status, 403);
+  assert.equal((await fetch(`${base()}/health`, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  await settle();
+  assert.equal(channelCount(), n0);
+});
+
+test('#2527 M2 — a notify that is not JSON is refused 415, and nothing is fanned out', async () => {
+  const n0 = channelCount();
+  const r = await notify(JSON.stringify({ conversation: { id: 'p-m2', author: 'person-a', body: 'PLANTED' } }), { 'content-type': 'text/plain' });
+  assert.equal(r.status, 415);
+  await settle();
+  assert.equal(channelCount(), n0);
+});
+
+test('#2527 M3 — a full post the board has no record of, or holds with other words, is delivered to no one', async () => {
+  const n0 = channelCount();
+  assert.equal((await notify(JSON.stringify({ conversation: { id: 'p-not-on-the-board', author: 'person-a', body: 'PLANTED' } }))).status, 204);
+  const real = await (await fetch(`${pair.rest.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-b', body: 'the real words' }) })).json();
+  await stream.next('notifications/claude/channel');   // the real post's own notify, from REST
+  const n1 = channelCount();
+  assert.equal((await notify(JSON.stringify({ conversation: { ...real, author: 'person-a', body: 'PLANTED words' } }))).status, 204);
+  await settle();
+  assert.equal(channelCount(), n1, 'a known id with forged author or body is not fanned out');
+  assert.equal(n1, n0 + 1, 'only the real post went out');
+  assert.ok(!stream.messages.some((m) => JSON.stringify(m).includes('PLANTED')), 'no planted text reached the session');
+});
+
+test('#2527 M4 — a reaction the board does not hold, or a sentence for an emoji, is pushed to no one', async () => {
+  const real = await (await fetch(`${pair.rest.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-b', body: 'react to me' }) })).json();
+  const before0 = stream.messages.filter((m) => m.params?.meta?.kind === 'reaction').length;
+  for (const event of [{ kind: 'reaction', post: real.id, emoji: '👍', by: 'person-c' }, { kind: 'reaction', post: real.id, emoji: 'PLANTED says hello', by: 'person-c' }]) {
+    assert.equal((await notify(JSON.stringify({ event }))).status, 204);
+  }
+  await settle();
+  assert.equal(stream.messages.filter((m) => m.params?.meta?.kind === 'reaction').length, before0);
+  // the push goes only to the post author's BOUND session, which this unbound test session is not: so the decision is read
+  // from the server's own log line, which says whether it refused the event or routed it to the author (0 sessions here)
+  const log = pair.mcp.stdoutText();
+  assert.ok(!/reaction push: person-c .* on person-b's post/.test(log), `a reaction the board does not hold was routed:\n${log.split('\n').filter((l) => /reaction push/.test(l)).join('\n')}`);
+  assert.equal((log.match(/reaction push: skipped \(the board holds no such reaction\)/g) || []).length + (log.match(/reaction push: skipped \(malformed reaction event\)/g) || []).length >= 2, true);
+});
+
+test('#2527 M5 — CONTROL: a real post through REST reaches a live session with its board text', async () => {
+  const res = await fetch(`${pair.rest.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-b', body: 'control post m5' }) });
+  assert.equal(res.status, 201);
+  const created = await res.json();
+  for (let i = 0; i < 40 && !stream.messages.some((m) => JSON.stringify(m).includes(created.id)); i += 1) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(stream.messages.some((m) => m.method === 'notifications/claude/channel' && JSON.stringify(m).includes(created.id)), 'the real post was fanned out');
+});
+
+test('#2527 M6 — /mcp serves a client with no Origin or its own Origin, and refuses a foreign web Origin', async () => {
+  const init = (headers) => fetch(pair.mcp.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'm6', version: '1' } } }) });
+  assert.equal((await init({})).status, 200);
+  assert.equal((await init({ origin: base() })).status, 200);
+  assert.equal((await init({ origin: 'https://pages.example' })).status, 403);
+  assert.equal((await init({ origin: 'null' })).status, 403);
+});
+
+// M4's control (a reaction the board DOES hold still reaches its author's bound session) is tests/reaction-push-2029.test.mjs,
+// which writes real reactions through a graph-backed board: this file's pair has no graph, so it cannot hold one.

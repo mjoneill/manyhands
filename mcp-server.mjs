@@ -120,6 +120,7 @@ import { deliveryIdentity } from './core/cursor-service.mjs';
 import { createTokenRingEngine } from './core/token-ring-engine.mjs';
 import { residentSlotShadow } from './core/ring-shadow.mjs';   // #1513 — log-only
 import { hostAllowed, parseAllowedHosts, refuseHost } from './core/host-guard.mjs';
+import { foreignWebOrigin, fromAWebPage, refuseBrowser } from './core/browser-guard.mjs';
 import { appliedReadBackNotice } from './core/applied-read-back.mjs';   // #1868
 
 // #359 — timestamp every log line. The 2026-07-09 empty-response incident could
@@ -2722,6 +2723,20 @@ const isTendingOffer = (conversation) => conversation?.tending === true   // #16
 // tombstone, an id that names no post, or a talk that cannot be read delivers to NO ONE: never a fall-back to everyone.
 // Logs name the id and the reason, never the text.
 const isIdOnlyHint = (c) => !!c && typeof c.id === 'string' && !('body' in c) && !('author' in c);
+/** #2527 — null when the board holds this post with this author and body; otherwise why not. One retry for a post just written. */
+async function boardDisagrees(c) {
+  if (typeof c?.id !== 'string' || !c.id) return 'no post id';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let p = null;
+    try { p = await apiCall('GET', `/api/conversations/${encodeURIComponent(c.id)}`); } catch { p = null; }
+    if (p && typeof p.author === 'string') {
+      if (p.redacted === true) return 'redacted';
+      return p.author === c.author && p.body === c.body ? null : 'the board holds this post with another author or body';
+    }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 750));
+  }
+  return 'the board holds no such post';
+}
 async function routeHint(id) {
   let p;
   try { p = await apiCall('GET', `/api/conversations/${encodeURIComponent(id)}`); } catch { return { skip: 'the post could not be read' }; }
@@ -2762,12 +2777,18 @@ async function routeReaction(ev) {
   const emoji = typeof ev?.emoji === 'string' ? ev.emoji : '';
   const by = typeof ev?.by === 'string' ? ev.by : '';
   if (!post || !emoji || !by) return { skip: 'malformed reaction event' };
+  // #2527 — an emoji is short and pictographic; a sentence is not an emoji, and `by` is a seat key, not prose
+  if (emoji.length > 16 || !/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(emoji) || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(by)) return { skip: 'malformed reaction event' };
   const r = await routeHint(post);
   if (!r.route) return { skip: r.skip };
   const author = r.route.author;
   if (author === by) return { skip: 'a reaction on your own post' };
   let body = '';
-  try { body = (await apiCall('GET', `/api/conversations/${encodeURIComponent(post)}`))?.body ?? ''; } catch { return { skip: 'the post could not be read' }; }
+  let held;
+  try { held = await apiCall('GET', `/api/conversations/${encodeURIComponent(post)}`); body = held?.body ?? ''; } catch { return { skip: 'the post could not be read' }; }
+  // #2527 — pushed only if the board holds this reaction: the event names one, the post's own record must show it
+  const live = Array.isArray(held?.reactions) && held.reactions.some((x) => x?.emoji === emoji && (Array.isArray(x.by) ? x.by : [x.by]).some((b) => String(b).toLowerCase() === by.toLowerCase()));
+  if (!live) return { skip: 'the board holds no such reaction' };
   const targets = [...transports.entries()].filter(([sid]) => (sessionMeta.get(sid)?.openStreamCount ?? 0) > 0
     && (seatRegistry.seatForSession(sid) ?? sessionMeta.get(sid)?.seat ?? null) === author);
   const notification = {
@@ -4005,6 +4026,10 @@ const httpServer = http.createServer(async (req, res) => {
   if (!hostAllowed(req.headers.host, { port: BOUND_PORT, extra: ALLOWED_HOSTS })) {
     return refuseHost(res, req.headers.host);
   }
+  // #2527 — a web page's request is refused before anything is read. No page talks to this server's own paths (the
+  // commons reads /channel/status through REST), so any browser header refuses them; /mcp refuses a foreign web Origin.
+  const mcpPath = req.url === '/mcp' || String(req.url).startsWith('/mcp?');
+  if (mcpPath ? foreignWebOrigin(req) : fromAWebPage(req)) { req.resume(); return refuseBrowser(res); }
   try {
     // Health endpoint — cheap probe so clients can distinguish "MCP is alive"
     // from "MCP is down/crashed" without trying a full handshake.
@@ -4186,6 +4211,8 @@ const httpServer = http.createServer(async (req, res) => {
     // leaves the host machine). Best-effort: always answer 204, and never let a
     // malformed notify disturb the caller (server.js does not read the body).
     if (req.url === '/internal/notify' && req.method === 'POST') {
+      // #2527 — JSON only: a page can send text/plain without a preflight, never application/json.
+      if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) { req.resume(); res.writeHead(415); return res.end('application/json only (#2527)'); }
       let raw;
       try {
         raw = await readCappedBody(req);
@@ -4208,6 +4235,11 @@ const httpServer = http.createServer(async (req, res) => {
           const r = await routeHint(target.id);
           if (!r.route) { console.log(`channel notify: hint ${JSON.stringify(target.id)} delivered to no one (${r.skip})`); res.writeHead(204); return res.end(); }
           target = r.route;
+        } else {
+          // #2527 — a full post is fanned out only as the BOARD holds it: its author and body must be the board's own, so
+          // a caller can never put words in a seat's mouth that the board has no record of.
+          const why = await boardDisagrees(target);
+          if (why) { console.log(`channel notify: post ${JSON.stringify(String(target.id).slice(0, 80))} delivered to no one (${why})`); res.writeHead(204); return res.end(); }
         }
         // #613 — read the declarations at the moment of use, for the one post
         // kind that consults them. Hourly, and it removes the "only the tick
