@@ -144,6 +144,22 @@
           "at": "2026-12-22T14:15:26.886Z"
         }
       }
+    },
+    {
+      "file": "tests/conversation-poll-2554.test.mjs",
+      "rows": [
+        "#2554 T1 — a held poll is not overlapped across ticks or a visibility wake; hidden pauses and visible catch-up at once"
+      ],
+      "cards": {
+        "#2554 T1 — a held poll is not overlapped across ticks or a visibility wake; hidden pauses and visible catch-up at once": 2554
+      },
+      "proven": {
+        "#2554 T1 — a held poll is not overlapped across ticks or a visibility wake; hidden pauses and visible catch-up at once": {
+          "red": "a26ea4c954ade2882ceeb904ae4956680387924d",
+          "green": "8ca8dbacd71b38422100c775449ba69f3c8f9365",
+          "at": "2026-12-22T16:01:42.651Z"
+        }
+      }
     }
   ]
 }
