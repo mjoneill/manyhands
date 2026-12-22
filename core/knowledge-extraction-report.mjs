@@ -16,6 +16,8 @@
 import { unreadLine } from './knowledge-unread-images.mjs';
 import { withheldReason } from './knowledge-extraction-withheld.mjs';
 import { conceptIri } from './knowledge-extraction.mjs';
+import { DEFAULT_TEACHING_AUDIENCE, VALID_FORMS, VISUAL_ITEMS_TEXT, teachingAudienceText } from './extract-command.mjs';
+import { provenanceLabel } from './extraction-card.mjs';
 
 const SHOWN = 5;
 const RS = 'https://scrumboard.local/ns#';
@@ -63,8 +65,19 @@ function byPredicate(published) {
   }).join(', ');
 }
 
-export function startBody({ url, modelKey, jobId, resumed = false }) {
-  return `🧪 extraction ${resumed ? 'resuming' : 'started'}: ${url}\nmodel ${modelKey} · job ${jobId}${resumed ? ' (from its last checkpoint: the model is not asked again)' : ''} (#1862)`;
+/** #2374 slice 2 — the mode as a reader should see it, and the provenance of an ask (never an invented command). */
+export function modeLabel(mode) {
+  if (mode === 'graph') return 'graph only, as asked';
+  if (mode === 'visual') return `teach plus ${VISUAL_ITEMS_TEXT}`;
+  if (mode === 'teach') return 'teach';
+  return String(mode ?? '');
+}
+export function startBody({ url, modelKey, jobId, resumed = false, mode = null, command = null, provenance = null }) {
+  const lines = [`🧪 extraction ${resumed ? 'resuming' : 'started'}: ${url}`, `model ${modelKey} · job ${jobId}${resumed ? ' (from its last checkpoint: the model is not asked again)' : ''} (#1862)`];
+  if (mode) lines.push(`mode: ${modeLabel(mode)}`);
+  if (command !== null && command !== undefined) lines.push(`typed command: ${command}`);
+  else if (provenance) lines.push(`requested via: ${provenanceLabel(provenance)}`);
+  return lines.join('\n');
 }
 
 const LINKS_SHOWN = 3;
@@ -151,7 +164,7 @@ export function readLine(chars, claims) {
   return Number.isInteger(chars) && chars >= 0 ? `read ${plural(chars, 'character').replace(/^\d+/, (n) => Number(n).toLocaleString('en-US'))}, ${k}` : `${k} (characters read: not recorded)`;
 }
 
-export function finishBody({ url, result, links = null, chars = null }) {
+export function finishBody({ url, result, links = null, chars = null, card = null, cardFailure = null, mode = null, command = null, provenance = null, visuals = false, reused = false, teachingAudience = DEFAULT_TEACHING_AUDIENCE }) {
   const published = Array.isArray(result?.published) ? result.published : [];
   const rejected = Array.isArray(result?.rejected) ? result.rejected : [];
   const outcome = result?.outcome ?? 'unknown';
@@ -202,6 +215,18 @@ export function finishBody({ url, result, links = null, chars = null }) {
     lines.push(`⚠️ the model's answer did not finish (${why}), so none of it was used. This is not "the source had nothing more to say".`);
   }
   lines.push(...linkLines(links, result?.runId ?? null));
+  if (reused) lines.push(`reused the successful run${result?.runId ? ` ${result.runId}` : ''}; no new fetch or extraction.`);
+  if (mode === 'graph') lines.push('graph only, as asked: no research card was created.');
+  else if (mode === 'teach' || mode === 'visual') {
+    const who = teachingAudienceText(teachingAudience);
+    lines.push(`teaching: concept-first teaching for ${who}${mode === 'visual' ? ` plus ${VISUAL_ITEMS_TEXT}` : ''}`);
+    if (visuals || mode === 'visual') lines.push(`requested visuals: ${VISUAL_ITEMS_TEXT}`);
+    if (card) lines.push(`research card: #${card.shortId} (Planned${card.replayed ? ', existing card reused' : ', created'})`);
+    else if (cardFailure) lines.push(`research card: not created (${cardFailure.reason})`);
+    else if (result?.outcome === 'failed') lines.push('research card: none (no card on a failed run)');
+  }
+  if (command !== null && command !== undefined) lines.push(`typed command: ${command}`);
+  else if (provenance) lines.push(`requested via: ${provenanceLabel(provenance)}`);
   if (result?.runId) {
     lines.push(`run ${result.runId}`);
     lines.push(`open it with graph_query: ${ofRunQuery(result.runId)}`);
@@ -221,7 +246,12 @@ export function failBody({ url, reason, retry = false, retryHow = null }) {
   return `❌ extraction failed: ${url}\n${reason}\n${retry ? pending : 'not retried until someone shares it again.'} (#1862)`;
 }
 
-const BODIES = { start: startBody, finish: finishBody, fail: failBody, links: linksBody, 'links-gave-up': linksGaveUpBody };
+/** #2374 slice 2 — one reply for a refused command or `--open`: the reason and the valid forms, nothing fetched or run. */
+export function noticeBody({ url = null, reason = 'not run', forms = VALID_FORMS }) {
+  return [`⚠️ extraction not started${url ? `: ${url}` : ''}`, reason, forms, '(#2374)'].join('\n');
+}
+
+const BODIES = { start: startBody, finish: finishBody, fail: failBody, links: linksBody, 'links-gave-up': linksGaveUpBody, notice: noticeBody };
 
 /** Wrap a `post(body)` so that reporting never fails a job: every outcome is RETURNED, nothing is thrown. */
 export function createAnnouncer({ post }) {

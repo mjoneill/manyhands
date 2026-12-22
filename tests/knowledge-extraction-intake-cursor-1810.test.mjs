@@ -272,6 +272,8 @@ test('#1810 R9k — lastReadAt is the moment the page was READ, not the end of t
   const posted = [];
   const stub = recordingFetch(async (url, init = {}) => {
     const u = String(url);
+    // #2374 slice 2: a successful teach run now asks POST /api/cards; this stub is the board, not the commons poster.
+    if (/\/api\/cards$/.test(u) && init.method === 'POST') { const b = JSON.parse(init.body); return json(201, { id: 'card-slow-1', shortId: 1, ...b, createRequestId: b.requestId }); }
     if (init.method === 'POST') { posted.push(JSON.parse(init.body)); return json(201, { id: `p-${posted.length}` }); }
     if (/[?&]afterCommit=tip/.test(u)) return json(400, { code: 'GRAPH_DISCOVERY_OFF' });
     if (/[?&]tail=1/.test(u)) return json(200, { conversations: [], nextAfterSeq: 'ps1.55555555-5555-4555-8555-555555555555.1' });

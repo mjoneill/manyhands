@@ -27,7 +27,12 @@
  * A link is extracted once. If its job FAILED, a sharer posts `/extract re-run <the link>` (the command, #2374), and the
  * next tick makes one fresh attempt (job id `.r1`, then `.r2`, at most 3) whose summary names the failed run (#1841).
  * A PARTIAL job is re-run the same way, ONCE: that re-run closes the chain whatever it ends, failed included (#1900).
- * A link whose job COMPLETED is never re-run.
+ * A link whose job COMPLETED is never re-run. #2374 slice 2: `/extract` and 📚 default to teach (a Planned research card
+ * asking for concept-first teaching for the configured audience, default "the board's owner"); `--teach` is the same,
+ * `--visual` adds the configured visual items (diagrams, timelines and concept maps), `--graph` extracts only (graph only,
+ * as asked), and `--open` is refused as not available yet. Flags may come before or after the link and on a re-run. Card
+ * work is idempotent by the original source job id and survives restarts/retries, with a bounded retry count; a permanent
+ * 4xx refusal drops it and says so in the one result post.
  *
  * Environment (names, no values):
  *   OPENROUTER_API_KEY            the key, from the Keychain via the plist      (required, checked FIRST)
@@ -53,12 +58,15 @@
  *   SCRUM_EXTRACT_ALLOW_HTTP_SOURCES=1     accept http:// links too          (tests on loopback only; never set in production)
  *   SCRUM_EXTRACT_ALLOW_PRIVATE_SOURCES=1  accept loopback/private hosts     (tests on loopback only; never set in production)
  *   SCRUM_EXTRACT_REPORTS=0       do NOT post run reports to the commons (#1862; default: a start and an end post per run)
+ *   SCRUM_EXTRACT_TEACHING_AUDIENCE  who concept-first teaching is for, named in the research card, valid-forms reply and
+ *                                 result post (default: the board's owner). Never printed in an error.
  */
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor, extractorRegistry, DEFAULT_PROMPT } from '../core/knowledge-extraction.mjs';
 import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord } from '../core/knowledge-extraction-adapters.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
+import { DEFAULT_TEACHING_AUDIENCE, teachingAudienceText } from '../core/extract-command.mjs';
 import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
 import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
@@ -89,6 +97,9 @@ const PROMPT = process.env.SCRUM_EXTRACT_PROMPT || DEFAULT_PROMPT;
 const ALLOW_HTTP = process.env.SCRUM_EXTRACT_ALLOW_HTTP_SOURCES === '1';
 const ALLOW_PRIVATE = process.env.SCRUM_EXTRACT_ALLOW_PRIVATE_SOURCES === '1';
 const SHARERS = new Set(need('SCRUM_EXTRACT_SHARERS', 'Comma-separated authors whose shared links become jobs (the owner\'s key). Nothing runs for nobody.').split(',').map((x) => x.trim()).filter(Boolean));
+const TEACHING_AUDIENCE = process.env.SCRUM_EXTRACT_TEACHING_AUDIENCE === undefined
+  ? DEFAULT_TEACHING_AUDIENCE
+  : teachingAudienceText(process.env.SCRUM_EXTRACT_TEACHING_AUDIENCE);
 
 let token;
 try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch (e) { console.error(`extract-once: SCRUM_SEAT_TOKEN_FILE unreadable (${e.code || 'error'})`); process.exit(2); }
@@ -131,7 +142,7 @@ async function main() {
   // #1852 — link each run that publishes, with the same graph client, token and actor it was published with. What it
   // proposed (or why it could not) is on the job's entry in the JSON line below and in the run's finish post.
   const link = createRunLinker({ graphClient, boardUrl: BOARD, token, actor: ACTOR });
-  const intake = createIntake({ boardUrl: BOARD, token, stateFile: STATE_FILE, sourcesDir: SOURCES_DIR, fetchSource, extractor, modelKey: MODEL_KEY, prompt: PROMPT, sharers: SHARERS, allowHttp: ALLOW_HTTP, link, ...(report ? { report } : {}) });
+  const intake = createIntake({ boardUrl: BOARD, token, stateFile: STATE_FILE, sourcesDir: SOURCES_DIR, fetchSource, extractor, modelKey: MODEL_KEY, prompt: PROMPT, sharers: SHARERS, allowHttp: ALLOW_HTTP, link, teachingAudience: TEACHING_AUDIENCE, ...(report ? { report } : {}) });
   // #2396 item 6: `--resume <jobId>` resumes ONE named job from its checkpoint, with no model call, instead of a tick
   const at = process.argv.indexOf('--resume');
   if (at !== -1) {

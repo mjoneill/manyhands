@@ -26,6 +26,13 @@
  * The bytes a source fetched are kept on disk under `sourcesDir` (pointer + hash: the graph never holds them), and
  * the Source carries `prov:wasDerivedFrom` the FIRST post that shared it. A URL whose fetch fails is a failed job for
  * this tick, recorded with its reason and not retried until someone shares it again.
+ *
+ * #2374 slice 2: `/extract` and 📚 default to teach, `--visual` adds the configured visuals, `--graph` extracts
+ * without a card, and unknown/conflicting flags or `--open` get one valid-forms reply with no fetch/run. A successful
+ * teach/visual run creates one Planned research card for the configured teaching audience (default "the board's owner")
+ * via POST /api/cards with a requestId derived from the original source jobIdFor(url); pending card work (a failed/lost
+ * create reply) is persisted and retried a bounded number of times without re-extraction, while a permanent 4xx drops
+ * it and still posts the one result naming why; the card receipt is part of the one result post.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -33,7 +40,10 @@ import path from 'node:path';
 import { ingestSource } from './knowledge-extraction.mjs';
 import { hollowReason, HOLLOW_MIN_CHARS } from './knowledge-blocks.mjs';
 import { linkPublished, linkAgain, linkSummary } from './knowledge-linking-supply.mjs';
-import { EXTRACT_COMMAND, EXTRACT_HOW } from './extract-command.mjs';
+import { DEFAULT_TEACHING_AUDIENCE, EXTRACT_COMMAND, EXTRACT_HOW, parseExtractCommand, teachingAudienceText, validForms, VALID_FORMS, VISUAL_ITEMS } from './extract-command.mjs';
+import { cardRequestIdFor, researchCardPayload } from './extraction-card.mjs';
+
+export { parseExtractCommand, VALID_FORMS, cardRequestIdFor };
 
 export const NON_SOURCE_AUTHORS = Object.freeze(['board', 'system']);
 export const MAX_RESUME_ATTEMPTS = 3;
@@ -104,6 +114,8 @@ export const MAX_RERUNS = 3;
  */
 export const MAX_LINK_TRIES = 3;
 export const MAX_LINK_RETRIES_PER_TICK = 2;
+/** #2374 slice 2 — a research-card create is tried at most this many times, first try included, across restarts. */
+export const MAX_CARD_TRIES = 3;
 
 /**
  * Keep a fetched source on disk: its text as <hash>.txt (what the Source points at) and, for an HTML page, the raw page
@@ -122,10 +134,14 @@ export function keepSource({ sourcesDir, text, raw = null }) {
   return `file://${path.resolve(file)}`;
 }
 
-export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fetchSource, extractor, modelKey, prompt, sharers, limit = 200, allowHttp = false, fetchImpl = fetch, now = () => new Date().toISOString(), actor = 'extractor', log = (line) => process.stderr.write(`${line}\n`), report = null, link = null, minTextChars = HOLLOW_MIN_CHARS } = {}) {
+export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fetchSource, extractor, modelKey, prompt, sharers, limit = 200, allowHttp = false, fetchImpl = fetch, now = () => new Date().toISOString(), actor = 'extractor', log = (line) => process.stderr.write(`${line}\n`), report = null, link = null, minTextChars = HOLLOW_MIN_CHARS, teachingAudience = DEFAULT_TEACHING_AUDIENCE } = {}) {
   for (const [k, v] of Object.entries({ boardUrl, stateFile, sourcesDir, fetchSource, extractor, modelKey })) if (!v) throw new Error(`createIntake needs ${k}`);
   if (typeof prompt !== 'string') throw new Error('createIntake needs the prompt text');
   if (!(sharers instanceof Set) || sharers.size === 0) throw new Error('createIntake needs sharers: the configured set of authors whose links become jobs (the PO\'s ruling, 51192). Empty means nobody, so nothing would ever run; refusing to construct.');
+  // The configured teaching audience is user-facing card/report text. Refuse a non-string without echoing its value; blank falls back.
+  if (typeof teachingAudience !== 'string') throw new Error('createIntake needs teachingAudience to be a string');
+  const TEACHING_AUDIENCE = teachingAudienceText(teachingAudience);
+  const FORMS = validForms(TEACHING_AUDIENCE);
   const base = String(boardUrl).replace(/\/$/, '');
   // #1862 — an optional run reporter (core/knowledge-extraction-report.mjs createAnnouncer). Absent: the tick posts no
   // run reports, as before. Present: one report when a job starts (or resumes), one when it ends or fails. A report can
@@ -139,7 +155,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
   // #1852 — an optional linker (core/knowledge-linking-supply.mjs createRunLinker). Absent: no run is linked, as before.
   // Present: a run that published is linked to our cards BEFORE its finish report, so the report can show the links. A run
   // is never failed by its linking: linkPublished returns the reason instead, and the job's entry in the summary carries it.
-  async function finished(url, r, chars = null) {
+  async function finished(url, r, chars = null, ctx = {}) {
     let links = await linkPublished(link, r);
     if (links) {
       // #1852: a refusal that trying again could cure is OWED. It goes on the queue before the finish report, and the report
@@ -153,8 +169,22 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       if (had || entry) saveLinkQueue(had ? linkQueue.flatMap((e) => (e.runId === r.runId ? (entry ? [entry] : []) : [e])) : [...linkQueue, entry]);
       if (entry) links = { ...links, retry: { max: MAX_LINK_TRIES } };
     }
-    await tell({ kind: 'finish', url, result: r, ...(Number.isInteger(chars) ? { chars } : {}), ...(links ? { links } : {}) });   // #2265
-    return links ? { links: linkSummary(links) } : {};
+    // #2374 slice 2 — a teach/visual success carries pending card work that was persisted before the link attempt; update
+    // its links and try the card. A transient failure leaves the work pending (no result post until it settles), a
+    // permanent refusal or exhausted retries drops it and posts the one result saying the card was not created and why;
+    // a graph-only run never creates a card: its result says so plainly.
+    const ask = ctx.ask ?? null;
+    const cardWork = ctx.cardWork ?? null;
+    let card = null;
+    if (cardWork) {
+      if (links) { cardWork.links = links; saveState(); }
+      const res = await finishCardWork(cardWork);
+      card = res.ok ? res.card : res.dropped ? { notCreated: true, reason: res.reason } : { pending: true, error: res.error };
+    } else {
+      await tell({ kind: 'finish', url, result: r, ...(Number.isInteger(chars) ? { chars } : {}), ...(links ? { links } : {}),
+        ...(ask ? { ...(ask.mode ? { mode: ask.mode, visuals: ask.mode === 'visual' } : {}), ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance, ...(ctx.reused ? { reused: true } : {}) } : {}), teachingAudience: TEACHING_AUDIENCE });   // #2265
+    }
+    return { ...(links ? { links: linkSummary(links) } : {}), ...(ask ? { ...(ask.mode ? { mode: ask.mode } : {}), ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance } : {}), ...(card ? { card } : {}) };
   }
 
   /**
@@ -220,8 +250,13 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       const dropped = (Array.isArray(s.dropped) ? s.dropped : []).filter((e) => e && typeof e.jobId === 'string' && typeof e.url === 'string');
       const books = typeof s.booksSince === 'string' && !Number.isNaN(Date.parse(s.booksSince)) ? s.booksSince : null;   // #2374
       const seen = books && Array.isArray(s.booksSeen) ? s.booksSeen.filter((k) => typeof k === 'string') : [];
-      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks, dropped, booksSince: books, booksSeen: seen };
-    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [], dropped: [], booksSince: null, booksSeen: [] }; }
+      // #2374 slice 2 — per-source run/card state and pending card work; absent in an older file, read as empty.
+      const jobs = s.jobs && typeof s.jobs === 'object' && !Array.isArray(s.jobs)
+        ? Object.fromEntries(Object.entries(s.jobs).filter(([k, v]) => typeof k === 'string' && v && typeof v === 'object' && !Array.isArray(v))) : {};
+      const pendingCards = (Array.isArray(s.pendingCards) ? s.pendingCards : []).filter((e) => e && typeof e.key === 'string' && typeof e.jobId === 'string' && typeof e.url === 'string' && typeof e.runId === 'string' && (e.mode === 'teach' || e.mode === 'visual'))
+        .map((e) => ({ ...e, attempts: Number.isInteger(e.attempts) && e.attempts >= 0 ? e.attempts : 0 }));
+      return { cursor: mode ? cursor : null, mode, pending: Array.isArray(s.pending) ? s.pending : [], resyncs: Array.isArray(s.resyncs) ? s.resyncs : [], updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null, lastReadAt: typeof s.lastReadAt === 'string' ? s.lastReadAt : null, pendingLinks, dropped, booksSince: books, booksSeen: seen, jobs, pendingCards };
+    } catch { return { cursor: null, mode: null, pending: [], resyncs: [], updatedAt: null, lastReadAt: null, pendingLinks: [], dropped: [], booksSince: null, booksSeen: [], jobs: {}, pendingCards: [] }; }
   }
   /**
    * #1852 — the runs whose links are still owed, oldest first: { runId, url, tries, lastReason, firstRefusedAt } and, while a
@@ -241,17 +276,126 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
   // millisecond added to the cursor instead could lose a second reaction made in that same millisecond.
   let booksSeen = [];
   let lastWritten = null;
+  // #2374 slice 2 — durable per-source run metadata and pending card work. Held like linkQueue, so every writeState keeps them.
+  let jobs = {};
+  let pendingCards = [];
+  let cardTouched = [];
   function writeState(st) {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     const tmp = `${stateFile}.tmp`;
-    const { updatedAt: _stamp, pendingLinks: _own, dropped: _log, ...rest } = st;
+    const { updatedAt: _stamp, pendingLinks: _own, dropped: _log, jobs: _jobs, pendingCards: _cards, ...rest } = st;
     const { booksSince: _books, booksSeen: _seen, ...kept } = rest;
     lastWritten = kept;
-    fs.writeFileSync(tmp, JSON.stringify({ ...kept, ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), ...(droppedLog.length ? { dropped: droppedLog } : {}), ...(booksSince ? { booksSince } : {}), ...(booksSeen.length ? { booksSeen } : {}), updatedAt: now() }, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify({ ...kept, ...(Object.keys(jobs).length ? { jobs } : {}), ...(pendingCards.length ? { pendingCards } : {}), ...(linkQueue.length ? { pendingLinks: linkQueue } : {}), ...(droppedLog.length ? { dropped: droppedLog } : {}), ...(booksSince ? { booksSince } : {}), ...(booksSeen.length ? { booksSeen } : {}), updatedAt: now() }, null, 2));
     fs.renameSync(tmp, stateFile);
   }
   /** Save the queue alone: the file's other fields exactly as this tick last wrote (or read) them. */
   const saveLinkQueue = (next) => { linkQueue = next; writeState(lastWritten); };
+  const saveState = () => writeState(lastWritten);
+  const patchJob = (baseId, patch) => { jobs = { ...jobs, [baseId]: { ...(jobs[baseId] ?? {}), ...patch } }; };
+  const askMeta = (ask) => ({ ...(ask.mode ? { mode: ask.mode } : {}), ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance, visuals: ask.mode === 'visual', at: now() });
+
+  function makeCardWork({ baseId, url, runId, outcome, result, chars = null, ask, reused = false, rerunOf = null }) {
+    return {
+      key: `card-${crypto.randomUUID()}`, jobId: baseId, url, runId, outcome, result,
+      ...(Number.isInteger(chars) ? { chars } : {}), mode: ask.mode,
+      ...(ask.command !== undefined ? { command: ask.command } : {}),
+      provenance: ask.provenance, visuals: ask.mode === 'visual', cardRequestId: cardRequestIdFor(url),
+      attempts: 0,
+      ...(reused ? { reused: true } : {}), ...(rerunOf ? { rerunOf } : {}), at: now(),
+    };
+  }
+  /** Record one finished extraction run's exact command/mode/provenance in the state file, and queue card work when due. */
+  function setRunRecord(baseId, url, jobId, r, ask, { chars = null, rerunOf = null, allowCard = true } = {}) {
+    const prev = jobs[baseId] ?? {};
+    const next = { ...prev, url, jobId: baseId, runJobId: jobId, runId: r.runId, outcome: r.outcome,
+      provenance: ask.provenance, result: r, lastAsk: askMeta(ask), updatedAt: now(), ...(rerunOf ? { rerunOf } : {}) };
+    if (ask.mode) next.mode = ask.mode; else delete next.mode;
+    if (ask.command !== undefined) next.command = ask.command; else delete next.command;
+    if (r.outcome === 'complete' || r.outcome === 'partial') next.successfulRunId = r.runId;
+    jobs = { ...jobs, [baseId]: next };
+    return allowCard && (ask.mode === 'teach' || ask.mode === 'visual') && (r.outcome === 'complete' || r.outcome === 'partial')
+      ? makeCardWork({ baseId, url, runId: r.runId, outcome: r.outcome, result: r, chars, ask, rerunOf }) : null;
+  }
+  /**
+   * POST the stable research card. Only transport failures, HTTP 408/429 and 5xx are retryable; a permanent 4xx (or an
+   * unusable reply) is not. The reason is a safe local phrase with the status code, never an arbitrary response body.
+   */
+  async function postResearchCard(entry) {
+    const requestId = entry.cardRequestId ?? cardRequestIdFor(entry.url);
+    const payload = researchCardPayload({ url: entry.url, runId: entry.runId, mode: entry.mode, command: entry.command, provenance: entry.provenance, actor, requestId, teachingAudience: TEACHING_AUDIENCE });
+    try {
+      const res = await fetchImpl(`${base}/api/cards`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers() }, body: JSON.stringify(payload) });
+      let data = null; try { data = await res.json(); } catch { data = null; }
+      if (!res.ok) {
+        const status = Number(res.status);
+        const retryable = status === 408 || status === 429 || (status >= 500 && status < 600);
+        return { ok: false, retryable, permanent: status >= 400 && status < 500 && !retryable, error: `POST /api/cards → HTTP ${status}` };
+      }
+      if (!data || data.id == null || data.shortId == null) return { ok: false, retryable: false, permanent: false, error: 'POST /api/cards answered without a card id/shortId' };
+      return { ok: true, card: { id: data.id, shortId: data.shortId, replayed: data.replayed === true } };
+    } catch { return { ok: false, retryable: true, error: 'POST /api/cards: transport error' }; }
+  }
+  function rememberCard(entry, card) {
+    patchJob(entry.jobId, { cardRequestId: entry.cardRequestId ?? cardRequestIdFor(entry.url), card: { id: card.id, shortId: card.shortId }, cardMode: entry.mode, updatedAt: now(),
+      ...(entry.mode === 'visual' ? { requestedVisuals: [...VISUAL_ITEMS] } : {}) });
+  }
+  /**
+   * Drop pending card work and post the one result saying the card was not created and why. Called for a permanent
+   * refusal, an exhausted retry budget, or a state file whose counted last try already used the budget.
+   */
+  async function dropCardWork(entry, reason, attempts, permanent) {
+    pendingCards = pendingCards.filter((x) => x.key !== entry.key);
+    patchJob(entry.jobId, { cardError: reason, cardAttempts: attempts, updatedAt: now() });
+    saveState();
+    await tell({ kind: 'finish', url: entry.url, result: entry.result, ...(Number.isInteger(entry.chars) ? { chars: entry.chars } : {}), ...(entry.links ? { links: entry.links } : {}),
+      cardFailure: { reason, attempts, permanent }, mode: entry.mode, ...(entry.command !== undefined ? { command: entry.command } : {}), provenance: entry.provenance, visuals: entry.mode === 'visual', ...(entry.reused ? { reused: true } : {}), teachingAudience: TEACHING_AUDIENCE });
+    cardTouched.push({ url: entry.url, jobId: entry.jobId, runId: entry.runId, mode: entry.mode, notCreated: true, reason, attempts, ...(entry.reused ? { reused: true } : {}) });
+    return { ok: false, dropped: true, error: reason, reason };
+  }
+  /**
+   * Try (or replay) the stable card, counting the attempt in the file BEFORE the request. On success the work clears
+   * and the one result posts with the receipt; on a permanent refusal or the last allowed try it clears and posts the
+   * one result naming why the card was not created; otherwise it stays pending for the next tick/restart.
+   */
+  async function finishCardWork(entry) {
+    const prior = Number.isInteger(entry.attempts) ? entry.attempts : 0;
+    if (prior >= MAX_CARD_TRIES) {
+      // A tick that died inside its last counted try leaves this: the request may have run, so no further attempt is made.
+      return dropCardWork(entry, `${entry.lastError ?? 'POST /api/cards: last try did not finish'} (gave up after ${prior} tries)`, prior, false);
+    }
+    const attempt = prior + 1;
+    const counted = { ...entry, attempts: attempt };
+    pendingCards = pendingCards.map((x) => (x.key === entry.key ? counted : x));
+    saveState();
+    const made = await postResearchCard(counted);
+    if (made.ok) {
+      rememberCard(counted, made.card);
+      pendingCards = pendingCards.filter((x) => x.key !== entry.key);
+      saveState();
+      await tell({ kind: 'finish', url: counted.url, result: counted.result, ...(Number.isInteger(counted.chars) ? { chars: counted.chars } : {}), ...(counted.links ? { links: counted.links } : {}),
+        card: made.card, mode: counted.mode, ...(counted.command !== undefined ? { command: counted.command } : {}), provenance: counted.provenance, visuals: counted.mode === 'visual', ...(counted.reused ? { reused: true } : {}), teachingAudience: TEACHING_AUDIENCE });
+      cardTouched.push({ url: counted.url, jobId: counted.jobId, runId: counted.runId, mode: counted.mode, shortId: made.card.shortId, replayed: made.card.replayed, ...(counted.reused ? { reused: true } : {}) });
+      return { ok: true, card: made.card };
+    }
+    const retryable = made.retryable === true;
+    if (!retryable || attempt >= MAX_CARD_TRIES) {
+      const reason = retryable ? `${made.error} (gave up after ${attempt} tries)`
+        : `${made.error} (${made.permanent ? 'permanent refusal' : 'not retryable'}; not retried)`;
+      return dropCardWork(counted, reason, attempt, !retryable);
+    }
+    pendingCards = pendingCards.map((x) => (x.key === entry.key ? { ...counted, lastError: made.error } : x));
+    saveState();
+    log(`extract-once: research card still pending for ${counted.url}: ${made.error} (try ${attempt} of ${MAX_CARD_TRIES})`);
+    return { ok: false, pending: true, error: made.error, attempts: attempt };
+  }
+  /** Pending card work from an earlier tick/restart: retry the same stable requestId and post its result once settled, never re-extract. */
+  async function drainPendingCards() {
+    for (const entry of [...pendingCards]) {
+      if (!pendingCards.some((x) => x.key === entry.key)) continue;
+      await finishCardWork(entry);
+    }
+  }
 
   async function get(qs) {
     const res = await fetchImpl(`${base}/api/conversations?${qs}`, { headers: headers() });
@@ -331,9 +475,13 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     droppedLog = st.dropped;
     booksSince = st.booksSince;
     booksSeen = st.booksSeen;
+    jobs = st.jobs;
+    pendingCards = st.pendingCards;
+    cardTouched = [];
     lastWritten = { cursor: st.cursor, mode: st.mode, pending: st.pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt };
-    const started = [], skipped = [], failed = [], resumed = [];
+    const started = [], skipped = [], failed = [], resumed = [], notices = [];
     let pending = [...st.pending];
+    const withCards = (o) => ({ ...o, ...(cardTouched.length ? { cards: cardTouched } : {}), ...(pendingCards.length ? { pendingCards: pendingCards.length } : {}) });
 
     // 0. NO CURSOR (a fresh install, or a file saying "start"): begin at the head. Nothing before this moment is read.
     if (!st.cursor) {
@@ -350,17 +498,27 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       writeState({ cursor: st.cursor, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt });
     }
 
-    // 0c. #1852 — LINKS OWED from earlier ticks: free and idempotent, so they go first, capped so they cannot hold up the rest
+    // 0c. #1852/#2374 slice 2 — LINKS OWED and PENDING CARD WORK from earlier ticks go first: free/idempotent and never re-extracted
     const linkRetries = await retryLinks();
+    await drainPendingCards();
 
     // 1. RESUME what died mid-run, before anything new: the checkpoint has the model's answer, so this costs no model call
     for (const p of st.pending) {
       try {
-        await tell({ kind: 'start', url: p.url, modelKey, jobId: p.jobId, resumed: true });
+        // Pre-slice-2 pending jobs have no stored mode: finish extraction without inventing a teach/card request.
+        const storedMode = p.mode === 'teach' || p.mode === 'visual' || p.mode === 'graph' ? p.mode : null;
+        const ask = { mode: storedMode, visuals: storedMode === 'visual',
+          ...(p.command !== undefined ? { command: p.command } : {}),
+          provenance: p.provenance ?? { kind: 'post', post: p.postId ?? null, postId: p.postId ?? null } };
+        await tell({ kind: 'start', url: p.url, modelKey, jobId: p.jobId, resumed: true, ...(ask.mode ? { mode: ask.mode } : {}), ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance });
         const r = await extractor.resume({ jobId: p.jobId });
-        const linked = await finished(p.url, r, p.chars);
-        resumed.push({ url: p.url, jobId: p.jobId, runId: r.runId, outcome: r.outcome, published: r.published.length, rejected: r.rejected.length, ...linked });
+        const baseId = jobIdFor(p.url);
+        const cardWork = setRunRecord(baseId, p.url, p.jobId, r, ask, { chars: p.chars, rerunOf: p.rerunOf ?? null });
         pending = pending.filter((x) => x.jobId !== p.jobId);
+        if (cardWork) pendingCards = [...pendingCards, cardWork];
+        writeState({ cursor: st.cursor, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt });
+        const linked = await finished(p.url, r, p.chars, { ask, cardWork, baseId });
+        resumed.push({ url: p.url, jobId: p.jobId, runId: r.runId, outcome: r.outcome, published: r.published.length, rejected: r.rejected.length, ...(ask.mode ? { mode: ask.mode } : {}), ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance, ...linked });
       } catch (e) {
         // #2396: the RESUMES are counted on their own. `attempts` starts at 1 for the run itself, so giving up at
         // attempts >= MAX gave a job one resume fewer than MAX; resumeFailures counts only the resumes that failed.
@@ -386,7 +544,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     // returned with `readError` and the cursor unmoved.
     const readFailed = (e) => {
       log(`[#2396] extract: the board read failed after the resumes: ${e?.message ?? e}`);
-      return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: st.cursor, mode: st.mode, read: 0, announced, readError: String(e?.message ?? e) }, linkRetries));
+      return withCards(withReports(withLinks({ started, resumed, skipped, failed, notices, pending: pending.length, cursor: st.cursor, mode: st.mode, read: 0, announced, readError: String(e?.message ?? e) }, linkRetries)));
     };
     let got;
     try { got = await page(st); } catch (e) { return readFailed(e); }
@@ -396,18 +554,46 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       const resyncs = [...st.resyncs, r.record];
       writeState({ cursor: r.cursor, mode: r.mode, pending, resyncs, lastReadAt: r.record.at });   // the re-seed read the head
       if (r.record.announced) announced.push(r.record.at);
-      return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: r.cursor, mode: r.mode, read: 0, resync: r.record, announced }, linkRetries));
+      return withCards(withReports(withLinks({ started, resumed, skipped, failed, notices, pending: pending.length, cursor: r.cursor, mode: r.mode, read: 0, resync: r.record, announced }, linkRetries)));
     }
     const { conversations, next } = got;
     /** #2374 — the jobs for one post's links, asked for (by its words, or by a 📚 on it): the same path either way. */
-    async function jobsFor(post, links, asksRerun) {
+    async function jobsFor(post, links, asksRerun, ask) {
       for (const url of links) {
         let jobId = jobIdFor(url);
+        const baseJobId = jobId;
         if (ownPage(url, { boardUrl: base, allowLoopback: allowHttp })) { skipped.push({ url, jobId, reason: 'our own page: never a source, even when asked' }); continue; }
-        if (seenThisTick.has(jobId)) { skipped.push({ url, jobId, reason: 'same tick: already handled' }); continue; }
-        seenThisTick.add(jobId);
+        const handleKey = `${baseJobId}|${asksRerun ? 'rerun' : 'run'}|${ask.mode}`;
+        if (handledThisTick.has(handleKey) || seenThisTick.has(jobId)) { skipped.push({ url, jobId, reason: 'same tick: already handled' }); continue; }
+        handledThisTick.set(handleKey, true);
         let known = await extractor.state({ jobId });
         let rerunOf = null;
+
+        // #2374 slice 2 — a later teach/visual request for a source whose base run already SUCCEEDED reuses that run: no
+        // fetch, no model call, no extraction. It asks POST /api/cards with the stable original-jobId requestId (creating
+        // the card after a graph-only run, or replaying the existing card for a later request/mode) and posts one result.
+        if ((known.outcome === 'complete' || known.outcome === 'partial') && !asksRerun && (ask.mode === 'teach' || ask.mode === 'visual')) {
+          const jobRec = jobs[baseJobId] ?? {};
+          const runId = known.runId ?? jobRec.runId;
+          const outcome = known.outcome;
+          const sameRun = jobRec.runId === runId && jobRec.result && typeof jobRec.result === 'object';
+          const result = sameRun ? jobRec.result : {
+            ...(known.values?.result && typeof known.values.result === 'object' ? known.values.result : {}),
+            runId, outcome,
+            published: Array.isArray(known.values?.result?.published) ? known.values.result.published : [],
+            rejected: Array.isArray(known.values?.result?.rejected) ? known.values.result.rejected : [],
+          };
+          if (!jobs[baseJobId]) patchJob(baseJobId, { url, jobId: baseJobId, runId, outcome, result, updatedAt: now() });
+          patchJob(baseJobId, { lastAsk: askMeta(ask) });
+          const cardWork = makeCardWork({ baseId: baseJobId, url, runId, outcome, result, ask, reused: true });
+          pendingCards = [...pendingCards, cardWork];
+          saveState();
+          const res = await finishCardWork(cardWork);
+          skipped.push({ url, jobId: baseJobId, reason: `known: ${outcome}`, card: res.ok ? res.card : res.dropped ? { notCreated: true, reason: res.reason } : { pending: true }, mode: ask.mode,
+            ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance });
+          continue;
+        }
+
         if (known.outcome && asksRerun) {
           // walk the attempts: the base job, then .r1, .r2 … The first attempt with no outcome is where this one goes,
           // but only while every attempt before it FAILED, or the one before it was PARTIAL and is the first partial in
@@ -446,15 +632,20 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         const source = ingestSource({ text: got.text, url, contentUrl, encodingFormat: got.encodingFormat ?? 'text/plain', synthetic: got.synthetic ?? null, retrievedAt: now(), retrievedFrom: got.finalUrl ?? null, wasDerivedFrom: `${ENTITY}${post.id}`, unreadImages: got.unreadImages ?? null });
         // PENDING before the run, so a death mid-run leaves a record the next tick resumes from
         // #2265: the length read goes in the record too, so a resumed run's finish post can still say it
-        pending = [...pending, { jobId, url, postId: post.id, since: now(), attempts: 1, chars: got.text.length }];
+        pending = [...pending, { jobId, url, postId: post.id, since: now(), attempts: 1, chars: got.text.length,
+          mode: ask.mode, ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance, ...(rerunOf ? { rerunOf } : {}) }];
         writeState({ cursor: st.cursor, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt });
-        await tell({ kind: 'start', url, modelKey, jobId });
+        await tell({ kind: 'start', url, modelKey, jobId, mode: ask.mode, ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance });
         try {
           const r = await extractor.run({ source, modelKey, prompt, jobId });
-          const entry = { url, jobId, runId: r.runId, ...(rerunOf ? { rerunOf } : {}), outcome: r.outcome, published: r.published.length, rejected: r.rejected.length };
+          const entry = { url, jobId, runId: r.runId, ...(rerunOf ? { rerunOf } : {}), outcome: r.outcome, published: r.published.length, rejected: r.rejected.length,
+            mode: ask.mode, ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance };
           started.push(entry);
+          const cardWork = setRunRecord(baseJobId, url, jobId, r, ask, { chars: got.text.length, rerunOf });
           pending = pending.filter((x) => x.jobId !== jobId);
-          Object.assign(entry, await finished(url, r, got.text.length));
+          if (cardWork) pendingCards = [...pendingCards, cardWork];
+          writeState({ cursor: st.cursor, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt });
+          Object.assign(entry, await finished(url, r, got.text.length, { ask, cardWork, baseId: baseJobId }));
         } catch (e) { failed.push({ url, jobId, reason: `run: ${e?.message ?? e} (pending: the next tick resumes it)` }); await tell({ kind: 'fail', url, reason: failed.at(-1).reason, retry: true }); }
       }
     }
@@ -492,7 +683,9 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           const links = linksOf(post?.body, { allowHttp });
           if (!links.length) { skipped.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: it has no link` }); continue; }
           asked += 1;
-          await jobsFor(post, links, false);
+          // #2374 slice 2 — a 📚 defaults to teach, carries reaction provenance, and never invents a typed command.
+          await jobsFor(post, links, false, { mode: 'teach', visuals: false,
+            provenance: { kind: 'reaction', emoji: BOOKS, post: r.post, postId: r.post, by: String(r.by ?? ''), at: r.at ?? null } });
         } catch (e) { failed.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: ${e?.message ?? e}` }); }
       }
       booksSince = latest;
@@ -503,21 +696,42 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     }
     const readAt = now();   // the READ happened now; the runs below can take minutes, and the window must open here, not after them
     const seenThisTick = new Set(pending.map((p) => p.jobId));
+    const handledThisTick = new Map();
     for (const post of conversations) {
       const author = String(post.author ?? '');
       if (NON_SOURCE_AUTHORS.includes(author)) continue;
       const links = linksOf(post.body, { allowHttp });
+      const asked = askedToExtract(post.body);
+      const sharer = sharers.has(author);
+      // #2374 slice 2 — a sharer's /extract with unknown/conflicting flags or --open gets ONE reply with the valid forms,
+      // before any fetch or run, even when it carries more than one link. Non-sharers stay silent as slice 1 requires.
+      if (asked && sharer) {
+        const parsed = parseExtractCommand(post.body, { forms: FORMS, links });
+        if (!parsed?.ok) {
+          const reason = parsed?.reason ?? 'not a valid /extract command';
+          const command = parsed?.command ?? null;
+          await tell({ kind: 'notice', url: links[0] ?? null, postId: post.id, reason, forms: FORMS, ...(command ? { command } : {}), kindDetail: parsed?.kind ?? 'invalid' });
+          notices.push({ postId: post.id, reason, kind: parsed?.kind ?? 'invalid', ...(command ? { command } : {}), ...(links[0] ? { url: links[0] } : {}) });
+          for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: `not run: ${reason}` });
+          continue;
+        }
+        if (!links.length) continue;
+        await jobsFor(post, links, parsed.rerun === true, {
+          mode: parsed.mode, visuals: parsed.visuals, command: parsed.command,
+          provenance: { kind: 'post', post: post.id, postId: post.id, author },
+        });
+        continue;
+      }
       if (!links.length) continue;
-      if (!sharers.has(author)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: 'author is not a configured sharer' }); continue; }
+      if (!sharer) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: 'author is not a configured sharer' }); continue; }
       // #2374: an unasked link is SILENT: skipped with its reason in the tick's summary, never fetched, never reported
-      if (!askedToExtract(post.body)) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: `not asked: start the post with ${EXTRACT_COMMAND} to have it read` }); continue; }
-      await jobsFor(post, links, RERUN_RE.test(String(post.body ?? '')));
+      if (!asked) { for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: `not asked: start the post with ${EXTRACT_COMMAND} to have it read` }); continue; }
     }
     // 3. #2374 — a 📚 reaction by a configured sharer asks for a read of the post it is on: a link shared in passing that
     // turned out to matter. The cursor is its own (an instant); a fresh one starts NOW, so old reactions are never paid for.
     const books = await readBooks();
     writeState({ cursor: next, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: readAt });   // a successful read, stamped when it happened
-    return withReports(withLinks({ started, resumed, skipped, failed, pending: pending.length, cursor: next, mode: st.mode, read: conversations.length, announced, books: books.error ? { error: books.error } : books }, linkRetries));
+    return withCards(withReports(withLinks({ started, resumed, skipped, failed, notices, pending: pending.length, cursor: next, mode: st.mode, read: conversations.length, announced, books: books.error ? { error: books.error } : books }, linkRetries)));
   }
 
   /**
@@ -534,6 +748,11 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     reportErrors = 0;
     linkQueue = st.pendingLinks;
     droppedLog = st.dropped;
+    booksSince = st.booksSince;
+    booksSeen = st.booksSeen;
+    jobs = st.jobs;
+    pendingCards = st.pendingCards;
+    cardTouched = [];
     lastWritten = { cursor: st.cursor, mode: st.mode, pending: st.pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt };
     const snap = await extractor.state({ jobId });
     if (!snap?.runId) return { ok: false, jobId, reason: 'no checkpoint for this job: it never reached the model, so there is nothing to resume (sharing the link runs it)' };
@@ -545,15 +764,24 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     const queued = st.pending.find((p) => p.jobId === jobId) ?? null;
     const gaveUp = st.dropped.find((d) => d.jobId === jobId) ?? null;
     const url = queued?.url ?? gaveUp?.url ?? snap.values?.source?.url ?? null;
-    await tell({ kind: 'start', url, modelKey, jobId, resumed: true });
+    // Pre-slice-2 pending/dropped jobs carry no stored mode: finish the extraction with no card, never a guessed teach.
+    const storedMode = queued?.mode === 'teach' || queued?.mode === 'visual' || queued?.mode === 'graph' ? queued.mode : null;
+    const ask = { mode: storedMode, visuals: storedMode === 'visual',
+      ...(queued?.command !== undefined ? { command: queued.command } : {}),
+      provenance: queued?.provenance ?? { kind: 'hand-resume', jobId } };
+    await tell({ kind: 'start', url, modelKey, jobId, resumed: true, ...(ask.mode ? { mode: ask.mode } : {}), ...(ask.command !== undefined ? { command: ask.command } : {}), provenance: ask.provenance });
     let r;
     try { r = await extractor.resume({ jobId }); } catch (e) {
       const reason = `hand resume: ${e?.message ?? e}`;
       await tell({ kind: 'fail', url, reason, retry: false });
       return withReports({ ok: false, jobId, url, runId: snap.runId, reason });
     }
-    const linked = await finished(url, r, queued?.chars ?? null);
+    const baseId = jobIdFor(url);
+    const cardWork = setRunRecord(baseId, url, jobId, r, ask, { chars: queued?.chars ?? null, rerunOf: queued?.rerunOf ?? null });
+    if (cardWork) pendingCards = [...pendingCards, cardWork];
     droppedLog = droppedLog.map((d) => (d.jobId === jobId ? { ...d, resumedAt: now(), runId: r.runId } : d));
+    writeState({ cursor: st.cursor, mode: st.mode, pending: st.pending.filter((p) => p.jobId !== jobId), resyncs: st.resyncs, lastReadAt: st.lastReadAt });
+    const linked = await finished(url, r, queued?.chars ?? null, { ask, cardWork, baseId });
     writeState({ cursor: st.cursor, mode: st.mode, pending: st.pending.filter((p) => p.jobId !== jobId), resyncs: st.resyncs, lastReadAt: st.lastReadAt });
     return withReports({ ok: true, jobId, url, runId: r.runId, outcome: r.outcome, published: r.published.length, rejected: r.rejected.length, ...linked });
   }

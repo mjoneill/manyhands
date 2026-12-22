@@ -248,8 +248,16 @@ test('W6 a run that published nothing is not linked, and its post is the one #18
   assert.deepEqual(w.asked, []);
   const fin = t.events.find((e) => e.kind === 'finish');
   assert.equal('links' in fin, false);
-  assert.equal(finishBody(fin), finishBody({ url: fin.url, result: fin.result, chars: fin.chars }));   // #2265: the same post, its read line included
-  assert.doesNotMatch(finishBody(fin), /links|reading\.html/);
+  assert.equal(fin.mode, 'teach');
+  assert.equal(fin.command, `/extract ${t.url}`);
+  const body = finishBody(fin);
+  assert.equal(body, finishBody({ url: fin.url, result: fin.result, chars: fin.chars, mode: 'teach', command: `/extract ${t.url}`, provenance: fin.provenance }));
+  for (const line of [
+    "teaching: concept-first teaching for the board's owner",
+    'research card: none (no card on a failed run)',
+    `typed command: /extract ${t.url}`,
+  ]) assert.ok(body.split('\n').includes(line), `W6 result carries the added line: ${line}\n${body}`);
+  assert.doesNotMatch(body, /links|reading\.html/);
 });
 
 test('W7 no linker given: the tick is as before', { skip: SKIP }, async () => {
