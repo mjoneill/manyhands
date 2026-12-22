@@ -10,7 +10,7 @@ import { hashToken } from '../core/credentials.mjs';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { readEvents } from '../core/event-log.mjs';
 
-async function serve(t) {
+async function serve(t, { mode = 'required' } = {}) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'writer2530-'));
   const at = (h) => new Date(Date.now() + h * 3600_000).toISOString();
   const row = (tok) => ({ tokenHash: hashToken(tok), scope: 'act', issuedAt: at(-1), expiresAt: at(24), issuedBy: 'test', revokedAt: null, note: null });
@@ -19,7 +19,7 @@ async function serve(t) {
   const roster = path.join(d, 'roster.json');
   fs.writeFileSync(roster, JSON.stringify({ seats: { ada: { name: 'Ada', color: '#7cc4a0', kind: 'human' }, bo: { name: 'Bo', color: '#336699' }, cleo: { name: 'Cleo', color: '#993366' } } }));
   const events = path.join(d, 'events');
-  const s = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_AUTH: 'required', SCRUM_SEAT_TOKENS: tokens, SCRUM_ROSTER_FILE: roster, SCRUM_EVENT_LOG_DIR: events } });
+  const s = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_AUTH: mode, SCRUM_SEAT_TOKENS: tokens, SCRUM_ROSTER_FILE: roster, SCRUM_EVENT_LOG_DIR: events } });
   t.after(async () => { await s.stop(); fs.rmSync(d, { recursive: true, force: true }); });
   const call = async (tok, method, url, body) => {
     const r = await fetch(s.baseUrl + url, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -110,4 +110,35 @@ test('#2530 item 1 W5 a decision recorded by one key names the key as the event\
   const id = made.body.id;
   assert.equal(made.body.decidedBy ?? made.body['scrum:decidedBy'], 'ada', 'CONTROL: the decision is still recorded as ada\'s (a relayed ruling), a field that grants nothing');
   assert.equal(actorOf(id), 'cleo', `the event that recorded it names cleo, whose key wrote it, not "${actorOf(id)}"`);
+});
+
+// The second door (found in audit of 63ffa499): a moot clear of an `anyoneBut` blocker whose body names its writer only
+// in `author`, or not at all, reached the excluded-seat check with no writer, and the check was skipped.
+for (const [label, extra] of [['`author` naming the excluded seat', { author: 'bo' }], ['`author` naming another seat', { author: 'ada' }], ['no writer field', {}]]) {
+  test(`#2530 item 1 W6 with keys required, the excluded seat cannot clear an anyoneBut blocker as moot: ${label}`, async (t) => {
+    const { call } = await serve(t);
+    const made = await call('tok-bo', 'POST', '/api/cards', { title: 'mine', description: 'x', by: 'bo', blockers: [{ anyoneBut: 'bo', kind: 'review', status: 'open', note: 'look' }] });
+    assert.equal(made.status, 201, made.text.slice(0, 200));
+    const c = await call('tok-bo', 'PATCH', `/api/cards/${made.body.id}`, { blockers: [{ anyoneBut: 'bo', kind: 'review', status: 'cleared', note: 'moot' }], ifVersion: made.body.version, ...extra });
+    assert.equal(c.status, 400, `bo's own key is refused (${c.status} ${c.text.slice(0, 160)})`);
+    assert.match(c.text, /excludes/, 'with the excluded-seat reason, not some other error');
+    assert.equal((await call('tok-bo', 'GET', `/api/cards/${made.body.id}`)).body.blockers[0].status, 'open', 'and the wait is still open');
+  });
+}
+
+test('#2530 item 1 W6b CONTROL: another seat\'s key still clears it as moot, and the clearing names that seat', async (t) => {
+  const { call } = await serve(t);
+  const made = await call('tok-bo', 'POST', '/api/cards', { title: 'mine', description: 'x', by: 'bo', blockers: [{ anyoneBut: 'bo', kind: 'review', status: 'open', note: 'look' }] });
+  const c = await call('tok-cleo', 'PATCH', `/api/cards/${made.body.id}`, { blockers: [{ anyoneBut: 'bo', kind: 'review', status: 'cleared', note: 'moot' }], ifVersion: made.body.version, author: 'cleo' });
+  assert.equal(c.status, 200, c.text.slice(0, 200));
+  assert.equal((await call('tok-cleo', 'GET', `/api/cards/${made.body.id}`)).body.blockers[0].status, 'cleared');
+});
+
+test('#2530 item 1 W6c in observe mode too, a moot clear of an anyoneBut blocker that names no writer is refused', async (t) => {
+  const { call } = await serve(t, { mode: 'observe' });
+  const made = await call('tok-bo', 'POST', '/api/cards', { title: 'mine', description: 'x', by: 'bo', blockers: [{ anyoneBut: 'bo', kind: 'review', status: 'open', note: 'look' }] });
+  assert.equal(made.status, 201, made.text.slice(0, 200));
+  const c = await call('tok-bo', 'PATCH', `/api/cards/${made.body.id}`, { blockers: [{ anyoneBut: 'bo', kind: 'review', status: 'cleared', note: 'moot' }], ifVersion: made.body.version });
+  assert.equal(c.status, 400, `a clearing with no writer cannot be checked against "anyone but", so it is refused (${c.status} ${c.text.slice(0, 160)})`);
+  assert.equal((await call('tok-bo', 'GET', `/api/cards/${made.body.id}`)).body.blockers[0].status, 'open', 'and the wait is still open');
 });

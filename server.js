@@ -11081,6 +11081,12 @@ function finishBlockerRecords(data, blockers, prev, by) {
     // included: "it went moot" is also a judgment about her own work. Tested on the TRANSITION to
     // cleared, so her read-modify-write of an array someone else already cleared is an echo and passes.
     // #2267: a seat under its alias is the same seat (canonicalKey, the roster's rule)
+    // #2530 item 1 — a clearing that names no writer cannot be checked against "anyone but", so it is refused, in any mode.
+    if (typeof b.anyoneBut === 'string' && b.anyoneBut && !(typeof by === 'string' && by) && b.status === 'cleared'
+        && !(before && before.status === 'cleared')) {
+      return `this blocker is "anyone but ${b.anyoneBut}", and the write that clears it names no writer, so it cannot be `
+        + 'checked: send `by` with your seat.';
+    }
     if (typeof b.anyoneBut === 'string' && b.anyoneBut && typeof by === 'string' && canonicalKey(b.anyoneBut, currentRoster() || {}) === canonicalKey(by, currentRoster() || {}) && b.status === 'cleared'
         && !(before && before.status === 'cleared')) {
       return `${by} is the one this blocker excludes ("anyone but ${by}"), so ${by} cannot clear it, not even `
@@ -13214,8 +13220,10 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // #2112 slice 3 — after the fields and the upserts, so it sees the blockers this write composed,
       // and before anything is written, so a refusal leaves the card as it was.
       if (patch.blockers !== undefined || patch.blockersUpsert !== undefined) {
+        // #2530 item 1 — with keys required the writer is the key's seat, whatever the body names (a body carrying only
+        // `author` used to reach here with no `by`, and the anyoneBut check below was skipped).
         const blockerError = finishBlockerRecords(data, card.blockers, prevBlockers,
-          typeof patch.by === 'string' && patch.by ? patch.by : null);
+          req.auth?.enforced && req.auth.seat ? req.auth.seat : (typeof patch.by === 'string' && patch.by ? patch.by : null));
         if (blockerError) return { blockerError };
         const roster = currentRoster(data);
         waitAsks = humanWaitsOpened(card.blockers, prevBlockers, roster).map((b) => waitAskPost(card, b, roster));
