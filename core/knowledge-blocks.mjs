@@ -6,6 +6,7 @@
  * server.js's static import graph and broke "no install step" (#868). They are stated ONCE, here; the extractor's modules
  * re-export them, so every earlier import still resolves to this one implementation.
  */
+import { RERUN_HOW } from './extract-command.mjs';
 
 /** Blocks are LINES: block index = line index, so a passage IRI is stable for a given byte content. */
 export function blocksOf(text) { return String(text).split(/\r?\n/); }
@@ -70,5 +71,5 @@ export function hollowReason(text, { minChars = HOLLOW_MIN_CHARS } = {}) {
   const n = String(text ?? '').replace(/\s+/g, ' ').trim().length;
   // it says TOO SHORT, not junk: a real memo can be this short (review 5d5b255a), so it names the way to have it read anyway
   return n < minChars ? `too short to read: ${n} characters of text, fewer than the ${minChars} a page needs (often page chrome, or a page that renders by script). `
-    + 'If this really is the whole source, post the link again with "re-run" and it will be extracted anyway.' : null;
+    + `If this really is the whole source, ${RERUN_HOW} and it will be extracted anyway.` : null;
 }

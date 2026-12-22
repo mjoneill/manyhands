@@ -10,7 +10,7 @@
  * at `start`: the first live tick (2026-11-08, #1837) showed that a graph-served board mints a new afterSeq epoch on
  * every read, so a saved `ps1.` token is always refused and the board's own advice, "resync from afterSeq=start", would
  * page the whole commons and pay for every link ever shared. A refused cursor re-seeds at the head and ANNOUNCES the
- * skipped window (state file, stderr, one commons post by this seat) so a share made in it can be re-shared.
+ * skipped window (state file, stderr, one commons post by this seat) so a share made in it can be asked for again.
  * It finds `https://` links in posts that ASK for a read (#2374: a post starting `/extract`, see askedToExtract) by a
  * CONFIGURED SHARER (the PO's ruling, 51192:
  * what the owner shares, not what seats post all night; the roster cannot tell a person from a seat, so the list is
@@ -33,6 +33,7 @@ import path from 'node:path';
 import { ingestSource } from './knowledge-extraction.mjs';
 import { hollowReason, HOLLOW_MIN_CHARS } from './knowledge-blocks.mjs';
 import { linkPublished, linkAgain, linkSummary } from './knowledge-linking-supply.mjs';
+import { EXTRACT_COMMAND, EXTRACT_HOW } from './extract-command.mjs';
 
 export const NON_SOURCE_AUTHORS = Object.freeze(['board', 'system']);
 export const MAX_RESUME_ATTEMPTS = 3;
@@ -63,7 +64,7 @@ export const jobIdFor = (url) => `job-${sha256(url)}`;
  * this one"), and the owner asked for a command so nothing runs unintentionally (12-22). A re-run is a command too:
  * `/extract re-run <url>`; the word alone does nothing.
  */
-export const EXTRACT_COMMAND = '/extract';
+export { EXTRACT_COMMAND };
 /** #2374 — the one-tap ask: a 📚 reaction by a configured sharer on a post with a link. */
 export const BOOKS = '📚';
 const COMMAND_RE = new RegExp(`^\\s*${EXTRACT_COMMAND.replace('/', '\\/')}(?=\\s|$)`, 'i');
@@ -88,7 +89,7 @@ export function ownPage(url, { boardUrl = null, allowLoopback = false } = {}) {
   return false;
 }
 /**
- * #1841: a sharer's post saying "re-run" asks for ONE fresh attempt at a link whose job FAILED. Attempts are `.r1`, `.r2`, …
+ * #1841: a sharer's post saying "re-run" (since #2374, `/extract re-run <url>`: the command is what asks) asks for ONE fresh attempt at a link whose job FAILED. Attempts are `.r1`, `.r2`, …
  * up to MAX_RERUNS. #1900: the same post also covers a PARTIAL job (some items rejected), ONCE: that re-run closes the
  * chain whatever it ends, so a partial job's re-run that fails does NOT open the failed budget (the conservative reading:
  * one paid call, not up to MAX_RERUNS). It takes one of the MAX_RERUNS slots like any re-run. A COMPLETE job is never re-run.
@@ -286,7 +287,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
 
   /**
    * A refused cursor: re-seed at the head and SAY SO. Every post between the last good read and now is never read, so
-   * the window is written to the state file, to stderr, and to the commons as this seat, asking for a re-share. The
+   * the window is written to the state file, to stderr, and to the commons as this seat, saying what to post to have it read. The
    * board's own advice ("resync from start") is not taken: that is the whole-history page, paid for.
    */
   async function resync(st, refused) {
@@ -308,7 +309,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     const delayed = record.announcedAttempts ? ' (this notice was delayed: the board refused it when the window opened)' : '';
     record.announcedAttempts = (record.announcedAttempts ?? 0) + 1;
     try {
-      const res = await fetchImpl(`${base}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers() }, body: JSON.stringify({ author: actor, body: `Extraction skipped a window: the board refused my saved cursor (${record.reason}) and I resumed at the head at ${record.at}. Posts since ${since} were not read. If you shared a link in that window, please re-share it; nothing already queued was lost.${delayed}` }) });
+      const res = await fetchImpl(`${base}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers() }, body: JSON.stringify({ author: actor, body: `Extraction skipped a window: the board refused my saved cursor (${record.reason}) and I resumed at the head at ${record.at}. Posts since ${since} were not read. If you shared a link in that window, ${EXTRACT_HOW} to have it read; nothing already queued was lost.${delayed}` }) });
       if (res.status === 201) { record.announced = true; record.announcedAt = now(); }
       else log(`extract-once: the skip notice was refused by the board (${res.status}); it stays owed and is retried next tick`);
     } catch (e) { log(`extract-once: the skip notice could not be posted (${e?.message ?? e}); it stays owed and is retried next tick`); }
@@ -432,7 +433,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         if (!got || typeof got.text !== 'string') { failed.push({ url, jobId, reason: 'fetch: no text' }); await tell({ kind: 'fail', url, reason: 'fetch: no text', retry: false }); continue; }
         // #2256 slice 1: page chrome is not the thing that was shared. A text too thin to read fails HERE, before any run or
         // model call, and says so: it was 4 of 47 shares (video footers, script-rendered titles), each "complete" with junk claims.
-        // a sharer's "re-run" is the way past it: they have looked, and the short text IS the source (review 5d5b255a)
+        // a sharer's `/extract re-run` is the way past it: they have looked, and the short text IS the source (review 5d5b255a)
         const hollow = asksRerun ? null : hollowReason(got.text, { minChars: minTextChars });
         if (hollow) { failed.push({ url, jobId, reason: hollow }); await tell({ kind: 'fail', url, reason: hollow, retry: false }); continue; }
         const contentUrl = keep(got.text, got.raw);

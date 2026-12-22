@@ -24,7 +24,7 @@
  * checkpoint is earlier or that already finished. Stop the launchd job first, so a tick does not resume the same job at once
  * (the publish survives that, #2396 C5, but two finish posts would follow).
  *
- * A link is extracted once. If its job FAILED, a sharer re-posts it with the word "re-run" in the same post, and the
+ * A link is extracted once. If its job FAILED, a sharer posts `/extract re-run <the link>` (the command, #2374), and the
  * next tick makes one fresh attempt (job id `.r1`, then `.r2`, at most 3) whose summary names the failed run (#1841).
  * A PARTIAL job is re-run the same way, ONCE: that re-run closes the chain whatever it ends, failed included (#1900).
  * A link whose job COMPLETED is never re-run.

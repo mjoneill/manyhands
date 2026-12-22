@@ -13,6 +13,7 @@
  * calls per share (the commit, the root listing): unauthenticated use allows 60 an hour, so a 403 or 429 is a REFUSAL.
  * A repo that is missing or private is a 404 and says so. The joined text is capped (MAX_CHARS) at a page boundary.
  */
+import { RERUN_HOW } from './extract-command.mjs';
 export const MAX_LESSONS = 30;
 export const MAX_CHARS = 1_000_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
@@ -36,7 +37,7 @@ const statusOf = (e) => Number(/\bfetch: (\d{3})\b/.exec(String(e?.message ?? e)
 function refusedOrMissing(e, what, slug) {
   const s = statusOf(e);
   if (s === 404) return new Error(`github: ${slug} was not found, or is private (404) — ${what}`);
-  if (s === 403 || s === 429) return new Error(`github: refused (${s}, GitHub's limit for unauthenticated reads) while reading ${what} of ${slug}. This is a refusal, not an absence: post the link again later with "re-run"`);
+  if (s === 403 || s === 429) return new Error(`github: refused (${s}, GitHub's limit for unauthenticated reads) while reading ${what} of ${slug}. This is a refusal, not an absence: later, ${RERUN_HOW}`);
   return new Error(`github: could not read ${what} of ${slug}: ${e?.message ?? e}`);
 }
 

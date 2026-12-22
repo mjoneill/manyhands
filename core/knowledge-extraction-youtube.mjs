@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { RERUN_HOW } from './extract-command.mjs';
 
 const VIDEO_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com']);
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -109,14 +110,14 @@ export function createYouTubeFetcher({ bin = 'yt-dlp', run = defaultRun({ bin })
       const got = await run([...base, '--skip-download', track.auto ? '--write-auto-subs' : '--write-subs', '--sub-langs', track.lang,
         '--sub-format', 'vtt', '-o', path.join(dir, '%(id)s.%(ext)s'), '--', canon]);
       if (/HTTP Error 429/.test(got.stderr)) {
-        throw new Error(`youtube: captions refused (HTTP 429, too many requests) for ${canon}. An English track is declared, so this is a refusal, not an absence: post the link again later with "re-run"`);
+        throw new Error(`youtube: captions refused (HTTP 429, too many requests) for ${canon}. An English track is declared, so this is a refusal, not an absence: later, ${RERUN_HOW}`);
       }
       const file = fs.readdirSync(dir).find((f) => f.endsWith('.vtt'));
       const vtt = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
       const blocks = vttToTranscript(vtt);
       if (!blocks.length) {
         throw new Error(`youtube: captions withheld for ${canon}: an English track (${track.lang}) is declared but its content came back empty`
-          + `${got.code ? ` (yt-dlp exit ${got.code}: ${got.stderr.trim().slice(0, 160)})` : ''}. That is not an absence: post the link again later with "re-run"`);
+          + `${got.code ? ` (yt-dlp exit ${got.code}: ${got.stderr.trim().slice(0, 160)})` : ''}. That is not an absence: later, ${RERUN_HOW}`);
       }
       const title = typeof info.title === 'string' && info.title.trim() ? info.title.trim() : canon;
       return { text: [title, ...blocks].join('\n'), encodingFormat: 'text/plain' };
@@ -155,7 +156,7 @@ const missingReason = (msg) => (/no English captions declared/.test(msg) ? 'no E
 /**
  * A fetcher for playlist links: { text, encodingFormat, synthetic }. `readVideo` is the single-video reader. Stops at a
  * video boundary at `maxVideos` or `maxChars` (transcript characters), and the title says which. A video with no
- * transcript is named as missing; a 429 on any video refuses the whole share ("re-run later"), never "missing".
+ * transcript is named as missing; a 429 on any video refuses the whole share (`/extract re-run` later), never "missing".
  */
 export function createYouTubePlaylistFetcher({ bin = 'yt-dlp', run = defaultRun({ bin }), readVideo, maxVideos = 30, maxChars = 1_000_000, pauseMs = 1000 } = {}) {
   if (typeof readVideo !== 'function') throw new Error('createYouTubePlaylistFetcher needs readVideo, the single-video reader');
@@ -179,7 +180,7 @@ export function createYouTubePlaylistFetcher({ bin = 'yt-dlp', run = defaultRun(
       try { one = await readVideo(watchUrl); } catch (e) {
         const msg = String(e?.message ?? e);
         if (/HTTP 429|too many requests/i.test(msg)) {
-          throw new Error(`youtube: the playlist ${canon} was refused part way, at video ${k + 1} of ${ids.length}: ${msg} This is a refusal, not an absence: post the link again later with "re-run"`);
+          throw new Error(`youtube: the playlist ${canon} was refused part way, at video ${k + 1} of ${ids.length}: ${msg} This is a refusal, not an absence: later, ${RERUN_HOW}`);
         }
         missing.push(`${take[k]} (${missingReason(msg)})`); continue;
       }

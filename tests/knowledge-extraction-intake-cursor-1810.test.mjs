@@ -14,7 +14,7 @@
  *   R9f  DOCUMENT path, the saved cursor is refused (409, the board advising "resync from afterSeq=start"): the advice
  *        is NOT taken; the intake re-seeds at the head (tail=1), records the skipped window in the state file, and says
  *        so: one stderr line and one commons post by the service's own seat naming the window, so a share made in it
- *        can be re-shared. Nothing is paid.
+ *        can be asked for again (`/extract <the link>`). Nothing is paid.
  *   R9g  GRAPH path, the saved token is FENCED (another executor incarnation, exactly the #1832 restart): same rule,
  *        re-seed at tip, record, announce; a share after the re-seed is one job. Never afterCommit=start.
  *   R9h  the tip probe fails with anything but GRAPH_DISCOVERY_OFF (a 500): the tick throws, no state file is written,
@@ -159,7 +159,7 @@ test('#1810 R9f — document path, the saved cursor is refused with "resync from
   assert.equal(posted.length, 1, 'one commons post');
   assert.equal(posted[0].author, 'extractor');
   assert.match(posted[0].body, /2026-11-08T13:43/, 'the post names the start of the skipped window');
-  assert.match(posted[0].body, /re-?share/i, 'and asks for a re-share');
+  assert.ok(posted[0].body.includes('`/extract <the link>`'), `and says exactly what to post to have it read (#2374: a bare re-share is silent now): ${posted[0].body}`);
 });
 
 test('#1810 R9g — graph path, the saved token is fenced by another executor incarnation: re-seed at tip, record, announce; a share after it is one job; never afterCommit=start', { skip: SKIP }, async () => {
@@ -219,7 +219,7 @@ test('#1810 R9i — the skip notice fails to post on the resync tick: the window
   assert.equal(posted.length, 1, 'the owed notice was posted');
   assert.equal(posted[0].author, 'extractor');
   assert.match(posted[0].body, /2026-11-08T15:30/, 'it names the ORIGINAL skipped window, not this tick');
-  assert.match(posted[0].body, /re-?share/i);
+  assert.ok(posted[0].body.includes('`/extract <the link>`'), posted[0].body);
   const s2 = state(stateFile);
   assert.equal(s2.resyncs[0].announced, true); assert.ok(s2.resyncs[0].announcedAt, 'stamped when delivered');
   assert.deepEqual(t2.announced ?? [], [s2.resyncs[0].at], `the tick's summary names what it delivered (${JSON.stringify(t2)})`);

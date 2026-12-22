@@ -12,6 +12,7 @@
  * /learn/<course>/ on the same host are followed. Caps: pages (100, see MAX_PAGES) and characters (1,000,000, PO 08:43Z),
  * stopping at a page boundary, with the title saying so.
  */
+import { RERUN_HOW } from './extract-command.mjs';
 // PO ruling (2026-12-07): 100 for a course, not the 30 of a joined repo. The owner asked for sources read in full, and
 // stopping at page 30 of 74 is a known partial read; the measured course (74 pages, 437,414 characters, about 37 windows)
 // stays under the 1,000,000-character cap and the 100-call run limit, which remain the real bounds on spend.
@@ -56,7 +57,7 @@ export function courseIndex(html, course) {
 const statusOf = (e) => Number(/\bfetch: (\d{3})\b/.exec(String(e?.message ?? e))?.[1]) || null;
 const limited = (e) => statusOf(e) === 403 || statusOf(e) === 429;
 const refusal = (e, what, course) => new Error(`course: refused (${statusOf(e)}, the host's limit) while reading ${what} of ${course}. `
-  + 'This is a refusal, not a broken course: post the link again later with "re-run"');
+  + `This is a refusal, not a broken course: later, ${RERUN_HOW}`);
 
 /** A fetcher for course roots: { text, encodingFormat, synthetic } — the title line, then each page verbatim under its header. */
 export function createCourseFetcher({ fetchSource, maxPages = MAX_PAGES, maxChars = MAX_CHARS, pauseMs = PAUSE_MS } = {}) {

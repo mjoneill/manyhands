@@ -175,3 +175,12 @@ test('#2374 O6 — a reaction answer the board cut short is said in the summary,
   assert.equal(t.books?.truncated, true, JSON.stringify(t.books));
   assert.equal(t.books?.postsDropped, 7);
 });
+
+test('#2374 O7 — every "how to get it read" line names a post the intake really treats as an ask (and a re-run as a re-run)', async () => {
+  const { RERUN_HOW, EXTRACT_HOW } = await import('../core/extract-command.mjs');
+  const { hollowReason } = await import('../core/knowledge-blocks.mjs');
+  const typed = (line) => { const m = /`([^`]+)`/.exec(line); assert.ok(m, `the line names what to type in backticks: ${line}`); return m[1].replace('<the link>', ASKED); };
+  for (const line of [RERUN_HOW, EXTRACT_HOW, hollowReason('short')]) assert.equal(askedToExtract(typed(line)), true, `what it says to type asks: ${typed(line)}`);
+  assert.match(typed(RERUN_HOW), /\bre-run\b/, 'and the re-run advice still says re-run, so the intake treats it as one');
+  assert.ok(hollowReason('short').includes(RERUN_HOW), 'the too-short message carries the shared line, not its own copy');
+});
