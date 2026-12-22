@@ -16988,6 +16988,17 @@ async function columnsReady() {
   try { await COLUMNS.ensureFresh(); return true; } catch { return false; }
 }
 
+/** #2527 — the answer to a handler that threw: 400 for a malformed path escape, 500 otherwise; never a process exit. */
+function answerThrownHandler(res, e, method, urlPath) {
+  if (e instanceof URIError) {
+    if (!res.headersSent) sendJSON(res, 400, { error: 'the request path has a malformed %-escape', code: 'MALFORMED_PATH' });
+    return;
+  }
+  console.error(`${method} ${urlPath.split('?')[0]}: the handler threw: ${e?.message ?? e}`);
+  if (!res.headersSent) sendJSON(res, 500, { error: 'the request failed inside the server' });
+  else res.destroy?.();
+}
+
 function routeApi(method, urlPath, req, res) {
   for (const r of API_ROUTES) {
     if (r.method !== method) continue;
@@ -17001,7 +17012,14 @@ function routeApi(method, urlPath, req, res) {
       // model writes a ledger row inside the request, and a flag on the route
       // line also broke the instrument that maps MCP tools to routes by parsing
       // this table (#1163). Measured, not reasoned: both failed in the suite.
-      const go = () => requestContext.run({ method, shares: method === 'GET', read: null }, () => r.fn(req, res, m));
+      // #2527 — a handler that throws can never end the process: a malformed %-escape in a path parameter (the route lines
+      // decode with decodeURIComponent, which throws URIError) is the caller's 400, anything else a 500 for this request only.
+      const go = () => requestContext.run({ method, shares: method === 'GET', read: null }, () => {
+        let out;
+        try { out = r.fn(req, res, m); } catch (e) { answerThrownHandler(res, e, method, urlPath); return undefined; }
+        if (out && typeof out.then === 'function') out.then(undefined, (e) => answerThrownHandler(res, e, method, urlPath));
+        return out;
+      });
       const cardRoute = CARDS_UNIT && cardDependent(method, urlPath);
       const collRoute = COLLECTIONS && method === 'GET' && collectionDependent(urlPath);
       const cardsUncertain = CARDS_UNIT && CARDS.uncertain && !cardRoute;
