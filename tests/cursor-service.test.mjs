@@ -257,7 +257,8 @@ test('#683 RESTART SURVIVAL — cursors are identical across a process restart',
   const p = serveFor(dir, 'bearer:cleo'); p.commit();
   ackFor(dir, 'bearer:cleo', p.ack_token);
   const before = JSON.parse(JSON.stringify(loadCursors(dir)));   // simulate: nothing in memory
-  assert.deepEqual(loadCursors(dir), before);
+  // #2530 item 5 — seats now has no prototype; the property is the same STATE across a restart, compared as data.
+  assert.deepEqual(JSON.parse(JSON.stringify(loadCursors(dir))), before);
   assert.equal(serveFor(dir, 'bearer:cleo').events.length, 0, 'nothing re-served after a clean ack');
 });
 

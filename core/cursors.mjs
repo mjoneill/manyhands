@@ -67,7 +67,12 @@ const DEFAULTS = Object.freeze({
   deafLagEvents: 1,              // inbound recent AND anything unacked ⇒ deaf
 });
 
-const emptyState = () => ({ version: 1, seats: {} });
+// #2530 item 5 — the seats container has NO prototype. A lane's identity comes from the caller (a registered seat id, a
+// bearer seat), and on a plain object the names "__proto__", "constructor" and "prototype" resolve to Object.prototype's own
+// members: `seats["__proto__"] ||= {…}` returned Object.prototype itself, and a lane's writes landed on every object in the
+// process. With no prototype every name is an ordinary key. Every place a seats object is made goes through seatsFrom.
+const seatsFrom = (o) => Object.assign(Object.create(null), o && typeof o === 'object' && !Array.isArray(o) ? o : {});
+const emptyState = () => ({ version: 1, seats: seatsFrom() });
 
 // ── #1762 S4 — the RELOCATED cursor state (S4 CONTRACT v1 §5) ──
 //
@@ -131,13 +136,13 @@ export function relocatedCursorFile(eventDir) { return relocatedFile(eventDir); 
 /** Missing/corrupt cursor state is EMPTY, never an error: a fresh board has none. (#1762 S4: the RELOCATED file refuses instead.) */
 export function loadCursors(eventDir) {
   const r = relocatedFile(eventDir);
-  if (r) return { version: 1, seats: strictSeats(r) };
+  if (r) return { version: 1, seats: seatsFrom(strictSeats(r)) };
   const p = join(eventDir, 'cursors.json');
   if (!existsSync(p)) return emptyState();
   try {
     const parsed = JSON.parse(readFileSync(p, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || typeof parsed.seats !== 'object') return emptyState();
-    return { version: 1, seats: parsed.seats || {} };
+    return { version: 1, seats: seatsFrom(parsed.seats) };
   } catch {
     return emptyState();
   }

@@ -171,10 +171,11 @@ test('#683 cursors are IDENTICAL across a restart — restarts stop being deafne
 });
 
 test('#683 a missing or corrupt cursor file is EMPTY, never a crash', () => {
+  // #2530 item 5 — seats has no prototype now, so "empty" is compared as its keys ({ ...seats }), not its prototype.
   const dir = tmp();
-  assert.deepEqual(loadCursors(dir).seats, {}, 'a fresh board simply has no cursors');
+  assert.deepEqual({ ...loadCursors(dir).seats }, {}, 'a fresh board simply has no cursors');
   fs.writeFileSync(path.join(dir, 'cursors.json'), '{ this is not json', 'utf8');
-  assert.deepEqual(loadCursors(dir).seats, {},
+  assert.deepEqual({ ...loadCursors(dir).seats }, {},
     'a corrupt cursor file must degrade to "everyone re-registers", not take the server down');
 });
 
