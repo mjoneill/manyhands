@@ -7,6 +7,7 @@
  *   M4  a reaction event the board does not hold, or whose emoji is a sentence, is refused, never routed to the author
  *       (read from the server's log: the push goes only to the author's bound session, and this test session is unbound)
  *   M5  CONTROL: a real post written through REST still reaches a live session, carrying its board text
+ *   M7  a post the board cannot be read back for is retried, then counted as readBackMisses in /channel/status, never sent
  *   M6  CONTROL: an MCP client with no Origin, or one whose Origin names this server, is served on /mcp; a foreign web
  *       Origin is refused there
  */
@@ -95,3 +96,24 @@ test('#2527 M6 — /mcp serves a client with no Origin or its own Origin, and re
 
 // M4's control (a reaction the board DOES hold still reaches its author's bound session) is tests/reaction-push-2029.test.mjs,
 // which writes real reactions through a graph-backed board: this file's pair has no graph, so it cannot hold one.
+
+test('#2527 M7 — a post the board cannot be read back for is retried, then counted in /channel/status as readBackMisses, and never fanned out', async () => {
+  const p2 = await startPair({ mcpEnv: { SCRUM_READ_BACK_WAITS_MS: '50,100,150' } });
+  try {
+    const s2 = await mcpSession(p2.mcp.mcpUrl);
+    const st2 = await openChannelStream(p2.mcp.mcpUrl, s2.sessionId);
+    const root = p2.mcp.mcpUrl.replace(/\/mcp$/, '');
+    const misses = async () => (await (await fetch(`${root}/channel/status?brief=1`)).json()).readBackMisses;
+    assert.equal(await misses(), 0, 'CONTROL: no miss before');
+    const r = await fetch(`${root}/internal/notify`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conversation: { id: 'p-m7-never-written', author: 'person-a', body: 'PLANTED m7' } }) });
+    assert.equal(r.status, 204);
+    for (let i = 0; i < 30 && (await misses()) === 0; i += 1) await new Promise((res) => setTimeout(res, 100));
+    assert.equal(await misses(), 1, 'the miss is counted once, after the retries');
+    assert.ok(!st2.messages.some((m) => JSON.stringify(m).includes('PLANTED m7')), 'nothing was fanned out');
+    const real = await (await fetch(`${p2.rest.baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author: 'person-b', body: 'readable m7' }) })).json();
+    await st2.next('notifications/claude/channel');
+    assert.ok(st2.messages.some((m) => JSON.stringify(m).includes(real.id)), 'CONTROL: a post the board holds is still fanned out');
+    assert.equal(await misses(), 1, 'and is not counted');
+  } finally { await p2.stop(); }
+});

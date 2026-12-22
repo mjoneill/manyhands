@@ -156,3 +156,15 @@ test('P6 the excerpt is one line, cut on a code-point boundary', { skip: SKIP, t
   assert.doesNotMatch(c, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, 'no split surrogate pair');
   assert.match(c, /…"$/, 'a cut excerpt says so');
 }));
+
+// #2527 — the push checks its emoji with REST's own rule, so a reaction REST accepts is a reaction the author hears about
+test('P10 (#2527) a keycap reaction (1️⃣, #️⃣) is pushed to the author like any other', { skip: SKIP, timeout: 180000 }, () => withRoom(async ({ base, seat }) => {
+  const ada = await seat('ada');
+  const p = await api(base, 'POST', '/api/conversations', { author: 'ada', body: 'ada counts to one' });
+  assert.equal(p.status, 201);
+  await sleep(400);
+  for (const emoji of ['1️⃣', '#️⃣']) assert.equal((await api(base, 'POST', `/api/conversations/${p.body.id}/reactions`, { by: 'grace', emoji })).status, 200, emoji);
+  await sleep(1500);
+  const got = reactionNotes(ada.st).map((m) => m.params.meta.emoji);
+  assert.deepEqual(got.sort(), ['#️⃣', '1️⃣'].sort(), `ada hears both keycaps: ${JSON.stringify(got)}`);
+}));

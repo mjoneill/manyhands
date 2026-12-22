@@ -31,7 +31,7 @@
  */
 
 import { unreachableMessage } from './core/rest-unreachable.mjs';   // #1442
-import { REACTION_PALETTE } from './core/reaction-palette.mjs';   // #449
+import { REACTION_PALETTE, normalizeReactionEmoji } from './core/reaction-palette.mjs';   // #449; #2527 one emoji rule with REST
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -2724,18 +2724,36 @@ const isTendingOffer = (conversation) => conversation?.tending === true   // #16
 // Logs name the id and the reason, never the text.
 const isIdOnlyHint = (c) => !!c && typeof c.id === 'string' && !('body' in c) && !('author' in c);
 /** #2527 — null when the board holds this post with this author and body; otherwise why not. One retry for a post just written. */
+// #2527 (audit e0d61d38) — a read-back that could not READ the board is not the same as one that read different words:
+// the first may be a post written a moment ago or a busy board, so it is tried again for longer and, if it still cannot
+// be read, counted here and shown in /channel/status, never only in a log. Different words are dropped at once.
+const READ_BACK_WAITS_MS = (process.env.SCRUM_READ_BACK_WAITS_MS || '750,2000,4000').split(',').map(Number).filter((n) => n >= 0);
+const readBack = { misses: 0, lastMissAt: null };
+/** One read of the post: { verdict: 'same' | 'different' | 'redacted' | 'unreadable' }. */
+async function readBackOnce(c) {
+  let p = null;
+  try { p = await apiCall('GET', `/api/conversations/${encodeURIComponent(c.id)}`); } catch { p = null; }
+  if (!p || typeof p.author !== 'string') return 'unreadable';
+  if (p.redacted === true) return 'redacted';
+  return p.author === c.author && p.body === c.body ? 'same' : 'different';
+}
+/** The read-back with its first retry, as the notify answer waits for: { verdict, settled } (settled false = still unreadable). */
 async function boardDisagrees(c) {
-  if (typeof c?.id !== 'string' || !c.id) return 'no post id';
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    let p = null;
-    try { p = await apiCall('GET', `/api/conversations/${encodeURIComponent(c.id)}`); } catch { p = null; }
-    if (p && typeof p.author === 'string') {
-      if (p.redacted === true) return 'redacted';
-      return p.author === c.author && p.body === c.body ? null : 'the board holds this post with another author or body';
-    }
-    if (attempt === 0) await new Promise((r) => setTimeout(r, 750));
+  if (typeof c?.id !== 'string' || !c.id) return { verdict: 'no post id', settled: true };
+  let v = await readBackOnce(c);
+  if (v === 'unreadable' && READ_BACK_WAITS_MS.length) { await new Promise((r) => setTimeout(r, READ_BACK_WAITS_MS[0])); v = await readBackOnce(c); }
+  return { verdict: v, settled: v !== 'unreadable' };
+}
+/** After the notify is answered: keep trying an unreadable post for longer, then deliver it, or count the miss. */
+async function readBackLater(c, deliver) {
+  for (const wait of READ_BACK_WAITS_MS.slice(1)) {
+    await new Promise((r) => setTimeout(r, wait));
+    const v = await readBackOnce(c);
+    if (v === 'same') return deliver();
+    if (v !== 'unreadable') { console.log(`channel notify: post ${JSON.stringify(String(c.id).slice(0, 80))} delivered to no one (${v}, on a later read)`); return; }
   }
-  return 'the board holds no such post';
+  readBack.misses += 1; readBack.lastMissAt = new Date().toISOString();
+  console.log(`channel notify: post ${JSON.stringify(String(c.id).slice(0, 80))} delivered to no one (the board could not be read; readBackMisses ${readBack.misses})`);
 }
 async function routeHint(id) {
   let p;
@@ -2777,8 +2795,9 @@ async function routeReaction(ev) {
   const emoji = typeof ev?.emoji === 'string' ? ev.emoji : '';
   const by = typeof ev?.by === 'string' ? ev.by : '';
   if (!post || !emoji || !by) return { skip: 'malformed reaction event' };
-  // #2527 — an emoji is short and pictographic; a sentence is not an emoji, and `by` is a seat key, not prose
-  if (emoji.length > 16 || !/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(emoji) || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(by)) return { skip: 'malformed reaction event' };
+  // #2527 — the emoji is checked by the SAME rule REST stores reactions by (so a keycap such as 1️⃣ is pushed, and a
+  // sentence never is), and `by` is a seat key, not prose
+  if (!normalizeReactionEmoji(emoji) || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(by)) return { skip: 'malformed reaction event' };
   const r = await routeHint(post);
   if (!r.route) return { skip: r.skip };
   const author = r.route.author;
@@ -4057,6 +4076,7 @@ const httpServer = http.createServer(async (req, res) => {
         return res.end(JSON.stringify({
           brief: true,
           pending: channelScheduler.pending(),
+          readBackMisses: readBack.misses,   // #2527 posts the board could not be read back for, after every retry
           mode: CHANNEL_STAGGER_OFF ? 'off' : (readConfig().mode || 'off'),
           receivers,
         }));
@@ -4162,6 +4182,7 @@ const httpServer = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({
         pending: channelScheduler.pending(),
+        readBackMisses: readBack.misses, readBackLastMissAt: readBack.lastMissAt,   // #2527 see readBackLater
         mode: CHANNEL_STAGGER_OFF ? 'off' : (readConfig().mode || 'off'),
         liveWindowMs: LIVE_WINDOW_MS,   // #1129 — the window liveStreams/staleStreams were split against
         // #1129 — WHAT THIS PAGE CANNOT SEE, said on the page. Two readers
@@ -4238,8 +4259,13 @@ const httpServer = http.createServer(async (req, res) => {
         } else {
           // #2527 — a full post is fanned out only as the BOARD holds it: its author and body must be the board's own, so
           // a caller can never put words in a seat's mouth that the board has no record of.
-          const why = await boardDisagrees(target);
-          if (why) { console.log(`channel notify: post ${JSON.stringify(String(target.id).slice(0, 80))} delivered to no one (${why})`); res.writeHead(204); return res.end(); }
+          const rb = await boardDisagrees(target);
+          if (!rb.settled) {   // still unreadable: answer now, keep trying in the background, count it if it never reads
+            const later = target;
+            readBackLater(later, async () => { if (isTendingOffer(later)) await refreshDecliningSeats(); const n = broadcastChannel(later); console.log(`channel notify: fanned out to ${n} session(s) (after a late read-back)`); });
+            res.writeHead(204); return res.end();
+          }
+          if (rb.verdict !== 'same') { console.log(`channel notify: post ${JSON.stringify(String(target.id).slice(0, 80))} delivered to no one (${rb.verdict})`); res.writeHead(204); return res.end(); }
         }
         // #613 — read the declarations at the moment of use, for the one post
         // kind that consults them. Hourly, and it removes the "only the tick
