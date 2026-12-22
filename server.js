@@ -8266,15 +8266,19 @@ async function recallWriteOffers(id, seq, items) {
   }
   return { ok: false, reason: `the offer write is ${r.outcome}${r.reason ? `: ${String(r.reason).slice(0, 200)}` : ''}` };
 }
+const RECALL_CLAIMS_READ_MS = 60_000;   // #2568
 function recallUnit() {
   if (_recall) return _recall;
   const engine = createRecallEngine({
     readConfig: () => readRecallConfig(), offReason: recallOffReason,
-    queryClaims: () => LOGBORN.query(READING.recallClaimsQuery()),
+    // #2568 — the claims read is off the post's path (the post stops waiting at its deadline), so it may take its time:
+    // the graph client's own 5 s limit would abort exactly the late read the engine keeps for the next post.
+    queryClaims: () => LOGBORN.query(READING.recallClaimsQuery(), { timeoutMs: RECALL_CLAIMS_READ_MS }),
     claimsVersion: async () => READING.claimsVersionOf(await LOGBORN.query(READING.recallClaimsVersionQuery())),   // #2568
     embed: (texts, o) => embedTexts(texts, o), model: SEARCH_EMBED_MODEL,
     indexFile: RECALL_INDEX_FILE, maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS,
   });
+  if (!recallOffReason()) engine.warm();   // #2568 — the first claims read starts now, not on the first post
   const queue = createRecallQueue({ file: RECALL_QUEUE_FILE });
   const loaded = queue.load();
   if (!loaded.ok) console.error(`[#1689] ${loaded.error}`);
@@ -8334,6 +8338,8 @@ function withRecall(post) {
     // the file, when there is one, costs no query; the rebuild runs only where recall is on
     if (!u.projection.ready() && !u.projection.loadFile() && !recallOffReason()) u.ready().catch((e) => console.error(`[#1689] offer cache not rebuilt yet: ${e?.message ?? e}`));
     r = u.projection.publicOf(post.id) ?? (u.queue.loaded() ? u.queue.unavailableOf(post.id) : undefined);
+    const old = u.queue.loaded() ? u.queue.outOfDateOf(post.id) : undefined;   // #2568
+    if (old) r = { ...(r ?? {}), ...old };
   } catch { return post; }
   return r ? { ...post, recall: r } : post;
 }

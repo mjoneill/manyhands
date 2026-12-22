@@ -67,9 +67,10 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
   if (!baseUrl) throw new Error('graph client: baseUrl required');
   const url = (p) => `${baseUrl.replace(/\/$/, '')}${p}`;
 
-  async function send(path, body, headers = {}) {
+  // #2568 — `limitMs` lets one call wait longer than the client's default (a whole-collection read off a post's path).
+  async function send(path, body, headers = {}, { timeoutMs: limitMs = timeoutMs } = {}) {
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    const timer = setTimeout(() => ac.abort(), limitMs);
     const t0 = performance.now();
     let outcome = 'error';
     try {
@@ -86,10 +87,10 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
     }
   }
 
-  async function readJson(path, body) {
+  async function readJson(path, body, opts) {
     let res;
     try {
-      res = await send(path, body);
+      res = await send(path, body, {}, opts);
     } catch (e) {
       return { ok: false, status: 'UNAVAILABLE', reason: `transport: ${e?.cause?.code || e?.name || e}` };
     }
@@ -101,8 +102,8 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
     }
   }
 
-  async function query(sparql) {
-    const r = await readJson('/query', sparql);
+  async function query(sparql, opts) {
+    const r = await readJson('/query', sparql, opts);
     if (!r.ok) return r;
     const j = r.json;
     if (!j?.head || !Array.isArray(j.head.vars) || !j.head.vars.every((v) => typeof v === 'string')) {

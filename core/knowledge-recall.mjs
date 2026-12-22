@@ -194,7 +194,7 @@ export const RECALL_MEANS = 'Readings the room has done (sources the extractor r
  * no embedder) or null; queryClaims() → rows of recallClaimsQuery (throws when the graph cannot be read); embed(texts,
  * {timeoutMs}) → vectors (throws when the embedder cannot); the index file and the batch bounds.
  */
-export function createRecallEngine({ readConfig, offReason = () => null, queryClaims, claimsVersion = null, maxClaimsAgeMs = 15 * 60_000, embed, model, indexFile, maxEmbed = 50, maxEmbedChars = 60000, fsImpl = fs, now = () => Date.now(), log = (m) => console.error(m) }) {
+export function createRecallEngine({ readConfig, offReason = () => null, queryClaims, claimsVersion = null, maxClaimsAgeMs = 15 * 60_000, outOfDateAfterMs = 60 * 60_000, embed, model, indexFile, maxEmbed = 50, maxEmbedChars = 60000, fsImpl = fs, now = () => Date.now(), log = (m) => console.error(m) }) {
   // #2568 — the claims, kept. Reading every claim on every post cost ~4.5 s against a 5 s limit (10,897 claims, 12-22), so
   // under load nearly every post timed out. claimsVersion() is a cheap answer that moves when the claims do (the extraction
   // reports: a run's claims become visible in the update that writes its report). Same version, and younger than
@@ -216,7 +216,21 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     try { version = await within(claimsVersion(), left()); } catch (e) { version = undefined; log(`[#2568] the claims version could not be read: ${e?.message ?? e}`); }
     if (version === LATE) version = undefined;
     if (kept && (version === undefined || (version === kept.version && now() - kept.at < maxClaimsAgeMs))) return kept.rows;
-    return within(readRows(version ?? null), left());
+    if (!kept) return within(readRows(version ?? null), left());
+    // a re-read (new run, or the copy aged): the post waits for it until its deadline, and if it is late or fails, the
+    // post is answered from the kept copy; a late read still lands in the cache for the next post
+    try {
+      const got = await within(readRows(version ?? null), left());
+      return got === LATE ? kept.rows : got;
+    } catch (e) { log(`[#2568] claims re-read failed, answering from the kept copy: ${e?.message ?? e}`); return kept.rows; }
+  }
+  /** #2568 — start the first claims read now (at start-up), so the first post is not the one that waits for it. Never throws. */
+  async function warm() {
+    if (kept || reading) return;
+    try {
+      const version = claimsVersion ? await claimsVersion() : null;
+      if (!kept) await readRows(version ?? null);
+    } catch (e) { log(`[#2568] claims warm-up read failed (the first post will read): ${e?.message ?? e}`); }
   }
   let index = null;      // { generation, rows: Map }
   let batch = null;      // the one batch embedding in flight, shared by every caller
@@ -317,9 +331,11 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     for (const c of claims) if (current(c)) { searchable.set(c.iri, index.rows.get(c.iri)); embedded++; }
     const kk = allSources ? Infinity : (k ?? cfg.maxItems);
     const items = recallItems({ queryVec: qv, claims, rows: searchable, minScore: cfg.minScore, k: kk, text: String(text) });
-    return { available: true, bar: cfg.minScore, partial: embedded < claims.length, items, searched: { claims: claims.length, embedded, sources }, means: RECALL_MEANS };
+    // #2568 — answered from a kept copy that has not been refreshed for over outOfDateAfterMs: say how old it is
+    const copyAt = kept && rows === kept.rows && now() - kept.at > outOfDateAfterMs ? new Date(kept.at).toISOString() : null;
+    return { available: true, bar: cfg.minScore, partial: embedded < claims.length, items, searched: { claims: claims.length, embedded, sources }, means: RECALL_MEANS, ...(copyAt ? { copyAt } : {}) };
   }
-  return { recall, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
+  return { recall, warm, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
 }
 
 // ── the quiet rule ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -415,6 +431,12 @@ export function createRecallQueue({ file, cap = POST_CAP, fsImpl = fs }) {
       const e = posts && Object.hasOwn(posts, id) ? posts[id] : null;
       if (!(e && typeof e.unavailable === 'string')) return undefined;
       return { unavailable: e.unavailable, ...(e.gaveUp ? { gaveUp: true } : {}), ...failingLine(e.seq) };
+    },
+    /** #2568 — a post answered from a copy of the claims over an hour old: { outOfDate } in words, else undefined. */
+    outOfDateOf(id) {
+      const e = posts && Object.hasOwn(posts, id) ? posts[id] : null;
+      return e && typeof e.copyAt === 'string' && typeof e.unavailable !== 'string'
+        ? { outOfDate: `recall answered from claims read at ${e.copyAt}, over an hour before this post; a fresh read has not landed since` } : undefined;
     },
     counts(since = null) {
       need();
@@ -532,7 +554,7 @@ export function createRecallHook({ engine, queue, projection, ready = async () =
     const r = await engine.recall(text, { allSources: true });
     if (r.off) return;   // recall turned off since: not a try
     if (!r.available) return failed(r.reason);
-    const d = await decideFrom(id, e.seq, r.items, cfg, { retried: tries });
+    const d = await decideFrom(id, e.seq, r.items, cfg, { retried: tries, ...(r.copyAt ? { copyAt: r.copyAt } : {}) });
     if (d !== true) failed(d);
   }
   async function run({ id, seq, text }) {
@@ -546,7 +568,7 @@ export function createRecallHook({ engine, queue, projection, ready = async () =
     const at = iso();
     const unavailable = (reason) => queue.decide(id, { seq, at, unavailable: reason, lastReason: reason, tries: 1, firstFailedAt: at });
     if (!r.available) return unavailable(r.reason);
-    const d = await decideFrom(id, seq, r.items, cfg);
+    const d = await decideFrom(id, seq, r.items, cfg, r.copyAt ? { copyAt: r.copyAt } : {});
     if (d !== true) return unavailable(d);
     for (const e of queue.pending(RETRIES_PER_TRIGGER)) await retry(e, cfg);
   }

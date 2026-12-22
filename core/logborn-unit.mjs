@@ -411,12 +411,12 @@ export function entitiesOfIntention(intention) {
 
 export function createLogbornUnit({ slice, loadIri, audit = stderrPersonAudit }) {
   let shorten = null;
-  async function select(sparql) {
+  async function select(sparql, opts) {
     shorten ??= makeShorten(await loadIri());
     const t0 = Date.now();
     const fenced = await slice.fence();
     if (fenced) throw unavailable(fenced, t0);
-    const r = await slice.client.query(sparql);
+    const r = await slice.client.query(sparql, opts);
     if (!r.ok) throw unavailable(r.reason, t0);
     return r.rows;
   }
@@ -526,7 +526,7 @@ export function createLogbornUnit({ slice, loadIri, audit = stderrPersonAudit })
     return { ...r, opId: intention.opId, kind: intention.kind, actor: intention.actor, people: intention.people || [], unresolvedReferences };
   }
   /** #1561 — one fenced SELECT, raw bindings (the change feed folds them: core/logborn-feed.mjs). */
-  async function query(sparql) { return select(sparql); }
+  async function query(sparql, opts) { return select(sparql, opts); }   // #2568 opts: { timeoutMs } for one read
   /** #1570 — where the executor stands: `epoch:commitSeq`. Moves on EVERY applied write (and on a restore promotion). */
   async function position() {
     const raw = await select(Q_POSITION);

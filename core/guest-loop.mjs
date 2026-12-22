@@ -475,7 +475,8 @@ const TALK_CONTRACT = 'Posts marked [in a 1:1 talk with …] belong to a focused
 // #2568 — while the board's recall is failing, a post's `recall` says so (`failing`, a line in words and numbers). A seat
 // that only reads its wake must read it there, ONCE (the newest post's): "nothing matched" carries no line at all.
 function failingRecallLine(posts) {
-  const line = [...posts].reverse().map((m) => m?.recall?.failing).find((f) => typeof f === 'string' && f);
+  const pick = (k) => [...posts].reverse().map((m) => m?.recall?.[k]).find((f) => typeof f === 'string' && f);
+  const line = pick('failing') ?? pick('outOfDate');   // #2568 — out of date: answered from a copy over an hour old
   return line ? `\n\n(The board: ${line.slice(0, 300)}.)` : '';
 }
 

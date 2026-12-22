@@ -153,3 +153,119 @@ test('#2568 W3 once recall works again, the failed posts before it stop saying r
   assert.equal(h.shown('p1')?.failing, undefined, `p1 no longer says recall is failing (${JSON.stringify(h.shown('p1'))})`);
   assert.equal(typeof h.shown('p1')?.unavailable, 'string', 'it still says it could not be answered');
 });
+
+// ── audit of 3639c3cd: the late read must be able to land, and a late RE-read must not fail a post ──────────────────
+import http from 'node:http';
+import { createGraphClient } from '../core/graph-client.mjs';
+
+test('#2568 K6 a re-read (new run) that is late answers the post from the kept copy, and lands for the next one', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  let v = 'v1'; let rows = [row('kiwi', 'SK')]; let delay = 0;
+  const reads = { n: 0 };
+  const e = createRecallEngine({ readConfig: () => CFG, queryClaims: async () => { reads.n++; if (delay) await sleep(delay); return rows; },
+    claimsVersion: async () => v, embed, model: 'fake', indexFile: path.join(d, 'i.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+  await e.recall(TEXT);
+  rows = [...rows, row('plum', 'SP')]; v = 'v2'; delay = 500;
+  const late = await e.recall(TEXT);
+  assert.equal(late.available, true, `answered from the kept copy (${JSON.stringify(late).slice(0, 160)})`);
+  await sleep(400);
+  const next = await e.recall('plum '.repeat(30));
+  assert.ok(next.items.some((i) => i.source.title === 'SP'), 'the late re-read landed: the new run is offered on the next post');
+  assert.equal(reads.n, 2);
+});
+
+test('#2568 K7 through the real graph client: a per-read limit lets a read slower than the client\'s default land for the next post', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const body = JSON.stringify({ head: { vars: ['a', 'gist', 'span', 'r', 'src', 'name', 'url', 'at'] }, results: { bindings: [row('kiwi', 'SK')] } });
+  let served = 0;
+  const srv = http.createServer((req, res) => { req.resume(); req.on('end', () => { served++; setTimeout(() => { res.writeHead(200, { 'content-type': 'application/sparql-results+json' }); res.end(body); }, 500); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => srv.close(r)));
+  const client = createGraphClient({ baseUrl: `http://127.0.0.1:${srv.address().port}`, timeoutMs: 300, label: 'test' });
+  const run = async (opts) => {
+    const e = createRecallEngine({ readConfig: () => ({ ...CFG, deadlineMs: 200 }),
+      queryClaims: async () => { const r = await client.query('SELECT', opts); if (!r.ok) throw new Error(r.reason); return r.rows; },
+      claimsVersion: async () => 'v1', embed, model: 'fake', indexFile: path.join(d, `i-${Math.random()}.jsonl`), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+    const first = await e.recall(TEXT); await sleep(600);
+    return { first: first.available, second: (await e.recall(TEXT)).available };
+  };
+  assert.deepEqual(await run(undefined), { first: false, second: false }, 'CONTROL: the client\'s own 300 ms aborts the late read, so the next post starts over');
+  assert.deepEqual(await run({ timeoutMs: 2000 }), { first: false, second: true }, 'with its own limit the read lands, and the next post is answered');
+});
+
+test('#2568 K8 warm() reads the claims before any post, so the first post is answered from it', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const { e, reads } = engine(d, { rows: () => [row('kiwi', 'SK')], version: () => 'v1', delayMs: 400 });
+  await e.warm();
+  assert.equal(reads.n, 1);
+  assert.equal((await e.recall(TEXT)).available, true, 'the first post is answered at once');
+  assert.equal(reads.n, 1);
+});
+
+// ── out of date: answered from a copy that has not been refreshed for over an hour ──────────────────────────────────
+function clocked(dir) {
+  let clock = Date.parse('2026-12-22T12:00:00Z'); let v = 'v1'; let fail = false;
+  const e = createRecallEngine({ readConfig: () => CFG, now: () => clock,
+    queryClaims: async () => { if (fail) throw new Error('the executor answered 503'); return [row('kiwi', 'SK')]; },
+    claimsVersion: async () => v, embed, model: 'fake', indexFile: path.join(dir, 'i.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+  return { e, at: (iso) => { clock = Date.parse(iso); }, newRun: () => { v = `${v}+`; }, breakReads: () => { fail = true; } };
+}
+
+test('#2568 O1 a post answered from a copy over an hour old says how old it is', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const c = clocked(d);
+  await c.e.recall(TEXT);                       // read at 12:00
+  c.breakReads(); c.newRun(); c.at('2026-12-22T13:01:00Z');
+  const r = await c.e.recall(TEXT);
+  assert.equal(r.available, true, 'answered from the kept copy');
+  assert.equal(r.copyAt, '2026-12-22T12:00:00.000Z', `and says the copy is from 12:00 (${JSON.stringify(r).slice(0, 200)})`);
+});
+
+test('#2568 O2 under an hour, an answer from the kept copy says nothing about its age', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const c = clocked(d);
+  await c.e.recall(TEXT);
+  c.breakReads(); c.newRun(); c.at('2026-12-22T12:40:00Z');
+  const r = await c.e.recall(TEXT);
+  assert.equal(r.available, true);
+  assert.equal(r.copyAt, undefined);
+});
+
+test('#2568 O3 the post answered from an old copy carries the out-of-date line, and a guest wake prints it once', async () => {
+  const d = tmp();
+  try {
+    const queue = createRecallQueue({ file: path.join(d, 'q.json') }); queue.load();
+    queue.decide('p1', { seq: 1, at: '2026-12-22T13:01:00Z', none: true, copyAt: '2026-12-22T12:00:00.000Z' });
+    queue.decide('p2', { seq: 2, at: '2026-12-22T13:02:00Z', none: true });
+    const o = queue.outOfDateOf('p1');
+    assert.match(o?.outOfDate ?? '', /claims read at 2026-12-22T12:00:00\.000Z, over an hour/, JSON.stringify(o));
+    assert.equal(queue.outOfDateOf('p2'), undefined, 'a post answered from a fresh read carries nothing');
+    const wake = { kind: 'channel', id: 'w', posts: [{ id: 'p1', author: 'bo', body: 'x', createdAt: 't', recall: o }], messageIds: ['p1'], deliveries: [] };
+    const t = text(buildMessages({ agent: AGENT, wake }));
+    assert.equal(t.split('over an hour before this post').length - 1, 1);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('#2568 O4 a quiet two hours (no new run, the routine re-reads succeed) prints neither line', async (t) => {
+  const d = tmp(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const c = clocked(d);
+  await c.e.recall(TEXT);                                   // 12:00, first read
+  for (const at of ['12:16', '12:32', '12:48', '13:04', '13:20', '13:36', '13:52']) { c.at(`2026-12-22T${at}:00Z`); await c.e.recall(TEXT); }
+  c.at('2026-12-22T14:01:00Z');
+  const r = await c.e.recall(TEXT);
+  assert.equal(r.available, true);
+  assert.equal(r.copyAt, undefined, 'the copy was refreshed by its routine re-reads, so it is not out of date');
+});
+
+test('#2568 O5 the two lines never mix: a failed post carries only `failing`, an old-copy post only `outOfDate`', async () => {
+  const d = tmp();
+  try {
+    const queue = createRecallQueue({ file: path.join(d, 'q.json') }); queue.load();
+    queue.decide('p1', { seq: 1, at: 'a', none: true, copyAt: '2026-12-22T12:00:00.000Z' });
+    queue.decide('p2', { seq: 2, at: 'b', unavailable: 'the claims could not be read', tries: 1, firstFailedAt: '2026-12-22T13:05:00Z', copyAt: '2026-12-22T12:00:00.000Z' });
+    assert.equal(queue.unavailableOf('p1'), undefined, 'the old-copy post did not fail');
+    assert.equal(typeof queue.outOfDateOf('p1')?.outOfDate, 'string');
+    assert.equal(typeof queue.unavailableOf('p2')?.failing, 'string');
+    assert.equal(queue.outOfDateOf('p2'), undefined, 'a failed post never also says out of date');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
