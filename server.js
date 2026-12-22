@@ -8271,6 +8271,7 @@ function recallUnit() {
   const engine = createRecallEngine({
     readConfig: () => readRecallConfig(), offReason: recallOffReason,
     queryClaims: () => LOGBORN.query(READING.recallClaimsQuery()),
+    claimsVersion: async () => READING.claimsVersionOf(await LOGBORN.query(READING.recallClaimsVersionQuery())),   // #2568
     embed: (texts, o) => embedTexts(texts, o), model: SEARCH_EMBED_MODEL,
     indexFile: RECALL_INDEX_FILE, maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS,
   });

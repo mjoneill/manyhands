@@ -194,7 +194,30 @@ export const RECALL_MEANS = 'Readings the room has done (sources the extractor r
  * no embedder) or null; queryClaims() → rows of recallClaimsQuery (throws when the graph cannot be read); embed(texts,
  * {timeoutMs}) → vectors (throws when the embedder cannot); the index file and the batch bounds.
  */
-export function createRecallEngine({ readConfig, offReason = () => null, queryClaims, embed, model, indexFile, maxEmbed = 50, maxEmbedChars = 60000, fsImpl = fs, now = () => Date.now(), log = (m) => console.error(m) }) {
+export function createRecallEngine({ readConfig, offReason = () => null, queryClaims, claimsVersion = null, maxClaimsAgeMs = 15 * 60_000, embed, model, indexFile, maxEmbed = 50, maxEmbedChars = 60000, fsImpl = fs, now = () => Date.now(), log = (m) => console.error(m) }) {
+  // #2568 — the claims, kept. Reading every claim on every post cost ~4.5 s against a 5 s limit (10,897 claims, 12-22), so
+  // under load nearly every post timed out. claimsVersion() is a cheap answer that moves when the claims do (the extraction
+  // reports: a run's claims become visible in the update that writes its report). Same version, and younger than
+  // maxClaimsAgeMs ⇒ the kept rows. A read is shared while it runs and is NOT thrown away when a post's deadline passes:
+  // it fills the cache for the next post. With no claimsVersion the rows are read on every post, as before.
+  let kept = null;           // { version, rows, at }
+  let reading = null;        // the claims read in flight, shared
+  const readRows = (version) => {
+    if (!reading) {
+      reading = Promise.resolve().then(() => queryClaims()).then((rows) => { kept = { version, rows, at: now() }; return rows; })
+        .finally(() => { reading = null; });
+      reading.catch(() => {});   // a failed read is reported to the post that awaits it; a late one, to nobody
+    }
+    return reading;
+  };
+  async function claimRows(left) {
+    if (!claimsVersion) return within(readRows(null), left());
+    let version;
+    try { version = await within(claimsVersion(), left()); } catch (e) { version = undefined; log(`[#2568] the claims version could not be read: ${e?.message ?? e}`); }
+    if (version === LATE) version = undefined;
+    if (kept && (version === undefined || (version === kept.version && now() - kept.at < maxClaimsAgeMs))) return kept.rows;
+    return within(readRows(version ?? null), left());
+  }
   let index = null;      // { generation, rows: Map }
   let batch = null;      // the one batch embedding in flight, shared by every caller
   const load = () => {
@@ -263,7 +286,7 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     const fail = (reason) => ({ available: false, reason, items: [], bar: cfg.minScore });
     let rows;
     try {
-      rows = await within(queryClaims(), left());
+      rows = await claimRows(left);
       if (rows === LATE) return fail(`the claims could not be read within ${cfg.deadlineMs} ms`);
     } catch (e) { return fail(`the claims could not be read: ${e?.message ?? e}`); }
     const claims = claimsOfRows(rows);
@@ -347,6 +370,29 @@ export function createRecallQueue({ file, cap = POST_CAP, fsImpl = fs }) {
     if (ids.length > cap) { ids.sort((a, b) => posts[a].seq - posts[b].seq); for (const id of ids.slice(0, ids.length - cap)) delete posts[id]; }
     atomicWrite(fsImpl, file, JSON.stringify({ version: 2, posts }));
   }
+  // #2568 — the streak a failed post belongs to, in words: how many posts in a row (up to this one) could not be answered,
+  // since when, and when the last offer was. Read from the entries alone. Only while the streak is CURRENT: once recall
+  // has worked on a later post, an old failed post carries no line. "Nothing matched" (none) ends a streak as an offer
+  // does, since recall worked; only an `offered` entry is an offer.
+  function failingLine(seq) {
+    let lastOk = -Infinity, lastOfferAt = null, lastOfferSeq = -Infinity;
+    for (const e of Object.values(posts)) {
+      if (e.seq > seq && typeof e.unavailable !== 'string') return {};   // recall worked on a later post: not failing NOW
+      if (!(e.seq <= seq)) continue;
+      if (typeof e.unavailable !== 'string' && e.seq > lastOk) lastOk = e.seq;
+      if (typeof e.offered === 'number' && e.offered > 0 && e.seq > lastOfferSeq) { lastOfferSeq = e.seq; lastOfferAt = e.at ?? null; }
+    }
+    let n = 0, since = null;
+    for (const e of Object.values(posts)) {
+      if (!(e.seq <= seq && e.seq > lastOk && typeof e.unavailable === 'string')) continue;
+      n++;
+      const t = e.firstFailedAt ?? e.at;
+      if (typeof t === 'string' && (!since || t < since)) since = t;
+    }
+    if (!n) return {};
+    const post = n === 1 ? '1 post has' : `${n} posts in a row have`;
+    return { failing: `recall is failing: ${post} not been answered${since ? ` since ${since}` : ''}; the last offer was ${lastOfferAt ? `at ${lastOfferAt}` : 'not in this record'}` };
+  }
   return {
     load, loaded: () => !!posts, error: () => loadError,
     has: (id) => !!posts && Object.hasOwn(posts, id),
@@ -367,7 +413,8 @@ export function createRecallQueue({ file, cap = POST_CAP, fsImpl = fs }) {
     /** A post's `recall` when it could not be decided: { unavailable, gaveUp? }, else undefined. */
     unavailableOf(id) {
       const e = posts && Object.hasOwn(posts, id) ? posts[id] : null;
-      return e && typeof e.unavailable === 'string' ? { unavailable: e.unavailable, ...(e.gaveUp ? { gaveUp: true } : {}) } : undefined;
+      if (!(e && typeof e.unavailable === 'string')) return undefined;
+      return { unavailable: e.unavailable, ...(e.gaveUp ? { gaveUp: true } : {}), ...failingLine(e.seq) };
     },
     counts(since = null) {
       need();

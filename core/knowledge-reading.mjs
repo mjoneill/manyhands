@@ -84,6 +84,20 @@ export function recallClaimsQuery() {
     + `OPTIONAL { ?rep a <${T.ExtractionReport}> ; <${T.ofRun}> ?r ; <${T.at}> ?at } }`;
 }
 
+/**
+ * #2568 — a cheap answer that moves when recallClaimsQuery's answer does: how many extraction reports there are, and the
+ * newest one's time. A run's claims become visible in the update that writes its report (extraction.publish; a large run's
+ * parts stay PENDING until then, #2396), so a new run moves this. ~5 ms on the live graph (12-22), against ~4.5 s for the claims.
+ */
+export function recallClaimsVersionQuery() {
+  return `SELECT (COUNT(?rep) AS ?n) (MAX(STR(?at)) AS ?last) WHERE { ?rep a <${T.ExtractionReport}> OPTIONAL { ?rep <${T.at}> ?at } }`;
+}
+/** The version string from a row of recallClaimsVersionQuery. */
+export function claimsVersionOf(rows) {
+  const r = Array.isArray(rows) ? rows[0] : null;
+  return `${r?.n?.value ?? 0}|${r?.last?.value ?? ''}`;
+}
+
 /** Every link from one run's claims to a card. */
 export function claimLinksQuery(id) {
   return `SELECT ?l ?a ?c ?st ?sc WHERE { ?a <${T.ofRun}> <${runIri(id)}> ; a <${T.Assertion}> . `

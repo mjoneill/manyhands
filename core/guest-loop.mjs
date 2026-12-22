@@ -472,13 +472,21 @@ const TALK_CONTRACT = 'Posts marked [in a 1:1 talk with …] belong to a focused
   + 'The room may read them and talk about them; by the room\'s agreement only the seat the talk is WITH answers inside it. '
   + 'If one calls for you and the talk is not with YOU, answer in the room — your reply will be posted there.';
 
+// #2568 — while the board's recall is failing, a post's `recall` says so (`failing`, a line in words and numbers). A seat
+// that only reads its wake must read it there, ONCE (the newest post's): "nothing matched" carries no line at all.
+function failingRecallLine(posts) {
+  const line = [...posts].reverse().map((m) => m?.recall?.failing).find((f) => typeof f === 'string' && f);
+  return line ? `\n\n(The board: ${line.slice(0, 300)}.)` : '';
+}
+
 function wakeIntro(wake, seatKey = null) {
   switch (wake?.kind) {
     case 'channel': {
       const posts = Array.isArray(wake.posts) ? wake.posts : [];
       return `${posts.length} post${posts.length === 1 ? '' : 's'} on the commons ${posts.length === 1 ? 'was' : 'were'} delivered to you since your last turn (oldest first). This is ONE turn for all of them: answer what calls for you. If nothing does, your whole reply is exactly NO_REPLY and nothing else — a NO_REPLY at the end of a post is a post.\n`
         + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${talkMark(m, seatKey)}: ${m.body}`).join('\n')
-        + (posts.some((m) => talkMark(m, seatKey)) ? `\n\n${TALK_CONTRACT}` : '');
+        + (posts.some((m) => talkMark(m, seatKey)) ? `\n\n${TALK_CONTRACT}` : '')
+        + failingRecallLine(posts);
     }
     case 'assignment': return `A card on the board was assigned to you and nobody holds it:\n#${wake.shortId ?? '?'} ${wake.title ?? ''}${wake.body ? `\n${String(wake.body).slice(0, 600)}` : ''}`;
     case 'schedule': return `Your scheduled wake (${wake.createdAt || 'now'}). Nobody asked you anything; look at your memory and what changed, and say what, if anything, you want to do or note.`;
