@@ -15059,10 +15059,20 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   // a hot interactive read, so it keeps the short one. (Measured on a 37k-post copy: the unbounded list read sat at the 3 s
   // bound, 200 in 3.5 s, then 503 on the same call, a deadline and not an overload.)
   const reader = bulk ? (POSTS_BULK_READER || POSTS_READER) : POSTS_READER;
-  const [cq, wq] = await Promise.all([
-    reader.query(`SELECT (COUNT(?s) AS ?c) WHERE { ${where} }`),
-    reader.query(bounded ? `${sel} LIMIT ${limit + margin}` : sel),
-  ]);
+  // #2379 — an unfiltered bounded read takes the highest number from the COUNT's own pass, then looks up only a window
+  // of numbers below it (newestBySeqWindow). Every other shape keeps the two queries side by side.
+  const windowed = bounded && limit > 0 && authors === undefined && attachedTo === undefined && since === undefined && before === undefined && mentionsAny === undefined;
+  let cq, wq;
+  if (windowed) {
+    cq = await reader.query(`SELECT (COUNT(?s) AS ?c) (MAX(?n) AS ?mx) WHERE { ${where} }`);
+    if (!cq.ok) fail(cq);
+    wq = await newestBySeqWindow(reader, { limit, margin, order, top: Number(cq.rows[0]?.mx?.value) }, () => reader.query(`${sel} LIMIT ${limit + margin}`));
+  } else {
+    [cq, wq] = await Promise.all([
+      reader.query(`SELECT (COUNT(?s) AS ?c) WHERE { ${where} }`),
+      reader.query(bounded ? `${sel} LIMIT ${limit + margin}` : sel),
+    ]);
+  }
   if (!cq.ok) fail(cq);
   if (!wq.ok) fail(wq);
   const graphCount = Number(cq.rows[0]?.c?.value ?? 0);
@@ -15093,6 +15103,31 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   if (order === 'created') merged = [...merged].sort((a, b) => String(a?.createdAt ?? '').localeCompare(String(b?.createdAt ?? '')));
   if (bounded) merged = limit <= 0 ? [] : merged.slice(-limit);
   return { posts: merged, total: docVisible.length + graphCount };
+}
+
+/**
+ * #2379 — the newest N posts WITHOUT sorting all of them. Unfiltered "newest N" used to be `ORDER BY DESC(?c) … LIMIT`
+ * over every post: at 74,716 posts that sorted the lot to keep 20 (4.2 s alone, 6–12 s under a polling tab, past the
+ * 3 s read bound, so every call 503'd and the engine kept working on an answer nobody read). `top` is the highest live
+ * post number, read by the COUNT's own pass (0.4 s on the same board), never the document's counter, which can lag the
+ * graph (posts-retire-1626 P2 caught that). A post's number and time are taken together under the write lock, so the
+ * newest by time are the newest by number: look up a WINDOW of numbers at and below `top` by value (an index lookup:
+ * 8 ms there, the same 20 rows in the same order) and sort only those. Too few found (gaps from reservations never
+ * applied, redacted posts): widen ×4 and look again; past MAX, or no `top`, the old full query answers.
+ */
+const SEQ_WINDOW_MIN = 200, SEQ_WINDOW_MAX = 3200;
+async function newestBySeqWindow(reader, { limit, margin, order, top }, fullQuery) {
+  if (!Number.isSafeInteger(top) || top < 1) return fullQuery();
+  const want = limit + margin;
+  return (async () => {
+    for (let w = Math.max(SEQ_WINDOW_MIN, 4 * want); ; w *= 4) {
+      const lo = Math.max(1, top - w + 1);
+      const nums = []; for (let n = top; n >= lo; n--) nums.push(n);
+      const q = await reader.query(`SELECT ?s WHERE { VALUES ?n { ${nums.join(' ')} } ?s <${G.NS}postSeq> ?n . ?s <${G.type}> <${G.S}Comment>${order === 'created' ? ` ; <${G.S}dateCreated> ?c } ORDER BY DESC(?c) DESC(?n)` : ' } ORDER BY DESC(?n)'} LIMIT ${want}`);
+      if (!q.ok || q.rows.length >= want || lo === 1) return q;   // enough, an error to report, or the whole range seen
+      if (w * 4 > SEQ_WINDOW_MAX) return null;   // sparse: let the caller's full query answer
+    }
+  })().then((q) => q ?? fullQuery());
 }
 
 /**

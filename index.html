@@ -6477,7 +6477,24 @@ function shouldSkipBoardRender() {
   return false;
 }
 
-async function pollBoard() {
+// #2379 — a poll never starts while its last one is still waiting, and waits longer after each failure (5 s doubling
+// to 60 s; one answer resets it). Polling every 5 s with setInterval started a new board read before the last had
+// finished whenever the server was slow, so one open tab piled reads onto the database until the whole board was slow.
+// `fn` resolves false (or throws) on a failed read.
+function serialPoll(fn, baseMs) {
+  let inFlight = false, failures = 0, nextAt = 0;
+  const poll = async () => {
+    if (inFlight || Date.now() < nextAt) return;
+    inFlight = true;
+    try { failures = (await fn()) === false ? failures + 1 : 0; }
+    catch { failures += 1; }
+    finally { inFlight = false; nextAt = failures ? Date.now() + Math.min(60000, baseMs * 2 ** failures) : 0; }
+  };
+  poll.state = () => ({ inFlight, failures, nextAt });
+  return poll;
+}
+const pollBoard = serialPoll(pollBoardOnce, BOARD_POLL_INTERVAL_MS);
+async function pollBoardOnce() {
   // Race avoidance: if a local save is in flight, the server may still be
   // writing — skip this tick so we don't read pre-save state and overwrite
   // the local in-memory new state. The next tick catches up.
@@ -6488,7 +6505,7 @@ async function pollBoard() {
   // #1584 — likewise a move whose outcome is unknown: read for it first.
   if (_unconfirmedMoves.size > 0) { _trackPendingWrite(_reconcileMoves()); return; }
   const data = await loadFromJSONFile({ poll: true });   // #1582 — a poll never falls back to /api/load
-  if (!data) return;  // network blip; try again next tick
+  if (!data) return false;  // a failed read: serialPoll waits longer before the next (#2379)
   const newSig = boardSignature(data.cards, data.columns);
   if (newSig === _boardRenderedSig) return;  // nothing changed server-side
   if (shouldSkipBoardRender()) return;  // user is mid-action; defer until idle
@@ -6820,7 +6837,8 @@ function prependConversations(fresh) {
 // (?since=), dedupes against what we already hold (since is >=, so the cursor
 // message itself comes back), appends the genuinely-new ones, advances the
 // cursor. Replaces "re-fetch + re-render the entire history every 5 seconds".
-function pollConversations() {
+const pollConversations = serialPoll(pollConversationsOnce, CONVS_POLL_INTERVAL_MS);   // #2379
+function pollConversationsOnce() {
   // #1607 — with the graph unit on, the poll follows the commit-ordered feed from a cursor: a quiet poll is one marker
   // read on the server, never a whole-history scan. Without the unit (_convFeedCursor stays null) it is today's ?since= poll.
   if (_convFeedCursor) return pollConversationFeed();
