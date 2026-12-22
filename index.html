@@ -6846,7 +6846,7 @@ function pollConversationsOnce() {
   // (the same order as loadConversations: a post committed between the two is in the since rows or the first feed poll,
   // and the id dedupe drops the overlap). Take the cursor only when the since read answered, so nothing is skipped.
   if (window.__SCRUM_COMMIT_FEED__ === true && !_convFeedOff) {
-    return fetchConversationTip().then(tip => pollSinceConversations().then(ok => { if (tip && ok && !_convFeedCursor) _convFeedCursor = tip; }));
+    return fetchConversationTip().then(tip => pollSinceConversations().then(ok => { if (tip && ok && !_convFeedCursor) _convFeedCursor = tip; return ok; }));   // #2379 — ok reaches serialPoll
   }
   return pollSinceConversations();
 }
@@ -6897,6 +6897,7 @@ function _mergeFreshConversations(convs) {
 }
 
 let _convFeedBusy = false;
+// #2379 — resolves false on a failed read (network, 503, a 409 whose tip read failed), so serialPoll waits longer.
 async function pollConversationFeed() {
   if (_convFeedBusy) return;
   _convFeedBusy = true;
@@ -6906,15 +6907,15 @@ async function pollConversationFeed() {
       try {
         r = await fetch('/api/conversations?afterCommit=' + encodeURIComponent(_convFeedCursor) + '&limit=200');
         page = await r.json();
-      } catch { return; }   // network: keep the view, next tick tries again
+      } catch { return false; }   // network: keep the view; serialPoll waits longer before the next try
       if (r.status === 409) {
         const tip = await fetchConversationTip();
-        if (!tip) return;
+        if (!tip) return false;
         _convFeedCursor = tip;
         try { _mergeFreshConversations(await (await fetch('/api/conversations?limit=' + CONVS_PAGE_SIZE)).json()); } catch { /* next tick */ }
         return;
       }
-      if (!r.ok || !page || !Array.isArray(page.conversations) || typeof page.nextAfterCommit !== 'string') return;   // 503 etc.
+      if (!r.ok || !page || !Array.isArray(page.conversations) || typeof page.nextAfterCommit !== 'string') return false;   // 503 etc.
       _mergeFreshConversations(page.conversations);
       _convFeedCursor = page.nextAfterCommit;
       if (page.phase === 'live' && page.conversations.length === 0) return;

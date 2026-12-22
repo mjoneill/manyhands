@@ -13,6 +13,9 @@
  *   P1  the page's poll helper (its source, read from index.html): a poll does not start while its last is waiting
  *   P2  after a failure it waits longer (5 s → 10 s → 20 s …, at most 60 s); one answer resets it; a throw is a failure
  *   P3  both page polls that read the posts go through it
+ *   P4  the conversation feed poll (the one a live tab uses) reports a 503, a network error and a failed tip read
+ *       as failures, so its wait grows (a bare `return` would count as an answer)
+ *   W2  a top too sparse for the widest window (3,200 numbers) falls back to the full sort and answers right
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,13 +38,14 @@ fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: { ada: { name: 'Ada', glyp
 process.on('exit', () => { try { fs.unlinkSync(ROSTER_FILE); } catch { /* gone */ } });
 
 /** The helper's own source, cut from the page and run against a clock the test controls. */
+const pageFn = (sig) => {
+  const start = PAGE.indexOf(sig);
+  assert.ok(start >= 0, `the page defines ${sig}`);
+  return PAGE.slice(start, PAGE.indexOf('\n}\n', start) + 2);
+};
 function loadSerialPoll(clock) {
-  const start = PAGE.indexOf('function serialPoll(');
-  assert.ok(start >= 0, 'the page defines serialPoll');
-  const end = PAGE.indexOf('\n}\n', start);
-  const src = PAGE.slice(start, end + 2);
   // eslint-disable-next-line no-new-func
-  return new Function('Date', `${src}; return serialPoll;`)({ now: () => clock.t });
+  return new Function('Date', `${pageFn('function serialPoll(')}; return serialPoll;`)({ now: () => clock.t });
 }
 
 test('#2379 P1 — a poll does not start while its last one is still waiting', async () => {
@@ -73,6 +77,36 @@ test('#2379 P2 — after a failure the next poll waits longer, at most 60 s; an 
   boom = true; await tickTo(385000);
   assert.equal(poll.state().failures, 1, 'a throw is a failure, and it never escapes the timer');
   assert.equal(poll.state().inFlight, false);
+});
+
+test('#2379 P4 — the conversation feed poll reports a 503, a network error and a failed tip read as failures, so its wait grows', async () => {
+  const clock = { t: 0 };
+  const serialPoll = loadSerialPoll(clock);
+  const answers = [];   // what the next fetch answers, in order
+  let fetches = 0;
+  const fetchStub = async () => { fetches += 1; const a = answers.shift(); if (a === 'net') throw new TypeError('network'); return { status: a.status, ok: a.status < 300, json: async () => a.body }; };
+  // eslint-disable-next-line no-new-func
+  const feed = new Function('fetch', 'CONVS_PAGE_SIZE', `let _convFeedBusy = false; let _convFeedCursor = 'c1'; const merged = [];
+    function _mergeFreshConversations(c) { merged.push(...c); }
+    ${pageFn('async function fetchConversationTip(')}
+    let _convFeedOff = false;
+    ${pageFn('async function pollConversationFeed(')}
+    return pollConversationFeed;`)(fetchStub, 50);
+  const poll = serialPoll(feed, 5000);
+  answers.push({ status: 503, body: { error: 'x' } });
+  clock.t = 5000; await poll();
+  assert.equal(poll.state().failures, 1, 'a 503 is a failure');
+  assert.equal(poll.state().nextAt, 15000, 'and the next poll waits 10 s');
+  answers.push('net');
+  clock.t = 15000; await poll();
+  assert.equal(poll.state().failures, 2, 'a network error is a failure');
+  answers.push({ status: 409, body: {} }, { status: 503, body: {} });
+  clock.t = 35000; await poll();
+  assert.equal(poll.state().failures, 3, 'a 409 whose tip read fails is a failure');
+  answers.push({ status: 200, body: { conversations: [], nextAfterCommit: 'c2', phase: 'live' } });
+  clock.t = 75000; await poll();
+  assert.equal(poll.state().failures, 0, 'CONTROL: a good page resets it');
+  assert.equal(fetches, 5);
 });
 
 test('#2379 P3 — both page polls that read the posts go through the helper', () => {
@@ -141,4 +175,30 @@ test('#2379 W1 — board/status and ?limit=N give the newest live posts without 
   const byAuthor = await fetch(`${srv.baseUrl}/api/conversations?limit=5&author=bea`);
   assert.equal(byAuthor.status, 200);
   assert.ok(proxy.queries.some(SORTS_EVERY_POST), 'CONTROL: a filtered read still uses the full sort, so the detector can see one');
+});
+
+test('#2379 W2 — a top too sparse for the widest window falls back to the full sort and still answers right', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)' }, async (t) => {
+  const exec = await startExecutor({ store: tmpStore('bsw2-2379-'), datasetId: DSID, create: true });
+  const proxy = await startRecordingProxy(exec.baseUrl);
+  t.after(async () => { await proxy.stop(); await killExecutor(exec); });
+  const gc = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: DSID });
+  const nums = [1, 2, 3, 4, 5, 5001, 5002, 5003, 5004, 5005];   // 4,995 missing numbers between: wider than the 3,200 cap
+  const at = (n) => new Date(Date.UTC(2026, 5, 1) + n * 60000).toISOString();
+  for (const n of nums) {
+    const id = `bsw2-p-${String(n).padStart(4, '0')}`;
+    const r = await gc.update({ kind: 'post.import', opId: `urn:ex:op/backfill/${id}`, actor: `${PERSON}board`, post: { id, body: `post ${n}`, author: 'ada', createdAt: at(n), attachedTo: null, mentions: [], postSeq: n } });
+    assert.equal(r.outcome, 'APPLIED', JSON.stringify(r));
+  }
+  const ids = nums.map((n) => `bsw2-p-${String(n).padStart(4, '0')}`);
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1, conversations: [], postSeqEpoch: EPOCH_DOC, nextPostSeq: 5006 }),
+    env: { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: DSID, SCRUM_GRAPH_EXECUTOR_URL: proxy.url, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1' } });
+  t.after(() => srv.stop());
+  proxy.queries.length = 0;
+  const lim = await fetch(`${srv.baseUrl}/api/conversations?limit=10`);
+  assert.deepEqual((await lim.json()).map((c) => c.id), ids, 'all ten posts, oldest first');
+  assert.equal(lim.headers.get('x-total-count'), '10');
+  assert.equal(proxy.queries.filter((q) => /VALUES \?n/.test(q)).length, 3, 'three windows were tried (200, 800, 3,200 numbers)');
+  assert.equal(proxy.queries.filter(SORTS_EVERY_POST).length, 1, 'then the full sort answered, once');
+  const st = await (await fetch(`${srv.baseUrl}/api/board/status`)).json();
+  assert.deepEqual(st.recentConversations.map((c) => c.id), ids, 'board/status gives the same ten');
 });

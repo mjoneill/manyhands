@@ -18,6 +18,7 @@
   "tests/backfill-posts-r0-u5.test.mjs",
   "tests/backfill-posts-r0.test.mjs",
   "tests/board-file-guard-g1.test.mjs",
+  "tests/board-status-window-2379.test.mjs",
   "tests/board-tip-poll-t1.test.mjs",
   "tests/board-without-document-1563.test.mjs",
   "tests/boot-trigger-1706.test.mjs",
