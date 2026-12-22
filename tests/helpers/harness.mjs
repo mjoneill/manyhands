@@ -289,6 +289,7 @@ export async function startRestServer({ board, boardFile: sharedBoardFile, stati
   // override the throwaway board file / attachments dir and pollute real state.
   const env = {
     ...process.env,
+    SCRUM_BACKUP_WATCH_DIR: 'off',   // #2539: a scratch server has no backups to watch; a test of the check sets its own folder
     ...(extraEnv || {}),
     SCRUM_BOARD_FILE: boardFile,
     SCRUM_ATTACHMENTS_DIR: attachmentsDir,
