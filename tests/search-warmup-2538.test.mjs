@@ -16,6 +16,7 @@
  *   T6  once warm, concurrent searches stay concurrent
  *   T7  a warm flag after the model unloaded: two callers with different budgets, the older attempt stays alive
  *   T8  a refused leader (400) does not fail a waiter with time left; the waiter sends its own request
+ *   T9  after a quiet spell past the warm expiry, a burst is one leader again
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -268,12 +269,12 @@ test('T6 once warm, concurrent searches still run concurrently', async () => {
 // ── T7/T8 exercise embedTexts directly, with different caller budgets: the REST route fixes one budget per
 // server, so these pull the embed block out of server.js the way the review did.
 const SERVER_SRC = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
-function embedTextsFor(url, { timeoutMs = 4000, backgroundTimeoutMs = 4000 } = {}) {
-  const a = SERVER_SRC.indexOf('let _embedWarm = false;');
+function embedTextsFor(url, { timeoutMs = 4000, backgroundTimeoutMs = 4000, warmMs = 300000 } = {}) {
+  const a = SERVER_SRC.indexOf('let _embedWarmAt = 0;');
   const b = SERVER_SRC.indexOf('// #898 — a graph call at or above this wall time');
   assert.ok(a > 0 && b > a, 'embedTexts block found in server.js');
-  return new Function('SEARCH_EMBED_URL', 'SEARCH_EMBED_MODEL', 'SEARCH_EMBED_TIMEOUT_MS', 'SEARCH_EMBED_BACKGROUND_TIMEOUT_MS',
-    `${SERVER_SRC.slice(a, b)}\nreturn embedTexts;`)(url, 'fake', timeoutMs, backgroundTimeoutMs);
+  return new Function('SEARCH_EMBED_URL', 'SEARCH_EMBED_MODEL', 'SEARCH_EMBED_TIMEOUT_MS', 'SEARCH_EMBED_BACKGROUND_TIMEOUT_MS', 'SEARCH_EMBED_WARM_MS',
+    `${SERVER_SRC.slice(a, b)}\nreturn embedTexts;`)(url, 'fake', timeoutMs, backgroundTimeoutMs, warmMs);
 }
 const settled = (p) => p.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error: error.message }));
 // One shared load, owned by the first request that arrived; a disconnect of that owner cancels the load.
@@ -356,5 +357,29 @@ test('T8 a refused leader does not fail a waiter with time left; the waiter send
     const w = await waiter;
     assert.equal(w.ok, true, JSON.stringify(w));
     assert.deepEqual(w.value, [[1]]);
+  } finally { await emb.stop(); }
+});
+
+
+test('T9 after a quiet spell past the warm expiry, a burst is one leader again', async () => {
+  const emb = await ownerLoadEmbedder({ loadMs: 700 });
+  const embed = embedTextsFor(emb.url, { warmMs: 120 });
+  try {
+    await embed(['warm up'], { timeoutMs: 2000 });
+    emb.unload();
+    emb.st.calls = 0; emb.st.loads = 0; emb.st.cancelled = 0;
+    await sleep(180);   // quiet past the warm expiry (120 ms): the model has unloaded too
+    const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => settled(embed(['q' + i], { timeoutMs: 160 }))));
+    for (const r of answers) {
+      assert.equal(r.ok, false);
+      assert.match(r.error, /embedder timed out after 160 ms/);
+    }
+    await sleep(60);
+    assert.equal(emb.st.calls, 1, 'only the leader sent a request');
+    assert.equal(emb.st.loads, 1, 'one cold load started');
+    assert.equal(emb.st.cancelled, 0, 'no attempt was cancelled');
+    await until(() => emb.st.loaded, 3000);
+    const later = await embed(['later'], { timeoutMs: 500 });
+    assert.ok(Array.isArray(later) && later.length === 1, 'a later search uses the loaded model');
   } finally { await emb.stop(); }
 });

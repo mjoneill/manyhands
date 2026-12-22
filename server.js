@@ -1734,6 +1734,10 @@ const SEARCH_EMBED_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_TIME
 // #2538 — a caller whose budget runs out must not cancel the model load underneath it: the OLLAMA request keeps
 // running in the background until this deadline (the slowest load measured was 87.5 s).
 const SEARCH_EMBED_BACKGROUND_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_BACKGROUND_TIMEOUT_MS', 240000)));
+// #2538 — how long after a successful embed the model is assumed to still be loaded. Ollama unloads after its
+// keep-alive (5 minutes by default) of quiet; past this spell the embedder is treated as cold again, so the next
+// burst goes through one leader rather than every caller starting a load.
+const SEARCH_EMBED_WARM_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_WARM_MS', 300000)));
 let _searchModule = null;
 async function loadSearchModule() {
   if (!_searchModule) _searchModule = await import('./core/semantic-search.mjs');
@@ -1744,7 +1748,8 @@ async function loadSearchModule() {
 // starting their own, and a caller whose budget expires leaves it running to its own deadline, so the model
 // loads once. A request that succeeded marks the embedder warm and ordinary concurrent calls flow as before.
 // Ownership of the single attempt is released on success, failure, and its background deadline.
-let _embedWarm = false;
+let _embedWarmAt = 0;         // last successful embed; 0 until one succeeds
+const _embedWarmNow = () => _embedWarmAt > 0 && Date.now() - _embedWarmAt < SEARCH_EMBED_WARM_MS;
 let _embedBackground = null;   // { request, outcome: Promise<{ ok: true, value } | { ok: false, error }> }
 let _embedSeq = 0;             // which request started first, so a timeout keeps the oldest attempt alive
 const _embedSettled = (promise) => promise.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
@@ -1784,7 +1789,7 @@ function _trackEmbedFlight(request) {
   _embedBackground = flight;
   flight.outcome.then((o) => {
     if (_embedBackground === flight) _embedBackground = null;
-    if (o.ok) _embedWarm = true;
+    if (o.ok) _embedWarmAt = Date.now();
   });
   return flight;
 }
@@ -1821,7 +1826,7 @@ async function embedTexts(texts, { timeoutMs = SEARCH_EMBED_TIMEOUT_MS, refresh 
     }
     if (deadline - Date.now() <= 0) throw timedOut();
     const request = _startEmbedRequest(batch);
-    if (!_embedWarm) {
+    if (!_embedWarmNow()) {
       const flight = _trackEmbedFlight(request);   // the one cold-start attempt
       const outcome = await _waitEmbedOutcome(flight.outcome, Math.max(1, deadline - Date.now()));
       if (!outcome) throw timedOut();
@@ -1831,10 +1836,10 @@ async function embedTexts(texts, { timeoutMs = SEARCH_EMBED_TIMEOUT_MS, refresh 
     const outcome = await _waitEmbedOutcome(_embedSettled(request.promise), Math.max(1, deadline - Date.now()));
     if (outcome) {
       if (!outcome.ok) throw outcome.error;
-      _embedWarm = true;
+      _embedWarmAt = Date.now();
       return outcome.value;
     }
-    _embedWarm = false;
+    _embedWarmAt = 0;
     const held = _embedBackground;
     if (!held) _trackEmbedFlight(request);
     else if (request.seq < held.request.seq) {
