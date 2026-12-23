@@ -22,6 +22,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { StringDecoder } from 'node:string_decoder';
 import { quoteOf } from './knowledge-delivery.mjs';
 import { isRunId } from './knowledge-reading.mjs';
 import { LOGBORN_TERMS as TM } from './graph-compiler.mjs';
@@ -148,28 +149,78 @@ export function recallItems({ queryVec, claims, rows, minScore, k, text }) {
 export const publicItem = ({ sourceIri, runId, offer, ...item }) => item;
 
 // ── the index file ────────────────────────────────────────────────────────────────────────────────────────────────────
-// A header line {generation: {model, dims, textShape, builtAt}}, then {id, hash, vec} rows. A PROJECTION: delete it and the
+// A header line {generation: {model, dims, textShape, builtAt}}, then {id, hash, v64} rows. A PROJECTION: delete it and the
 // next calls re-embed. New rows are APPENDED (a torn last line is skipped on read); a new generation rewrites it whole.
+// #2584 — the file is READ and REWRITTEN IN PIECES: at 11,429 claims it passed the longest string node can build
+// (0x1fffffe8 characters), the whole-file read threw, and the next batch overwrote it, so every restart wiped the index.
+// A row's vector is its float32 bytes as base64 (`v64`, ~5.3 chars a number instead of ~12 as text); a row in the older
+// text form (`vec`, an array of numbers) still loads, so an index built before this change is kept.
+export const INDEX_CHUNK_BYTES = 8 * 1024 * 1024;
 const headerLine = (gen) => `${JSON.stringify({ generation: gen })}\n`;
-const rowLine = (id, hash, vec) => `${JSON.stringify({ id, hash, vec: Array.from(vec, (x) => Number(x.toPrecision(7))) })}\n`;
+const v64Of = (vec) => { const f = vec instanceof Float32Array ? vec : Float32Array.from(vec); return Buffer.from(f.buffer, f.byteOffset, f.byteLength).toString('base64'); };
+const rowLine = (id, hash, vec) => `${JSON.stringify({ id, hash, v64: v64Of(vec) })}\n`;
+function rowVec(r, dims) {
+  if (typeof r.v64 === 'string') {
+    const b = Buffer.from(r.v64, 'base64');
+    if (b.byteLength !== dims * 4) return null;
+    const out = new Float32Array(dims);
+    new Uint8Array(out.buffer).set(b);
+    return out;
+  }
+  return Array.isArray(r.vec) && r.vec.length === dims ? Float32Array.from(r.vec) : null;
+}
+
+/** A line-at-a-time reader of the index for `model`: line(l) → false once the rest need not be read; result(). */
+function indexParser({ model }) {
+  let gen; let discarded = null; let started = false;
+  const rows = new Map();
+  return {
+    line(l) {
+      if (!l.trim()) return true;
+      if (!started) {
+        started = true;
+        try { gen = JSON.parse(l)?.generation ?? null; } catch { gen = null; }
+        if (!gen || typeof gen.model !== 'string' || !Number.isInteger(gen.dims)) { gen = null; discarded = 'the file has no readable generation header'; return false; }
+        if (gen.model !== model) { discarded = `it was built by ${gen.model}, and this server embeds with ${model}`; gen = null; return false; }
+        return true;
+      }
+      let r; try { r = JSON.parse(l); } catch { return true; }
+      if (r && typeof r.id === 'string' && typeof r.hash === 'string') {
+        const vec = rowVec(r, gen.dims);
+        if (vec) rows.set(r.id, { hash: r.hash, vec, norm: norm(vec) });
+      }
+      return true;
+    },
+    result: () => (gen ? { generation: gen, rows, discarded: null } : { generation: null, rows: new Map(), discarded }),
+  };
+}
 
 /** Parse the index for `model`. Another model's file is not refused: it is discarded and re-embedded under this one. */
 export function parseRecallIndex(text, { model }) {
-  const lines = String(text || '').split('\n').filter((l) => l.trim());
-  if (!lines.length) return { generation: null, rows: new Map(), discarded: null };
-  let gen = null;
-  try { gen = JSON.parse(lines[0])?.generation ?? null; } catch { /* below */ }
-  if (!gen || typeof gen.model !== 'string' || !Number.isInteger(gen.dims)) return { generation: null, rows: new Map(), discarded: 'the file has no readable generation header' };
-  if (gen.model !== model) return { generation: null, rows: new Map(), discarded: `it was built by ${gen.model}, and this server embeds with ${model}` };
-  const rows = new Map();
-  for (let i = 1; i < lines.length; i++) {
-    let r; try { r = JSON.parse(lines[i]); } catch { continue; }
-    if (r && typeof r.id === 'string' && typeof r.hash === 'string' && Array.isArray(r.vec) && r.vec.length === gen.dims) {
-      const vec = Float32Array.from(r.vec);
-      rows.set(r.id, { hash: r.hash, vec, norm: norm(vec) });
+  const p = indexParser({ model });
+  for (const l of String(text || '').split('\n')) if (p.line(l) === false) break;
+  return p.result();
+}
+
+/** #2584 — read the index file `chunkBytes` at a time, so its size has no string limit. Throws when it cannot be read. */
+export function readRecallIndexFile(fsImpl, file, { model, chunkBytes = INDEX_CHUNK_BYTES }) {
+  const p = indexParser({ model });
+  const fd = fsImpl.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(Math.max(1, chunkBytes));
+    const dec = new StringDecoder('utf8');
+    let rest = '';
+    for (;;) {
+      const n = fsImpl.readSync(fd, buf, 0, buf.length, null);
+      if (!n) break;
+      const parts = (rest + dec.write(buf.subarray(0, n))).split('\n');
+      rest = parts.pop();
+      for (const l of parts) if (p.line(l) === false) return p.result();
     }
-  }
-  return { generation: gen, rows, discarded: null };
+    rest += dec.end();
+    if (rest) p.line(rest);
+  } finally { fsImpl.closeSync(fd); }
+  return p.result();
 }
 
 // ── the engine ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -194,7 +245,7 @@ export const RECALL_MEANS = 'Readings the room has done (sources the extractor r
  * no embedder) or null; queryClaims() → rows of recallClaimsQuery (throws when the graph cannot be read); embed(texts,
  * {timeoutMs}) → vectors (throws when the embedder cannot); the index file and the batch bounds.
  */
-export function createRecallEngine({ readConfig, offReason = () => null, queryClaims, claimsVersion = null, maxClaimsAgeMs = 15 * 60_000, outOfDateAfterMs = 60 * 60_000, embed, model, indexFile, maxEmbed = 50, maxEmbedChars = 60000, fsImpl = fs, now = () => Date.now(), log = (m) => console.error(m) }) {
+export function createRecallEngine({ readConfig, offReason = () => null, queryClaims, claimsVersion = null, maxClaimsAgeMs = 15 * 60_000, outOfDateAfterMs = 60 * 60_000, embed, model, indexFile, maxEmbed = 50, maxEmbedChars = 60000, indexChunkBytes = INDEX_CHUNK_BYTES, fsImpl = fs, now = () => Date.now(), log = (m) => console.error(m) }) {
   // #2568 — the claims, kept. Reading every claim on every post cost ~4.5 s against a 5 s limit (10,897 claims, 12-22), so
   // under load nearly every post timed out. claimsVersion() is a cheap answer that moves when the claims do (the extraction
   // reports: a run's claims become visible in the update that writes its report). Same version, and younger than
@@ -244,20 +295,47 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
   }
   let index = null;      // { generation, rows: Map }
   let batch = null;      // the one batch embedding in flight, shared by every caller
+  let persist = true;    // #2584 — false once an unreadable file could not be moved aside: nothing is written over it
+  let indexNote = null;  // #2584 — what happened to an unreadable file, in words; every answer carries it
   const load = () => {
     if (index) return index;
-    let text = '';
-    try { text = fsImpl.existsSync(indexFile) ? fsImpl.readFileSync(indexFile, 'utf8') : ''; } catch (e) { log(`[#1689] recall index unreadable, starting a new one: ${e.message}`); }
-    const p = parseRecallIndex(text, { model });
+    let p = { generation: null, rows: new Map(), discarded: null };
+    let exists = false;
+    try { exists = fsImpl.existsSync(indexFile); } catch { exists = true; }
+    if (exists) {
+      try { p = readRecallIndexFile(fsImpl, indexFile, { model, chunkBytes: indexChunkBytes }); }
+      catch (e) {
+        // #2584 — a file that exists and cannot be read is NEVER written over: it may be the whole index. Moved aside (and
+        // rebuilt from the graph), or, when even that fails, left alone and nothing is persisted until someone looks.
+        const aside = `${indexFile}.unreadable-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`;
+        try {
+          fsImpl.renameSync(indexFile, aside);
+          indexNote = `the recall index could not be read (${e.message}); it was moved aside to ${path.basename(aside)} and its claims are being embedded again`;
+        } catch (e2) {
+          persist = false;
+          indexNote = `the recall index could not be read (${e.message}) and could not be moved aside (${e2.message}); it was left alone, and nothing is written to it until someone looks`;
+        }
+        log(`[#2584] ${indexNote}`);
+      }
+    }
     if (p.discarded) log(`[#1689] recall index discarded (${p.discarded}): its claims are embedded again`);
     index = { generation: p.generation, rows: p.rows, rewrite: !!p.discarded };
     return index;
   };
+  const writeAll = (fd, text) => { const b = Buffer.from(text); let o = 0; while (o < b.length) o += fsImpl.writeSync(fd, b, o, b.length - o); };
+  /** #2584 — the whole index to a temp file a piece at a time (never one string), then renamed over the old one. */
   const writeWhole = () => {
     const tmp = `${indexFile}.tmp-${process.pid}`;
-    let out = headerLine(index.generation);
-    for (const [id, r] of index.rows) out += rowLine(id, r.hash, r.vec);
-    fsImpl.writeFileSync(tmp, out);
+    const fd = fsImpl.openSync(tmp, 'w');
+    try {
+      let piece = headerLine(index.generation);
+      for (const [id, r] of index.rows) {
+        piece += rowLine(id, r.hash, r.vec);
+        if (piece.length >= indexChunkBytes) { writeAll(fd, piece); piece = ''; }
+      }
+      if (piece) writeAll(fd, piece);
+    } catch (e) { try { fsImpl.closeSync(fd); } catch { /* reported below */ } try { fsImpl.unlinkSync(tmp); } catch { /* best effort */ } throw e; }
+    fsImpl.closeSync(fd);
     fsImpl.renameSync(tmp, indexFile);
     index.rewrite = false;
   };
@@ -287,7 +365,8 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
         appended += rowLine(t.id, t.hash, vec);
       });
       try {
-        if (index.rewrite || !fsImpl.existsSync(indexFile)) writeWhole();
+        if (!persist) { /* #2584 — an unreadable file was left alone: never written over */ }
+        else if (index.rewrite || !fsImpl.existsSync(indexFile)) writeWhole();
         else fsImpl.appendFileSync(indexFile, appended);
       } catch (e) { log(`[#1689] recall index not persisted (it costs re-embedding, not correctness): ${e.message}`); }
       return take.length;
@@ -344,7 +423,7 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     // #2568 — answered from a kept copy that has not been refreshed for over outOfDateAfterMs: say how old it is
     // counted from the last time the copy was read OR confirmed by an unchanged version (#2568 audit of 5a702b5b)
     const copyAt = kept && rows === kept.rows && now() - Math.max(kept.at, kept.confirmedAt ?? kept.at) > outOfDateAfterMs ? new Date(kept.at).toISOString() : null;
-    return { available: true, bar: cfg.minScore, partial: embedded < claims.length, items, searched: { claims: claims.length, embedded, sources }, means: RECALL_MEANS, ...(copyAt ? { copyAt } : {}) };
+    return { available: true, bar: cfg.minScore, partial: embedded < claims.length, items, searched: { claims: claims.length, embedded, sources }, means: RECALL_MEANS, ...(copyAt ? { copyAt } : {}), ...(indexNote ? { index: indexNote } : {}) };
   }
   return { recall, warm, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
 }
@@ -381,6 +460,7 @@ function jsonFile(fsImpl, file, shape) {
 /**
  *   entry: { seq, at, offered: n }                                       offers APPLIED in the graph (the graph holds them)
  *          { seq, at, none: true }                                        the search ran; nothing surfaced (or all were quiet)
+ *          … searched: { claims, embedded }                                #2584 — only part of the index was searched
  *          { seq, at, unavailable, tries, lastReason, firstFailedAt, gaveUp? }   it could not look, or the offer write failed
  * A file that cannot be read is NEVER overwritten: recall stays off until someone looks at it.
  */
@@ -442,6 +522,14 @@ export function createRecallQueue({ file, cap = POST_CAP, fsImpl = fs }) {
       const e = posts && Object.hasOwn(posts, id) ? posts[id] : null;
       if (!(e && typeof e.unavailable === 'string')) return undefined;
       return { unavailable: e.unavailable, ...(e.gaveUp ? { gaveUp: true } : {}), ...failingLine(e.seq) };
+    },
+    /** #2584 — a post decided on a partly embedded index: { partial } in words ("searched N of M"), else undefined. Never
+     *  "nothing matched" for an index that has barely been looked through. */
+    partialOf(id) {
+      const e = posts && Object.hasOwn(posts, id) ? posts[id] : null;
+      const s = e && typeof e.unavailable !== 'string' ? e.searched : null;
+      if (!(s && Number.isSafeInteger(s.claims) && Number.isSafeInteger(s.embedded) && s.embedded < s.claims)) return undefined;
+      return { partial: `recall searched ${s.embedded} of ${s.claims} claims for this post; the rest were not embedded yet, so ${e.none ? '"nothing matched" is not a finding' : 'more may match'}` };
     },
     /** #2568 — a post answered from a copy of the claims over an hour old: { outOfDate } in words, else undefined. */
     outOfDateOf(id) {
@@ -538,6 +626,9 @@ export const MAX_TRIES = 3;
  * decides the post as of its OWN sequence (only earlier posts quiet it, and a later post's offers are never rewritten); the
  * last failure leaves it unavailable with gaveUp. Recall OFF (not configured) stores nothing.
  */
+/** #2584 — what a decided post keeps of its answer: the copy's age (#2568) and, on a partly embedded index, what was searched. */
+const answerExtra = (r) => ({ ...(r.copyAt ? { copyAt: r.copyAt } : {}), ...(r.partial && r.searched ? { searched: { claims: r.searched.claims, embedded: r.searched.embedded } } : {}) });
+
 export function createRecallHook({ engine, queue, projection, ready = async () => {}, readConfig, readPostText, writeOffers, log = (m) => console.error(m), now = () => Date.now() }) {
   let chain = Promise.resolve();
   const iso = () => new Date(now()).toISOString();
@@ -565,7 +656,7 @@ export function createRecallHook({ engine, queue, projection, ready = async () =
     const r = await engine.recall(text, { allSources: true });
     if (r.off) return;   // recall turned off since: not a try
     if (!r.available) return failed(r.reason);
-    const d = await decideFrom(id, e.seq, r.items, cfg, { retried: tries, ...(r.copyAt ? { copyAt: r.copyAt } : {}) });
+    const d = await decideFrom(id, e.seq, r.items, cfg, { retried: tries, ...answerExtra(r) });
     if (d !== true) failed(d);
   }
   async function run({ id, seq, text }) {
@@ -579,7 +670,7 @@ export function createRecallHook({ engine, queue, projection, ready = async () =
     const at = iso();
     const unavailable = (reason) => queue.decide(id, { seq, at, unavailable: reason, lastReason: reason, tries: 1, firstFailedAt: at });
     if (!r.available) return unavailable(r.reason);
-    const d = await decideFrom(id, seq, r.items, cfg, r.copyAt ? { copyAt: r.copyAt } : {});
+    const d = await decideFrom(id, seq, r.items, cfg, answerExtra(r));
     if (d !== true) return unavailable(d);
     for (const e of queue.pending(RETRIES_PER_TRIGGER)) await retry(e, cfg);
   }

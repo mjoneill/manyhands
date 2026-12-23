@@ -449,7 +449,7 @@ if (channelMode && !wakes.length) {
           // #1600 — a post redacted before this read answers as a tombstone ({id, postSeq, redacted: true, body: null}). It is
           // handed over as what it is, a redaction marker, never as `undefined: null` and never with anything it said.
           if (m && m.redacted === true) posts.push({ id: m.id, author: 'redacted', body: 'This post was redacted.', createdAt: null, attachedTo: null, conversation: null });
-          else posts.push({ id: m.id, author: m.author, body: m.body, createdAt: m.createdAt, attachedTo: m.attachedTo || null, conversation: m.conversation || null, ...(typeof m.recall?.failing === 'string' || typeof m.recall?.outOfDate === 'string' ? { recall: { failing: m.recall.failing, outOfDate: m.recall.outOfDate } } : {}) });   // #1368 — a card thread's post carries its thread; #1401 — and its talk tag
+          else posts.push({ id: m.id, author: m.author, body: m.body, createdAt: m.createdAt, attachedTo: m.attachedTo || null, conversation: m.conversation || null, ...(typeof m.recall?.failing === 'string' || typeof m.recall?.outOfDate === 'string' || typeof m.recall?.partial === 'string' ? { recall: { failing: m.recall.failing, outOfDate: m.recall.outOfDate, partial: m.recall.partial } } : {}) });   // #1368 — a card thread's post carries its thread; #1401 — and its talk tag
         }
         catch (e) { console.error(`[#1346] ${agent.seatKey}: message ${d.conversation} unreadable, delivered as such: ${e.message}`); posts.push({ id: d.conversation, author: '?', body: '(message unreadable)', createdAt: d.offeredAt }); }
       }

@@ -8443,6 +8443,8 @@ function withRecall(post) {
     r = u.projection.publicOf(post.id) ?? (u.queue.loaded() ? u.queue.unavailableOf(post.id) : undefined);
     const old = u.queue.loaded() ? u.queue.outOfDateOf(post.id) : undefined;   // #2568
     if (old) r = { ...(r ?? {}), ...old };
+    const part = u.queue.loaded() ? u.queue.partialOf(post.id) : undefined;   // #2584
+    if (part) r = { ...(r ?? {}), ...part };
   } catch { return post; }
   return r ? { ...post, recall: r } : post;
 }
