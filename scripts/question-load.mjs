@@ -19,6 +19,12 @@
  * same input was stopped part way: --write finishes it, with the same --at) · other-load (the document already has
  * questions from another input: refused; withdraw that load first) · nothing-to-write.
  *
+ * To withdraw a load (to replace a document's questions, or to take them back): an other-load document's `undo` is the
+ * command, with its run filled in. It is consolidation-reading's own undo, which withdraws every question of that run;
+ * without --write it previews:
+ *   node scripts/consolidation-reading.mjs --undo --run <run IRI> --actor <person IRI> --at <ISO> --write
+ * The door then has no questions for that document, so the question list stays off until it gets a finished load again.
+ *
  * --write needs an explicit --at, and refuses everything if any document is other-load. It writes the documents in
  * order and stops at the first failure; a failed write rolls its own run back (consolidation-reading), and a run left
  * part way keeps the question list off until it is finished or withdrawn (core/graph-door.mjs, the finished-load gate).
@@ -30,6 +36,9 @@ import { planQuestionLoads, fitLoad, questionRunFor, statementsQuery, statements
 import { doorQuestionLoadsQuery, doorQuestionLoadsOfRows } from '../core/graph-door.mjs';
 import { DOOR_FILL_BATCH, DOOR_FILL_PAUSE_MS, DOOR_FILL_MAX_BATCHES } from '../core/graph-door-service.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
+
+/** How to withdraw a load in the way: the consolidation command's own undo, which takes every question of that run. */
+const undoCommand = (run, actor) => `node scripts/consolidation-reading.mjs --undo --run ${run} --actor ${actor} --at <ISO time> --write`;
 
 class ExitError extends Error { constructor(code) { super(`exit ${code}`); this.code = code; } }
 const fail = (m, code = 2) => { console.error(`question-load: ${m}`); throw new ExitError(code); };
@@ -92,7 +101,7 @@ async function main() {
         : mine && finished.get(run)?.total === mine && mine === n ? 'loaded'
           : mine ? 'resume' : 'new';
     documents.push({ source: load.source, status, run, sentences: prepared.ok ? prepared.counts.parents : 0, questions: n, dropped,
-      ...(others.length ? { otherRuns: others } : {}), prepared });
+      ...(others.length ? { otherRuns: others, undo: others.length === 1 ? undoCommand(others[0], actor) : others.map((r) => undoCommand(r, actor)) } : {}), prepared });
   }
   const loadedSources = new Set([...documents.map((d) => d.source), ...[...finished.values()].map((l) => l.src)]);
   const readIn = [...new Set(statements.map((s) => s.source))];

@@ -132,8 +132,21 @@ test('P4 real executor: dry run writes nothing; --write loads each document fini
   const outs2 = write('out2.json', [{ i: 's-1', q: ['A different question about delta one?'] }]);
   const other = await cli(['--sentences', ins, '--questions', outs2, '--actor', ACTOR, '--at', AT, '--write']);
   assert.equal(other.code, 1);
-  assert.equal(other.out.documents.find((d) => d.source === srcD).status, 'other-load');
+  const od = other.out.documents.find((d) => d.source === srcD);
+  assert.equal(od.status, 'other-load');
+  assert.equal(od.otherRuns.length, 1);
+  assert.equal(od.undo, `node scripts/consolidation-reading.mjs --undo --run ${od.otherRuns[0]} --actor ${ACTOR} --at <ISO time> --write`,
+    'the refusal says how to withdraw the load that is in the way');
   assert.equal(await nAssertions(), before0 + 6, 'nothing is added beside a finished load');
+
+  // the printed undo works as printed: it takes the load away, and the other input then loads in its place
+  const [, script, ...undoArgs] = od.undo.replace('<ISO time>', AT).split(' ');
+  const u = await run$(process.execPath, [path.join(ROOT, script), ...undoArgs], { env: { ...process.env, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_DATASET_ID: DS } })
+    .then(() => 0, (e) => e.code);
+  assert.equal(u, 0);
+  const swapped = await cli(['--sentences', ins, '--questions', outs2, '--actor', ACTOR, '--at', AT, '--write']);
+  assert.equal(swapped.code, 0, JSON.stringify(swapped.out ?? swapped.err));
+  assert.equal(swapped.out.documents.find((d) => d.source === srcD).outcome, 'APPLIED');
 });
 
 test('P5 --write without --at is refused before anything is read', { skip: SKIP }, async () => {
