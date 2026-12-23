@@ -63,7 +63,12 @@ function readRows(p, what) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
+  // a flag with nothing after it (or another flag) is refused: read as "not given", --source would quietly cover every document
+  const opt = (k) => {
+    const i = args.indexOf(k); if (i < 0) return null;
+    const v = args[i + 1]; if (v === undefined || v.startsWith('--')) fail(`${k} needs a value`);
+    return v;
+  };
   const has = (k) => args.includes(k);
   if (has('--help') || has('-h')) { console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('*/')[0]); return; }
   const WRITE = has('--write');

@@ -179,6 +179,16 @@ test('P6 --source keeps the load to one document, so a sentence quoted from a lo
   assert.equal(many.code, 2); assert.match(many.err, /more than one document/);
 });
 
+test('P7 a flag with nothing after it is refused, never read as not given', { skip: SKIP }, async () => {
+  const ins = write('in7.json', [{ i: 'h-1', s: 'Hotel is a sentence.' }]); const outs = write('out7.json', [{ i: 'h-1', q: ['What is hotel?'] }]);
+  for (const flag of ['--source', '--at', '--chunk']) {
+    const r = await cli(['--sentences', ins, '--questions', outs, '--actor', ACTOR, flag]);
+    assert.equal(r.code, 2, `${flag} last`); assert.match(r.err, new RegExp(`${flag} needs a value`));
+    const r2 = await cli(['--sentences', ins, '--questions', outs, flag, '--actor', ACTOR]);
+    assert.equal(r2.code, 2, `${flag} followed by another flag`); assert.match(r2.err, new RegExp(`${flag} needs a value`));
+  }
+});
+
 test('P5 --write without --at is refused before anything is read', { skip: SKIP }, async () => {
   const r = await cli(['--sentences', '/nonexistent', '--questions', '/nonexistent', '--actor', ACTOR, '--write']);
   assert.equal(r.code, 2);
