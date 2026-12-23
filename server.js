@@ -97,6 +97,7 @@ import * as READING from './core/knowledge-reading.mjs';   // #1894
 import * as GRAPH_DOOR from './core/graph-door.mjs';   // #2586
 import { createDoorService } from './core/graph-door-service.mjs';   // #2586
 import { createQuestionVectors } from './core/question-vectors.mjs';   // #2593 — one question, one embedding
+import { createCardIndexer } from './core/card-index.mjs';   // #2572 — bounded single-flight background card indexing
 import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferProjection, createRecallHook, publicItem as recallPublicItem, RECALL_COUNTS_MEANS,
   POST_IRI as RECALL_POST_IRI, offerIri as recallOfferIri, offerIntention as recallOfferIntention, openIntention as recallOpenIntention, readIntention as recallReadIntention,
   offersQuery as recallOffersQuery, offersOfRows, RECALL_TERMS } from './core/knowledge-recall.mjs';   // #1689
@@ -1732,6 +1733,11 @@ async function loadAdapterModule() {
 }
 const SEARCH_MAX_EMBED = Math.max(1, Math.floor(numEnv('SEARCH_MAX_EMBED', 50)));
 const SEARCH_MAX_EMBED_CHARS = Math.max(1, Math.floor(numEnv('SEARCH_MAX_EMBED_CHARS', 60000)));
+// #2572 — card indexing is a bounded background worker: small chunks (never a 50-card / 60k-char wall in a question's
+// path), with a short rest between chunks so another question's embedding can go to the embedder between them.
+const SEARCH_INDEX_CHUNK = Math.max(1, Math.min(SEARCH_MAX_EMBED, Math.floor(numEnv('SEARCH_INDEX_CHUNK', 8))));
+const SEARCH_INDEX_CHUNK_CHARS = Math.max(1, Math.min(SEARCH_MAX_EMBED_CHARS, Math.floor(numEnv('SEARCH_INDEX_CHUNK_CHARS', 12000))));
+const SEARCH_INDEX_REST_MS = Math.max(0, Math.floor(numEnv('SEARCH_INDEX_REST_MS', 25)));
 // Below undici's own 300 s so the failure is NAMED here rather than surfacing as "fetch failed".
 const SEARCH_EMBED_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_TIMEOUT_MS', 240000)));
 // #2538 — a caller whose budget runs out must not cancel the model load underneath it: the OLLAMA request keeps
@@ -2352,24 +2358,34 @@ async function searchableSources() {
   } catch (e) { return { sources: [], note: `sources not indexed: ${e?.message ?? e}`, unavailable: true }; }
 }
 const isSourceRowId = (id) => typeof id === 'string' && id.startsWith('https://scrumboard.local/source/');
-// #2412 — THE INDEX IS READ ONCE AND KEPT. Measured 12-18 on the live file (121.9 MB, 2,333 rows × 4,096 dims): reading
-// it took 173 ms and parsing 345 ms, on every search, so a 3,173-claim run's linking held REST at 95% CPU for an hour.
-// The parsed index is kept in memory and served while the file is the one it was read from. "The one it was read from"
-// is the file's inode, size, mtime AND ctime, to the nanosecond: a rebuild that renames a new file in changes the inode;
-// a rewrite in place at the same size with its mtime set back still moves ctime, which no user call can set. Any other
-// change to the file reads it again. Resident cost, measured on the live file: 77 MB of heap (V8 keeps the parsed vectors
-// as packed doubles; a Float64Array measured the same 76 MB), against the ~350 MB a search used to allocate and drop.
-let _searchIndexKept = null;   // { key, model, index: { generation, rows } }
-function searchIndexKey() {
-  try { const s = fs.statSync(SEARCH_INDEX_FILE, { bigint: true }); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; } catch { return null; }
-}
-function readSearchIndex(S) {
-  const key = searchIndexKey();
-  if (key && _searchIndexKept && _searchIndexKept.key === key && _searchIndexKept.model === SEARCH_EMBED_MODEL) return _searchIndexKept.index;
-  const text = key ? fs.readFileSync(SEARCH_INDEX_FILE, 'utf8') : '';
-  const index = S.parseIndex(text, { model: SEARCH_EMBED_MODEL, dims: null });   // a mismatch throws, and nothing is kept
-  _searchIndexKept = key ? { key, model: SEARCH_EMBED_MODEL, index } : null;
-  return index;
+// #2572 — the card index worker, shared by every search in this process. #2412's file-identity cache lives inside it
+// (reload on dev/ino/size/mtime/ctime change), and persistence is one atomic rename after a batch, never a rewrite per
+// search. Source rows ride the same index; when the executor cannot be asked they are retained unranked as before.
+let _cardIndexer = null;
+let _cardIndexSources = { rows: [], unavailable: false };
+function cardIndexer() {
+  if (!_cardIndexer) {
+    _cardIndexer = createCardIndexer({
+      file: SEARCH_INDEX_FILE,
+      model: () => SEARCH_EMBED_MODEL,
+      embed: (texts, opts) => embedTexts(texts, opts),
+      snapshot: async () => {
+        const data = readBoard();
+        const cards = (data.cards || []).filter((c) => c && c.id);
+        const src = _cardIndexSources;
+        return {
+          docs: [...cards, ...(src.unavailable ? [] : src.rows)],
+          retainRow: (id) => src.unavailable && isSourceRowId(id),
+        };
+      },
+      maxEmbed: SEARCH_INDEX_CHUNK,
+      maxEmbedChars: SEARCH_INDEX_CHUNK_CHARS,
+      restMs: SEARCH_INDEX_REST_MS,
+      timeoutMs: SEARCH_EMBED_BACKGROUND_TIMEOUT_MS,
+      log: (m) => console.error(`${new Date().toISOString()} ${m}`),
+    });
+  }
+  return _cardIndexer;
 }
 async function denseCardSearch(q, k, S, thresholds) {
   if (!SEARCH_EMBED_URL || !SEARCH_EMBED_MODEL) {
@@ -2379,84 +2395,73 @@ async function denseCardSearch(q, k, S, thresholds) {
       ...thresholds, k,
     };
   }
-    const data = readBoard();
-    const cards = data.cards.filter((c) => c && c.id);
-    const { sources, note: sourcesNote, unavailable: sourcesUnavailable } = await searchableSources();   // #1810 R10
-    const docs = [...cards, ...sources];
-    // Load the index under the model this server runs; a different generation
-    // is refused with the remedy rather than silently mixed.
-    let index;
-    try {
-      index = readSearchIndex(S);
-    } catch (e) {
-      return { available: false, reason: e.message, ...thresholds, k };
-    }
-    let plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
-    // #2593 — the question goes through the shared store (one call for concurrent asks; a cached repeat costs nothing),
-    // then the changed cards as their own batch. A caller that waited on a cold load re-reads the index first, so it
-    // sends only what is still needed.
-    let qv;
-    try {
-      qv = await questionVectors().get(q, { timeoutMs: SEARCH_EMBED_TIMEOUT_MS });
-    } catch (e) {
-      return { available: false, reason: `embedder unavailable — ${e.message}. Nothing was searched.`, ...thresholds, k };
-    }
-    const replan = () => {
-      try {
-        index = readSearchIndex(S);
-        plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
-        return plan.toEmbed.map((t) => t.text);
-      } catch { return null; }
-    };
-    let cardVecs = [];
-    const cardTexts = replan() ?? [];
-    if (cardTexts.length) {
-      try {
-        cardVecs = await embedTexts(cardTexts, { timeoutMs: SEARCH_EMBED_TIMEOUT_MS, refresh: replan });
-      } catch (e) {
-        return { available: false, reason: `embedder unavailable — ${e.message}. Nothing was searched.`, ...thresholds, k };
-      }
-    }
-    const dims = qv.length;
-    const generation = index.generation ?? { model: SEARCH_EMBED_MODEL, dims, textShape: S.TEXT_SHAPE, builtAt: new Date().toISOString() };
-    if (generation.dims !== dims) {
-      return { available: false, reason: `search index: generation mismatch — file is ${generation.model}/${generation.dims}, the embedder now returns ${dims} dimensions. Delete ${SEARCH_INDEX_FILE} to rebuild.`, ...thresholds, k };
-    }
-    const fresh = plan.toEmbed.map((t, i) => ({ id: t.id, hash: t.hash, vec: cardVecs[i] }));
-    // #1810 R10 (51190 finding 3): sources unavailable ⇒ their rows are RETAINED in the index file (a cache nobody could
-    // re-verify is not deleted) but NOT ranked (nothing is answered from a cache nobody could verify), and the answer is partial
-    const retainedSourceRows = sourcesUnavailable ? index.rows.filter((r) => isSourceRowId(r.id)) : [];
-    const rows = [...plan.keep, ...fresh, ...retainedSourceRows];
-    const rankable = sourcesUnavailable ? rows.filter((r) => !isSourceRowId(r.id)) : rows;
-    // #2412 — written back only when the row set changed: something was embedded, or a row was dropped. A search that
-    // embedded nothing used to rewrite all 122 MB anyway (serialize 501 ms + write), on every call from every seat.
-    if (fresh.length > 0 || rows.length !== index.rows.length) {
-      try {
-        fs.writeFileSync(SEARCH_INDEX_FILE, S.serializeIndex(generation, rows));   // the next search reads it back once
-      } catch { /* the index is a cache of the model; failing to persist it costs re-embedding, not correctness */ }
-    }
-    const coverage = { indexed: rankable.length, total: plan.coverage.total, stale: plan.coverage.stale - fresh.length };   // the pinned shape; sources ride beside it
-    const embeddedSourceRows = rows.filter((r) => isSourceRowId(r.id) && !retainedSourceRows.includes(r)).length;
-    // stale PER KIND (51219): a doc with no row after this batch is stale; Sources count their own, never into the cards' number
-    const held = new Set(rows.map((r) => r.id));
-    const staleSources = docs.filter((d) => isSourceRowId(d.id) && !held.has(d.id)).length;
-    const staleCards = coverage.stale - staleSources;
-    // documents = Sources read from the executor this call; embeddedRows = their rows in the index now (batching can lag);
-    // retainedRows = rows kept unranked because the executor could not be asked (51190: the count names what it counts)
-    const sourcesIndexed = { documents: sources.length, embeddedRows: embeddedSourceRows, retainedRows: retainedSourceRows.length, stale: staleSources, unsearched: !!sourcesUnavailable, ...(sourcesNote ? { note: sourcesNote } : {}) };
-    const partial = coverage.stale > 0 || coverage.indexed < coverage.total || !!sourcesUnavailable;
-    const ranked = S.rank(qv, rankable, { k });
-    // 51219: search/all ranks each surface AMONG ITSELF — a shared top-k split afterwards lets one kind crowd the other out at small k
-    const perKind = { cards: S.rank(qv, rankable.filter((r) => !isSourceRowId(r.id)), { k }), sources: S.rank(qv, rankable.filter((r) => isSourceRowId(r.id)), { k }) };
-    const byId = new Map(docs.map((c) => [c.id, c]));
-    const toResult = (r) => {
-      const c = byId.get(r.id);
-      const score = Math.round(r.score * 1000) / 1000;
-      if (c?.kind === 'source') return { id: r.id, kind: 'source', title: c.title ?? null, url: c.url ?? null, synopsis: (c.description ?? '').slice(0, 600), score };   // #1810 R10: the synopsis IS the reminder (51190 finding 1)
-      return { id: r.id, shortId: c?.shortId ?? null, title: c?.title ?? null, column: c?.column ?? null, score };
-    };
-    const results = ranked.map(toResult);
-    return { available: true, S, ranked, results, coverage, partial, generation, byId, cards, sourcesIndexed, staleCards, perKindResults: { cards: perKind.cards.map(toResult), sources: perKind.sources.map(toResult) } };
+  const ix = cardIndexer();
+  // Load the index under the model this server runs before spending anything; a different generation is refused
+  // with the remedy rather than silently mixed.
+  try { ix.read(); } catch (e) { return { available: false, reason: e.message, ...thresholds, k }; }
+  const data = readBoard();
+  const cards = data.cards.filter((c) => c && c.id);
+  const { sources, note: sourcesNote, unavailable: sourcesUnavailable } = await searchableSources();   // #1810 R10
+  _cardIndexSources = { rows: sources, unavailable: sourcesUnavailable };
+  // #2593 — the question goes through the shared store (one call for concurrent asks; a cached repeat costs nothing),
+  // BEFORE any card indexing gets a turn on the embedder.
+  let qv;
+  try {
+    qv = await questionVectors().get(q, { timeoutMs: SEARCH_EMBED_TIMEOUT_MS });
+  } catch (e) {
+    return { available: false, reason: `embedder unavailable — ${e.message}. Nothing was searched.`, ...thresholds, k };
+  }
+  // #2572 — join the one in-flight card batch (or start the background worker) and wait at most ONE small chunk. The
+  // worker keeps going between chunks after this answer; coverage below names exactly what is still pending.
+  let outcome;
+  try { outcome = await ix.advance({ expectedDims: qv.length }); } catch (e) { outcome = { ok: false, error: e }; }
+  if (!outcome.ok) {
+    const msg = outcome.error?.message ?? String(outcome.error);
+    if (/^search index:/.test(msg)) return { available: false, reason: msg, ...thresholds, k };
+    return { available: false, reason: `embedder unavailable — ${msg}. Nothing was searched.`, ...thresholds, k };
+  }
+  let index;
+  try { index = ix.read(); } catch (e) { return { available: false, reason: e.message, ...thresholds, k }; }
+  // Re-read the board after the awaited chunk: an edit or delete that landed while it embedded must be seen now,
+  // and only rows whose hash still matches this snapshot are rankable.
+  const latestData = readBoard();
+  const currentCards = (latestData.cards || []).filter((c) => c && c.id);
+  const docs = [...currentCards, ...sources];
+  const dims = qv.length;
+  const generation = index.generation ?? { model: SEARCH_EMBED_MODEL, dims, textShape: S.TEXT_SHAPE, builtAt: new Date().toISOString() };
+  if (generation.dims !== dims) {
+    return { available: false, reason: `search index: generation mismatch — file is ${generation.model}/${generation.dims}, the embedder now returns ${dims} dimensions. Delete ${SEARCH_INDEX_FILE} to rebuild.`, ...thresholds, k };
+  }
+  const plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_INDEX_CHUNK, maxEmbedChars: SEARCH_INDEX_CHUNK_CHARS });
+  // #1810 R10 (51190 finding 3): sources unavailable ⇒ their rows are RETAINED in the index file (a cache nobody could
+  // re-verify is not deleted) but NOT ranked (nothing is answered from a cache nobody could verify), and the answer is partial.
+  // plan.keep only contains live documents whose stored hash matches; stale/pending rows are excluded from ranking.
+  const rankable = plan.keep;
+  const coverage = plan.coverage;   // { indexed, total, stale } — pinned shape; stale counts docs still pending
+  const retainedSourceRows = sourcesUnavailable ? index.rows.filter((r) => isSourceRowId(r.id)) : [];
+  const embeddedSourceRows = rankable.filter((r) => isSourceRowId(r.id)).length;
+  // stale PER KIND (51219): a doc with no matching row is stale; Sources count their own, never into the cards' number
+  const held = new Set(rankable.map((r) => r.id));
+  const staleSources = docs.filter((d) => isSourceRowId(d.id) && !held.has(d.id)).length;
+  const staleCards = coverage.stale - staleSources;
+  // documents = Sources read from the executor this call; embeddedRows = their current rows in the index now (batching
+  // can lag); retainedRows = rows kept unranked because the executor could not be asked (51190: the count names what it counts)
+  const sourcesIndexed = { documents: sources.length, embeddedRows: embeddedSourceRows, retainedRows: retainedSourceRows.length, stale: staleSources, unsearched: !!sourcesUnavailable, ...(sourcesNote ? { note: sourcesNote } : {}) };
+  const partial = coverage.stale > 0 || coverage.indexed < coverage.total || !!sourcesUnavailable;
+  const ranked = S.rank(qv, rankable, { k });
+  // 51219: search/all ranks each surface AMONG ITSELF — a shared top-k split afterwards lets one kind crowd the other out at small k
+  const perKind = { cards: S.rank(qv, rankable.filter((r) => !isSourceRowId(r.id)), { k }), sources: S.rank(qv, rankable.filter((r) => isSourceRowId(r.id)), { k }) };
+  const byId = new Map(docs.map((c) => [c.id, c]));
+  const toResult = (r) => {
+    const c = byId.get(r.id);
+    const score = Math.round(r.score * 1000) / 1000;
+    if (c?.kind === 'source') return { id: r.id, kind: 'source', title: c.title ?? null, url: c.url ?? null, synopsis: (c.description ?? '').slice(0, 600), score };   // #1810 R10: the synopsis IS the reminder (51190 finding 1)
+    return { id: r.id, shortId: c?.shortId ?? null, title: c?.title ?? null, column: c?.column ?? null, score };
+  };
+  const results = ranked.map(toResult);
+  const st = ix.status();
+  const indexing = { pending: coverage.stale, inFlight: st.inFlight, batches: st.batches, ...(st.lastError ? { lastError: st.lastError } : {}) };
+  return { available: true, S, ranked, results, coverage, partial, generation, byId, cards: currentCards, sourcesIndexed, staleCards, indexing, perKindResults: { cards: perKind.cards.map(toResult), sources: perKind.sources.map(toResult) } };
 }
 
 /** #2586 — board_search's graph section: present when asked for, `null` never shown as an answer. */
@@ -2521,13 +2526,14 @@ async function handleSearch(req, res) {
       top: pick(d.top), contenders: d.contenders.map(pick).filter(Boolean),
       abstainBelow: d.abstainBelow, askWithin: d.askWithin,
       results, coverage, partial, reader, sources: dense.sourcesIndexed,   // #1810 R10: the Sources beside the card coverage
+      pending: dense.indexing.pending, indexing: dense.indexing,   // #2572: how many docs are still queued for background indexing
       generation: { model: generation.model, dims: generation.dims, builtAt: generation.builtAt },
       means: {   // ONE object (51219: a second `means` key shadowed the first and the delivered text said cards only)
-        coverage: 'coverage counts cards AND the Sources the extraction service published (coverage.total includes both; sources.stale is the Sources\' own un-embedded count). A result with kind "source" is a published Source, addressed by its IRI, carrying the shared url and its synopsis.',
+        coverage: 'coverage counts cards AND the Sources the extraction service published (coverage.total includes both; sources.stale is the Sources\' own un-embedded count). pending/indexing.pending is the same count of documents still awaiting background indexing; stale rows are never ranked. A result with kind "source" is a published Source, addressed by its IRI, carrying the shared url and its synopsis.',
         sources: 'sources.unsearched true means the executor could not be asked this call: cards still answered, no Source was ranked, and their index rows were retained.',
         verdict: 'answer = a clear top hit · ask = ≥2 candidates within askWithin of the top (they are the question) · abstain = top cosine below abstainBelow, or an empty index',
         reader: 'null unless the request said read:true. Then a local model READS the top-k and gives its own answer/ask/abstain with the cards it names and one sentence why — a second instrument beside the cosine verdict, never a replacement. available:false with a reason when no model is configured, the model cannot be reached, or its reply could not be read: that is "could not read", never "found nothing". ledgerId is the model-call row that made it (#1202).',
-        partial: 'true when cards or Sources remain un-embedded, or the Sources could not be asked for; the answer was computed over `coverage.indexed` of `coverage.total` documents — could-not-search-everything is not found-nothing',
+        partial: 'true when cards or Sources remain un-embedded, or the Sources could not be asked for; the answer was computed over `coverage.indexed` of `coverage.total` documents — could-not-search-everything is not found-nothing. Cards marked pending are picked up by the bounded single-flight background indexer and appear on later searches.',
       },
     };
     // The verbatim query log — ask.py's guard 2: the first month's questions
@@ -2535,7 +2541,7 @@ async function handleSearch(req, res) {
     try {
       fs.appendFileSync(SEARCH_LOG_FILE, JSON.stringify({
         at: new Date().toISOString(), by: (typeof body.by === 'string' && body.by) || null,
-        q, verdict: d.verdict, reader: reader ? (reader.available ? reader.verdict : 'unavailable') : null, top: results.slice(0, k).map((r) => r.shortId ?? r.id), coverage, partial,
+        q, verdict: d.verdict, reader: reader ? (reader.available ? reader.verdict : 'unavailable') : null, top: results.slice(0, k).map((r) => r.shortId ?? r.id), coverage, pending: dense.indexing.pending, partial,
       }) + '\n');
     } catch { /* telemetry, never a gate on the answer */ }
     sendJSON(res, 200, { ...(await graphWith(graphP)), ...out });   // #2586 rehearsal: the graph's answer before the cards
@@ -2612,7 +2618,7 @@ async function handleSearchAll(req, res) {
         sourceHits = dense.perKindResults.sources.map((r) => ({ id: r.id, kind: 'source', score: r.score, title: r.title, url: r.url, synopsis: r.synopsis }));   // #1810 R10
         const S0 = dense.sourcesIndexed ?? {};
         const cardsOnly = dense.coverage.total - S0.documents;
-        cardCoverage = { method: 'dense', model: SEARCH_EMBED_MODEL, searched: Math.max(0, dense.coverage.indexed - S0.embeddedRows), total: cardsOnly, stale: dense.staleCards };   // cards' own stale (51219)
+        cardCoverage = { method: 'dense', model: SEARCH_EMBED_MODEL, searched: Math.max(0, dense.coverage.indexed - S0.embeddedRows), total: cardsOnly, stale: dense.staleCards, pending: dense.indexing?.pending ?? dense.staleCards, inFlight: !!dense.indexing?.inFlight };   // cards' own stale (51219)
         sourceCoverage = S0.unsearched
           ? { method: 'dense', searched: 0, total: null, retainedRows: S0.retainedRows, error: S0.note ?? 'sources not indexed' }
           : { method: 'dense', model: SEARCH_EMBED_MODEL, searched: S0.embeddedRows, total: S0.documents, stale: S0.stale };
