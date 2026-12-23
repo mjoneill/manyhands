@@ -872,9 +872,19 @@ function canonConsolidation(i) {
       ...(lastPassage == null ? {} : { lastPassage }), ...(source == null ? {} : { source }) };
   });
   if (!assertions.length) fail('a consolidation.publish carries at least one assertion');
-  const rp = obj(i.report, ['iri', 'published', 'at'], 'report');
+  const rp = obj(i.report, ['iri', 'published', 'at', 'questionTotal', 'questionSource'], 'report');
   if (rp.published !== assertions.length) fail('report.published must equal the number of assertions this write carries');
-  return { run, assertions, report: { iri: checkIri(rp.iri, 'report.iri'), published: String(rp.published), at: rStr(rp.at, 'report.at') } };
+  // #2600 — the LAST write of a question load says how many questions the whole load wrote, and for which document; the
+  // door counts a document as covered only when that record exists and matches the load's live question claims
+  let finished = {};
+  if (rp.questionTotal != null || rp.questionSource != null) {
+    if (!assertions.every((a) => a.type === 'question')) fail('report.questionTotal: only a write of questions records a finished question load');
+    if (!Number.isInteger(rp.questionTotal) || rp.questionTotal < assertions.length) fail('report.questionTotal must be a whole number, at least this write\'s questions');
+    const src = checkIri(rp.questionSource, 'report.questionSource');
+    if (!assertions.every((a) => a.source === src)) fail('report.questionSource must be the source every question of the load was written for');
+    finished = { questionTotal: String(rp.questionTotal), questionSource: src };
+  }
+  return { run, assertions, report: { iri: checkIri(rp.iri, 'report.iri'), published: String(rp.published), at: rStr(rp.at, 'report.at'), ...finished } };
 }
 
 function canonicalizeRecord(i) {
@@ -1513,6 +1523,9 @@ function planRecord(c) {
     fresh.push(R.report.iri);
     add(R.report.iri, TM.type, I(TM.ConsolidationReport)); add(R.report.iri, TM.ofRun, I(R.run));
     add(R.report.iri, TM.publishedCount, L(R.report.published)); add(R.report.iri, TM.at, L(R.report.at)); add(R.report.iri, TM.recordedBy, ref(c.opId));
+    if (R.report.questionTotal != null) {
+      add(R.report.iri, `${RS}questionTotal`, L(R.report.questionTotal)); add(R.report.iri, `${RS}questionSource`, I(R.report.questionSource));
+    }
   } else if (c.kind === 'consolidation.withdraw') {
     // #2278 — each named assertion must be an Assertion OF THIS RUN that currently quotes exactly this triple on the side
     // the direction moves it FROM; one that does not fails the whole write, so nothing moves halfway

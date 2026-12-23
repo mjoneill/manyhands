@@ -8558,6 +8558,7 @@ function doorUnit() {
   _door = createDoorService({
     readClaims: () => LOGBORN.query(GRAPH_DOOR.doorClaimsQuery(), { timeoutMs: RECALL_CLAIMS_READ_MS }),
     readTitles: (sources) => (sources.length ? LOGBORN.query(GRAPH_DOOR.doorTitlesQuery(sources)) : Promise.resolve([])),
+    readQuestionLoads: () => LOGBORN.query(GRAPH_DOOR.doorQuestionLoadsQuery()),   // #2600 — the finished question loads
     // a new extraction run (the reports) OR a withdrawal (the live/withdrawn counts) moves it
     claimsVersion: async () => `${READING.claimsVersionOf(await LOGBORN.query(READING.recallClaimsVersionQuery()))}|${GRAPH_DOOR.doorClaimsVersionOf(await LOGBORN.query(GRAPH_DOOR.doorClaimsVersionQuery()))}`,
     // recall's vectors only when recall itself can run here; the door's own index fills the rest

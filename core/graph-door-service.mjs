@@ -9,7 +9,7 @@
  */
 import crypto from 'node:crypto';
 import { createRecallEngine } from './knowledge-recall.mjs';
-import { buildDoor, askDoor, ideaTexts, doorClaimsOfRows, doorTitlesOfRows, MAX_QUESTION_CHARS, QUESTION_DIMS } from './graph-door.mjs';
+import { buildDoor, askDoor, ideaTexts, doorClaimsOfRows, doorTitlesOfRows, doorQuestionLoadsOfRows, MAX_QUESTION_CHARS, QUESTION_DIMS } from './graph-door.mjs';
 
 const LATE = Symbol('late');
 const within = (p, ms) => Promise.race([p, new Promise((r) => { const t = setTimeout(() => r(LATE), Math.max(0, ms)); t.unref?.(); })]);
@@ -28,7 +28,7 @@ const iri = (v) => ({ type: 'uri', value: v });
  * @param questionVector optional (text, { timeoutMs }) => vector — the question's own vector from a shared store
  *                      (#2593); without it `embed([question])` is called as before
  */
-export function createDoorService({ readClaims, readTitles, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
+export function createDoorService({ readClaims, readTitles, readQuestionLoads = null, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
   questionIndexFile = indexFile ? `${indexFile}.questions` : null,
   deadlineMs = 5000, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = 8, fillPauseMs = 2000,
   maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
@@ -61,7 +61,12 @@ export function createDoorService({ readClaims, readTitles, claimsVersion = null
         const sources = [...new Set(claims.map((c) => c.src).filter(Boolean))];
         let titles = new Map();
         try { titles = doorTitlesOfRows(await readTitles(sources)); } catch (e) { log(`[#2586] source titles not read (names shown instead): ${e?.message ?? e}`); }
-        const t = now(); kept = { version, claims, titles, at: t, gen: ++generation };   // gen, never the clock: two reads can share a millisecond
+        // #2600 — the finished question loads; unreadable means none, so the question list stays off (never on by default)
+        let questionLoads = [];
+        if (readQuestionLoads && claims.some((c) => c.run)) {
+          try { questionLoads = doorQuestionLoadsOfRows(await readQuestionLoads()); } catch (e) { log(`[#2600] question loads not read (the question list stays off): ${e?.message ?? e}`); }
+        }
+        const t = now(); kept = { version, claims, titles, questionLoads, at: t, gen: ++generation };   // gen, never the clock: two reads can share a millisecond
         return kept;
       })().finally(() => { reading = null; });
       reading.catch(() => {});
@@ -118,7 +123,7 @@ export function createDoorService({ readClaims, readTitles, claimsVersion = null
     const vectorOf = (a) => main?.vectorOf(a) ?? extras.vectorOf(a);
     const built = buildDoor({ claims: kept.claims, vectorOf, titles: kept.titles,
       ideaVectorOf: (t) => extras.vectorOf(ideaKey(t)), titleVectorOf: (t) => extras.vectorOf(titleKey(t)),
-      questionVectorOf: (a) => asks.vectorOf(a) });
+      questionVectorOf: (a) => asks.vectorOf(a), questionLoads: kept.questionLoads });
     door = { built, key, at: now(), gen: kept.gen };
     // what the second index must hold: claims recall does not embed, idea texts, titles
     const rows = [];

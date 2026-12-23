@@ -35,7 +35,9 @@ const TARGET = 'Improvements found by the team are added to the next plan of wor
 let k = 0;
 const vecs = new Map(); const qvecs = new Map();
 const st = (idea, text, src, v) => { const a = `${E}assertion/s${++k}`; vecs.set(a, v); return { a, s: C(idea), p: `${SK}note`, o: text, src, x: text, st: 'machine-consolidated' }; };
-const ask = (parent, q, der, v) => { const a = `${E}assertion/q${++k}`; if (v) qvecs.set(a, v); return { a, s: parent, p: ANSWERS_QUESTION, o: q, der, st: 'machine-suggested' }; };
+// each document's questions are one finished load (slice 3's gate): the run is named by the document
+const runOf = (src) => `${E}run/questions-${src.slice(-5)}`;
+const ask = (parent, q, der, v) => { const a = `${E}assertion/q${++k}`; if (v) qvecs.set(a, v); return { a, s: parent, p: ANSWERS_QUESTION, o: q, der, run: runOf(der), st: 'machine-suggested' }; };
 // 70 sentences closer in meaning than the target, none sharing its words; the target is far in meaning and shares no word
 const noise = (src, n) => Array.from({ length: n }, (_, i) => st(`habit-${src.slice(-5)}-${i}`, `Habit number ${i} of ${src.slice(-5)} keeps going with care.`, src, vec(N, [[0, 1], [2 + (i % 5), 0.3]])));
 const G = noise(GUIDE, 35); const P = noise(PAPER, 35);
@@ -45,7 +47,8 @@ const qsFor = (sents, src) => sents.map((s) => ask(s.a, `Question about ${s.o}`,
 const TQ = ask(T.a, 'what do we do with the good ideas from the look-back meeting', GUIDE, vec(QUESTION_DIMS, [[0, 1]]));
 const SENTENCES = [...G, T, ...P];
 const QUESTIONS = [...qsFor(G, GUIDE), TQ, ...qsFor(P, PAPER)];
-const door = (claims, qvOf = (a) => qvecs.get(a) ?? null) => buildDoor({ claims, titles, vectorOf: (a) => vecs.get(a) ?? null, questionVectorOf: qvOf });
+const loadsOf = (claims) => { const m = new Map(); for (const c of claims) if (c.p === ANSWERS_QUESTION) m.set(c.der, (m.get(c.der) ?? 0) + 1); return [...m].map(([src, total]) => ({ run: runOf(src), total, src })); };
+const door = (claims, qvOf = (a) => qvecs.get(a) ?? null) => buildDoor({ claims, titles, vectorOf: (a) => vecs.get(a) ?? null, questionVectorOf: qvOf, questionLoads: loadsOf(claims) });
 const shown = (r) => r.ideas.flatMap((i) => i.from_the_source ?? []);
 const Q = 'what happens to the ideas we had';
 const ideasOf = (r) => JSON.stringify(r.ideas);
@@ -103,7 +106,7 @@ test('T5 a question whose sentence is not live ranks nothing', () => {
 const lit = (v) => ({ type: 'literal', value: String(v) });
 const iri = (v) => ({ type: 'uri', value: v });
 const row = (c) => ({ a: iri(c.a), s: iri(c.s), p: iri(c.p), o: lit(c.o),
-  ...(c.src ? { blk: iri(`${c.src}/block/1`), x: lit(c.x) } : {}), ...(c.der ? { der: iri(c.der) } : {}), st: lit(c.st) });
+  ...(c.src ? { blk: iri(`${c.src}/block/1`), x: lit(c.x) } : {}), ...(c.der ? { der: iri(c.der) } : {}), ...(c.run ? { run: iri(c.run) } : {}), st: lit(c.st) });
 
 test('T6 the service embeds only held questions, keeps them cut to QUESTION_DIMS, and answers by them once in', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q2600s2-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -116,6 +119,7 @@ test('T6 the service embeds only held questions, keeps them cut to QUESTION_DIMS
   const svc = createDoorService({
     readClaims: async () => [...SENTENCES, ...QUESTIONS, ghost].map(row),
     readTitles: async () => [...titles].map(([s, n]) => ({ src: iri(s), name: lit(n) })),
+    readQuestionLoads: async () => loadsOf([...QUESTIONS, ghost]).map((l) => ({ run: iri(l.run), total: lit(l.total), src: iri(l.src) })),
     embed, model: 'fake', indexFile: path.join(dir, 'door.jsonl'), deadlineMs: 5000, rebuildEveryMs: 0, fillPauseMs: 0, maxEmbed: 500, log: () => {},
   });
   const first = await svc.ask(Q);

@@ -105,7 +105,7 @@ export function isPlainWords(text) {
  * @param ideaVectorOf (text) => Float32Array | null — an idea text's vector, when one is held (optional)
  * @param titleVectorOf (title) => Float32Array | null — a source title's vector, when one is held (optional)
  */
-export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map(), ideaVectorOf = () => null, titleVectorOf = () => null, questionVectorOf = () => null }) {
+export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map(), ideaVectorOf = () => null, titleVectorOf = () => null, questionVectorOf = () => null, questionLoads = [] }) {
   const ideas = new Map();
   // every link keeps the sources that asserted it: a link is shown only under its own source's entry (#2586 review)
   const idea = (c) => { if (!ideas.has(c)) ideas.set(c, { defs: [], notes: [], up: new Map(), down: new Map(), same: new Map(), related: new Map() }); return ideas.get(c); };
@@ -166,9 +166,26 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
   const asking = new Set(); let unvectored = 0;
   for (const [parent, qs] of questions) { asking.add(shownFact.get(parent).src); for (const x of qs) if (!x.vn) unvectored += 1; }
   const without = [...read].filter((src) => !asking.has(src));
+  // a document's questions count only when its load FINISHED: the load's last write recorded how many it wrote, and that
+  // equals its live question claims, counted here BEFORE any question is set aside for a sentence that is not shown. A load
+  // stopped between writes, or one with a question withdrawn since, does not match, so that document is not covered.
+  const liveIn = new Map();   // load (run) → live question claims
+  const loadsOf = new Map();  // document → its loads, finished or not
+  for (const c of asked) {
+    if (!c.der) continue;
+    liveIn.set(c.run ?? null, (liveIn.get(c.run ?? null) ?? 0) + 1);
+    if (!loadsOf.has(c.der)) loadsOf.set(c.der, new Set());
+    loadsOf.get(c.der).add(c.run ?? null);
+  }
+  const finished = new Map((Array.isArray(questionLoads) ? questionLoads : []).filter((l) => l && l.run).map((l) => [l.run, l]));
+  const unfinished = [...read].filter((src) => asking.has(src) && [...(loadsOf.get(src) ?? [])].some((run) => {
+    const l = finished.get(run);
+    return !l || l.src !== src || Number(l.total) !== liveIn.get(run);
+  }));
   const questionsOff = !questionCount ? null
     : without.length ? `${without.length} of ${read.size} documents read in have no questions yet`
-      : unvectored ? `${unvectored} of ${questionCount} questions are not indexed yet` : null;
+      : unfinished.length ? `${unfinished.length} of ${read.size} ${unfinished.length === 1 ? 'documents has' : 'documents have'} an unfinished question load`
+        : unvectored ? `${unvectored} of ${questionCount} questions are not indexed yet` : null;
   const questionsOn = questionCount > 0 && !questionsOff;
   // door7's full(): how many sentences hold each word of four letters or more (sentence and idea names, as written)
   const words = new Map();
@@ -471,10 +488,19 @@ const PROV_DERIVED = 'http://www.w3.org/ns/prov#wasDerivedFrom';
  * case one is marked dead some other way. Full IRIs only, so no prefix this query relies on can be overridden.
  */
 export function doorClaimsQuery() {
-  return `SELECT ?a ?s ?p ?o ?blk ?x ?g ?st ?der WHERE { ?a a <${RS}Assertion> ; <${RDF_REIFIES}> ?t . `
+  return `SELECT ?a ?s ?p ?o ?blk ?x ?g ?st ?der ?run WHERE { ?a a <${RS}Assertion> ; <${RDF_REIFIES}> ?t . `
     + 'BIND(SUBJECT(?t) AS ?s) BIND(PREDICATE(?t) AS ?p) BIND(OBJECT(?t) AS ?o) '
     + `OPTIONAL { ?a <${RS}expressedIn> ?blk } OPTIONAL { ?a <${RS}anchorText> ?x } OPTIONAL { ?a <${RS}gist> ?g } `
-    + `OPTIONAL { ?a <${RS}status> ?st } OPTIONAL { ?a <${PROV_DERIVED}> ?der } }`;
+    + `OPTIONAL { ?a <${RS}status> ?st } OPTIONAL { ?a <${PROV_DERIVED}> ?der } `
+    + `OPTIONAL { FILTER(PREDICATE(?t) = <${ANSWERS_QUESTION}>) ?a <${RS}ofRun> ?run } }`;
+}
+/** #2600 — every finished question load: the record its last write made (how many questions, for which document). */
+export function doorQuestionLoadsQuery() {
+  return `SELECT ?run ?total ?src WHERE { ?r a <${RS}ConsolidationReport> ; <${RS}ofRun> ?run ; <${RS}questionTotal> ?total ; <${RS}questionSource> ?src }`;
+}
+/** Rows of doorQuestionLoadsQuery → [{ run, total, src }]. */
+export function doorQuestionLoadsOfRows(rows) {
+  return (rows || []).map((r) => ({ run: val(r, 'run'), total: Number(val(r, 'total')), src: val(r, 'src') })).filter((l) => l.run && l.src && Number.isInteger(l.total));
 }
 /** The titles of the given sources (the ones the claims were read in), by VALUES: never a join over every named thing. */
 export function doorTitlesQuery(sources) {
@@ -490,7 +516,7 @@ export function doorClaimsOfRows(rows) {
   for (const r of rows || []) {
     const a = val(r, 'a'); const s = val(r, 's'); const p = val(r, 'p');
     if (!a || !s || !p || out.has(a)) continue;
-    out.set(a, { a, s, p, o: val(r, 'o'), src: sourceOfBlock(val(r, 'blk')), x: val(r, 'x'), g: val(r, 'g'), st: val(r, 'st'), der: val(r, 'der') });
+    out.set(a, { a, s, p, o: val(r, 'o'), src: sourceOfBlock(val(r, 'blk')), x: val(r, 'x'), g: val(r, 'g'), st: val(r, 'st'), der: val(r, 'der'), run: val(r, 'run') });
   }
   return [...out.values()];
 }

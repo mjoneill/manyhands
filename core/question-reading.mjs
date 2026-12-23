@@ -148,6 +148,10 @@ export function prepareQuestions({ input, parents, run, actor, at, chunk = 200 }
     run, actor, assertions, at, chunk,
     opId: (k) => `urn:ex:op/question-publish-${sha256(`${run} ${k}`).slice(0, 32)}`,
   });
+  // the LAST write records the finished load: how many questions, for which document. A load stopped before it never
+  // has one, so the door keeps the question list off (core/graph-door.mjs, the gate)
+  const last = intentions[intentions.length - 1];
+  last.report = { ...last.report, questionTotal: assertions.length, questionSource: norm.source };
   const canon = intentions.map((i) => canonicalize(i));
   const writeDigests = canon.map((c) => digestOf(c));
   counts.intentions = intentions.length;
