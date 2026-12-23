@@ -25,6 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { explainZero } from '../core/predicate-shapes.mjs';
 import { prepareGraphQuery, SPARQL_PREFIXES, IRI } from '../core/graph-replica.mjs';
+import { HAVE_PY, PY } from './helpers/graph-executor-proc.mjs';
 
 const SKOS = 'http://www.w3.org/2004/02/skos/core#';
 const SNAP = {
@@ -121,11 +122,9 @@ test('R6 a one-or-more path (p+) is explained as one step only; other path forms
 });
 
 // ── Z7/Z8: the real producer over a real pyoxigraph store ──
-const PY = process.env.GRAPH_EXECUTOR_PYTHON || 'python3';
-const hasPyoxigraph = (() => { try { execFileSync(PY, ['-c', 'import pyoxigraph'], { stdio: 'pipe' }); return true; } catch { return false; } })();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('Z7/Z8 end to end: the producer counts live claims only, and the suggested query returns the definition', { skip: hasPyoxigraph ? false : 'no python with pyoxigraph (set GRAPH_EXECUTOR_PYTHON)' }, (t) => {
+test('Z7/Z8 end to end: the producer counts live claims only, and the suggested query returns the definition', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)' }, (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fz2577-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const storePath = path.join(dir, 'store');
