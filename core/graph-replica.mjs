@@ -2949,7 +2949,7 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   // able to NAME in graph_query (the orphan-run count on #2396 does), and which the vocabulary census must not call drift
   'scrum:PendingAssertion', 'scrum:PendingRejectedProposal',
   'scrum:contentHash', 'schema:contentUrl', 'schema:encodingFormat', 'scrum:retrievedAt', 'scrum:retrievedFrom', 'schema:url', 'schema:abstract',
-  'scrum:assertionType', 'scrum:assertedBy', 'scrum:expressedIn', 'scrum:anchorText', 'scrum:ofRun', 'scrum:rejectedOf',
+  'scrum:assertionType', 'scrum:assertedBy', 'scrum:expressedIn', 'scrum:lastPassage', 'scrum:anchorText', 'scrum:ofRun', 'scrum:rejectedOf',
   'scrum:proposedPredicate', 'scrum:gist', 'scrum:proposals', 'scrum:spanInventions', 'scrum:providerFailures', 'scrum:publishedCount',
   // #1851 — a machine-proposed link from an extracted claim to a card it bears on (core/knowledge-linking.mjs, kind link.propose)
   'scrum:BearsOn', 'scrum:fromAssertion', 'scrum:bearsOnCard', 'scrum:score', 'scrum:minScore', 'scrum:searchQuery', 'scrum:spanKey',

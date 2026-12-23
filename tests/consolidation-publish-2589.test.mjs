@@ -42,7 +42,7 @@ const uuid = () => crypto.randomUUID();
 const op = () => `urn:ex:op/${uuid()}`;
 const C = (slug) => `${E}concept/${slug}`;
 const PASSAGE = `${E}source/synthetic-2589/block/3`;
-const SOURCE = `${E}entity/post-synthetic-2589`;
+const SOURCE = `${E}source/synthetic-2589`;
 const STATEMENT = 'A synthetic statement about a concept.';
 const EVERYDAY = 'synthetic everyday name';
 
@@ -130,6 +130,38 @@ test('#2589 N2 statement requires passage + non-empty verbatim span + skos:note 
   for (const old of [
     definition('d', 'A definition.'), relation('r', 'broader', 'r2'), alias('a', 'a2'), scopeNote('sn'),
   ]) bad({ ...old, source: SOURCE }, /source/);
+});
+
+test('#2589 N2b statement writer holds span to the exact sentence words; cross-passage lastPassage is explicit', () => {
+  const run = `${E}run/${uuid()}`;
+  const bad = (a, re) => assert.throws(() => canonicalize(publish(run, [a])), re);
+  bad(statement('s', STATEMENT, { span: 'A synthetic statement about a concept extra.' }), /span.*same words/);
+  bad(statement('s', STATEMENT, { span: 'A synthetic about a concept.' }), /span.*same words/);
+  bad(statement('s', STATEMENT, { span: 'A synthetic concept about a statement.' }), /span.*same words/);
+  bad(statement('s', 'The rapist met him.', { span: 'The therapist met him.' }), /span.*same words/);
+  bad(statement('s', 'cat', { span: 'concatenate' }), /span.*same words/);
+  bad(statement('s', STATEMENT, { span: 'Not the statement.' }), /span.*same words/);
+  const raw = statement('s', 'A harness routes requests.', {
+    span: 'A [harness](https://example.test/h) routes requests!',
+  });
+  const ok = canonicalize(publish(run, [raw]));
+  assert.equal(ok.record.assertions[0].span, 'A [harness](https://example.test/h) routes requests!', 'raw source span preserved');
+  assert.equal(Object.hasOwn(ok.record.assertions[0], 'lastPassage'), false, 'single-passage statement has no lastPassage');
+  const cross = statement('s', STATEMENT, {
+    passage: `${E}source/x/block/2`, lastPassage: `${E}source/x/block/4`,
+    span: `A synthetic\nstatement about a\nconcept.`,
+  });
+  const c = canonicalize(publish(run, [cross]));
+  assert.equal(c.record.assertions[0].passage, `${E}source/x/block/2`);
+  assert.equal(c.record.assertions[0].lastPassage, `${E}source/x/block/4`);
+  const sparql = compile(publish(run, [cross])).sparql;
+  assert.ok(sparql.includes(`<${RS}lastPassage>`));
+  assert.ok(sparql.includes(`<${E}source/x/block/2>`));
+  assert.ok(sparql.includes(`<${E}source/x/block/4>`));
+  bad(statement('s', STATEMENT, { lastPassage: PASSAGE }), /lastPassage/);
+  bad(statement('s', STATEMENT, { passage: null, lastPassage: `${E}source/x/block/4` }), /lastPassage/);
+  bad({ ...definition('d'), lastPassage: `${E}source/x/block/4` }, /lastPassage/);
+  bad(everydayName('s', EVERYDAY, { lastPassage: `${E}source/x/block/4` }), /passage|no passage/);
 });
 
 test('#2589 N3 everydayName requires a source, forbids passage/span, and quotes skos:altLabel literal', () => {

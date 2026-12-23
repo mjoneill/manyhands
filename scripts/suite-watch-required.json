@@ -295,5 +295,8 @@
   "tests/goal-clear-2466.test.mjs",
   "tests/goal-command-2448.test.mjs",
   "tests/backup-age-watch-2539.test.mjs",
-  "tests/model-addresses-2530.test.mjs"
+  "tests/model-addresses-2530.test.mjs",
+  "tests/consolidation-publish-2589.test.mjs",
+  "tests/consolidation-reading-2589-s2-overlaps.test.mjs",
+  "tests/consolidation-reading-2589-s2.test.mjs"
 ]

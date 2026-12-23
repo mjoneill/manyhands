@@ -34,6 +34,7 @@ import { reserveOpId as _reserveOpId, canonReservationBatch as _canonReservation
 import { announcePostId, opIdFor as announceOpIdFor, postCreateIntention as announcePostCreateIntention } from './announce-outbox.mjs';
 import { CRI, cardNames, jsonDigest, namesListOf } from './card-ref-index.mjs';   // #1744 — the derived card reference index
 import { isOpenDelivery } from './delivery.mjs';   // #2380 — the open marker is the drain rule, computed in ONE place
+import { sameWords } from './passage-match.mjs';   // #2589 — the writer holds a statement span to the exact same source words
 
 export const DIGEST_V = 1;
 /** The literal canonicalization policy (A5). Bound into every digest; bump it if a canonical form changes. */
@@ -592,6 +593,7 @@ export const LOGBORN_TERMS = Object.freeze({
   reifies: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies', wasDerivedFrom: 'http://www.w3.org/ns/prov#wasDerivedFrom',
   contentHash: `${RS}contentHash`, contentUrl: `${RSC}contentUrl`, retrievedAt: `${RS}retrievedAt`, retrievedFrom: `${RS}retrievedFrom`, url: `${RSC}url`, abstract: `${RSC}abstract`,
   assertionType: `${RS}assertionType`, assertedBy: `${RS}assertedBy`, expressedIn: `${RS}expressedIn`, anchorText: `${RS}anchorText`,
+  lastPassage: `${RS}lastPassage`,   // #2589 — a statement that crosses passages keeps its first (`expressedIn`) and last passage
   ofRun: `${RS}ofRun`, rejectedOf: `${RS}rejectedOf`, proposedPredicate: `${RS}proposedPredicate`, gist: `${RS}gist`,
   outcome: `${RS}outcome`, proposals: `${RS}proposals`, spanInventions: `${RS}spanInventions`, providerFailures: `${RS}providerFailures`, publishedCount: `${RS}publishedCount`,
   // #1851 — a machine-proposed "this claim bears on this card" link (core/knowledge-linking.mjs), at link/<sha256(spanKey)>
@@ -803,7 +805,9 @@ function canonRefusal(r, opId) {
 // exactMatch to a concept IRI, an alias is exactMatch to its canonical concept, and a definition or scope note is a literal.
 // #2589 — a statement is skos:note with the passage and verbatim span it rests on; an everydayName is skos:altLabel with
 // no passage/span but a mandatory source (prov:wasDerivedFrom). Each literal predicate belongs to exactly ONE type, so a
-// withdrawal can recover the kind from its quoted triple without ambiguity.
+// withdrawal can recover the kind from its quoted triple without ambiguity. A statement whose raw span crosses a passage
+// boundary also carries the LAST passage it reaches (`lastPassage`), so one passage IRI never claims the whole span sits
+// inside the first block.
 const SKOS_NS = 'http://www.w3.org/2004/02/skos/core#';
 const CONSOLIDATION_PREDICATES = Object.freeze({
   relation: [`${SKOS_NS}broader`, `${SKOS_NS}narrower`, `${SKOS_NS}exactMatch`], alias: [`${SKOS_NS}exactMatch`],
@@ -837,21 +841,26 @@ function canonConsolidation(i) {
     return { run, direction: i.direction, assertions, at: rStr(i.at, 'at') };
   }
   const assertions = rList(i.assertions, 'assertions', (a, k) => {
-    const x = obj(a, ['iri', 'type', 'triple', 'passage', 'span', 'source'], k);
+    const x = obj(a, ['iri', 'type', 'triple', 'passage', 'lastPassage', 'span', 'source'], k);
     const type = rStr(x.type, `${k}.type`);
     if (!CONSOLIDATION_PREDICATES[type]) fail(`${k}.type must be one of ${Object.keys(CONSOLIDATION_PREDICATES).join(', ')}`);
-    const passage = rOptIri(x.passage, `${k}.passage`); const span = rOpt(x.span, `${k}.span`);
+    const passage = rOptIri(x.passage, `${k}.passage`); const lastPassage = rOptIri(x.lastPassage, `${k}.lastPassage`);
+    const span = rOpt(x.span, `${k}.span`);
     const source = rOptIri(x.source, `${k}.source`);
+    const triple = quoted(x.triple, type, `${k}.triple`);
     if (type === 'everydayName') {
       if (source == null) fail(`${k}: an everydayName carries its source (prov:wasDerivedFrom)`);
-      if (passage != null || span != null) fail(`${k}: an everydayName carries no passage and no span`);
+      if (passage != null || lastPassage != null || span != null) fail(`${k}: an everydayName carries no passage and no span`);
     } else {
       if (source != null) fail(`${k}: only an everydayName carries a source`);
+      if (lastPassage != null && (passage == null || lastPassage === passage)) fail(`${k}: lastPassage needs a different first passage`);
+      if (type !== 'statement' && lastPassage != null) fail(`${k}: only a statement carries lastPassage`);
       if (type !== 'alias' && (passage == null || span == null)) fail(`${k}: a ${type} carries the passage and the verbatim span it rests on`);
       if (type === 'statement' && span != null && !span.trim()) fail(`${k}: a statement carries a non-empty verbatim span`);
+      if (type === 'statement' && !sameWords(triple.literal, span)) fail(`${k}: a statement span must hold the same words in the same order as its sentence`);
     }
-    return { iri: checkIri(x.iri, `${k}.iri`), type, triple: quoted(x.triple, type, `${k}.triple`), passage, span,
-      ...(source == null ? {} : { source }) };
+    return { iri: checkIri(x.iri, `${k}.iri`), type, triple, passage, span,
+      ...(lastPassage == null ? {} : { lastPassage }), ...(source == null ? {} : { source }) };
   });
   if (!assertions.length) fail('a consolidation.publish carries at least one assertion');
   const rp = obj(i.report, ['iri', 'published', 'at'], 'report');
@@ -1479,7 +1488,8 @@ function planRecord(c) {
       fresh.push(a.iri);
       add(a.iri, TM.type, I(TM.Assertion)); add(a.iri, TM.reifies, quote(a.triple));
       add(a.iri, TM.assertionType, L(a.type)); add(a.iri, TM.status, L('machine-consolidated')); add(a.iri, TM.assertedBy, I(c.actor));
-      add(a.iri, TM.expressedIn, a.passage && I(a.passage)); add(a.iri, TM.anchorText, a.span == null ? null : L(a.span));
+      add(a.iri, TM.expressedIn, a.passage && I(a.passage)); add(a.iri, TM.lastPassage, a.lastPassage && I(a.lastPassage));
+      add(a.iri, TM.anchorText, a.span == null ? null : L(a.span));
       // #2589 — an everydayName carries only its source, on prov:wasDerivedFrom, never expressedIn or anchorText
       add(a.iri, TM.wasDerivedFrom, a.source == null ? null : I(a.source));
       add(a.iri, TM.ofRun, I(R.run)); add(a.iri, TM.dateCreated, L(R.report.at)); add(a.iri, TM.recordedBy, ref(c.opId));
