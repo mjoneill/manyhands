@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { LOGBORN_TERMS as TM } from './graph-compiler.mjs';   // every term from the compiler's own table, never retyped (#1850)
 import { standingVerdicts } from './knowledge-linking.mjs';   // #1901 — a seat's standing verdict is #1852's rule, read once
 import { SEAT_NS } from './graph-auth.mjs';
+import { decodeWebCodes } from './web-codes.mjs';   // #2604
 /**
  * #1852 (#1848 slice 3) — DELIVERY: the proposed links a seat is handed WITH a card, at the moment of work.
  *
@@ -45,9 +46,12 @@ export function sourceOfPassage(passage) {
   return m ? m[1] : null;
 }
 
-/** The verbatim span, cut so one long passage cannot swamp a card read. The cut never splits a surrogate pair. */
+/**
+ * The verbatim span, cut so one long passage cannot swamp a card read. The cut never splits a surrogate pair. #2604 — web
+ * codes a saved page left in it are decoded first, so the quote shows the real character and the cut never splits a code.
+ */
 export function quoteOf(span) {
-  const s = String(span ?? '');
+  const s = decodeWebCodes(span ?? '');
   if (s.length <= QUOTE_MAX_CHARS) return { quote: s, truncated: false };
   let head = s.slice(0, QUOTE_MAX_CHARS);
   if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1);

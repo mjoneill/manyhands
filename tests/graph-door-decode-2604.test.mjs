@@ -9,6 +9,8 @@
  *   W4 the stored text is not changed: the fact keeps its raw span, so a check against the saved page still holds
  *   W5 decodeWebCodes leaves text with no code, an unknown name, and a bare ampersand alone
  *   W6 recall's embedding text is decoded too; a claim with no code keeps its hash, so only coded claims are re-learned
+ *   W7 a code for a character nobody can see (a control, a zero-width or a direction mark) is left as written
+ *   W8 the quote a card read and a recall offer show is decoded too, before its cut, so the cut never splits a code
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,4 +74,22 @@ test('W6 the meaning index embeds decoded text, and only a coded claim\'s hash m
   assert.equal(textHash(claimText(plain)), textHash('Users choose what the agent may see.'), 'a gist with no code keeps its hash: not re-embedded');
   const clean = { iri: 'c', gist: null, quote: 'No code here at all.' };
   assert.equal(textHash(claimText(clean)), textHash('No code here at all.'), 'a quote with no code keeps its hash');
+});
+
+test('W7 a code for a character nobody can see is left as written: controls, zero-width and direction marks', () => {
+  for (const code of ['&#27;', '&#x1b;', '&#9;', '&#10;', '&#x0a;', '&#13;', '&#127;', '&#146;', '&#x85;', '&#x200b;', '&#x200d;',
+    '&#x200e;', '&#x200f;', '&#x202a;', '&#x202e;', '&#x2066;', '&#x2069;', '&#x2060;', '&#xfeff;', '&#x061c;']) {
+    assert.equal(decodeWebCodes(`a${code}b`), `a${code}b`, code);
+  }
+  assert.equal(decodeWebCodes('&#x27;&#x2019;&#160;'), "'’\u00a0", 'visible characters still decode');
+});
+
+test('W8 the quote a card read and a recall offer show is decoded, before the cut, so the cut never splits a code', async () => {
+  const { quoteOf } = await import('../core/knowledge-delivery.mjs');
+  assert.equal(quoteOf('the company&#x27;s own page').quote, "the company's own page");
+  const long = `${'x'.repeat(296)}&#x27;s tail ${'y'.repeat(50)}`;
+  const q = quoteOf(long);
+  assert.equal(q.truncated, true);
+  assert.ok(!q.quote.includes('&#'), `no half code at the cut: ${q.quote.slice(-12)}`);
+  assert.ok(q.quote.startsWith(`${'x'.repeat(296)}'s t`), q.quote.slice(290, 305));
 });
