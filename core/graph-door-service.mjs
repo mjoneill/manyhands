@@ -1,0 +1,163 @@
+/**
+ * #2586 — the door, served. It keeps four things a question needs:
+ *   - the claims, read from the graph once and kept until the claims version moves (or 15 minutes pass)
+ *   - the recall index's vectors for the claims recall embeds (extraction claims)
+ *   - a second index of its own for what recall never embeds: consolidated claims (most definitions), each idea's text,
+ *     and each source's title. It is filled a batch at a time after an answer, never on a question's time.
+ *   - the question's vector, embedded within the deadline. Without it the door answers from words and says so.
+ * The built door is rebuilt when the claims move, or at most once a minute when the second index has grown.
+ */
+import crypto from 'node:crypto';
+import { createRecallEngine } from './knowledge-recall.mjs';
+import { buildDoor, askDoor, ideaTexts, doorClaimsOfRows, doorTitlesOfRows, MAX_QUESTION_CHARS } from './graph-door.mjs';
+
+const LATE = Symbol('late');
+const within = (p, ms) => Promise.race([p, new Promise((r) => { const t = setTimeout(() => r(LATE), Math.max(0, ms)); t.unref?.(); })]);
+const sha = (t) => crypto.createHash('sha256').update(String(t), 'utf8').digest('hex').slice(0, 32);
+const ideaKey = (text) => `urn:door:idea:${sha(text)}`;
+const titleKey = (title) => `urn:door:title:${sha(title)}`;
+const lit = (v) => ({ type: 'literal', value: String(v) });
+const iri = (v) => ({ type: 'uri', value: v });
+
+/**
+ * @param readClaims    async () => rows of doorClaimsQuery
+ * @param readTitles    async (sourceIris) => rows of doorTitlesQuery
+ * @param claimsVersion async () => a string that moves when the claims do (optional: without it the 15-minute age decides)
+ * @param main          the recall engine (vectorOf)
+ * @param embed         (texts, { timeoutMs }) => vectors — the same embedder and model recall uses
+ */
+export function createDoorService({ readClaims, readTitles, claimsVersion = null, main = null, embed, model, indexFile,
+  deadlineMs = 5000, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = 8, fillPauseMs = 2000,
+  maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
+  let extrasRows = [];
+  const extras = createRecallEngine({
+    readConfig: () => ({ ok: true, minScore: 1, maxItems: 1, quietPosts: 0, minChars: 0, deadlineMs }),
+    queryClaims: async () => extrasRows, embed, model, indexFile, maxEmbed, maxEmbedChars, log,
+  });
+  let kept = null;        // { version, claims, titles, at }
+  let reading = null;
+  let generation = 0;
+  let door = null;        // { built, key, at }
+  let extrasEmbedded = 0;
+  let filling = null;
+
+  const read = (version) => {
+    if (!reading) {
+      reading = (async () => {
+        const claims = doorClaimsOfRows(await readClaims());
+        const sources = [...new Set(claims.map((c) => c.src).filter(Boolean))];
+        let titles = new Map();
+        try { titles = doorTitlesOfRows(await readTitles(sources)); } catch (e) { log(`[#2586] source titles not read (names shown instead): ${e?.message ?? e}`); }
+        const t = now(); kept = { version, claims, titles, at: t, gen: ++generation };   // gen, never the clock: two reads can share a millisecond
+        return kept;
+      })().finally(() => { reading = null; });
+      reading.catch(() => {});
+    }
+    return reading;
+  };
+  /**
+   * The claims to answer from, and whether they are known to be behind (#2586 review). A copy whose version still
+   * matches is answered from unflagged — a count match, not proof of currency: an equal-count edit waits for the
+   * maxClaimsAgeMs re-read, a limit every answer states in `means`. An answer from any other copy says so (`stale`), and a copy nobody could confirm for
+   * staleRefuseMs is not used at all: a withdrawn claim must not keep being shown as live. The hour counts from the READ
+   * (kept.at) on every path — a count match cannot vouch for content — and a fresh read IS current as of that read,
+   * whatever the version check said; every answer from it still names its time (searched.claimsAsOf).
+   */
+  async function claims(left) {
+    const asOf = () => new Date(kept.at).toISOString();
+    if (!claimsVersion) {
+      if (kept && now() - kept.at < maxClaimsAgeMs) return { k: kept };
+      const got = await within(read(null), left());
+      if (got !== LATE) return { k: got };
+      return kept ? { k: kept, stale: `claims as of ${asOf()}: a newer reading is being loaded` } : { k: LATE };
+    }
+    let version;
+    try { const v = await within(claimsVersion(), kept ? Math.floor(left() / 5) : left()); version = v === LATE ? undefined : v; }
+    catch (e) { version = undefined; log(`[#2586] claims version not read: ${e?.message ?? e}`); }
+    if (!kept) {
+      const got = await within(read(version ?? null), left());
+      return { k: got };
+    }
+    if (version === undefined) {
+      if (now() - kept.at >= staleRefuseMs) return { k: null, refuse: `the claims could not be confirmed as current for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
+      if (now() - kept.at >= maxClaimsAgeMs) read(kept.version);
+      return { k: kept, stale: `claims as of ${asOf()}; the claims version could not be confirmed, so a claim withdrawn since may still show` };
+    }
+    if (version === kept.version) {
+      if (now() - kept.at < maxClaimsAgeMs) return { k: kept };
+      // the backstop re-read is due: started off this question's time; while it has not landed the copy is past the stated
+      // limit, so it is flagged, and past staleRefuseMs (counted from the READ: a count match cannot vouch for content) refused
+      read(version);
+      if (now() - kept.at >= staleRefuseMs) return { k: null, refuse: `the claims could not be re-read for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
+      return { k: kept, stale: `claims as of ${asOf()}: the ${Math.round(maxClaimsAgeMs / 60_000)}-minute re-read is overdue, so an edit since may not show` };
+    }
+    // moved: give the re-read half of what is left; otherwise answer from the old copy and say so
+    const got = await within(read(version), Math.floor(left() / 2)).catch(() => LATE);
+    if (got !== LATE && got?.version === version) return { k: got };
+    // the same hard limit as an unconfirmed version: a copy known to be out of date is not used past it (#2586 review)
+    if (now() - kept.at >= staleRefuseMs) return { k: null, refuse: `the claims have changed and could not be re-read for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
+    return { k: kept, stale: `claims as of ${asOf()}: the claims have changed since and the new reading is still loading` };
+  }
+
+  function current() {
+    const key = `${kept.gen}|${extrasEmbedded}`;
+    if (door && (door.key === key || (door.gen === kept.gen && now() - door.at < rebuildEveryMs))) return door.built;
+    const vectorOf = (a) => main?.vectorOf(a) ?? extras.vectorOf(a);
+    const built = buildDoor({ claims: kept.claims, vectorOf, titles: kept.titles,
+      ideaVectorOf: (t) => extras.vectorOf(ideaKey(t)), titleVectorOf: (t) => extras.vectorOf(titleKey(t)) });
+    door = { built, key, at: now(), gen: kept.gen };
+    // what the second index must hold: claims recall does not embed, idea texts, titles
+    const rows = [];
+    for (const f of built.facts) if (!main?.vectorOf(f.a)) rows.push({ a: iri(f.a), gist: lit(f.gist || f.x) });
+    for (const t of ideaTexts(built)) rows.push({ a: iri(ideaKey(t.text)), gist: lit(t.text) });
+    for (const t of new Set(kept.titles.values())) rows.push({ a: iri(titleKey(t)), gist: lit(t) });
+    extrasRows = rows;
+    return built;
+  }
+
+  /** Fill the second index a batch at a time, until a batch adds nothing; one fill at a time; never on a question's time. */
+  function fill() {
+    if (filling) return filling;
+    filling = (async () => {
+      for (let i = 0; i < 1000; i++) {
+        const p = await extras.prepare({ deadlineMs: extrasDeadlineMs });
+        if (!p.ok || p.embedded <= extrasEmbedded) { if (p.ok) extrasEmbedded = p.embedded; break; }
+        extrasEmbedded = p.embedded;
+        if (p.embedded >= p.claims) break;
+        // #2586 audit: a batch of 50 held the embedder 9.3 s, past a question's 5 s; small batches with a rest between let a
+        // question's own embedding in within about one batch (8 ≈ 2 s on the live embedder)
+        await new Promise((r) => setTimeout(r, fillPauseMs));
+      }
+    })().catch((e) => log(`[#2586] door index fill stopped: ${e?.message ?? e}`)).finally(() => { filling = null; });
+    return filling;
+  }
+
+  /** One question → the door's answer. Never throws. */
+  async function ask(q, { short = false } = {}) {
+    const t0 = now();
+    const left = () => deadlineMs - (now() - t0);
+    let got;
+    try { got = await claims(left); } catch (e) { return { available: false, reason: `the graph could not be searched: the claims could not be read (${e?.message ?? e})` }; }
+    if (got.refuse) return { available: false, reason: `the graph could not be searched: ${got.refuse}` };
+    if (got.k === LATE || !got.k) return { available: false, reason: `the graph could not be searched: the claims were not read within ${deadlineMs} ms; ask again shortly` };
+    const built = current();
+    let qv = null; let meaningUnavailable = null;
+    try {
+      const got = await within(embed([String(q).slice(0, MAX_QUESTION_CHARS)], { timeoutMs: Math.max(1, left()) + 250 }), left());
+      if (got === LATE) meaningUnavailable = `the embedder did not answer within ${deadlineMs} ms`;
+      else qv = Float32Array.from(got[0]);
+    } catch (e) { meaningUnavailable = `the embedder is unavailable: ${e?.message ?? e}`; }
+    fill();
+    const out = askDoor(built, { q, qv, meaningUnavailable, short });
+    out.searched.claimsAsOf = new Date(kept.at).toISOString();
+    // #2586 review: the version is a pair of COUNTS, not a content hash, so a match is not proof the copy is current
+    out.means += ` The claims were read at searched.claimsAsOf. When a new reading or a withdrawal is noticed, the answer comes `
+      + `from the new claims or carries stale; a copy older than ${Math.round(maxClaimsAgeMs / 60_000)} minutes is re-read, and carries `
+      + `stale until that lands; one older than ${Math.round(staleRefuseMs / 60_000)} minutes is not used. An edit that leaves the number `
+      + `of claims the same is noticed only by that re-read.`;
+    const { read_first: rf, ...rest } = out;   // read_first stays the FIRST key the reader meets
+    return { ...(rf ? { read_first: rf } : {}), available: true, ...(got.stale ? { stale: got.stale } : {}), ...rest };
+  }
+
+  return { ask, idle: async () => { while (filling || reading) await (filling ?? reading).catch(() => {}); } };
+}

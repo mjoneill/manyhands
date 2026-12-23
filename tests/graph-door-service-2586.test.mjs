@@ -1,0 +1,209 @@
+/**
+ * #2586 — the door service: the claims read from the graph, the recall index's vectors, a second index for what recall
+ * never embeds (consolidated claims, idea texts, source titles), and the question's own vector. Fakes for all four.
+ *
+ *   S1  before the claims could be read, the answer says the graph could not be searched — never "nothing close"
+ *   S2  the embedder down: words still answer, and the answer says meaning could not be searched and why
+ *   S3  a claim recall never embedded is embedded by the door's own index and found by meaning on a later ask
+ *   S4  the claims are read once and kept; a moved version reads them again
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createDoorService } from '../core/graph-door-service.mjs';
+import { createRecallEngine } from '../core/knowledge-recall.mjs';
+
+const SK = 'http://www.w3.org/2004/02/skos/core#';
+const C = (n) => `https://scrumboard.local/concept/${n}`;
+const GUIDE = 'https://scrumboard.local/source/guide';
+const lit = (v) => ({ type: 'literal', value: String(v) });
+const iri = (v) => ({ type: 'uri', value: v });
+const crow = (a, s, p, o, x, st = 'machine-extracted') => ({ a: iri(a), s: iri(C(s)), p: iri(p), o: o.startsWith('c:') ? iri(C(o.slice(2))) : lit(o), blk: iri(`${GUIDE}/block/1`), x: lit(x), st: lit(st) });
+const ROWS = [
+  crow('urn:a:1', 'sprint-cancellation', `${SK}definition`, 'Only the Product Owner has the authority to cancel the Sprint.', 'Only the Product Owner has the authority to cancel the Sprint.', 'machine-consolidated'),
+  crow('urn:a:2', 'daily-scrum', `${SK}definition`, 'The Daily Scrum is a 15-minute event for the Developers.', 'The Daily Scrum is a 15-minute event for the Developers.'),
+];
+// meaning: "stop/end/cancel" words on axis 0, "daily/meeting" on axis 1
+const vec = (t) => { const s = String(t).toLowerCase(); return [/(cancel|stop|end|kill|halt)/.test(s) ? 1 : 0, /(daily|meeting|standup|15-minute)/.test(s) ? 1 : 0, 0.05]; };
+const tmp = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'door2586s-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
+const CFG = { ok: true, minScore: 0.6, maxItems: 2, quietPosts: 20, minChars: 80, deadlineMs: 2000 };
+
+let ROWS_LIVE = [];
+function world(t, { embedDown = false, claimsReady = true, version = () => 'v1', now = undefined, staleRefuseMs = undefined } = {}) {
+  ROWS_LIVE = [...ROWS];
+  const d = tmp(t);
+  const st = { reads: 0, embeds: 0, ready: claimsReady };
+  const embed = async (texts) => { st.embeds++; if (embedDown) throw new Error('injected: embedder down'); return texts.map(vec); };
+  // the recall index holds only the extracted claim (urn:a:2), never the consolidated one, as on the live board
+  const main = createRecallEngine({ readConfig: () => CFG, queryClaims: async () => [{ a: iri('urn:a:2'), gist: lit(ROWS[1].x.value) }], embed, model: 'fake',
+    indexFile: path.join(d, 'recall.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
+  const svc = createDoorService({
+    readClaims: async () => { st.reads++; if (!st.ready) throw new Error('injected: the executor is not answering'); return [...ROWS_LIVE]; },
+    readTitles: async () => [{ src: iri(GUIDE), name: lit('The Scrum Guide') }],
+    claimsVersion: async () => version(),
+    main, embed, model: 'fake', indexFile: path.join(d, 'door.jsonl'), deadlineMs: 2000, rebuildEveryMs: 0, log: () => {}, ...(now ? { now } : {}), ...(staleRefuseMs ? { staleRefuseMs } : {}),
+  });
+  return { st, main, svc };
+}
+
+test('S1 claims not readable: the graph could not be searched, which is not "nothing close"', async (t) => {
+  const { svc } = world(t, { claimsReady: false });
+  const r = await svc.ask('who can cancel a sprint');
+  assert.equal(r.available, false);
+  assert.match(r.reason, /could not be searched/);
+  assert.doesNotMatch(JSON.stringify(r), /holds nothing close/);
+});
+
+test('S2 the embedder down: words still answer, and the answer says meaning could not be searched', async (t) => {
+  const { svc } = world(t, { embedDown: true });
+  const r = await svc.ask('who can cancel a sprint');
+  assert.equal(r.available, true);
+  assert.equal(r.ideas[0].idea, 'sprint cancellation');
+  assert.match(r.searched.meaningUnavailable, /embedder down/);
+});
+
+test('S3 a claim recall never embedded is embedded by the door and found by meaning on a later ask', async (t) => {
+  const { svc } = world(t);
+  await svc.ask('warm up');
+  await svc.idle();
+  const r = await svc.ask('who may halt one');   // no shared word with the definition: meaning only
+  assert.equal(r.searched.byMeaning, true);
+  assert.equal(r.ideas[0].idea, 'sprint cancellation', JSON.stringify(r.ideas.map((i) => i.idea)));
+});
+
+test('S4 the claims are read once and kept; a moved version reads them again', async (t) => {
+  let v = 'v1';
+  const { svc, st } = world(t, { version: () => v });
+  await svc.ask('cancel'); await svc.ask('daily scrum');
+  assert.equal(st.reads, 1);
+  v = 'v2';
+  await svc.ask('cancel');
+  assert.equal(st.reads, 2);
+});
+
+test('S5 a moved version answers from the old copy only while saying so; a withdrawn claim is gone once the re-read lands', async (t) => {
+  let v = 'v1';
+  const { svc, st } = world(t, { version: () => v });
+  assert.equal((await svc.ask('cancel')).stale, undefined, 'a confirmed copy is not called stale');
+  ROWS_LIVE.splice(0, 1);   // the definition is withdrawn
+  v = 'v2';
+  const during = await svc.ask('who can cancel a sprint');
+  if (during.ideas.some((i) => i.idea === 'sprint cancellation')) assert.match(during.stale ?? '', /claims as of/, 'an old copy names itself');
+  await svc.idle();
+  const after = await svc.ask('who can cancel a sprint');
+  assert.ok(!after.ideas.some((i) => i.idea === 'sprint cancellation'), JSON.stringify(after.ideas));
+  assert.equal(st.reads, 2);
+});
+
+test('S6 the version cannot be read: the copy is disclosed as unconfirmed, and past the hard limit the door refuses', async (t) => {
+  let clock = 1_000_000;
+  let fail = false;
+  const { svc, st } = world(t, { version: () => { if (fail) throw new Error('injected: version read failed'); return 'v1'; }, now: () => clock, staleRefuseMs: 60 * 60_000 });
+  await svc.ask('cancel');
+  fail = true; st.ready = false;   // the executor is gone: neither the version nor the claims can be read
+  clock += 20 * 60_000;
+  const old = await svc.ask('cancel');
+  assert.equal(old.available, true);
+  assert.match(old.stale, /could not be confirmed/);
+  clock += 50 * 60_000;
+  const refused = await svc.ask('cancel');
+  assert.equal(refused.available, false);
+  assert.match(refused.reason, /could not be searched/);
+});
+
+test('S7 the version moved and every re-read fails: the old copy is disclosed, and past the hard limit the door refuses', async (t) => {
+  let clock = 1_000_000; let v = 'v1';
+  const { svc, st } = world(t, { version: () => v, now: () => clock, staleRefuseMs: 60 * 60_000 });
+  await svc.ask('cancel');
+  v = 'v2'; st.ready = false;   // the claims changed, and they can no longer be read
+  clock += 20 * 60_000;
+  const old = await svc.ask('cancel');
+  assert.equal(old.available, true);
+  assert.match(old.stale, /claims as of/);
+  clock += 50 * 60_000;
+  const refused = await svc.ask('cancel');
+  assert.equal(refused.available, false, JSON.stringify(refused).slice(0, 300));
+  assert.match(refused.reason, /could not be searched/);
+});
+
+test('S8 the version cannot be read but the claims can: a fresh read is current as of that read, and every answer names it', async (t) => {
+  let clock = 1_000_000; let fail = false;
+  const { svc, st } = world(t, { version: () => { if (fail) throw new Error('injected: version read failed'); return 'v1'; }, now: () => clock, staleRefuseMs: 60 * 60_000 });
+  await svc.ask('cancel');
+  fail = true;
+  for (let i = 0; i < 6; i++) {   // ninety minutes of failed version reads, with the claims re-read as they age
+    clock += 15 * 60_000;
+    const r = await svc.ask('cancel');
+    await svc.idle();
+    assert.equal(r.available, true, `the claims themselves were read within ${15} minutes, so they are not refused`);
+    assert.match(r.stale, /could not be confirmed/, 'every answer says the version was not confirmed');
+    assert.ok(Date.parse(r.searched.claimsAsOf) >= clock - 15 * 60_000 - 1, `the copy is never older than one re-read interval: ${r.searched.claimsAsOf}`);
+  }
+  assert.ok(st.reads >= 6, `the claims were re-read as they aged (${st.reads})`);
+});
+
+test('S9 a change that leaves the version alone (an equal-count edit) shows within the re-read age, and the answer says that is the limit', async (t) => {
+  let clock = 1_000_000;
+  const { svc } = world(t, { version: () => 'v1', now: () => clock });
+  const before = await svc.ask('who can cancel a sprint');
+  assert.equal(before.ideas[0].idea, 'sprint cancellation');
+  assert.match(before.means, /older than 15 minutes is re-read, and carries stale/, 'the answer names how old an unflagged copy can be');
+  // the definition is re-worded in place: same claim count, same version
+  ROWS_LIVE[0] = { ...ROWS_LIVE[0], o: { type: 'literal', value: 'Only the Product Owner may end the Sprint early.' }, x: { type: 'literal', value: 'Only the Product Owner may end the Sprint early.' } };
+  const same = await svc.ask('who can cancel a sprint');
+  assert.ok(JSON.stringify(same).includes('authority to cancel'), 'inside the re-read age the old copy is served (this is the disclosed limit)');
+  clock += 16 * 60_000;
+  await svc.ask('who can cancel a sprint');   // starts the re-read, off this question's time
+  await svc.idle();
+  const after = await svc.ask('who may end the sprint early');
+  assert.ok(JSON.stringify(after).includes('may end the Sprint early'), JSON.stringify(after.ideas).slice(0, 300));
+});
+
+test('S10 the version matches but the 15-minute re-read fails: the copy is flagged as overdue, and past the hard limit refused', async (t) => {
+  let clock = 1_000_000;
+  const { svc, st } = world(t, { version: () => 'v1', now: () => clock, staleRefuseMs: 60 * 60_000 });
+  await svc.ask('cancel');
+  st.ready = false;   // the version still answers; the claims read fails
+  clock += 20 * 60_000;
+  await svc.ask('cancel'); await svc.idle();   // the overdue re-read is started, and fails
+  const overdue = await svc.ask('cancel');
+  assert.equal(overdue.available, true);
+  assert.match(overdue.stale ?? '', /claims as of/, 'a copy past the re-read age is never served unflagged');
+  clock += 50 * 60_000;
+  const refused = await svc.ask('cancel');
+  assert.equal(refused.available, false, JSON.stringify(refused).slice(0, 200));
+});
+
+test('S11 the hour counts from the READ on every path: a count match at minute 14, then failures, still refuses at minute 61', async (t) => {
+  for (const after of ['version fails', 'version moves']) {
+    let clock = 1_000_000; let v = 'v1'; let fail = false;
+    const { svc, st } = world(t, { version: () => { if (fail) throw new Error('injected'); return v; }, now: () => clock, staleRefuseMs: 60 * 60_000 });
+    await svc.ask('cancel');
+    clock += 14 * 60_000;
+    await svc.ask('cancel');   // the count matches: confirmed, but the copy is still the one read at minute 0
+    st.ready = false;
+    if (after === 'version fails') fail = true; else v = 'v2';
+    clock += 47 * 60_000;      // minute 61 since the read
+    const r = await svc.ask('cancel');
+    assert.equal(r.available, false, `${after}: a 61-minute-old copy is not used (${JSON.stringify(r).slice(0, 160)})`);
+  }
+});
+
+test('S12 the door fills its own index gently: batches of at most 8, with a pause between, so a question never queues behind a long batch', async (t) => {
+  const d = tmp(t);
+  const calls = [];
+  const many = Array.from({ length: 30 }, (_, i) => crow(`urn:m:${i}`, `idea-${i}`, `${SK}definition`, `Definition number ${i} of a thing.`, `Definition number ${i} of a thing.`, 'machine-consolidated'));
+  const embed = async (texts) => { calls.push({ n: texts.length, at: Date.now() }); return texts.map(vec); };
+  const svc = createDoorService({
+    readClaims: async () => many, readTitles: async () => [], claimsVersion: async () => 'v1', main: null, embed, model: 'fake',
+    indexFile: path.join(d, 'door.jsonl'), deadlineMs: 2000, rebuildEveryMs: 0, fillPauseMs: 80, log: () => {},
+  });
+  await svc.ask('definition');
+  await svc.idle();
+  const batches = calls.filter((c) => c.n > 1);
+  assert.ok(batches.length >= 4, `the fill took several batches (${calls.map((c) => c.n)})`);
+  assert.ok(batches.every((c) => c.n <= 8), `no batch over 8 (${calls.map((c) => c.n)})`);
+  for (let i = 1; i < batches.length; i++) assert.ok(batches[i].at - batches[i - 1].at >= 75, `a pause between batches (${batches[i].at - batches[i - 1].at} ms)`);
+});

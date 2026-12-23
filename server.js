@@ -94,6 +94,8 @@ import { BOOKKEEPING_GRAPH } from './core/graph-vocab.mjs';   // #1679 — alrea
 import { decideIntention as linkDecideIntention, attachIntention as linkAttachIntention, claimIriOf, spanKey as linkSpanKey, linkIri as linkIriOf, linkCountsQuery, countLinkUse, linkDecisionsQuery, decisionsOfRows, retiringDecision, dismissalCount } from './core/knowledge-linking.mjs';   // #1851, #1850, #1852
 import { deliveryQuery, linksOfDeliveryRows, selectDeliverySet, firstShowings, deliverySourcesQuery, sourcesOfRows, deliveryBlock, showIntention, DELIVERY_DEADLINE_MS } from './core/knowledge-delivery.mjs';   // #1852
 import * as READING from './core/knowledge-reading.mjs';   // #1894
+import * as GRAPH_DOOR from './core/graph-door.mjs';   // #2586
+import { createDoorService } from './core/graph-door-service.mjs';   // #2586
 import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferProjection, createRecallHook, publicItem as recallPublicItem, RECALL_COUNTS_MEANS,
   POST_IRI as RECALL_POST_IRI, offerIri as recallOfferIri, offerIntention as recallOfferIntention, openIntention as recallOpenIntention, readIntention as recallReadIntention,
   offersQuery as recallOffersQuery, offersOfRows, RECALL_TERMS } from './core/knowledge-recall.mjs';   // #1689
@@ -2433,6 +2435,8 @@ async function denseCardSearch(q, k, S, thresholds) {
     return { available: true, S, ranked, results, coverage, partial, generation, byId, cards, sourcesIndexed, staleCards, perKindResults: { cards: perKind.cards.map(toResult), sources: perKind.sources.map(toResult) } };
 }
 
+/** #2586 — board_search's graph section: present when asked for, `null` never shown as an answer. */
+async function graphWith(p) { const g = await p; return g ? { graph: g } : {}; }
 async function handleSearch(req, res) {
   try {
     const body = JSON.parse(await readBody(req));
@@ -2441,8 +2445,10 @@ async function handleSearch(req, res) {
     const S = await loadSearchModule();
     const k = Number.isInteger(body.k) && body.k > 0 ? Math.min(body.k, 50) : S.DEFAULTS.k;
     const thresholds = { abstainBelow: SEARCH_ABSTAIN_BELOW, askWithin: SEARCH_ASK_WITHIN };
+    // #2586 — the closest ideas in the knowledge graph, asked beside the cards (never mixed into them); `graph: false` skips it
+    const graphP = body.graph === false ? Promise.resolve(null) : doorAsk(q, { short: true });
     const dense = await denseCardSearch(q, k, S, thresholds);
-    if (!dense.available) return sendJSON(res, 200, dense);
+    if (!dense.available) return sendJSON(res, 200, { ...(await graphWith(graphP)), ...dense });   // #2586: graph first
     const { ranked, results, coverage, partial, generation, byId } = dense;
     const d = S.decide(ranked, thresholds);
     const pick = (r) => (r ? results.find((x) => x.id === r.id) ?? null : null);
@@ -2508,7 +2514,7 @@ async function handleSearch(req, res) {
         q, verdict: d.verdict, reader: reader ? (reader.available ? reader.verdict : 'unavailable') : null, top: results.slice(0, k).map((r) => r.shortId ?? r.id), coverage, partial,
       }) + '\n');
     } catch { /* telemetry, never a gate on the answer */ }
-    sendJSON(res, 200, out);
+    sendJSON(res, 200, { ...(await graphWith(graphP)), ...out });   // #2586 rehearsal: the graph's answer before the cards
   } catch (e) {
     console.error('POST /api/search:', e.message);
     sendJSON(res, 500, { error: 'search failed', detail: e.message });
@@ -8510,6 +8516,48 @@ async function handleRecall(req, res) {
     sendJSON(res, 200, { available: true, bar: r.bar, partial: r.partial, items: r.items.map(recallPublicItem), searched: r.searched, means: r.means, ...(typeof r.index === 'string' ? { index: r.index } : {}) });
   } catch (e) {
     console.error('POST /api/recall:', e.message);
+    sendJSON(res, 500, { error: e.message });
+  }
+}
+// ── POST /api/door — #2586: plain words → the closest ideas in the knowledge graph, what each is in its source's words,
+// where it was read, and the ideas around it. graph_query sends text that is not SPARQL here; board_search adds the short form.
+const DOOR_INDEX_FILE = path.join(DATA_DIR, 'door-index.jsonl');
+let _door = null;
+function doorOffReason() {
+  if (!LOGBORN) return 'the knowledge graph cannot be searched on this server: the claims live in the graph executor, and the log-born unit is off (SCRUM_GRAPH_UNIT_LOGBORN)';
+  return null;
+}
+function doorUnit() {
+  if (_door) return _door;
+  const embedOn = !!(SEARCH_EMBED_URL && SEARCH_EMBED_MODEL);
+  _door = createDoorService({
+    readClaims: () => LOGBORN.query(GRAPH_DOOR.doorClaimsQuery(), { timeoutMs: RECALL_CLAIMS_READ_MS }),
+    readTitles: (sources) => (sources.length ? LOGBORN.query(GRAPH_DOOR.doorTitlesQuery(sources)) : Promise.resolve([])),
+    // a new extraction run (the reports) OR a withdrawal (the live/withdrawn counts) moves it
+    claimsVersion: async () => `${READING.claimsVersionOf(await LOGBORN.query(READING.recallClaimsVersionQuery()))}|${GRAPH_DOOR.doorClaimsVersionOf(await LOGBORN.query(GRAPH_DOOR.doorClaimsVersionQuery()))}`,
+    // recall's vectors only when recall itself can run here; the door's own index fills the rest
+    main: recallOffReason() ? null : recallUnit().engine,
+    embed: embedOn ? (texts, o) => embedTexts(texts, o) : async () => { throw new Error('no embedder is configured on this server (SEARCH_EMBED_URL, SEARCH_EMBED_MODEL)'); },
+    model: SEARCH_EMBED_MODEL || 'none', indexFile: DOOR_INDEX_FILE, maxEmbedChars: SEARCH_MAX_EMBED_CHARS,   // batches of 8, rested: the service's default
+  });
+  return _door;
+}
+/** The door's answer, or why the graph could not be searched. Never throws. */
+async function doorAsk(q, { short = false } = {}) {
+  const off = doorOffReason();
+  if (off) return { available: false, reason: off };
+  try { return await doorUnit().ask(q, { short }); } catch (e) { return { available: false, reason: `the graph could not be searched: ${e?.message ?? e}` }; }
+}
+async function handleDoor(req, res) {
+  try {
+    let body;
+    try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJSON(res, 400, { error: 'the body is JSON: { query }', code: 'BAD_Q' }); }
+    // `query` is graph_query's own parameter; `q` is accepted for a caller who speaks /api/search's name
+    const q = String(body?.query || body?.q || '').trim();
+    if (!q) return sendJSON(res, 400, { error: 'query is required: the question, in plain words', code: 'BAD_Q' });
+    sendJSON(res, 200, await doorAsk(q));
+  } catch (e) {
+    console.error('POST /api/door:', e.message);
     sendJSON(res, 500, { error: e.message });
   }
 }
@@ -16798,6 +16846,7 @@ const API_ROUTES = [
   { method: 'POST',   re: /^\/api\/links\/attach$/,          fn: (req, res) => handleAttachLink(req, res) },   // #1905
   { method: 'POST',   re: /^\/api\/links\/([^\/]+)\/decide$/, fn: (req, res, m) => handleDecideLink(req, res, m[1]) },   // #1851
   { method: 'POST',   re: /^\/api\/recall$/,               fn: (req, res) => handleRecall(req, res) },   // #1689
+  { method: 'POST',   re: /^\/api\/door$/,                 fn: (req, res) => handleDoor(req, res) },     // #2586
   { method: 'POST',   re: /^\/api\/recall\/opened$/,        fn: (req, res) => handleRecallOpened(req, res) },   // #1689
   { method: 'GET',    re: /^\/api\/recall\/counts$/,        fn: (req, res) => handleRecallCounts(req, res) },   // #1689
   { method: 'GET',    re: /^\/api\/readings$/,             fn: (req, res) => handleListReadings(req, res) },   // #1894

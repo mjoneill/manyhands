@@ -1,3 +1,4 @@
+import { isPlainWords } from './graph-door.mjs';   // #2586
 import { claimIriOf } from './knowledge-linking.mjs';   // #1905 — one rule for what a claim address is, shared with the route
 /**
  * #1196 slice B — THE READ-ONLY SURFACE A COLLEAGUE MAY REACH.
@@ -79,7 +80,7 @@ export const BOARD_TOOLS = Object.freeze([
     type: 'function',
     function: {
       name: 'board_search',
-      description: 'Search every card by meaning rather than exact words. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure. Use it before answering from memory and before saying the board does not cover something.',
+      description: 'Search every card by meaning rather than exact words. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure, plus the closest ideas from the knowledge graph. Use it before answering from memory and before saying the board does not cover something.',
       parameters: {
         type: 'object',
         properties: {
@@ -94,10 +95,11 @@ export const BOARD_TOOLS = Object.freeze([
     type: 'function',
     function: {
       name: 'graph_query',
-      description: 'Ask the board a precise question in SPARQL when you need facts and their relationships rather than documents: who holds what, what changed when, which cards belong to a body of work.',
+      // #2586 — the wording Round 1 measured (7 right of 11 with no map, against 1 of 11 before): plain words first
+      description: 'Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each one is, what was said about it, where it was read, and the ideas around it to step to next. You can also ask a precise question in SPARQL when you need facts and their relationships rather than documents: who holds what, what changed when, which cards belong to a body of work.',
       parameters: {
         type: 'object',
-        properties: { query: { type: 'string', description: 'a SPARQL SELECT' } },
+        properties: { query: { type: 'string', description: 'plain words, or a SPARQL SELECT' } },
         required: ['query'],
       },
     },
@@ -534,7 +536,9 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
       }
       case 'graph_query': {
         const query = String(args?.query ?? '').trim();
-        if (!query) throw new Error('graph_query needs a query — a SPARQL SELECT');
+        if (!query) throw new Error('graph_query needs a query — plain words, or a SPARQL SELECT');
+        // #2586 — text that is not SPARQL is a question in plain words: the door answers it
+        if (isPlainWords(query)) return post('/api/door', { query, by });
         const out = await post('/api/graph', { query, by });
         // ⛔ THE ANSWER IS IN `rows`. This read `bindings` — a name the route has
         // never used — so the check found an empty array on EVERY call and

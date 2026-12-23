@@ -432,7 +432,34 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     if (indexNote && persist && !pending.length) indexNote = null;
     return { available: true, bar: cfg.minScore, partial: embedded < claims.length, items, searched: { claims: claims.length, embedded, sources }, means: RECALL_MEANS, ...(copyAt ? { copyAt } : {}), ...(indexNote ? { index: indexNote } : {}) };
   }
-  return { recall, warm, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
+  /**
+   * #2586 — the vector held for one claim, or null. The door reads claims by IRI and lends their recall vectors; a claim
+   * re-worded since it was embedded keeps its old vector until a recall call or prepare() embeds it again.
+   */
+  function vectorOf(iri) { load(); return index.rows.get(iri)?.vec ?? null; }
+  /**
+   * #2586 — read the claims and embed ONE batch of those with no current row, within deadlineMs, with no text to answer:
+   * how the door fills an index nobody posts against. The batch outlives the deadline, as in recall(). Never throws.
+   */
+  async function prepare({ deadlineMs = 5000 } = {}) {
+    const t0 = now();
+    const left = () => deadlineMs - (now() - t0);
+    let rows;
+    try {
+      rows = await claimRows(left);
+      if (rows === LATE) return { ok: false, reason: `the claims could not be read within ${deadlineMs} ms` };
+    } catch (e) { return { ok: false, reason: `the claims could not be read: ${e?.message ?? e}` }; }
+    const claims = claimsOfRows(rows);
+    load();
+    const hashOf = new Map(claims.map((c) => [c.iri, textHash(claimText(c))]));
+    const current = (c) => { const r = index.rows.get(c.iri); return !!r && r.hash === hashOf.get(c.iri); };
+    const pending = claims.filter((c) => !current(c)).map((c) => ({ id: c.iri, text: claimText(c), hash: hashOf.get(c.iri) }));
+    if (pending.length && left() > 0) {
+      try { await within(startBatch(pending), left()); } catch (e) { log(`[#2586] door batch failed: ${e?.message ?? e}`); }
+    }
+    return { ok: true, claims: claims.length, embedded: claims.filter(current).length };
+  }
+  return { recall, warm, vectorOf, prepare, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
 }
 
 // ── the quiet rule ────────────────────────────────────────────────────────────────────────────────────────────────────

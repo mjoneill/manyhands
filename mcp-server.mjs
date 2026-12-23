@@ -102,6 +102,7 @@ const quietAfterMinutes = () => _tendingConfig.quietAfterMinutes;
 import { digestTick } from './core/digest.mjs';
 import { ceremonyBellTick, scheduleSource, restBellStore, restRecorder, restOpenerPosts } from './core/ceremony-bell.mjs';   // #1815, #2312
 import { makeChecksTick } from './core/checks-tick.mjs';   // #1388
+import { isPlainWords } from './core/graph-door.mjs';   // #2586
 import { staleClaimAskTick } from './core/stale-claim-ask.mjs';   // #455
 import { createDirectSegment } from './core/token-ring-direct.mjs';   // #1362
 // #1215 — the unregistered-thing emitter: the board announces a newly-seen
@@ -2078,6 +2079,7 @@ function buildMcpServer() {
   // ── #1086 item 13 — a seat types a question and reads cards ─────────────
   mcp.registerTool('board_search', {
     description: 'Semantic search over cards: type a question in your own words, get a VERDICT. '
+      + 'Beside the cards, `graph` holds the closest ideas from the knowledge graph (#2586); graph_query in plain words gives the full answer. '
       + 'answer = one clear top card · ask = several candidates within askWithin of each other, returned '
       + 'as the question · abstain = nothing close enough (top cosine below abstainBelow). Thresholds are '
       + 'published on every response. `coverage` and `partial` say how much of the board was actually '
@@ -2089,8 +2091,9 @@ function buildMcpServer() {
       k: z.number().int().min(1).max(50).optional().describe('How many results to rank (default 8, the measured k)'),
       by: z.string().optional().describe('Your seat key — rides the verbatim query log'),
       read: z.boolean().optional().describe('#1086 slice 2 — also have a local model READ the top-k and give its own answer/ask/abstain (the `reader` field, beside the cosine verdict, with the ledger row that made it). Costs a model call; unavailable with a reason if the server has no reader model.'),
+      graph: z.boolean().optional().describe('#2586 — false leaves out the `graph` section (the closest ideas from the knowledge graph). Default: included.'),
     },
-  }, async ({ q, k, by, read } = {}) => jsonResult(await apiCall('POST', '/api/search', { q, k, by, read })));
+  }, async ({ q, k, by, read, graph } = {}) => jsonResult(await apiCall('POST', '/api/search', { q, k, by, read, graph })));
 
   // ── #1485 — search_all: "have we said anything about X, anywhere?" ──
   mcp.registerTool('search_all', {
@@ -2281,7 +2284,12 @@ function buildMcpServer() {
     // third here would drift with every new trap at exactly the seam where
     // probing happens. The COUNT is the freshness signal — a seat who finds a
     // fourteenth knows this line is stale by one.
-    description: '⚠️ SILENT FAILURE IS THIS TOOL\'S DEFAULT FAILURE MODE: a wrong predicate, '
+    // #2586 — plain words first: with only SPARQL, agents new to the graph answered 1 of 11 Scrum questions (#2580)
+    description: 'Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, '
+      + 'with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each '
+      + 'one is, what was said about it, where it was read, and the ideas around it to step to next. '
+      + 'Or ask a precise question in SPARQL — everything below is about SPARQL. '
+      + '⚠️ SILENT FAILURE IS THIS TOOL\'S DEFAULT FAILURE MODE: a wrong predicate, '
       + 'class or prefix returns a well-formed ZERO — no error, no warning — which is '
       + 'indistinguishable from a true negative. 13 traps measured as of 2026-08-30; read '
       + 'canonical memory 76e1183e BEFORE probing an unfamiliar predicate — memory_list '
@@ -2346,12 +2354,13 @@ function buildMcpServer() {
       + 'returns rows. That pairing is the general remedy here: this engine answers a '
       + 'malformed question with a confident empty result far more often than with an error.',
     inputSchema: {
-      query: z.string().describe('SPARQL SELECT or ASK. Prefixes are pre-declared; results return prefixed short IRIs.'),
+      query: z.string().describe('Plain words (a question as you would ask a colleague), or a SPARQL SELECT or ASK. Prefixes are pre-declared; results return prefixed short IRIs.'),
       limit: z.number().int().min(1).optional().describe('Row bound (default 100, ceiling 1000); truncation is confessed'),
       by: z.string().optional().describe('Your seat key — logged with the query (#654: usage is the experiment)'),
       source: z.enum(['replica', 'executor']).optional().describe('Which store answers (#1658): omit for the server default; the result names the source that answered'),
     },
   }, async ({ query, limit, by, source } = {}) => {
+    if (isPlainWords(query)) return jsonResult(await apiCall('POST', '/api/door', { query, by }));   // #2586
     return jsonResult(await apiCall('POST', '/api/graph', { query, limit, by, source }));
   });
 

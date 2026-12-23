@@ -21,7 +21,7 @@ const SEAT_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 // The codes a refusal may name, verbatim. Every other code is stored as `unlisted`. tests/refusal-record-1762.test.mjs
 // fails when a literal code in the server or core is missing here, so a new code is added on purpose, never by accident.
-export const REFUSAL_CODES = Object.freeze(new Set(`ACK_TOKEN_INVALID ALREADY_ACKED AMBIGUOUS_NODE ATTACHMENT_FENCE_BUSY AUTH_REQUIRED BAD_CURSOR BAD_DIRECTION
+export const REFUSAL_CODES = Object.freeze(new Set(`ACK_TOKEN_INVALID ALREADY_ACKED AMBIGUOUS_NODE ATTACHMENT_FENCE_BUSY AUTH_REQUIRED BAD_CURSOR BAD_DIRECTION BAD_Q
 BAD_SOURCE BAD_TAIL CARD_WRITE_CONFLICT CARDS_UNAVAILABLE CHECKS_SOURCE_UNAVAILABLE CONFLICTING_CURSOR_PARAMS CURSOR_BEYOND_FRONTIER CURSOR_STATE_INVALID CURSOR_TOO_OLD
 DECISION_REF DECISION_TWIN DECISIONS_TRUNCATED DELIVERY_CHANGED DISPATCH_HELD DONE_HELD DONE_HELD_BY_BLOCKER EMPTY_QUERY EVENT_NOT_FOUND GRAPH_DEPS_MISSING
 GRAPH_DISCOVERY_OFF GRAPH_EXECUTOR_UNAVAILABLE GRAPH_FEED_UNREADABLE GRAPH_UNAVAILABLE GRAPH_WRITE_CONTENDED GRAPH_WRITE_REFUSED
@@ -67,6 +67,7 @@ export const ROUTE_TEMPLATES = Object.freeze(new Set([
   'POST /api/procedure-versions', 'POST /api/procedures', 'POST /api/refusals', 'POST /api/roles', 'POST /api/roster',
   'POST /api/runs', 'POST /api/runs/generated', 'PATCH /api/runs/:p', 'POST /api/search', 'POST /api/search/all', 'POST /api/talks',
   'POST /api/recall', 'POST /api/recall/opened',   // #1689
+  'POST /api/door',   // #2586
   'POST /api/session', 'DELETE /api/session',   // #1906 — a browser signs in with a one-time code; signs out
   'POST /api/tending-config', 'POST /api/tending/mints', 'POST /api/tending/order', 'POST /api/tending/shuffle',
   'POST /api/tending/claims', 'POST /api/tending/whispers', 'POST /api/tending/windows', 'POST /api/wakes', 'POST /api/seats/:p/fetched', 'PUT /api/seats/:p/state',
