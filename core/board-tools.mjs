@@ -80,11 +80,11 @@ export const BOARD_TOOLS = Object.freeze([
     type: 'function',
     function: {
       name: 'board_search',
-      description: 'Search every card by meaning rather than exact words. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure, plus the closest ideas from the knowledge graph. Use it before answering from memory and before saying the board does not cover something.',
+      description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Search every card by meaning rather than exact words. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure, plus the closest ideas from the knowledge graph. Use it before answering from memory and before saying the board does not cover something.',
       parameters: {
         type: 'object',
         properties: {
-          q: { type: 'string', description: 'what you are looking for, in your own words' },
+          q: { type: 'string', description: 'the whole question, in the person\'s own words: not search terms' },
           k: { type: 'number', description: 'how many results to return, default 8' },
         },
         required: ['q'],
@@ -96,10 +96,10 @@ export const BOARD_TOOLS = Object.freeze([
     function: {
       name: 'graph_query',
       // #2586 — the wording Round 1 measured (7 right of 11 with no map, against 1 of 11 before): plain words first
-      description: 'Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each one is, what was said about it, where it was read, and the ideas around it to step to next. You can also ask a precise question in SPARQL when you need facts and their relationships rather than documents: who holds what, what changed when, which cards belong to a body of work.',
+      description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each one is, what was said about it, where it was read, and the ideas around it to step to next. You can also ask a precise question in SPARQL when you need facts and their relationships rather than documents: who holds what, what changed when, which cards belong to a body of work.',
       parameters: {
         type: 'object',
-        properties: { query: { type: 'string', description: 'plain words, or a SPARQL SELECT' } },
+        properties: { query: { type: 'string', description: 'plain words (the whole question, in the person\'s own words: not search terms), or a SPARQL SELECT' } },
         required: ['query'],
       },
     },

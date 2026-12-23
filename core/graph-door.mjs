@@ -290,7 +290,16 @@ export const SHORT_MEANS = 'Sentences from the knowledge graph, closest first, g
 /** A question longer than this is cut to its head before anything reads it: spell-out and ranking scale with its words. */
 export const MAX_QUESTION_CHARS = 2000;
 
-export function askDoor(door, { q: given, qv = null, meaningUnavailable = null, short = false, sentences = 30, more = 10 }) {
+/**
+ * The last line of every answer (#2581). In the sealed agent test, a two-part question got one search that found the first
+ * part; asked on its own, every missing part was there.
+ */
+export const ASK_AGAIN = 'If the question has a part these sentences do not cover, ask that part again on its own, in the person\'s own words.';
+
+/** Ask the door: the answer, ending with ASK_AGAIN. */
+export function askDoor(door, opts) { return { ...answerOf(door, opts), ask_again: ASK_AGAIN }; }
+
+function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short = false, sentences = 30, more = 10 }) {
   const full = String(given ?? '');
   const asked = full.slice(0, MAX_QUESTION_CHARS);   // #2586 audit: 60 KB of words held the event loop 2.1 s
   const { q, did } = spellOut(door, asked);

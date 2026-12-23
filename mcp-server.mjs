@@ -2079,6 +2079,7 @@ function buildMcpServer() {
   // ── #1086 item 13 — a seat types a question and reads cards ─────────────
   mcp.registerTool('board_search', {
     description: 'Semantic search over cards: type a question in your own words, get a VERDICT. '
+      + "Ask the whole question in the person's own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). "
       + 'Beside the cards, `graph` holds the closest ideas from the knowledge graph (#2586); graph_query in plain words gives the full answer. '
       + 'answer = one clear top card · ask = several candidates within askWithin of each other, returned '
       + 'as the question · abstain = nothing close enough (top cosine below abstainBelow). Thresholds are '
@@ -2087,7 +2088,7 @@ function buildMcpServer() {
       + 'reason when no embedder is configured on the server. Queries are logged verbatim; do not '
       + 'phrase FOR the tool. Measured basis: #1095 (dense 9/9 vs BM25 1/9 at k=8).',
     inputSchema: {
-      q: z.string().min(1).describe('The question, in your own words'),
+      q: z.string().min(1).describe("The whole question, in the person's own words: not search terms"),
       k: z.number().int().min(1).max(50).optional().describe('How many results to rank (default 8, the measured k)'),
       by: z.string().optional().describe('Your seat key — rides the verbatim query log'),
       read: z.boolean().optional().describe('#1086 slice 2 — also have a local model READ the top-k and give its own answer/ask/abstain (the `reader` field, beside the cosine verdict, with the ledger row that made it). Costs a model call; unavailable with a reason if the server has no reader model.'),
@@ -2288,6 +2289,7 @@ function buildMcpServer() {
     description: 'Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, '
       + 'with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each '
       + 'one is, what was said about it, where it was read, and the ideas around it to step to next. '
+      + "Ask the whole question in the person's own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). "
       + 'Or ask a precise question in SPARQL — everything below is about SPARQL. '
       + '⚠️ SILENT FAILURE IS THIS TOOL\'S DEFAULT FAILURE MODE: a wrong predicate, '
       + 'class or prefix returns a well-formed ZERO — no error, no warning — which is '
@@ -2354,7 +2356,7 @@ function buildMcpServer() {
       + 'returns rows. That pairing is the general remedy here: this engine answers a '
       + 'malformed question with a confident empty result far more often than with an error.',
     inputSchema: {
-      query: z.string().describe('Plain words (a question as you would ask a colleague), or a SPARQL SELECT or ASK. Prefixes are pre-declared; results return prefixed short IRIs.'),
+      query: z.string().describe("Plain words (the whole question, in the person's own words: not search terms), or a SPARQL SELECT or ASK. Prefixes are pre-declared; results return prefixed short IRIs."),
       limit: z.number().int().min(1).optional().describe('Row bound (default 100, ceiling 1000); truncation is confessed'),
       by: z.string().optional().describe('Your seat key — logged with the query (#654: usage is the experiment)'),
       source: z.enum(['replica', 'executor']).optional().describe('Which store answers (#1658): omit for the server default; the result names the source that answered'),
