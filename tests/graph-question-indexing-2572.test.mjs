@@ -2,8 +2,9 @@
  * #2572 — a graph question keeps its meaning half while a card-index chunk holds the embedder.
  *
  * One embedder request at a time (as Ollama answers). A 6 s card chunk is in flight when two plain-words graph questions
- * arrive. The door with `indexing` wired to the card indexer waits up to 10 s for its question vector and answers by
- * meaning; the same door without that wait gives up at its 5 s default and says meaning could not be searched.
+ * arrive. The door with `meaningWaitMs` wired to the card indexer waits up to 10 s for its question vector (claims
+ * keep their own deadline) and answers by meaning; the same door without that wait gives up at its 5 s default and
+ * says meaning could not be searched.
  *
  *   D1  a question started just after a 6 s chunk starts gets its meaning half (byMeaning true); the control at the old
  *       5 s budget times out.
@@ -44,7 +45,9 @@ test('#2572 D1 a graph question started during a 6 s index chunk keeps its meani
   });
   const oneChunk = ix.advance();   // starts a 6 s card chunk
   await started;
-  const withWait = mkDoor('wait', { indexing: () => ix.status().inFlight });
+  const withWait = mkDoor('wait', {
+    meaningWaitMs: () => (ix.status().inFlight ? { ms: 10_000, why: 'a card-index chunk is holding the embedder' } : null),
+  });
   const control = mkDoor('control');
   const asked = withWait.ask('what is alpha');
   await new Promise((r) => setTimeout(r, 150));
@@ -53,8 +56,11 @@ test('#2572 D1 a graph question started during a 6 s index chunk keeps its meani
   assert.equal(a.available, true, JSON.stringify(a));
   assert.equal(a.searched.byMeaning, true, `the question kept its meaning half: ${JSON.stringify(a.searched)}`);
   assert.equal(a.searched.meaningUnavailable, undefined);
+  assert.equal(a.searched.meaningWaitMs, 10_000);
+  assert.match(a.searched.meaningWaitWhy ?? '', /card-index chunk/);
   assert.equal(b.searched.byMeaning, false, 'without the indexing wait, the 5 s default still times out');
   assert.match(b.searched.meaningUnavailable ?? '', /did not answer within 5000 ms/);
+  assert.equal(b.searched.meaningWaitMs, undefined);
   await oneChunk;
   await ix.idle();
   await withWait.idle();

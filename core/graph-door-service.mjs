@@ -27,8 +27,9 @@ const iri = (v) => ({ type: 'uri', value: v });
  * @param embed         (texts, { timeoutMs }) => vectors — the same embedder and model recall uses
  * @param questionVector optional (text, { timeoutMs }) => vector — the question's own vector from a shared store
  *                      (#2593); without it `embed([question])` is called as before
- * @param indexing      optional () => boolean — true while a background card-index chunk is holding the embedder
- *                      (#2572); then the question's deadline is deadlineWhileIndexingMs, not deadlineMs
+ * @param meaningWaitMs optional () => null | number | { ms, why } — read on each question; how long the question's
+ *                      own vector may wait, and why (e.g. a card-index chunk is holding the embedder, #2572). The
+ *                      claims read keeps its own deadlineMs; only the vector wait changes.
  */
 /** The fill's pace, exported so a loader can say how long indexing what it wrote will take (scripts/question-load.mjs). */
 export const DOOR_FILL_BATCH = 8;
@@ -37,7 +38,7 @@ export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts
 
 export function createDoorService({ readClaims, readTitles, readQuestionLoads = null, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
   questionIndexFile = indexFile ? `${indexFile}.questions` : null,
-  deadlineMs = 5000, deadlineWhileIndexingMs = 10_000, indexing = null, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
+  deadlineMs = 5000, meaningWaitMs = null, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
   maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
   let extrasRows = [];
   const extras = createRecallEngine({
@@ -165,28 +166,37 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
   /** One question → the door's answer. Never throws. */
   async function ask(q, { short = false } = {}) {
     const t0 = now();
-    // #2572 — a card-index chunk can hold the embedder for most of this budget a few seconds; when one is in flight
-    // the question may wait up to deadlineWhileIndexingMs for its meaning half, and only then.
-    const limitMs = indexing && indexing() ? Math.max(deadlineMs, deadlineWhileIndexingMs) : deadlineMs;
-    const left = () => limitMs - (now() - t0);
+    // #2572 — a card-index chunk can hold the embedder for several seconds. The vector may wait longer when
+    // meaningWaitMs() says so; the claims read keeps deadlineMs.
+    const askedWait = typeof meaningWaitMs === 'function' ? meaningWaitMs() : null;
+    const wait = askedWait == null ? null
+      : (typeof askedWait === 'number' ? { ms: askedWait, why: null } : { ms: askedWait.ms ?? deadlineMs, why: askedWait.why ?? null });
+    const vectorWaitMs = Math.max(1, Math.floor(wait?.ms ?? deadlineMs));
+    const left = () => deadlineMs - (now() - t0);
     let got;
     try { got = await claims(left); } catch (e) { return { available: false, reason: `the graph could not be searched: the claims could not be read (${e?.message ?? e})` }; }
     if (got.refuse) return { available: false, reason: `the graph could not be searched: ${got.refuse}` };
-    if (got.k === LATE || !got.k) return { available: false, reason: `the graph could not be searched: the claims were not read within ${limitMs} ms; ask again shortly` };
+    if (got.k === LATE || !got.k) return { available: false, reason: `the graph could not be searched: the claims were not read within ${deadlineMs} ms; ask again shortly` };
     const built = current();
     let qv = null; let meaningUnavailable = null;
     try {
       const text = String(q).slice(0, MAX_QUESTION_CHARS);
+      const v0 = now();
+      const vLeft = () => (wait ? vectorWaitMs : deadlineMs) - (now() - (wait ? v0 : t0));
       const pending = questionVector
-        ? questionVector(text, { timeoutMs: Math.max(1, left()) + 250 })
-        : embed([text], { timeoutMs: Math.max(1, left()) + 250 }).then((r) => r[0]);
-      const got = await within(pending, left());
-      if (got === LATE) meaningUnavailable = `the embedder did not answer within ${limitMs} ms`;
+        ? questionVector(text, { timeoutMs: Math.max(1, vLeft()) + 250 })
+        : embed([text], { timeoutMs: Math.max(1, vLeft()) + 250 }).then((r) => r[0]);
+      const got = await within(pending, vLeft());
+      if (got === LATE) meaningUnavailable = `the embedder did not answer within ${vectorWaitMs} ms${wait?.why ? ` while ${wait.why}` : ''}`;
       else qv = Float32Array.from(got);
     } catch (e) { meaningUnavailable = `the embedder is unavailable: ${e?.message ?? e}`; }
     fill();
     const out = askDoor(built, { q, qv, meaningUnavailable, short });
     out.searched.claimsAsOf = new Date(kept.at).toISOString();
+    if (wait) {
+      out.searched.meaningWaitMs = vectorWaitMs;
+      if (wait.why) out.searched.meaningWaitWhy = wait.why;
+    }
     // #2586 review: the version is a pair of COUNTS, not a content hash, so a match is not proof the copy is current
     out.means += ` The claims were read at searched.claimsAsOf. When a new reading or a withdrawal is noticed, the answer comes `
       + `from the new claims or carries stale; a copy older than ${Math.round(maxClaimsAgeMs / 60_000)} minutes is re-read, and carries `

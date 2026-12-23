@@ -8585,8 +8585,9 @@ function doorUnit() {
     questionVector: embedOn ? (text, o) => questionVectors().get(text, o) : undefined,
     model: SEARCH_EMBED_MODEL || 'none', indexFile: DOOR_INDEX_FILE, maxEmbedChars: SEARCH_MAX_EMBED_CHARS,   // batches of 8, rested: the service's default
     // #2572 — while a card-index chunk holds the embedder, a graph question may wait up to 10 s for its meaning half;
-    // otherwise its 5 s default stands.
-    indexing: () => !!_cardIndexer && _cardIndexer.status().inFlight,
+    // otherwise its 5 s default stands. The claims read keeps its own default.
+    meaningWaitMs: () => (_cardIndexer && _cardIndexer.status().inFlight)
+      ? { ms: 10_000, why: 'a card-index chunk was holding the embedder' } : null,
   });
   return _door;
 }
