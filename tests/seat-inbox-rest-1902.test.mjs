@@ -70,11 +70,17 @@ async function until(fn, ms = 20000, what = 'the condition') {
 
 /** the executor proxy: counts /update bodies by what they write, and can hold the read mark's write */
 function proxy(execUrl) {
-  const st = { updates: [], holdRetrievedMs: 0, server: null, url: null };
+  // gates (#2274): [{ match: (sparql) => bool, open: Promise }] — a matching read waits for its gate to open
+  const st = { updates: [], holdRetrievedMs: 0, gates: [], held: [], server: null, url: null };
   st.server = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     const body = Buffer.concat(chunks);
     const text = body.toString();
+    if (st.gates.length) {
+      let q = text; try { q = decodeURIComponent(text.replace(/\+/g, ' ')); } catch { /* not encoded */ }
+      const g = st.gates.find((x) => x.match(q));
+      if (g) { st.held.push(g.name); await g.open; }
+    }
     if (req.method === 'POST' && req.url.startsWith('/update')) {
       st.updates.push({ at: Date.now(), retrieved: text.includes(`${RS}retrievedAt`), latest: text.includes(`${RS}latestFetchedSeq`) });
       if (st.holdRetrievedMs && text.includes(`${RS}retrievedAt`)) await sleep(st.holdRetrievedMs);
@@ -330,6 +336,42 @@ test('I10 an epoch change: the report shows the resync, a new observingSince, an
   assert.match(r.json.resyncsMeans, /no row from this path/);
   const p = await say('ada', '@gizmo after the resync');
   await until(() => rowOf('gizmo', p.id), 20000, 'rows resume after the resync');
+});
+
+// #2274 — the report read the inbox's state twice, observingSince before its graph reads and resyncs after them, so a
+// resync landing between the two gave the new resync beside the OLD observingSince (CI, 12-07 and 12-23). Here the
+// resync is made to land exactly there: the reconciler's feed marker and the report's first read are both held, the
+// marker is let go first, and the report only after the resync is on disk. One read of the state gives one moment.
+test('I11 a resync that lands while the report is reading the graph: the report shows one moment, never a resync beside the old observingSince', T, async () => {
+  down();
+  const file = path.join(DATA, 'seat-inbox-cursor.json');
+  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const parts = st.cursor.split('.'); parts[2] = String(Number(parts[2]) + 11);   // another epoch: the next feed read resyncs
+  fs.writeFileSync(file, JSON.stringify({ ...st, cursor: parts.join('.') }));
+  const before = st.observingSince;
+  let openMarker, openReport;
+  px.gates = [
+    { name: 'marker', match: (q) => /SELECT \?e \?s \?i WHERE/.test(q), open: new Promise((r) => { openMarker = r; }) },
+    { name: 'report', match: (q) => q.includes('(MIN(?oa) AS ?oldest)'), open: new Promise((r) => { openReport = r; }) },
+  ];
+  px.held = [];
+  try {
+    await boot();
+    const pending = call('GET', '/api/seats/attention');
+    await until(() => px.held.includes('report'), 20000, 'the report is reading the graph');
+    openMarker();
+    await until(() => { try { return (JSON.parse(fs.readFileSync(file, 'utf8')).resyncs ?? []).length > (st.resyncs ?? []).length; } catch { return false; } }, 20000, 'the resync is on disk');
+    openReport();
+    const r = (await pending).json;
+    // either moment is honest: the state from before the resync (its own last resync, and that observingSince) or from
+    // after it. What must never happen is the NEW resync listed beside the OLD observingSince.
+    const last = r.resyncs.at(-1);
+    assert.ok(last, `I10's resync is in the state already: ${JSON.stringify(r).slice(0, 300)}`);
+    assert.equal(r.observingSince, last.at, `one moment: observingSince ${r.observingSince} is the time of the newest resync it shows (${last.at}); before this boot it was ${before}`);
+    // and a later report shows the new moment (the resync really landed, so the row above was not vacuous)
+    const after = (await call('GET', '/api/seats/attention')).json;
+    assert.ok(after.resyncs.length > (st.resyncs ?? []).length && after.observingSince === after.resyncs.at(-1).at && after.observingSince !== before, JSON.stringify(after.resyncs));
+  } finally { openMarker?.(); openReport?.(); px.gates = []; }
 });
 
 test('L1 latency of a credentialed single-post GET (printed)', T, async () => {

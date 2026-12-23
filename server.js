@@ -7761,7 +7761,10 @@ async function attentionReport() {
   const v = (row, k) => row?.[k]?.value ?? null;
   const roster = currentRoster() || {};
   const seats = [...seatInboxIndex(roster).eligible];
-  const observingSince = SEAT_INBOX?.state()?.observingSince ?? null;
+  // #2274 — ONE read of the inbox's state: observingSince and resyncs below come from the same moment, so a resync that
+  // lands while the graph reads run cannot show beside the observingSince it replaced
+  const inbox = SEAT_INBOX?.state() ?? null;
+  const observingSince = inbox?.observingSince ?? null;
   const since = observingSince ?? new Date(Date.now() - 86400_000).toISOString();
   const now = Date.now();
   const [unret, fetched, room] = await Promise.all([
@@ -7813,7 +7816,7 @@ async function attentionReport() {
   return {
     at: new Date(now).toISOString(), observingSince,
     window: observingSince ? 'rows offered since observingSince, when this board began recording retrievals' : 'the seat inbox reconciler is not running here: rows offered in the last 24 hours',
-    resyncs: SEAT_INBOX?.state()?.resyncs ?? [],
+    resyncs: inbox?.resyncs ?? [],
     resyncsMeans: 'Each time the reconciler\'s cursor belonged to another store or epoch (reason), it restarted at the feed\'s tip at that time: posts committed between the old cursor and the new tip got no row from this path, and observingSince restarted there.',
     observingSinceMeans: 'When the reconciler began reading the commit feed from its saved cursor. If seat-inbox-cursor.json is lost, it restarts at the feed\'s tip and this time moves to that restart: posts committed in the gap get no row from this path.',
     room: roomLatest ? { latestSeq: roomLatest.seq, latestAt: roomLatest.at, latestPost: roomLatest.id } : { latestSeq: null, latestAt: null },
