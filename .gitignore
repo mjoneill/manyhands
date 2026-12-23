@@ -103,6 +103,9 @@ search-log.jsonl
 recall-index.jsonl
 recall-queue.json
 recall-offers.json
+# #2586/#2600 — the graph door's own indexes (consolidated claims, idea texts, titles; and the everyday questions,
+# `.questions`): board content, beside the recall index
+door-index.jsonl*
 
 # #1197/#1199 — real agent files name a key REFERENCE only, but they also name a room's colleagues;
 # the shipped example is the only one that belongs in git. Env files never do.
