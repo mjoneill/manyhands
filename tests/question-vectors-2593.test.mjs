@@ -201,24 +201,16 @@ test('Q11 a shared request that fails after one caller timed out is cleaned up; 
   assert.equal(qv.size(), 1);
 });
 
-test('Q12 an abandoned request (every caller timed out) is detached and its late vector is not stored', async () => {
-  const calls = [];
-  let releaseOld;
-  const embed = (texts) => {
-    calls.push(texts.slice());
-    if (calls.length === 1) return new Promise((resolve) => { releaseOld = () => resolve(texts.map(vecOf)); });
-    return Promise.resolve(texts.map(vecOf));
-  };
+test('Q12 a result that arrives after every caller gave up is kept, and asking again costs no new request', async () => {
+  const { embed, calls } = honoringEmbed({ delay: 120 });
   const qv = createQuestionVectors({ embed, model: 'm1' });
   await assert.rejects(qv.get('what is scrum', { timeoutMs: 20 }), /embedder timed out after 20 ms/);
-  assert.equal(calls.length, 1);
-  releaseOld();
-  await sleep(0);
-  assert.equal(qv.size(), 0, 'the late vector of an abandoned request is not kept');
-  const v = await qv.get('what is scrum', { timeoutMs: 1000 });
-  assert.deepEqual([...v], [13, 1]);
-  assert.equal(calls.length, 2);
-  assert.equal(qv.size(), 1);
+  await assert.rejects(qv.get('what is scrum', { timeoutMs: 20 }), /embedder timed out after 20 ms/);
+  assert.equal(calls.length, 1, 'asking again joined the request that was already running');
+  await sleep(150);
+  assert.equal(qv.size(), 1, 'the late vector is kept');
+  assert.deepEqual([...await qv.get('what is scrum', { timeoutMs: 20 })], [13, 1]);
+  assert.equal(calls.length, 1, 'three asks, one request');
 });
 
 test('Q13 an old model in-flight vector is not stored after a model change, even when the new request finishes first', async () => {
@@ -293,17 +285,17 @@ test('Q15 explicit clear empties the cache and invalidates an in-flight request'
   assert.equal(calls, 3, 'after clear the question is embedded again');
 });
 
-test('Q16 a caller timing out on a request that never settles does not leak the in-flight slot', async () => {
+test('Q16 a request that never settles holds its question only until the shared limit', async () => {
   let calls = 0;
   const embed = (texts) => {
     calls++;
     if (calls === 1) return new Promise(() => {});   // first request never settles
     return Promise.resolve(texts.map(vecOf));
   };
-  const qv = createQuestionVectors({ embed, model: 'm1' });
+  const qv = createQuestionVectors({ embed, model: 'm1', requestTimeoutMs: 80 });
   await assert.rejects(qv.get('what is scrum', { timeoutMs: 20 }), /embedder timed out after 20 ms/);
-  const v = await qv.get('what is scrum', { timeoutMs: 1000 });
-  assert.deepEqual([...v], [13, 1]);
-  assert.equal(calls, 2, 'the abandoned request did not hold the slot; the next ask started a fresh request');
+  await sleep(120);
+  assert.deepEqual([...await qv.get('what is scrum', { timeoutMs: 1000 })], [13, 1]);
+  assert.equal(calls, 2, 'past the limit the next ask starts a fresh request');
   assert.equal(qv.size(), 1);
 });

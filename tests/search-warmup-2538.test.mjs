@@ -140,7 +140,7 @@ test('T1 caller timeout on a cold load does not abort it; the next search uses t
     assert.equal(second.top.shortId, 1);
     assert.equal(emb.st.loads, 1, 'later search used the finished load; no restart');
     assert.equal(emb.st.cancelled, 0);
-    assert.equal(emb.st.calls, 3, 'the question again (its first attempt timed out), then the card batch');
+    assert.equal(emb.st.calls, 2, 'the question (its late result was kept), then the card batch');
   } finally { await srv.stop(); await emb.stop(); }
 });
 

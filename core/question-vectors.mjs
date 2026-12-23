@@ -9,7 +9,8 @@
  *     short budget, so a slower caller can still be answered after a quicker one has given up;
  *   - a repeat of a recent question is answered from the store without calling the embedder at all;
  *   - the store is bounded (`max` entries, least-recently-used leaves first) and nothing is written to disk;
- *   - a failed, timed-out or abandoned embedding is never kept;
+ *   - a failed embedding is never kept. One that arrives after every caller has stopped waiting IS kept: the answer
+ *     they got says to ask the same question again, so the next ask must find it instead of queueing a new request;
  *   - a change of the embedding model or an explicit clear empties the store and invalidates in-flight requests, so an
  *     old model's vector can never be stored under the new model even when responses finish out of order.
  *
@@ -22,7 +23,7 @@ export function createQuestionVectors({ embed, model = () => 'default', max = 64
   if (!(max >= 1)) throw new Error('createQuestionVectors max must be a positive number');
   if (!(Number.isFinite(requestTimeoutMs) && requestTimeoutMs >= 1)) throw new Error('createQuestionVectors requestTimeoutMs must be a positive finite number');
   const cache = new Map();      // text -> Array vector, in least-recent first out order
-  const inflight = new Map();   // text -> { promise, waiters, settled } (one shared request per text)
+  const inflight = new Map();   // text -> the one pending request for it
   const currentModel = () => (typeof model === 'function' ? model() : model);
   let seenModel = currentModel();
   let epoch = 0;               // bumped on model change / clear; a request from an older epoch is never stored
@@ -58,48 +59,35 @@ export function createQuestionVectors({ embed, model = () => 'default', max = 64
   /**
    * The vector of `text` (the embedder's own array). Concurrent calls for the same text share one embedder request; a hit in
    * the store answers at once. `timeoutMs` is this caller's wait only: a caller that gives up does not cancel a request
-   * other callers are still waiting on, and a request that finishes later still fills the store for them. If every
-   * caller has gone, the abandoned request is detached and its eventual vector is not stored.
+   * other callers are still waiting on, and a request that finishes later still fills the store, even
+   * when every caller has gone. A request that never settles holds its question until `requestTimeoutMs`, then lets go.
    */
   async function get(text, { timeoutMs } = {}) {
     const q = String(text);
     syncModel();
     if (cache.has(q)) { const v = cache.get(q); return remember(q, v); }
-    let entry = inflight.get(q);
-    if (!entry) {
+    let shared = inflight.get(q);
+    if (!shared) {
       const requestEpoch = epoch;
       const requestModel = seenModel;
       const budget = sharedBudget(timeoutMs);
-      const made = { waiters: 0, settled: false, promise: null };
       const work = Promise.resolve()
         .then(() => embed([q], { timeoutMs: budget }))
         .then((got) => {
           const first = Array.isArray(got) ? got[0] : got;
           if (!first || typeof first.length !== 'number' || first.length === 0) throw new Error('embedder returned no vector');
           const v = Array.isArray(first) ? first : Array.from(first);
-          // Only a current-model, current-epoch result wanted by at least one caller is kept.
-          if (requestEpoch === epoch && requestModel === currentModel() && made.waiters > 0) return remember(q, v);
+          // Only a result of the current model and epoch is kept.
+          if (requestEpoch === epoch && requestModel === currentModel()) return remember(q, v);
           return v;
         });
-      made.promise = withinBudget(work, budget, q, { unref: true });
+      const made = withinBudget(work, budget, q, { unref: true });
       inflight.set(q, made);
-      const done = () => {
-        made.settled = true;
-        if (inflight.get(q) === made) inflight.delete(q);
-      };
-      made.promise.then(done, done);
-      entry = made;
+      const done = () => { if (inflight.get(q) === made) inflight.delete(q); };
+      made.then(done, done);
+      shared = made;
     }
-    entry.waiters++;
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      entry.waiters--;
-      if (entry.waiters <= 0 && !entry.settled && inflight.get(q) === entry) inflight.delete(q);
-    };
-    try { return await withinBudget(entry.promise, timeoutMs, q); }
-    finally { release(); }
+    return withinBudget(shared, timeoutMs, q);
   }
 
   return {
