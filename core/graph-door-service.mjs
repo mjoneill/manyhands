@@ -19,6 +19,11 @@ const titleKey = (title) => `urn:door:title:${sha(title)}`;
 const lit = (v) => ({ type: 'literal', value: String(v) });
 const iri = (v) => ({ type: 'uri', value: v });
 
+/** The fill's pace, exported so a loader can say how long indexing what it wrote will take (scripts/question-load.mjs). */
+export const DOOR_FILL_BATCH = 8;
+export const DOOR_FILL_PAUSE_MS = 2000;
+export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts another
+
 /**
  * @param readClaims    async () => rows of doorClaimsQuery
  * @param readTitles    async (sourceIris) => rows of doorTitlesQuery
@@ -31,11 +36,6 @@ const iri = (v) => ({ type: 'uri', value: v });
  *                      own vector may wait, and why (e.g. a card-index chunk is holding the embedder, #2572). The
  *                      claims read keeps its own deadlineMs; only the vector wait changes.
  */
-/** The fill's pace, exported so a loader can say how long indexing what it wrote will take (scripts/question-load.mjs). */
-export const DOOR_FILL_BATCH = 8;
-export const DOOR_FILL_PAUSE_MS = 2000;
-export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts another
-
 export function createDoorService({ readClaims, readTitles, readQuestionLoads = null, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
   questionIndexFile = indexFile ? `${indexFile}.questions` : null,
   deadlineMs = 5000, meaningWaitMs = null, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
@@ -173,8 +173,8 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
       if (v == null) return null;
       return typeof v === 'number' ? { ms: v, why: null } : { ms: v.ms ?? deadlineMs, why: v.why ?? null };
     };
-    let wait = readWait();
-    let vectorWaitMs = Math.max(1, Math.floor(wait?.ms ?? deadlineMs));
+    let wait = null;
+    let vectorWaitMs = Math.max(1, Math.floor(deadlineMs));
     const left = () => deadlineMs - (now() - t0);
     let got;
     try { got = await claims(left); } catch (e) { return { available: false, reason: `the graph could not be searched: the claims could not be read (${e?.message ?? e})` }; }
@@ -184,11 +184,12 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     let qv = null; let meaningUnavailable = null;
     try {
       const text = String(q).slice(0, MAX_QUESTION_CHARS);
-      // Read again when the vector is asked for: a chunk may have started while the claims were being read, or ended.
-      const later = readWait();
-      if (later) {
-        const ms = Math.max(1, Math.floor(later.ms ?? deadlineMs));
-        if (ms > vectorWaitMs || (ms === vectorWaitMs && later.why && !wait?.why)) { vectorWaitMs = ms; wait = later; }
+      // #2572 — read the wait at the vector request, after the claims read: a chunk may have started (or ended) since
+      // the question arrived. Never less than deadlineMs; absent or null keeps the default.
+      const askedWait = readWait();
+      if (askedWait) {
+        wait = askedWait;
+        vectorWaitMs = Math.max(deadlineMs, Math.floor(askedWait.ms ?? deadlineMs));
       }
       const v0 = now();
       const vLeft = () => (wait ? vectorWaitMs : deadlineMs) - (now() - (wait ? v0 : t0));
