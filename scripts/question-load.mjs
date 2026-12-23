@@ -66,7 +66,7 @@ async function main() {
   // a flag with nothing after it (or another flag) is refused: read as "not given", --source would quietly cover every document
   const opt = (k) => {
     const i = args.indexOf(k); if (i < 0) return null;
-    const v = args[i + 1]; if (v === undefined || v.startsWith('--')) fail(`${k} needs a value`);
+    const v = args[i + 1]; if (!v || !v.trim() || v.startsWith('--')) fail(`${k} needs a value`);
     return v;
   };
   const has = (k) => args.includes(k);

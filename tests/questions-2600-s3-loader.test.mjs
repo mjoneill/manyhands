@@ -186,6 +186,8 @@ test('P7 a flag with nothing after it is refused, never read as not given', { sk
     assert.equal(r.code, 2, `${flag} last`); assert.match(r.err, new RegExp(`${flag} needs a value`));
     const r2 = await cli(['--sentences', ins, '--questions', outs, flag, '--actor', ACTOR]);
     assert.equal(r2.code, 2, `${flag} followed by another flag`); assert.match(r2.err, new RegExp(`${flag} needs a value`));
+    const r3 = await cli(['--sentences', ins, '--questions', outs, '--actor', ACTOR, flag, '']);
+    assert.equal(r3.code, 2, `${flag} ""`); assert.match(r3.err, new RegExp(`${flag} needs a value`));
   }
 });
 
