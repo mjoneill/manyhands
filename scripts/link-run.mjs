@@ -23,7 +23,7 @@
  */
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
-import { linkRun, createRestSearch } from '../core/knowledge-linking.mjs';
+import { linkRun, createRestSearch, LINK_INDEX_WAIT_MS } from '../core/knowledge-linking.mjs';
 
 const fail = (msg) => { console.error(`link-run: ${msg}`); process.exit(2); };
 function need(name) {
@@ -56,7 +56,7 @@ try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch (e) { fail(`SCR
 if (!token) fail('SCRUM_SEAT_TOKEN_FILE is empty');
 
 const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'link-run' });
-const search = createRestSearch({ base: BOARD, token, by: ACTOR, k });
+const search = createRestSearch({ base: BOARD, token, by: ACTOR, k, waitForIndexMs: LINK_INDEX_WAIT_MS });
 const r = await linkRun({ graphClient, search, run, minScore, perAssertion, model: () => search.model(), actor: `https://scrumboard.local/person/${ACTOR}`, dryRun });
 const summary = { run, minScore, perAssertion, k, dryRun, model: search.model(), ...r,
   ...(r.links ? { links: r.links.map((l) => ({ card: l.shortId, score: l.score, query: l.query, assertion: l.assertion })) } : {}) };

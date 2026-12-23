@@ -9,6 +9,7 @@
  *   S3  partial:true (cards or Sources not yet embedded) ⇒ ok:false: a partial index could not search everything
  *   S4  an "abstain" verdict still returns its hits: the linker thresholds the scores itself, the verdict is a different question
  *   S5  a non-200 or a transport error ⇒ ok:false, never a throw that would end the run without a reason
+ *   S6  a caller that asks to wait (the linker) sends waitForIndexMs; a wait that runs out is still partial ⇒ refused
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,4 +62,13 @@ test('S5 a non-200 or a transport error ⇒ ok:false, never a throw', async () =
   assert.equal(a.ok, false); assert.match(a.reason, /503/);
   const b = await createRestSearch({ base: 'http://b', token: 't', by: 'x', k: 8, fetchImpl: fakeFetch(new Error('ECONNREFUSED')) })('q');
   assert.equal(b.ok, false); assert.match(b.reason, /ECONNREFUSED/);
+});
+
+test('S6 a caller that asks to wait sends waitForIndexMs; a timed-out partial is still refused', async () => {
+  const f = fakeFetch({ json: answer({ partial: true, coverage: { indexed: 3, total: 5, stale: 2 } }) });
+  const search = createRestSearch({ base: 'http://board', token: 't', by: 'extractor', k: 8, waitForIndexMs: 10000, fetchImpl: f });
+  const r = await search('q');
+  assert.equal(f.calls[0].body.waitForIndexMs, 10000);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /partial/);
 });

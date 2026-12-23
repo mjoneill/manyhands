@@ -13,6 +13,8 @@
  *   B3  a search on a warm index answers without waiting for a held chunk; an edited card is ranked from its old
  *       vector and marked stale until its new text is embedded.
  *   B4  a chunk the embedder refuses is reported in indexing.lastError while the search still answers.
+ *   B5  waitForIndexMs waits for pending chunks to finish before answering; if the wait runs out, the answer is
+ *       still partial with its pending count (the caller treats that as retryable).
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -235,4 +237,40 @@ test('#2572 B4 a chunk the embedder refuses is reported in the answer while the 
     assert.ok(r.results.some((x) => x.id === 'uuid-1'), 'the indexed good card is still ranked');
     assert.equal(r.partial, true);
   } finally { await srv.stop(); await emb.stop(); }
+});
+
+test('#2572 B5 waitForIndexMs waits for pending chunks, and a wait that runs out still answers partial', async () => {
+  let gate = null; let release = null;
+  const hold = { match: (input) => !!(gate && gate.match(input)), get promise() { return gate.promise; } };
+  const emb = await embedServer({ hold });
+  const cards = [card(1, 'alpha one', 'alpha'), card(2, 'beta two', 'beta')];
+  const srv = await startRestServer({
+    board: makeBoardFixture({ cards, conversations: [], nextShortId: 3 }),
+    env: { SEARCH_EMBED_URL: emb.url, SEARCH_EMBED_MODEL: 'fake', SEARCH_INDEX_CHUNK: '2', SEARCH_INDEX_REST_MS: '20' },
+  });
+  try {
+    const first = await search(srv, { q: 'alpha', by: 'ada' });
+    assert.equal(first.partial, false, JSON.stringify(first));
+    const cur = await (await fetch(`${srv.baseUrl}/api/cards/uuid-1`)).json();
+    const patched = await fetch(`${srv.baseUrl}/api/cards/uuid-1`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: 'new alpha words', ifVersion: cur.version ?? 0 }),
+    });
+    assert.equal(patched.status, 200, `PATCH failed: ${patched.status}`);
+    const held = new Promise((r) => { release = r; });
+    gate = { match: (input) => input.some((t) => String(t).includes('new alpha words')), promise: held };
+    const t0 = Date.now();
+    const short = await search(srv, { q: 'alpha', by: 'ada', waitForIndexMs: 200 });
+    const ms = Date.now() - t0;
+    assert.ok(ms >= 150 && ms < 1500, `the wait was bounded by its limit (${ms} ms)`);
+    assert.equal(short.partial, true);
+    assert.equal(short.coverage.stale, 1);
+    assert.equal(short.indexing.pending, 1, JSON.stringify(short.indexing));
+    release(); gate = null;
+    const full = await search(srv, { q: 'alpha', by: 'ada', waitForIndexMs: 3000 });
+    assert.equal(full.partial, false, JSON.stringify(full.coverage));
+    assert.equal(full.coverage.stale, 0);
+    assert.equal(full.indexing.pending, 0);
+    assert.equal(full.results.find((x) => x.id === 'uuid-1')?.stale, undefined);
+  } finally { if (release) release(); await srv.stop(); await emb.stop(); }
 });

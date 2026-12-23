@@ -15,7 +15,7 @@
  * A retried tick or a re-extraction doubles nothing: linkRun reads every existing link's span key before it proposes.
  * That is also what makes a refused run safe to try again: the tick does (knowledge-extraction-intake.mjs, pendingLinks).
  */
-import { linkRun, createRestSearch } from './knowledge-linking.mjs';
+import { linkRun, createRestSearch, LINK_INDEX_WAIT_MS } from './knowledge-linking.mjs';
 import { readLinkingConfig, LINKING_CONFIG_FILE } from './knowledge-linking-config.mjs';
 
 const PERSON = 'https://scrumboard.local/person/';
@@ -33,7 +33,9 @@ export function createRunLinker({ graphClient, boardUrl, token = null, actor = '
     // A refused config does not fix itself, so it is the one refusal a tick does not retry.
     if (!config.ok) return { made: false, reason: config.error, retryable: false };
     const refused = (reason) => ({ made: false, reason, retryable: true, minScore: config.minScore });
-    const find = typeof search === 'function' ? search : createRestSearch({ base: boardUrl, token, by: actor, k: config.k });
+    // #2572 — the linker wants a caught-up index, not an instant partial one: wait up to LINK_INDEX_WAIT_MS for the
+    // background indexer, and if it is still pending let the refusal be retryable (never a final "no link").
+    const find = typeof search === 'function' ? search : createRestSearch({ base: boardUrl, token, by: actor, k: config.k, waitForIndexMs: LINK_INDEX_WAIT_MS });
     const r = await linkRun({ graphClient, search: find, run: result.runId, minScore: config.minScore, perAssertion: config.perAssertion,
       model: model ?? (() => (typeof find.model === 'function' ? find.model() : null)), actor: `${PERSON}${actor}`, at: now() });
     if (!r.ok) return refused(r.reason);

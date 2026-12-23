@@ -2387,7 +2387,7 @@ function cardIndexer() {
   }
   return _cardIndexer;
 }
-async function denseCardSearch(q, k, S, thresholds) {
+async function denseCardSearch(q, k, S, thresholds, { waitForIndexMs = 0 } = {}) {
   if (!SEARCH_EMBED_URL || !SEARCH_EMBED_MODEL) {
     return {
       available: false,
@@ -2416,6 +2416,8 @@ async function denseCardSearch(q, k, S, thresholds) {
   // #2572 — a warm index answers from what it has and lets the worker catch up; it never waits on a chunk. A cold
   // (empty) index has nothing to rank yet and waits for ONE small chunk, whose callers share it. A failed chunk
   // is reported in indexing.lastError and the search still answers; an index generation mismatch still refuses.
+  const waitBudget = Math.max(0, Math.min(120_000, Math.floor(Number(waitForIndexMs) || 0)));
+  const waitDeadline = waitBudget > 0 ? Date.now() + waitBudget : 0;
   let outcome = null; let indexError = null;
   if (warm) {
     ix.kick();
@@ -2426,6 +2428,12 @@ async function denseCardSearch(q, k, S, thresholds) {
       if (/^search index:|^the embedding model changed/.test(msg)) return { available: false, reason: msg, ...thresholds, k };
       indexError = msg;
     }
+  }
+  // #2572 — a caller that asked to wait (the linker) gets a caught-up index if it can be reached inside its limit;
+  // on timeout the answer is still partial and says what is pending, which the linker treats as retryable.
+  if (waitBudget > 0) {
+    const left = waitDeadline - Date.now();
+    if (left > 0) { try { await ix.drain({ timeoutMs: left }); } catch { /* the index read below says what is pending */ } }
   }
   let index;
   try { index = ix.read(); } catch (e) { return { available: false, reason: e.message, ...thresholds, k }; }
@@ -2492,7 +2500,8 @@ async function handleSearch(req, res) {
     const thresholds = { abstainBelow: SEARCH_ABSTAIN_BELOW, askWithin: SEARCH_ASK_WITHIN };
     // #2586 — the closest ideas in the knowledge graph, asked beside the cards (never mixed into them); `graph: false` skips it
     const graphP = body.graph === false ? Promise.resolve(null) : doorAsk(q, { short: true });
-    const dense = await denseCardSearch(q, k, S, thresholds);
+    const waitForIndexMs = Number.isInteger(body.waitForIndexMs) && body.waitForIndexMs > 0 ? Math.min(body.waitForIndexMs, 120_000) : 0;
+    const dense = await denseCardSearch(q, k, S, thresholds, { waitForIndexMs });
     if (!dense.available) return sendJSON(res, 200, { ...(await graphWith(graphP)), ...dense });   // #2586: graph first
     const { ranked, results, coverage, partial, generation, byId } = dense;
     const d = S.decide(ranked, thresholds);
@@ -2551,7 +2560,7 @@ async function handleSearch(req, res) {
         sources: 'sources.unsearched true means the executor could not be asked this call: cards still answered, no Source was ranked, and their index rows were retained.',
         verdict: 'answer = a clear top hit · ask = ≥2 candidates within askWithin of the top (they are the question) · abstain = top cosine below abstainBelow, or an empty index',
         reader: 'null unless the request said read:true. Then a local model READS the top-k and gives its own answer/ask/abstain with the cards it names and one sentence why — a second instrument beside the cosine verdict, never a replacement. available:false with a reason when no model is configured, the model cannot be reached, or its reply could not be read: that is "could not read", never "found nothing". ledgerId is the model-call row that made it (#1202).',
-        partial: 'true when cards or Sources remain un-embedded, or the Sources could not be asked for; the answer was computed over `coverage.indexed` of `coverage.total` documents — could-not-search-everything is not found-nothing. Cards marked pending are picked up by the bounded single-flight background indexer and appear on later searches. indexing.lastError is present when the last background chunk failed; the search still answered from the index.',
+        partial: 'true when cards or Sources remain un-embedded, or the Sources could not be asked for; the answer was computed over `coverage.indexed` of `coverage.total` documents — could-not-search-everything is not found-nothing. Cards marked pending are picked up by the bounded single-flight background indexer and appear on later searches. A caller may send `waitForIndexMs` (integer, up to 120000) to wait that long for the background index to catch up before answering; if the wait runs out the answer is still partial. indexing.lastError is present when the last background chunk failed; the search still answered from the index.',
       },
     };
     // The verbatim query log — ask.py's guard 2: the first month's questions

@@ -232,14 +232,15 @@ export const decisionsOfRows = (rows) => (rows ?? []).map((r) => ({ link: r.l.va
  * a refused search and "no link" must never mean "never searched". The verdict (answer/ask/abstain) is not read: the linker
  * thresholds the scores itself.
  */
-export function createRestSearch({ base, token, by, k = 8, fetchImpl = fetch, timeoutMs = 60_000 } = {}) {
+export const LINK_INDEX_WAIT_MS = 10_000;
+export function createRestSearch({ base, token, by, k = 8, fetchImpl = fetch, timeoutMs = 60_000, waitForIndexMs = 0 } = {}) {
   let model = null;
   const search = async (q) => {
     let res;
     try {
       res = await fetchImpl(`${String(base).replace(/\/$/, '')}/api/search`, { method: 'POST',
         headers: { 'content-type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ q, k, by }), signal: AbortSignal.timeout(timeoutMs) });
+        body: JSON.stringify({ q, k, by, ...(waitForIndexMs > 0 ? { waitForIndexMs } : {}) }), signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) { return { ok: false, reason: `search transport: ${e?.message ?? e}` }; }
     if (res.status !== 200) return { ok: false, reason: `search answered ${res.status}` };
     let j; try { j = await res.json(); } catch { return { ok: false, reason: 'search answer is not JSON' }; }

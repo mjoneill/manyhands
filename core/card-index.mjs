@@ -252,6 +252,24 @@ export function createCardIndexer({
   /** Start the background worker if it is idle, without waiting for a batch (#2572: a warm index answers at once). */
   function kick() { if (!running) startLoop(); }
 
+  /**
+   * Wait for the worker's current run (all pending chunks, resting between) to finish, at most timeoutMs; resolves on
+   * timeout too. A caller that asked to wait reads the index as it stands afterwards (#2572 linker wait).
+   */
+  function drain({ timeoutMs = 0 } = {}) {
+    if (!running) startLoop();
+    if (!(timeoutMs > 0)) return Promise.resolve();
+    const done = loopPromise;
+    if (!done) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => { if (settled) return; settled = true; clearTimeout(timer); resolve(); };
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref?.();
+      done.then(finish, finish);
+    });
+  }
+
   /** Current index snapshot (reloads if the file was replaced or the model changed). */
   function read() { return loadIndex(); }
 
@@ -269,5 +287,5 @@ export function createCardIndexer({
     if (pauseResolve) { const r = pauseResolve; pauseResolve = null; r(); }
   }
 
-  return { advance, kick, read, status, idle, stop };
+  return { advance, kick, drain, read, status, idle, stop };
 }
