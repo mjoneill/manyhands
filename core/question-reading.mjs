@@ -166,3 +166,106 @@ export function prepareQuestions({ input, parents, run, actor, at, chunk = 200 }
 export const applyQuestions = (args) => applyConsolidation(args);
 /** Withdraw one question run through the same supported path. */
 export const undoQuestions = (args) => undoConsolidation(args);
+
+// ── #2600 slice 3: the loader ────────────────────────────────────────────────────────────────────────────────────────
+// The question files name a sentence by an id and its text, never by a claim or a document. So the loader finds every
+// live statement claim whose sentence is that text: one claim per sentence per document (the first IRI, so a rerun picks
+// the same one), and every document the sentence was read in.
+
+const PROV_DERIVED = 'http://www.w3.org/ns/prov#wasDerivedFrom';
+const sentenceKey = (s) => squash(String(s).normalize('NFC'));
+
+/** Every live statement claim: its sentence and the block it was read in. */
+export function statementsQuery() {
+  return `SELECT ?a ?o ?blk WHERE { ?a a <${RS}Assertion> ; <${RS}assertionType> "statement" ; <${RDF}reifies> ?t ; `
+    + `<${RS}expressedIn> ?blk . BIND(OBJECT(?t) AS ?o) FILTER(PREDICATE(?t) = <${SKOS_NOTE}>) }`;
+}
+/** Rows of statementsQuery → [{ a, sentence, source }], one per claim. */
+export function statementsOfRows(rows) {
+  const m = new Map();
+  for (const r of rows || []) {
+    const a = r?.a?.value; const o = r?.o?.value; const blk = r?.blk?.value;
+    if (!a || typeof o !== 'string' || !blk || m.has(a)) continue;
+    m.set(a, { a, sentence: o, source: blk.replace(/\/block\/[^/]+$/, '') });
+  }
+  return [...m.values()];
+}
+
+/** Every live question claim, by document and run: what is already loaded. */
+export function questionLoadsLiveQuery() {
+  return `SELECT ?src ?run (COUNT(DISTINCT ?a) AS ?n) WHERE { ?a a <${RS}Assertion> ; <${RDF}reifies> ?t ; <${PROV_DERIVED}> ?src . `
+    + `FILTER(PREDICATE(?t) = <${ANSWERS_QUESTION}>) OPTIONAL { ?a <${RS}ofRun> ?run } } GROUP BY ?src ?run`;
+}
+
+/**
+ * Match question files to claims. `sentences` [{ i, s }], `questions` [{ i, q: [...] }], `statements` statementsOfRows.
+ * Returns { loads: [{ source, questions: [{ parent, ask }] }], unattached: [{ i, sentence, questions }] }.
+ * A question for an id with no sentence is an input error (the two files do not belong together).
+ */
+export function planQuestionLoads({ sentences, questions, statements }) {
+  if (!Array.isArray(sentences) || !Array.isArray(questions) || !Array.isArray(statements)) fail('sentences, questions and statements must be arrays');
+  const text = new Map();
+  for (const r of sentences) { if (!isObj(r) || typeof r.i !== 'string' || typeof r.s !== 'string') fail(`a sentence row must be { i, s }: ${JSON.stringify(r).slice(0, 80)}`); text.set(r.i, r.s); }
+  const holders = new Map(); // sentence key → Map source → first claim IRI
+  for (const s of statements) {
+    const k = sentenceKey(s.sentence);
+    if (!holders.has(k)) holders.set(k, new Map());
+    const bySrc = holders.get(k);
+    if (!bySrc.has(s.source) || s.a < bySrc.get(s.source)) bySrc.set(s.source, s.a);
+  }
+  const loads = new Map(); const unattached = [];
+  for (const r of questions) {
+    if (!isObj(r) || typeof r.i !== 'string' || !Array.isArray(r.q)) fail(`a question row must be { i, q: [...] }: ${JSON.stringify(r).slice(0, 80)}`);
+    if (!text.has(r.i)) fail(`questions for ${r.i}, which has no sentence in the sentence file`);
+    if (!r.q.length) continue;
+    const bySrc = holders.get(sentenceKey(text.get(r.i)));
+    if (!bySrc) { unattached.push({ i: r.i, sentence: text.get(r.i), questions: [...r.q] }); continue; }
+    for (const [source, parent] of bySrc) {
+      if (!loads.has(source)) loads.set(source, new Map());
+      const ps = loads.get(source);
+      ps.set(parent, [...(ps.get(parent) ?? []), ...r.q]);
+    }
+  }
+  return {
+    loads: [...loads].sort(([a], [b]) => (a < b ? -1 : 1)).map(([source, ps]) => ({ source, questions: [...ps].sort(([a], [b]) => (a < b ? -1 : 1)).map(([parent, ask]) => ({ parent, ask })) })),
+    unattached,
+  };
+}
+
+/** A load's run, named by its document and its questions: the same input is the same run, so a rerun resumes it. */
+export function questionRunFor(load) {
+  return `${ENTITY}run/questions-${sha256(JSON.stringify([load.source, load.questions.map((e) => [e.parent, e.ask])])).slice(0, 32)}`;
+}
+
+/**
+ * Prepare one document's load, dropping (and listing) every question the writer refuses, so one bad question does not
+ * hold back a document. Returns { prepared, dropped }; prepared.ok is false only when nothing is left to write.
+ */
+export function fitLoad({ load, parents, run, actor, at, chunk = 200 }) {
+  let entries = load.questions.map((e) => ({ parent: e.parent, ask: [...e.ask] }));
+  const dropped = [];
+  for (let pass = 0; pass < 4; pass++) {
+    const prepared = prepareQuestions({ input: { source: load.source, questions: entries }, parents, run, actor, at, chunk });
+    if (prepared.ok || !prepared.refusals.length) return { prepared, dropped };
+    for (const r of prepared.refusals) {
+      const e = entries.find((x) => x.parent === r.parent);
+      if (!e) continue;
+      if (r.question !== undefined) {
+        // a repeat is refused at its LATER copy, so drop the last one with those words; anything else, the one it names
+        const key = wordsOf(r.question).join(' ');
+        const i = r.reason.startsWith('the same question twice')
+          ? e.ask.map((x) => wordsOf(x).join(' ')).lastIndexOf(key)
+          : e.ask.findIndex((x) => squash(x) === squash(r.question));
+        if (i >= 0) { dropped.push({ ...r, question: e.ask[i] }); e.ask.splice(i, 1); }
+      } else if (/at most/.test(r.reason)) {
+        for (const x of e.ask.splice(MAX_PER_SENTENCE)) dropped.push({ parent: r.parent, question: x, reason: r.reason });
+      } else {
+        for (const x of e.ask) dropped.push({ parent: r.parent, question: x, reason: r.reason });
+        e.ask = [];
+      }
+    }
+    entries = entries.filter((e) => e.ask.length);
+    if (!entries.length) return { prepared: { ok: false, refused: true, refusal: 'no-questions', refusals: [] }, dropped };
+  }
+  fail(`could not fit the load for ${load.source}`);
+}

@@ -28,9 +28,14 @@ const iri = (v) => ({ type: 'uri', value: v });
  * @param questionVector optional (text, { timeoutMs }) => vector — the question's own vector from a shared store
  *                      (#2593); without it `embed([question])` is called as before
  */
+/** The fill's pace, exported so a loader can say how long indexing what it wrote will take (scripts/question-load.mjs). */
+export const DOOR_FILL_BATCH = 8;
+export const DOOR_FILL_PAUSE_MS = 2000;
+export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts another
+
 export function createDoorService({ readClaims, readTitles, readQuestionLoads = null, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
   questionIndexFile = indexFile ? `${indexFile}.questions` : null,
-  deadlineMs = 5000, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = 8, fillPauseMs = 2000,
+  deadlineMs = 5000, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
   maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
   let extrasRows = [];
   const extras = createRecallEngine({
@@ -141,7 +146,7 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     if (filling) return filling;
     filling = (async () => {
       for (const [engine, get, set] of [[extras, () => extrasEmbedded, (n) => { extrasEmbedded = n; }], [asks, () => asksEmbedded, (n) => { asksEmbedded = n; }]]) {
-        for (let i = 0; i < 1000; i++) {
+        for (let i = 0; i < DOOR_FILL_MAX_BATCHES; i++) {
           const p = await engine.prepare({ deadlineMs: extrasDeadlineMs });
           if (!p.ok || p.embedded <= get()) { if (p.ok) set(p.embedded); break; }
           set(p.embedded);
