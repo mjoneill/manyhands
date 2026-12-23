@@ -478,10 +478,63 @@ function _claimsLine(t, hit, measuredAt) {
     + 'Whether a claim exists for these nodes was not checked; that query answers it.';
 }
 
-function _explainBranch(triples, prof, reified, measuredAt) {
+const _RDF_TYPE_IRI = '<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>';
+const _isType = (p) => p === 'a' || p === 'rdf:type' || p === _RDF_TYPE_IRI;
+const _isPrefLabel = (p) => p === 'skos:prefLabel' || p === '<http://www.w3.org/2004/02/skos/core#prefLabel>';
+const _isSkosConcept = (o) => o === 'skos:Concept' || o === '<http://www.w3.org/2004/02/skos/core#Concept>';
+const _measured = (measuredAt) => (measuredAt ? `the predicate profile measured at ${measuredAt}` : 'the predicate profile (no measurement time recorded)');
+
+/**
+ * #2597 — THE CONCEPT ZEROS. A concept is a `concept/…` IRI. Most are named only inside claims (the subject of an
+ * rdf:reifies triple term); some also carry a plain `a schema:DefinedTerm`. None is typed skos:Concept and none has a
+ * skos:prefLabel, so `?c a skos:Concept` and `?c skos:prefLabel ?l` both answer nothing. The snapshot's `concepts`
+ * (scripts/predicate-profiles.py) holds the counts that prove it, plain and claimed together; a snapshot without it
+ * claims nothing.
+ */
+function _conceptsKnown(concepts) {
+  return concepts && typeof concepts === 'object' && Number(concepts.inClaims) > 0 && typeof concepts.prefix === 'string';
+}
+
+function _conceptCountQuery(concepts) {
+  return `SELECT (COUNT(DISTINCT ?c) AS ?n) WHERE { ?claim rdf:reifies ?t . BIND(SUBJECT(?t) AS ?c) `
+    + `FILTER(STRSTARTS(STR(?c), "${concepts.prefix}")) }`;
+}
+
+function _conceptTypeLine(t, concepts, measuredAt) {
+  if (!_isSkosConcept(t.o) || !_conceptsKnown(concepts) || Number(concepts.skosConceptTyped ?? 1) !== 0) return null;
+  const typed = Object.entries(concepts.typedPlain ?? {}).filter(([, n]) => Number(n) > 0)
+    .map(([cls, n]) => `${n} of them also carry a plain a ${cls}`);
+  return `skos:Concept: by ${_measured(measuredAt)}, no node is typed skos:Concept, plain or inside a claim, so this zero `
+    + `does not mean there are no concepts. The graph's concepts are ${concepts.prefix}… IRIs: ${concepts.inClaims} concepts `
+    + `are named in live claims, as the subject of an RDF 1.2 triple term on a scrum:Assertion (rdf:reifies)`
+    + (typed.length ? `; ${typed.join('; ')}` : '') + '. '
+    + `Count them through the claims: \`${_conceptCountQuery(concepts)}\`. To list them, start it with SELECT DISTINCT ?c instead, and add a LIMIT.`;
+}
+
+function _prefLabelLine(concepts, measuredAt) {
+  if (!_conceptsKnown(concepts) || Number(concepts.prefLabel ?? 1) !== 0) return null;
+  return `skos:prefLabel: by ${_measured(measuredAt)}, no skos:prefLabel is stored, plain or inside a claim. A concept's name is `
+    + `the end of its IRI with hyphens read as spaces (${concepts.prefix}daily-scrum is "daily scrum"); other names for it are `
+    + 'skos:altLabel claims, reached through rdf:reifies like any claim.';
+}
+
+/**
+ * #2597 — a COUNT that answers 0 is one row, not an empty answer, so the zero path never saw it. It is a zero when the
+ * query projects a COUNT, has no GROUP BY (a grouped zero is simply absent), and its one row holds only zeros.
+ */
+export function isZeroCountAnswer(sparql, result) {
+  if (typeof sparql !== 'string' || !result || result.ask !== undefined) return false;
+  if (result.returned !== 1 || !Array.isArray(result.rows) || result.rows.length !== 1) return false;
+  const head = sparql.slice(0, Math.max(0, sparql.indexOf('{')));
+  if (!/\bCOUNT\s*\(/i.test(head) || /\bGROUP\s+BY\b/i.test(sparql)) return false;
+  const vals = Object.values(result.rows[0] ?? {});
+  return vals.length > 0 && vals.every((v) => /^0+(?:\.0+)?$/.test(String(v?.value ?? v)));
+}
+
+function _explainBranch(triples, prof, reified, measuredAt, concepts) {
   const classesByVar = new Map();
   for (const t of triples) {
-    if ((t.p === 'a' || t.p === 'rdf:type') && _SUBJECT_KINDS.var.test(t.s) && _SUBJECT_KINDS.pref.test(t.o)) {
+    if (_isType(t.p) && _SUBJECT_KINDS.var.test(t.s) && _SUBJECT_KINDS.pref.test(t.o)) {
       if (!classesByVar.has(t.s)) classesByVar.set(t.s, []);
       classesByVar.get(t.s).push(t.o);
     }
@@ -491,7 +544,11 @@ function _explainBranch(triples, prof, reified, measuredAt) {
   const add = (line) => { if (line && !seen.has(line)) { seen.add(line); lines.push(line); } };
 
   for (const t of triples) {
-    if (t.p === 'a' || t.p === 'rdf:type') continue;
+    if (_isType(t.p)) { add(_conceptTypeLine(t, concepts, measuredAt)); continue; }
+    if (_isPrefLabel(t.p)) {
+      const line = _prefLabelLine(concepts, measuredAt);
+      if (line) { add(line); continue; }
+    }
     const hit = _reifiedOnly(t.p, reified);
     if (hit) { add(_claimsLine(t, hit, measuredAt)); continue; }
     const classes = prof[t.p];
@@ -537,7 +594,7 @@ export function explainZero(sparql, snapshot) {
   if (!branches.length) return null;
   const out = []; const seen = new Set();
   for (const triples of branches) {
-    const lines = _explainBranch(triples, prof, snapshot.reifiedPredicates, snapshot.measuredAt);
+    const lines = _explainBranch(triples, prof, snapshot.reifiedPredicates, snapshot.measuredAt, snapshot.concepts);
     if (!lines.length) return null;
     for (const line of lines) if (!seen.has(line)) { seen.add(line); out.push(line); }
   }

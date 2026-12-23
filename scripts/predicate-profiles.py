@@ -143,12 +143,38 @@ def main():
     RDF_REIFIES = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies'
     plain = Counter()
     reified = {}
+    # #2597 — a concept (a CONCEPT_PREFIX IRI) is mostly named only inside claims, and is never typed skos:Concept or
+    # given a skos:prefLabel, so `?c a skos:Concept` and `?c skos:prefLabel ?l` answer nothing. Measure what proves
+    # it: the concepts live claims name, the plain types concepts carry, and skos:Concept / skos:prefLabel uses, plain
+    # and claimed together.
+    CONCEPT_PREFIX = 'https://scrumboard.local/concept/'
+    SKOS_CONCEPT = 'http://www.w3.org/2004/02/skos/core#Concept'
+    SKOS_PREFLABEL = 'http://www.w3.org/2004/02/skos/core#prefLabel'
+    concept_subjects = set()
+    concept_types = Counter()
+    skos_concept_typed = 0
+    pref_label = 0
+
+    def concept_uses(subj, pred, obj):
+        nonlocal skos_concept_typed, pref_label
+        if pred.value == RDF_TYPE and isinstance(obj, px.NamedNode) and obj.value == SKOS_CONCEPT:
+            skos_concept_typed += 1
+        if pred.value == SKOS_PREFLABEL:
+            pref_label += 1
+
     for q in store.quads_for_pattern(None, None, None, graph_name=px.DefaultGraph()):
         plain[q.predicate.value] += 1
+        concept_uses(q.subject, q.predicate, q.object)
+        if q.predicate.value == RDF_TYPE and isinstance(q.subject, px.NamedNode) and q.subject.value.startswith(CONCEPT_PREFIX):
+            concept_types[short(q.object)] += 1
         if q.predicate.value == RDF_REIFIES and isinstance(q.object, px.Triple):
             inner = q.object.predicate.value
             row = reified.setdefault(inner, {'iri': inner, 'claims': 0})
             row['claims'] += 1
+            t = q.object
+            concept_uses(t.subject, t.predicate, t.object)
+            if isinstance(t.subject, px.NamedNode) and t.subject.value.startswith(CONCEPT_PREFIX):
+                concept_subjects.add(t.subject.value)
         p = short(q.predicate)
         if not (p.startswith('scrum:') or p.startswith('schema:')):
             continue
@@ -200,6 +226,13 @@ def main():
         'commitSeq': commit_seq,
         'predicates': out,
         'reifiedPredicates': {short(px.NamedNode(iri)): {**row, 'plainTriples': plain[iri]} for iri, row in sorted(reified.items())},
+        'concepts': {
+            'prefix': CONCEPT_PREFIX,
+            'inClaims': len(concept_subjects),
+            'typedPlain': dict(sorted(concept_types.items())),
+            'skosConceptTyped': skos_concept_typed,
+            'prefLabel': pref_label,
+        },
     })
     print(f'wrote {len(out)} predicate profiles ({sum(len(v) for v in out.values())} class-predicate rows) to {out_path}')
     print(f'  measuredAt={measured_at} commitSeq={commit_seq}')

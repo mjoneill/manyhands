@@ -68,7 +68,7 @@ import { applyApexLabels, APEX_PREFIX, descendantIds as apexDescendantIds } from
 import { inFlight } from './core/in-flight.mjs';
 import { appendEvent, ENTITY_KINDS, EVENT_OPS } from './core/event-log.mjs';
 import { KIND_DECLARATIONS, PROJECTED_TYPES, divergence } from './core/kind-registry.mjs';
-import { SHAPE_QUERY, withObjectShapes, withSnapshotShapes, explainZero } from './core/predicate-shapes.mjs';
+import { SHAPE_QUERY, withObjectShapes, withSnapshotShapes, explainZero, isZeroCountAnswer } from './core/predicate-shapes.mjs';
 import { doneGateRefusal } from './core/done-gate.mjs';
 import { shortenTypeIri, PERSON_IRI_BASE } from './core/jsonld.mjs';
 // #805 — the boot migration's inputs (the live flat sources) and its builder.
@@ -2935,7 +2935,8 @@ async function handleGraphQuery(req, res) {
     // pattern the profile proves cannot match, plus the form that does occur.
     // A broken or absent snapshot explains nothing; it never turns this answer
     // into an error.
-    if (result.returned === 0 && result.ask === undefined) {
+    // #2597 — a COUNT of 0 is one row, so it is a zero too, and is explained the same way.
+    if ((result.returned === 0 && result.ask === undefined) || isZeroCountAnswer(body.query, result)) {
       try {
         const snapshot = readPredicateProfiles();
         const why = snapshot ? explainZero(body.query, snapshot) : null;
