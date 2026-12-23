@@ -118,7 +118,7 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     const t = said || x;
     const con = [c.s, ...(objConcept ? [c.o] : [])];
     const v = vectorOf(c.a);
-    facts.push({ a: c.a, x: t, span: x, bn: Number.isInteger(c.bn) ? c.bn : null, gist: c.g ?? null, st: c.st ?? null, src, con, short: t.split(/\s+/).length < 6 ? 0.4 : 1, b: bag(tokens(`${t} ${c.g ?? ''} ${con.map(label).join(' ')}`)), v: v && v.length ? v : null, vn: v && v.length ? len(v) : 0 });
+    facts.push({ a: c.a, x: t, span: x, gist: c.g ?? null, st: c.st ?? null, src, con, short: t.split(/\s+/).length < 6 ? 0.4 : 1, b: bag(tokens(`${t} ${c.g ?? ''} ${con.map(label).join(' ')}`)), v: v && v.length ? v : null, vn: v && v.length ? len(v) : 0 });
   }
   // door7's full(): how many sentences hold each word of four letters or more (sentence and idea names, as written)
   const words = new Map();
@@ -280,8 +280,6 @@ export function spellOut(door, q) {
 
 /** board_search's short form shows this many sentences; graph_query's full answer shows `sentences` (30). */
 export const SHORT_SENTENCES = 20;
-/** The best this-many matches each bring the stored sentence before and after them (#2581 rehearsal: 605 and 606). */
-export const NEIGHBOURS_OF = 3;
 export const FULL_ANSWER = 'These are the closest sentences only. graph_query with the same words gives the full answer: up to 30 '
   + 'sentences, each idea\'s definition and the ideas it links to.';
 export const SHORT_MEANS = 'Sentences from the knowledge graph, closest first, grouped by the document they were read in (source); '
@@ -289,34 +287,10 @@ export const SHORT_MEANS = 'Sentences from the knowledge graph, closest first, g
   + 'idea names what it is about, claim the claim behind it, status who stands behind it. Names in also_near can be asked '
   + 'about next. These are claims a model extracted, not facts a person confirmed.';
 
-/**
- * The ranked sentences, with the stored sentence before and after each of the first `k` placed right after it: the one
- * in the same passage or the passage before, and the one in the same passage or the passage after, same document only.
- * Within one passage stored sentences have no known order, so the better-ranked one is taken.
- */
-function withNeighbours(door, base, k) {
-  const pos = new Map(base.map((i, r) => [i, r]));
-  const rank = (i) => pos.get(i) ?? Infinity;
-  const out = []; const seen = new Set();
-  const add = (i) => { const x = door.facts[i].x; if (seen.has(x)) return; seen.add(x); out.push(i); };
-  base.forEach((i, r) => {
-    add(i);
-    if (r >= k) return;
-    const f = door.facts[i];
-    if (f.bn === null) return;
-    const near = (door.bySrc.get(f.src) ?? []).filter((j) => j !== i && door.facts[j].bn !== null && Math.abs(door.facts[j].bn - f.bn) <= 1 && door.facts[j].x !== f.x);
-    const best = (side) => near.filter(side).sort((a, b) => Math.abs(door.facts[a].bn - f.bn) - Math.abs(door.facts[b].bn - f.bn) || rank(a) - rank(b) || a - b)[0];
-    const before = best((j) => door.facts[j].bn <= f.bn);
-    const after = best((j) => door.facts[j].bn >= f.bn && j !== before);
-    for (const j of [before, after]) if (j !== undefined) add(j);
-  });
-  return out;
-}
-
 /** A question longer than this is cut to its head before anything reads it: spell-out and ranking scale with its words. */
 export const MAX_QUESTION_CHARS = 2000;
 
-export function askDoor(door, { q: given, qv = null, meaningUnavailable = null, short = false, sentences = 30, more = 10, neighboursOf = NEIGHBOURS_OF }) {
+export function askDoor(door, { q: given, qv = null, meaningUnavailable = null, short = false, sentences = 30, more = 10 }) {
   const full = String(given ?? '');
   const asked = full.slice(0, MAX_QUESTION_CHARS);   // #2586 audit: 60 KB of words held the event loop 2.1 s
   const { q, did } = spellOut(door, asked);
@@ -334,8 +308,7 @@ export function askDoor(door, { q: given, qv = null, meaningUnavailable = null, 
   const Q = new Set(tokens(q));
   const entries = new Map();   // "idea\nsource" → { c, src, xs }
   // without a question vector only sentences sharing a word are shown: a ranking of nothing is not an answer
-  const base = nothingClose ? [] : (qv ? order : order.filter((i) => bm25(Q, door.facts[i], door.df, door.facts.length, door.avg) > 0));
-  const relevant = withNeighbours(door, base, neighboursOf).slice(0, short ? SHORT_SENTENCES : sentences);
+  const relevant = nothingClose ? [] : (qv ? order : order.filter((i) => bm25(Q, door.facts[i], door.df, door.facts.length, door.avg) > 0)).slice(0, short ? SHORT_SENTENCES : sentences);
   for (const i of relevant) {
     const f = door.facts[i]; const c = pick(f); const key = `${c}\n${f.src}`;
     if (!entries.has(key)) entries.set(key, { c, src: f.src, xs: [], cl: [] });
@@ -427,15 +400,13 @@ export function doorTitlesQuery(sources) {
 const val = (r, k) => (r?.[k] && typeof r[k].value === 'string' ? r[k].value : null);
 /** The source a claim was read in: its block's IRI minus `/block/N`. */
 export const sourceOfBlock = (blk) => (blk ? String(blk).replace(/\/block\/[^/]+$/, '') : null);
-/** The passage's number within its source, from `…/block/N`; null when there is none. */
-const blockNumber = (blk) => { const m = /\/block\/(\d+)$/.exec(String(blk ?? '')); return m ? Number(m[1]) : null; };
 /** Rows of doorClaimsQuery → the claim rows buildDoor reads. One row per claim IRI. */
 export function doorClaimsOfRows(rows) {
   const out = new Map();
   for (const r of rows || []) {
     const a = val(r, 'a'); const s = val(r, 's'); const p = val(r, 'p');
     if (!a || !s || !p || out.has(a)) continue;
-    out.set(a, { a, s, p, o: val(r, 'o'), src: sourceOfBlock(val(r, 'blk')), x: val(r, 'x'), g: val(r, 'g'), st: val(r, 'st'), der: val(r, 'der'), bn: blockNumber(val(r, 'blk')) });
+    out.set(a, { a, s, p, o: val(r, 'o'), src: sourceOfBlock(val(r, 'blk')), x: val(r, 'x'), g: val(r, 'g'), st: val(r, 'st'), der: val(r, 'der') });
   }
   return [...out.values()];
 }
