@@ -192,6 +192,22 @@
           "at": "2026-12-22T23:19:51.005Z"
         }
       }
+    },
+    {
+      "file": "tests/page-output-2529.test.mjs",
+      "rows": [
+        "#2529 P3 with no escaping at all, the policy alone stops an injected <img onerror>"
+      ],
+      "cards": {
+        "#2529 P3 with no escaping at all, the policy alone stops an injected <img onerror>": 2529
+      },
+      "proven": {
+        "#2529 P3 with no escaping at all, the policy alone stops an injected <img onerror>": {
+          "red": "850ea3902a72efbdbad1582a0c3723e2d7a9e378",
+          "green": "d4f8d07601b5d63d51b04dd96f7c2ba852654abf",
+          "at": "2026-12-23T05:18:42.268Z"
+        }
+      }
     }
   ]
 }
