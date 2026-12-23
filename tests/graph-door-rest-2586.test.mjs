@@ -92,7 +92,8 @@ test('W4 /api/search carries the graph beside the cards; graph:false leaves it o
   const s = await post('/api/search', { q: 'who can cancel a sprint', by: 'seat-a' });
   assert.equal(s.status, 200);
   assert.ok(Array.isArray(s.json.results) || s.json.available === false, 'the card answer is unchanged in shape');
-  assert.equal(s.json.graph?.ideas?.[0]?.idea, 'sprint cancellation', JSON.stringify(s.json.graph));
+  assert.equal(s.json.graph?.by_document?.[0]?.sentences?.[0]?.idea, 'sprint cancellation', JSON.stringify(s.json.graph));
+  assert.match(s.json.graph.full_answer, /graph_query/);
   const off = await post('/api/search', { q: 'who can cancel a sprint', by: 'seat-a', graph: false });
   assert.equal('graph' in off.json, false);
   assert.equal((await post('/api/door', { by: 'seat-a' })).status, 400);
