@@ -33,7 +33,7 @@
  *
  * Source: a plain text file (blocks are lines; passage = <sourceIri>/block/<n>) or JSON
  * {iri,text}, {iri,blocks:[...]} or {passages:[{iri,text}]}. Without an explicit --source-iri a text
- * source's IRI is https://scrumboard.local/entity/source/<sha256(text)>.
+ * source's IRI is https://scrumboard.local/source/<sha256(text)>.
  */
 import fs from 'node:fs';
 import path from 'node:path';

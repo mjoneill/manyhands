@@ -79,6 +79,7 @@
   "tests/export-graph-kinds-1825.test.mjs",
   "tests/false-zero-2577.test.mjs",
   "tests/graph-door-rest-2586.test.mjs",
+  "tests/graph-door-integrated-2589.test.mjs",
   "tests/feed-cursor-advance-1607.test.mjs",
   "tests/feed-cursor-visibility-1607.test.mjs",
   "tests/fresh-graph-seed-1679.test.mjs",

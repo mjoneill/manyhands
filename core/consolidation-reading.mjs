@@ -1,10 +1,10 @@
 /**
- * #2589 slice 2 — a SYNTHETIC-READING writer for the concept pass's statement and everydayName assertions.
+ * #2589 slice 2 — the reading writer for the concept pass's statement and everydayName assertions.
  *
  * One command takes a process reading (what concepts a document teaches, the sentences that say
  * it, and the everyday words people use for those concepts) and the source document those
- * sentences must be found in. It never calls a model and never reads a real private document:
- * callers hand it files. Reading JSON is ONLY the process format:
+ * sentences must be found in. It never calls a model. It reads only the files it is given, which may
+ * be real documents. Reading JSON is ONLY the process format:
  *   { "concepts": [{ "name": "...", "says": ["..."], "also": ["..."] }], "links": [...] }
  * All links are skipped (never written as graph links) but counted, with the `by: us` count
  * reported separately.
@@ -164,7 +164,7 @@ export function normalizeReading(input) {
   };
 }
 
-/** Deterministic source document IRI from its text, matching ingestSource's entity/source/<sha256> shape. */
+/** Deterministic source document IRI from its text, https://scrumboard.local/source/<sha256(text)>. */
 export const sourceIriForText = (text) => `${ENTITY}source/${sha256(text)}`;
 
 function checkSourceIri(v, what = 'source IRI') {
