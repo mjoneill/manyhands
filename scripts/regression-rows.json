@@ -208,6 +208,22 @@
           "at": "2026-12-23T05:18:42.268Z"
         }
       }
+    },
+    {
+      "file": "tests/recall-index-2584.test.mjs",
+      "rows": [
+        "#2584 I1 the index is read in pieces: whole-file reads refused, a new engine still loads every row"
+      ],
+      "cards": {
+        "#2584 I1 the index is read in pieces: whole-file reads refused, a new engine still loads every row": 2584
+      },
+      "proven": {
+        "#2584 I1 the index is read in pieces: whole-file reads refused, a new engine still loads every row": {
+          "red": "6462393ab68cbfaab6adc4ac242d8aa30453c088",
+          "green": "16659eef5fd3bd03c6d08d8666e3997950a625e1",
+          "at": "2026-12-23T07:11:50.109Z"
+        }
+      }
     }
   ]
 }
