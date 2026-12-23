@@ -194,14 +194,36 @@ export function withSnapshotShapes(registry = [], snapshot = null, { includeUnre
 // property paths, and reports only mismatches the profile can prove. A pattern
 // it cannot parse is skipped, never guessed at.
 
-const _TOK = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|<[^>]*>|[?$][A-Za-z_]\w*|[A-Za-z][\w-]*:[A-Za-z0-9_-]+|[{}.;,()\[\]]|\^\^|[A-Za-z_]\w*|\d+(?:\.\d+)?/g;
+const _TOK = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|<[^>]*>|[?$][A-Za-z_]\w*|[A-Za-z][\w-]*:[A-Za-z0-9_-]+|[{}.;,()\[\]]|\^\^|[A-Za-z_]\w*|\d+(?:\.\d+)?|[\^*+?/|!]/g;
+// #2577 review — property-path operators are tokens, never silently dropped: dropped, `^p` read as `p` and the subject
+// and object swapped meaning. `^p` and `p+` are folded into one predicate token below; any other operator leaves a
+// token no pattern accepts, so the chunk is skipped rather than guessed at.
+const _PRED_RE = /^[A-Za-z][\w-]*:[A-Za-z0-9_-]+$|^<[^>]*>$/;
 
 function _tokens(s) {
   _TOK.lastIndex = 0;
   const out = [];
   let m;
   while ((m = _TOK.exec(s))) out.push(m[0]);
-  return out;
+  const merged = [];
+  for (let i = 0; i < out.length; i++) {
+    let t = out[i];
+    if (t === '^' && _PRED_RE.test(out[i + 1] ?? '')) { t = `^${out[i + 1]}`; i++; }
+    if (_PRED_RE.test(t.replace(/^\^/, '')) && out[i + 1] === '+') { t = `${t}+`; i++; }
+    merged.push(t);
+  }
+  return merged;
+}
+
+/** A predicate token as written (`^p`, `p+`, `p`) → the triple it stands for, read in the forward direction. */
+function _triple(s, p, o) {
+  if (p === 'a') return { s, p, o };
+  const inverse = p.startsWith('^');
+  const plus = p.endsWith('+');
+  const name = p.slice(inverse ? 1 : 0, plus ? -1 : undefined);
+  const t = inverse ? { s: o, p: name, o: s } : { s, p: name, o };
+  if (plus) t.path = 'oneOrMore';
+  return t;
 }
 
 function _matchingBrace(s, start) {
@@ -222,9 +244,13 @@ function _matchingBrace(s, start) {
 }
 
 const _SKIP_CHUNK = /^(FILTER|BIND|VALUES|MINUS|SERVICE|GRAPH|UNION|OPTIONAL)\b/i;
-const _SKIP_GROUP_BEFORE = /^(?:OPTIONAL|MINUS|FILTER\s+NOT\s+EXISTS|FILTER\s+EXISTS|NOT\s+EXISTS|EXISTS)\b/i;
+// #2577 review — read at the END of the text before the brace: `?c p ?o FILTER NOT EXISTS {`, `FILTER(NOT EXISTS {` and
+// `FILTER (!EXISTS {` all open a group that may legitimately match nothing, and none of them starts the chunk.
+const _SKIP_GROUP_BEFORE = /\b(?:OPTIONAL|MINUS|EXISTS)\s*$/i;
 const _SUBJECT_KINDS = { var: /^[?$]/, pref: /^[A-Za-z][\w-]*:[A-Za-z0-9_-]+$/, iri: /^<[^>]*>$/, lit: /^["']/ };
-const _OK_TOKEN = (t, pred = false) => (_SUBJECT_KINDS.var.test(t) || _SUBJECT_KINDS.pref.test(t) || _SUBJECT_KINDS.iri.test(t) || _SUBJECT_KINDS.lit.test(t) || /^\d+(?:\.\d+)?$/.test(t) || (pred && t === 'a'));
+const _OK_TOKEN = (t, pred = false) => (pred
+  ? (t === 'a' || _SUBJECT_KINDS.var.test(t) || _PRED_RE.test(t.replace(/^\^/, '').replace(/\+$/, '')))
+  : (_SUBJECT_KINDS.var.test(t) || _SUBJECT_KINDS.pref.test(t) || _SUBJECT_KINDS.iri.test(t) || _SUBJECT_KINDS.lit.test(t) || /^\d+(?:\.\d+)?$/.test(t)));
 
 function _splitTokens(tokens, sep) {
   const out = []; let cur = []; let depth = 0;
@@ -270,19 +296,19 @@ function _parseChunk(chunk, triples) {
         if (g.length !== 3) return;
         if (!_OK_TOKEN(g[0]) || !(g[1] === 'a' || _OK_TOKEN(g[1], true)) || !_OK_TOKEN(g[2])) return;
         subject = g[0]; pred = g[1];
-        triples.push({ s: subject, p: pred, o: g[2] });
+        triples.push(_triple(subject, pred, g[2]));
       } else if (gi === 0 && pi > 0) {
         if (g.length !== 1 || !_OK_TOKEN(g[0]) || !pred) return;
-        triples.push({ s: subject, p: pred, o: g[0] });
+        triples.push(_triple(subject, pred, g[0]));
       } else {
         if (pi === 0) {
           if (g.length !== 2) return;
           if (!_OK_TOKEN(g[0], true) || !_OK_TOKEN(g[1])) return;
           pred = g[0];
-          triples.push({ s: subject, p: pred, o: g[1] });
+          triples.push(_triple(subject, pred, g[1]));
         } else {
           if (g.length !== 1 || !_OK_TOKEN(g[0]) || !pred) return;
-          triples.push({ s: subject, p: pred, o: g[0] });
+          triples.push(_triple(subject, pred, g[0]));
         }
       }
     }
@@ -434,17 +460,25 @@ function _reifiedOnly(pred, reified) {
   return null;
 }
 
-function _claimsLine(t, hit) {
-  const subjectFilter = _SUBJECT_KINDS.var.test(t.s) ? '' : ` FILTER(SUBJECT(?t) = ${t.s})`;
-  const claims = hit.claims === 1 ? '1 claim holds it' : `${hit.claims} claims hold it`;
-  return `${t.p} is never stated as a plain triple: ${claims}, each inside an RDF 1.2 triple term on a scrum:Assertion `
-    + '(rdf:reifies), so this zero does not mean nothing is stored. Ask through the claim: '
-    + `\`SELECT ?s ?o WHERE { ?claim rdf:reifies ?t . FILTER(PREDICATE(?t) = ${t.p})${subjectFilter} `
-    + 'BIND(SUBJECT(?t) AS ?s) BIND(OBJECT(?t) AS ?o) }`. '
-    + 'Whether a claim exists for this subject was not checked; that query answers it.';
+function _claimsLine(t, hit, measuredAt) {
+  // the caller's own named nodes stay in the suggestion, at the end they were named in (after an inverse path is read
+  // forward, by _triple): dropping one sends the seat from one misleading answer to another
+  const subjectFilter = (_SUBJECT_KINDS.var.test(t.s) ? '' : ` FILTER(SUBJECT(?t) = ${t.s})`)
+    + (_SUBJECT_KINDS.var.test(t.o) ? '' : ` FILTER(OBJECT(?t) = ${t.o})`);
+  const claims = hit.claims === 1 ? '1 claim held it' : `${hit.claims} claims held it`;
+  // a count from a snapshot, not from now (review of 5d9b00a3): the line says when it was measured
+  const when = measuredAt ? `the predicate profile measured at ${measuredAt}` : 'the predicate profile (no measurement time recorded)';
+  return `${t.p}: ${when} found no plain triple stating it, while ${claims}, each inside an RDF 1.2 triple term on a `
+    + 'scrum:Assertion (rdf:reifies), so this zero does not mean nothing is stored. Ask through the claim: '
+    + `\`SELECT ?claim ?status ?s ?o WHERE { ?claim rdf:reifies ?t . FILTER(PREDICATE(?t) = ${t.p})${subjectFilter} `
+    + 'OPTIONAL { ?claim scrum:status ?status } BIND(SUBJECT(?t) AS ?s) BIND(OBJECT(?t) AS ?o) }`. '
+    + (t.path === 'oneOrMore' ? 'It follows one step only, not the whole path. ' : '')
+    + 'What comes back are claims, not confirmed facts: scrum:status says who stands behind each one '
+    + '(machine-consolidated means a model wrote it and no person has confirmed it). '
+    + 'Whether a claim exists for these nodes was not checked; that query answers it.';
 }
 
-function _explainBranch(triples, prof, reified) {
+function _explainBranch(triples, prof, reified, measuredAt) {
   const classesByVar = new Map();
   for (const t of triples) {
     if ((t.p === 'a' || t.p === 'rdf:type') && _SUBJECT_KINDS.var.test(t.s) && _SUBJECT_KINDS.pref.test(t.o)) {
@@ -459,7 +493,7 @@ function _explainBranch(triples, prof, reified) {
   for (const t of triples) {
     if (t.p === 'a' || t.p === 'rdf:type') continue;
     const hit = _reifiedOnly(t.p, reified);
-    if (hit) { add(_claimsLine(t, hit)); continue; }
+    if (hit) { add(_claimsLine(t, hit, measuredAt)); continue; }
     const classes = prof[t.p];
     if (!classes) continue;
     const declared = classesByVar.get(t.s) ?? null;
@@ -503,7 +537,7 @@ export function explainZero(sparql, snapshot) {
   if (!branches.length) return null;
   const out = []; const seen = new Set();
   for (const triples of branches) {
-    const lines = _explainBranch(triples, prof, snapshot.reifiedPredicates);
+    const lines = _explainBranch(triples, prof, snapshot.reifiedPredicates, snapshot.measuredAt);
     if (!lines.length) return null;
     for (const line of lines) if (!seen.has(line)) { seen.add(line); out.push(line); }
   }
