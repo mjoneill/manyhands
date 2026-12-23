@@ -24,11 +24,14 @@
  * consolidation run used many sources and its definitions belong to the one each was read in; (b) vectors are compared by
  * cosine at whatever dimension the recall index holds (the hillclimb cut them to 384).
  */
+import { decodeWebCodes } from './web-codes.mjs';   // #2604
+export { decodeWebCodes };
 
 const SKOS = 'http://www.w3.org/2004/02/skos/core#';
 const CONCEPT = 'https://scrumboard.local/concept/';
 const RELATED = 'https://scrumboard.local/ns#relatedTo';
 const DEAD = new Set(['withdrawn', 'rejected', 'superseded']);
+
 /** #2600 — the predicate of an everyday question about one sentence claim (core/question-reading.mjs). */
 export const ANSWERS_QUESTION = 'https://scrumboard.local/ns#answersQuestion';
 /** #2600 — a question's vector is the first QUESTION_DIMS numbers of the embedder's vector, and so is the asker's. */
@@ -139,8 +142,8 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     const src = c.src ?? null;
     const p = String(c.p ?? '');
     const objConcept = isConcept(c.o);
-    if (p === `${SKOS}definition` && !objConcept) idea(c.s).defs.push([String(c.o), src]);
-    else if (p === `${SKOS}scopeNote` && !objConcept) idea(c.s).notes.push([String(c.o), src]);
+    if (p === `${SKOS}definition` && !objConcept) idea(c.s).defs.push([decodeWebCodes(c.o), src]);   // #2604 shown decoded
+    else if (p === `${SKOS}scopeNote` && !objConcept) idea(c.s).notes.push([decodeWebCodes(c.o), src]);
     else if (p === `${SKOS}broader` && objConcept) { link(idea(c.s).up, c.o, src); link(idea(c.o).down, c.s, src); }
     else if (p === `${SKOS}exactMatch` && objConcept) { link(idea(c.s).same, c.o, src); link(idea(c.o).same, c.s, src); }
     else if (objConcept) { link(idea(c.s).related, c.o, src); link(idea(c.o).related, c.s, src); }
@@ -159,7 +162,8 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     // a statement (#2589): the stored sentence is shown and matched; its anchor text is the document's raw span behind it,
     // which the writer holds to the same words in the same order (it may break lines or words where the page did)
     const said = p === `${SKOS}note` && !objConcept ? String(c.o ?? '').trim() : '';
-    const t = said || x;
+    // #2604 — shown and matched decoded; `span` keeps the raw text the saved page holds
+    const t = decodeWebCodes(said || x);
     const con = [c.s, ...(objConcept ? [c.o] : [])];
     const v = vectorOf(c.a);
     facts.push({ a: c.a, x: t, stmt: !!said, span: x, gist: c.g ?? null, st: c.st ?? null, src, con, short: t.split(/\s+/).length < 6 ? 0.4 : 1, b: bag(tokens(`${t} ${c.g ?? ''} ${con.map(label).join(' ')}`)), v: v && v.length ? v : null, vn: v && v.length ? len(v) : 0 });

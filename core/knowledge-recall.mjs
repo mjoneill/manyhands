@@ -26,6 +26,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { quoteOf } from './knowledge-delivery.mjs';
 import { isRunId } from './knowledge-reading.mjs';
 import { LOGBORN_TERMS as TM } from './graph-compiler.mjs';
+import { decodeWebCodes } from './web-codes.mjs';
 
 export const RECALL_CONFIG_FILE = fileURLToPath(new URL('../knowledge-recall.json', import.meta.url));
 
@@ -75,8 +76,11 @@ export const TEXT_SHAPE = 'gist, else anchorText';
 const MAX_TEXT_CHARS = 6000;   // the search index's measured cap: a longer text is embedded from its head
 const lit = (r, k) => (r[k] && typeof r[k].value === 'string' ? r[k].value : null);
 
-/** The text a claim is embedded by: the model's one-line gist (measured to separate), else the verbatim quote. */
-export const claimText = (c) => ((c.gist && c.gist.trim()) ? c.gist.trim() : String(c.quote ?? '').trim()).slice(0, MAX_TEXT_CHARS);
+/**
+ * The text a claim is embedded by: the model's one-line gist (measured to separate), else the verbatim quote. #2604 — with
+ * web codes decoded, so a quote saved with "&#x27;" is embedded as the words it says; only those claims' hashes move.
+ */
+export const claimText = (c) => decodeWebCodes((c.gist && c.gist.trim()) ? c.gist.trim() : String(c.quote ?? '').trim()).slice(0, MAX_TEXT_CHARS);
 export const textHash = (t) => crypto.createHash('sha256').update(String(t), 'utf8').digest('hex');
 
 /** Rows of recallClaimsQuery → one claim per IRI. A claim with neither gist nor quote has nothing to match and is left out. */
