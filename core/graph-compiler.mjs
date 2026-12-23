@@ -801,12 +801,16 @@ function canonRefusal(r, opId) {
 
 // #2278 — the concept pass writes ONLY these SKOS terms, each from one assertion type: a relation is broader/narrower/
 // exactMatch to a concept IRI, an alias is exactMatch to its canonical concept, and a definition or scope note is a literal.
+// #2589 — a statement is skos:note with the passage and verbatim span it rests on; an everydayName is skos:altLabel with
+// no passage/span but a mandatory source (prov:wasDerivedFrom). Each literal predicate belongs to exactly ONE type, so a
+// withdrawal can recover the kind from its quoted triple without ambiguity.
 const SKOS_NS = 'http://www.w3.org/2004/02/skos/core#';
 const CONSOLIDATION_PREDICATES = Object.freeze({
   relation: [`${SKOS_NS}broader`, `${SKOS_NS}narrower`, `${SKOS_NS}exactMatch`], alias: [`${SKOS_NS}exactMatch`],
   definition: [`${SKOS_NS}definition`], scopeNote: [`${SKOS_NS}scopeNote`],
+  statement: [`${SKOS_NS}note`], everydayName: [`${SKOS_NS}altLabel`],
 });
-const CONSOLIDATION_LITERAL = new Set(['definition', 'scopeNote']);
+const CONSOLIDATION_LITERAL = new Set(['definition', 'scopeNote', 'statement', 'everydayName']);
 function canonConsolidation(i) {
   const run = checkIri(i.run, 'run');
   const quoted = (t, type, what) => {
@@ -833,12 +837,21 @@ function canonConsolidation(i) {
     return { run, direction: i.direction, assertions, at: rStr(i.at, 'at') };
   }
   const assertions = rList(i.assertions, 'assertions', (a, k) => {
-    const x = obj(a, ['iri', 'type', 'triple', 'passage', 'span'], k);
+    const x = obj(a, ['iri', 'type', 'triple', 'passage', 'span', 'source'], k);
     const type = rStr(x.type, `${k}.type`);
     if (!CONSOLIDATION_PREDICATES[type]) fail(`${k}.type must be one of ${Object.keys(CONSOLIDATION_PREDICATES).join(', ')}`);
     const passage = rOptIri(x.passage, `${k}.passage`); const span = rOpt(x.span, `${k}.span`);
-    if (type !== 'alias' && (passage == null || span == null)) fail(`${k}: a ${type} carries the passage and the verbatim span it rests on`);
-    return { iri: checkIri(x.iri, `${k}.iri`), type, triple: quoted(x.triple, type, `${k}.triple`), passage, span };
+    const source = rOptIri(x.source, `${k}.source`);
+    if (type === 'everydayName') {
+      if (source == null) fail(`${k}: an everydayName carries its source (prov:wasDerivedFrom)`);
+      if (passage != null || span != null) fail(`${k}: an everydayName carries no passage and no span`);
+    } else {
+      if (source != null) fail(`${k}: only an everydayName carries a source`);
+      if (type !== 'alias' && (passage == null || span == null)) fail(`${k}: a ${type} carries the passage and the verbatim span it rests on`);
+      if (type === 'statement' && span != null && !span.trim()) fail(`${k}: a statement carries a non-empty verbatim span`);
+    }
+    return { iri: checkIri(x.iri, `${k}.iri`), type, triple: quoted(x.triple, type, `${k}.triple`), passage, span,
+      ...(source == null ? {} : { source }) };
   });
   if (!assertions.length) fail('a consolidation.publish carries at least one assertion');
   const rp = obj(i.report, ['iri', 'published', 'at'], 'report');
@@ -1467,6 +1480,8 @@ function planRecord(c) {
       add(a.iri, TM.type, I(TM.Assertion)); add(a.iri, TM.reifies, quote(a.triple));
       add(a.iri, TM.assertionType, L(a.type)); add(a.iri, TM.status, L('machine-consolidated')); add(a.iri, TM.assertedBy, I(c.actor));
       add(a.iri, TM.expressedIn, a.passage && I(a.passage)); add(a.iri, TM.anchorText, a.span == null ? null : L(a.span));
+      // #2589 — an everydayName carries only its source, on prov:wasDerivedFrom, never expressedIn or anchorText
+      add(a.iri, TM.wasDerivedFrom, a.source == null ? null : I(a.source));
       add(a.iri, TM.ofRun, I(R.run)); add(a.iri, TM.dateCreated, L(R.report.at)); add(a.iri, TM.recordedBy, ref(c.opId));
     }
     fresh.push(R.report.iri);
