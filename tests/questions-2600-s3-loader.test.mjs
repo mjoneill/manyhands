@@ -149,6 +149,36 @@ test('P4 real executor: dry run writes nothing; --write loads each document fini
   assert.equal(swapped.out.documents.find((d) => d.source === srcD).outcome, 'APPLIED');
 });
 
+test('P6 --source keeps the load to one document, so a sentence quoted from a loaded document does not block it', { skip: SKIP }, async () => {
+  const add = async (lines) => {
+    const source = lines.join('\n');
+    const sp = prepareConsolidation({ reading: { concepts: [{ name: `c-${crypto.randomUUID().slice(0, 6)}`, says: lines }] }, source, run: `${E}run/${crypto.randomUUID()}`, actor: ACTOR, at: AT });
+    assert.equal((await applyConsolidation({ client, prepared: sp, at: AT })).ok, true);
+    return sourceIriForText(source);
+  };
+  const srcF = await add(['Foxtrot one is its own.', 'A shared golf line is here.']);
+  const insF = write('inF.json', [{ i: 'f-1', s: 'Foxtrot one is its own.' }, { i: 'f-2', s: 'A shared golf line is here.' }]);
+  const outF = write('outF.json', [{ i: 'f-1', q: ['What is foxtrot?'] }, { i: 'f-2', q: ['What is shared?'] }]);
+  const f = await cli(['--sentences', insF, '--questions', outF, '--actor', ACTOR, '--at', AT, '--write', '--source', srcF]);
+  assert.equal(f.code, 0, JSON.stringify(f.out ?? f.err));
+  // a new document quotes one of F's sentences
+  const srcG = await add(['Golf two belongs to golf.', 'A shared golf line is here.']);
+  const insG = write('inG.json', [{ i: 'g-1', s: 'Golf two belongs to golf.' }, { i: 'g-2', s: 'A shared golf line is here.' }]);
+  const outG = write('outG.json', [{ i: 'g-1', q: ['What is golf two?'] }, { i: 'g-2', q: ['Which line is shared by golf?'] }]);
+  const all = await cli(['--sentences', insG, '--questions', outG, '--actor', ACTOR, '--at', AT, '--write']);
+  assert.equal(all.code, 1, 'without --source the plan reaches F, which is loaded, so everything is refused');
+  assert.equal(all.out.documents.find((d) => d.source === srcF).status, 'other-load');
+  const n0 = await nAssertions();
+  const g = await cli(['--sentences', insG, '--questions', outG, '--actor', ACTOR, '--at', AT, '--write', '--source', srcG.slice(`${E}source/`.length, `${E}source/`.length + 12)]);
+  assert.equal(g.code, 0, JSON.stringify(g.out ?? g.err));
+  assert.deepEqual(g.out.documents.map((d) => [d.source, d.outcome]), [[srcG, 'APPLIED']], 'only G, by the first characters of its id');
+  assert.equal(await nAssertions(), n0 + 2);
+  const none = await cli(['--sentences', insG, '--questions', outG, '--actor', ACTOR, '--source', 'ffffffffffffffffffff0000']);
+  assert.equal(none.code, 2); assert.match(none.err, /no document/);
+  const many = await cli(['--sentences', insG, '--questions', outG, '--actor', ACTOR, '--source', `${E}source/`]);
+  assert.equal(many.code, 2); assert.match(many.err, /more than one document/);
+});
+
 test('P5 --write without --at is refused before anything is read', { skip: SKIP }, async () => {
   const r = await cli(['--sentences', '/nonexistent', '--questions', '/nonexistent', '--actor', ACTOR, '--write']);
   assert.equal(r.code, 2);

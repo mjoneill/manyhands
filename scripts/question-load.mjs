@@ -3,7 +3,7 @@
  * #2600 slice 3 — load everyday questions into the graph, one document at a time, each document one finished load.
  *
  *   node scripts/question-load.mjs --sentences <file|dir> --questions <file|dir> --actor <person IRI>
- *        [--at <ISO>] [--chunk N] [--write]
+ *        [--at <ISO>] [--chunk N] [--source <IRI or the first characters of its id>] [--write]
  *
  * Inputs are the question writer's files: sentences [{ "i": "<id>", "s": "<sentence>" }] and questions
  * [{ "i": "<id>", "q": ["…", …] }]. A directory means every *.json in it. Neither names a claim or a document, so each
@@ -18,6 +18,11 @@
  * Status, per document: new · loaded (this same input is already a finished load: nothing to write) · resume (this
  * same input was stopped part way: --write finishes it, with the same --at) · other-load (the document already has
  * questions from another input: refused; withdraw that load first) · nothing-to-write.
+ *
+ * --source keeps the plan to one document. Without it, a sentence that is in two documents loads into both, so a new
+ * document that quotes one sentence of a loaded document reaches that document too, which is other-load, and --write
+ * refuses everything. With it, matches in other documents are left out and listed under leftOut. It refuses a text
+ * that names no document read in, or more than one.
  *
  * To withdraw a load (to replace a document's questions, or to take them back): an other-load document's `undo` is the
  * command, with its run filled in. It is consolidation-reading's own undo, which withdraws every question of that run;
@@ -77,7 +82,19 @@ async function main() {
   const read = async (sparql, what) => { const r = await client.query(sparql); if (!r.ok) fail(`${what} could not be read: ${r.reason}`, 1); return r.rows; };
 
   const statements = statementsOfRows(await read(statementsQuery(), 'the statement claims'));
+  // --source keeps the load to one document: a sentence it shares with a loaded document then does not reach that one
+  const readInAll = [...new Set(statements.map((s) => s.source))].sort();
+  let only = null;
+  if (opt('--source')) {
+    const want = opt('--source');
+    const hits = readInAll.filter((src) => src.startsWith(want) || src.slice(src.lastIndexOf('/') + 1).startsWith(want));
+    if (!hits.length) fail(`--source ${want}: no document read in has that IRI or id`);
+    if (hits.length > 1) fail(`--source ${want}: more than one document starts that way (${hits.length}); give more of it`);
+    only = hits[0];
+  }
   let plan; try { plan = planQuestionLoads({ sentences, questions, statements }); } catch (e) { fail(e.message); }
+  const elsewhere = only ? plan.loads.filter((l) => l.source !== only).map((l) => ({ source: l.source, questions: l.questions.reduce((n, e) => n + e.ask.length, 0) })) : [];
+  if (only) plan = { ...plan, loads: plan.loads.filter((l) => l.source === only) };
   const live = new Map(); // source → Map run → live question claims
   for (const r of await read(questionLoadsLiveQuery(), 'the loaded questions')) {
     const src = r.src?.value; if (!src) continue;
@@ -104,13 +121,14 @@ async function main() {
       ...(others.length ? { otherRuns: others, undo: others.length === 1 ? undoCommand(others[0], actor) : others.map((r) => undoCommand(r, actor)) } : {}), prepared });
   }
   const loadedSources = new Set([...documents.map((d) => d.source), ...[...finished.values()].map((l) => l.src)]);
-  const readIn = [...new Set(statements.map((s) => s.source))];
+  const readIn = readInAll;
   const withoutQuestions = readIn.filter((s) => !loadedSources.has(s));
   const toIndex = documents.filter((d) => d.status === 'new' || d.status === 'resume').reduce((n, d) => n + d.questions, 0);
   const batches = Math.ceil(toIndex / DOOR_FILL_BATCH);
   const report = (extra) => ({
     ...extra,
     documents: documents.map(({ prepared, ...d }) => d),
+    ...(only ? { source: only, leftOut: elsewhere } : {}),
     unattached: plan.unattached,
     documentsWithoutQuestions: withoutQuestions,
     ...(withoutQuestions.length ? { notice: `${withoutQuestions.length} of ${readIn.length} documents read in would have no questions: the question list stays off until each has a finished load` } : {}),
