@@ -2327,6 +2327,9 @@ function questionVectors() {
       embed: (texts, o) => embedTexts(texts, o),
       model: () => SEARCH_EMBED_MODEL,
       max: 64,
+      // #2593 review: the shared request gets its own long bounded lifetime, never the first caller's budget; this
+      // matches embedTexts' 240 s default and its background request deadline (both overridable by env).
+      requestTimeoutMs: Math.max(SEARCH_EMBED_TIMEOUT_MS, SEARCH_EMBED_BACKGROUND_TIMEOUT_MS),
     });
   }
   return _questionVectors;

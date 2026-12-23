@@ -120,3 +120,190 @@ test('Q8 meaning available: read_first is the usual text, in both answer lengths
     assert.equal(r.read_first, READ_FIRST, `short=${short}`);
   }
 });
+
+// ── #2593 review — shared request lifetime, independent caller timeouts, model-change and clear guards ───────────────
+/** An injected embedder that really honors the timeout it is supplied (and can be made to fail). */
+function honoringEmbed({ delay = 0, fail = false } = {}) {
+  const calls = [];
+  const st = { fail };
+  const embed = (texts, { timeoutMs } = {}) => {
+    calls.push({ texts: texts.slice(), timeoutMs });
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      let work = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (work) clearTimeout(work);
+        fn(value);
+      };
+      if (Number.isFinite(timeoutMs)) {
+        timer = setTimeout(() => finish(reject, new Error(`injected embedder timed out after ${timeoutMs} ms`)), Math.max(1, timeoutMs));
+      }
+      work = setTimeout(() => {
+        if (st.fail) finish(reject, new Error('embedder answered 500'));
+        else finish(resolve, texts.map(vecOf));
+      }, delay);
+    });
+  };
+  return { embed, calls, st };
+}
+function deferredEmbed() {
+  const calls = [];
+  const embed = (texts, { timeoutMs } = {}) => new Promise((resolve, reject) => {
+    calls.push({ texts: texts.slice(), timeoutMs, resolve, reject });
+  });
+  return { embed, calls };
+}
+
+test('Q9 the shared request does not inherit the first short timeout; a slower caller succeeds', async () => {
+  const { embed, calls } = honoringEmbed({ delay: 120 });
+  const qv = createQuestionVectors({ embed, model: 'm1' });
+  const early = qv.get('what is scrum', { timeoutMs: 25 });
+  const patient = qv.get('what is scrum', { timeoutMs: 1000 });
+  await assert.rejects(early, /embedder timed out after 25 ms/);
+  const v = await patient;
+  assert.deepEqual([...v], [13, 1]);
+  assert.equal(calls.length, 1, 'one shared embedder request');
+  assert.ok(Number.isFinite(calls[0].timeoutMs), 'the shared request has a finite bounded lifetime');
+  assert.ok(calls[0].timeoutMs >= 1000, `shared lifetime outlives the short caller: ${calls[0].timeoutMs}`);
+  assert.equal(qv.size(), 1);
+});
+
+test('Q10 opposite order: a patient caller starts the request and a later short caller times out without failing it', async () => {
+  const { embed, calls } = honoringEmbed({ delay: 120 });
+  const qv = createQuestionVectors({ embed, model: 'm1' });
+  const patient = qv.get('what is scrum', { timeoutMs: 1000 });
+  const early = qv.get('what is scrum', { timeoutMs: 25 });
+  await assert.rejects(early, /embedder timed out after 25 ms/);
+  const v = await patient;
+  assert.deepEqual([...v], [13, 1]);
+  assert.equal(calls.length, 1);
+  assert.ok(Number.isFinite(calls[0].timeoutMs) && calls[0].timeoutMs >= 1000);
+  assert.equal(qv.size(), 1);
+});
+
+test('Q11 a shared request that fails after one caller timed out is cleaned up; the next ask retries', async () => {
+  const { embed, calls, st } = honoringEmbed({ delay: 80, fail: true });
+  const qv = createQuestionVectors({ embed, model: 'm1' });
+  const early = qv.get('what is scrum', { timeoutMs: 20 });
+  const patient = qv.get('what is scrum', { timeoutMs: 1000 });
+  await assert.rejects(early, /embedder timed out after 20 ms/);
+  await assert.rejects(patient, /embedder answered 500/);
+  assert.equal(calls.length, 1);
+  assert.equal(qv.size(), 0, 'a failed embedding is never kept');
+  st.fail = false;
+  const v = await qv.get('what is scrum', { timeoutMs: 1000 });
+  assert.deepEqual([...v], [13, 1]);
+  assert.equal(calls.length, 2, 'the failed request was cleaned up and the next ask called again');
+  assert.equal(qv.size(), 1);
+});
+
+test('Q12 an abandoned request (every caller timed out) is detached and its late vector is not stored', async () => {
+  const calls = [];
+  let releaseOld;
+  const embed = (texts) => {
+    calls.push(texts.slice());
+    if (calls.length === 1) return new Promise((resolve) => { releaseOld = () => resolve(texts.map(vecOf)); });
+    return Promise.resolve(texts.map(vecOf));
+  };
+  const qv = createQuestionVectors({ embed, model: 'm1' });
+  await assert.rejects(qv.get('what is scrum', { timeoutMs: 20 }), /embedder timed out after 20 ms/);
+  assert.equal(calls.length, 1);
+  releaseOld();
+  await sleep(0);
+  assert.equal(qv.size(), 0, 'the late vector of an abandoned request is not kept');
+  const v = await qv.get('what is scrum', { timeoutMs: 1000 });
+  assert.deepEqual([...v], [13, 1]);
+  assert.equal(calls.length, 2);
+  assert.equal(qv.size(), 1);
+});
+
+test('Q13 an old model in-flight vector is not stored after a model change, even when the new request finishes first', async () => {
+  let model = 'm1';
+  const { embed, calls } = deferredEmbed();
+  const qv = createQuestionVectors({ embed, model: () => model });
+  const oldP = qv.get('what is scrum', { timeoutMs: 1000 });
+  await sleep(0);
+  assert.equal(calls.length, 1);
+  model = 'm2';
+  const newP = qv.get('what is scrum', { timeoutMs: 1000 });
+  await sleep(0);
+  assert.equal(calls.length, 2, 'a changed model starts a fresh request');
+  calls[1].resolve([[2, 0]]);   // the new model answers first
+  assert.deepEqual([...(await newP)], [2, 0]);
+  assert.equal(qv.size(), 1);
+  calls[0].resolve([[1, 0]]);   // the old model answers later (out of order)
+  assert.deepEqual([...(await oldP)], [1, 0]);
+  await sleep(0);
+  assert.equal(qv.size(), 1);
+  const again = await qv.get('what is scrum', { timeoutMs: 1000 });
+  assert.deepEqual([...again], [2, 0], 'the store still holds the new model vector');
+  assert.equal(calls.length, 2, 'the stored new model vector answers without another embedder call');
+});
+
+test('Q14 an old model vector is not stored while the new model request is still pending', async () => {
+  let model = 'm1';
+  const { embed, calls } = deferredEmbed();
+  const qv = createQuestionVectors({ embed, model: () => model });
+  const oldP = qv.get('what is scrum', { timeoutMs: 1000 });
+  await sleep(0);
+  model = 'm2';
+  const newP = qv.get('what is scrum', { timeoutMs: 1000 });
+  await sleep(0);
+  assert.equal(calls.length, 2);
+  calls[0].resolve([[1, 0]]);   // old model finishes first
+  await oldP;
+  await sleep(0);
+  assert.equal(qv.size(), 0, 'the old model vector was not stored under the new model');
+  calls[1].resolve([[2, 0]]);
+  assert.deepEqual([...(await newP)], [2, 0]);
+  const again = await qv.get('what is scrum', { timeoutMs: 1000 });
+  assert.deepEqual([...again], [2, 0]);
+  assert.equal(calls.length, 2);
+});
+
+test('Q15 explicit clear empties the cache and invalidates an in-flight request', async () => {
+  let calls = 0;
+  let releaseFirst;
+  const embed = (texts) => {
+    calls++;
+    if (calls === 1) return new Promise((resolve) => { releaseFirst = () => resolve(texts.map(() => [1, 0])); });
+    return Promise.resolve(texts.map(() => [2, 0]));
+  };
+  const qv = createQuestionVectors({ embed, model: 'm1' });
+  const pending = qv.get('what is scrum', { timeoutMs: 1000 });
+  await sleep(0);
+  assert.equal(calls, 1);
+  qv.clear();
+  releaseFirst();
+  assert.deepEqual([...(await pending)], [1, 0]);
+  await sleep(0);
+  assert.equal(qv.size(), 0, 'a result in flight at clear time is not stored');
+  const fresh = await qv.get('what is scrum', { timeoutMs: 1000 });
+  assert.deepEqual([...fresh], [2, 0]);
+  assert.equal(calls, 2);
+  assert.equal(qv.size(), 1);
+  qv.clear();
+  assert.equal(qv.size(), 0, 'clear empties stored vectors');
+  const again = await qv.get('what is scrum', { timeoutMs: 1000 });
+  assert.deepEqual([...again], [2, 0]);
+  assert.equal(calls, 3, 'after clear the question is embedded again');
+});
+
+test('Q16 a caller timing out on a request that never settles does not leak the in-flight slot', async () => {
+  let calls = 0;
+  const embed = (texts) => {
+    calls++;
+    if (calls === 1) return new Promise(() => {});   // first request never settles
+    return Promise.resolve(texts.map(vecOf));
+  };
+  const qv = createQuestionVectors({ embed, model: 'm1' });
+  await assert.rejects(qv.get('what is scrum', { timeoutMs: 20 }), /embedder timed out after 20 ms/);
+  const v = await qv.get('what is scrum', { timeoutMs: 1000 });
+  assert.deepEqual([...v], [13, 1]);
+  assert.equal(calls, 2, 'the abandoned request did not hold the slot; the next ask started a fresh request');
+  assert.equal(qv.size(), 1);
+});
