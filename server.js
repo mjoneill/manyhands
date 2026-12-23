@@ -96,6 +96,7 @@ import { deliveryQuery, linksOfDeliveryRows, selectDeliverySet, firstShowings, d
 import * as READING from './core/knowledge-reading.mjs';   // #1894
 import * as GRAPH_DOOR from './core/graph-door.mjs';   // #2586
 import { createDoorService } from './core/graph-door-service.mjs';   // #2586
+import { createQuestionVectors } from './core/question-vectors.mjs';   // #2593 — one question, one embedding
 import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferProjection, createRecallHook, publicItem as recallPublicItem, RECALL_COUNTS_MEANS,
   POST_IRI as RECALL_POST_IRI, offerIri as recallOfferIri, offerIntention as recallOfferIntention, openIntention as recallOpenIntention, readIntention as recallReadIntention,
   offersQuery as recallOffersQuery, offersOfRows, RECALL_TERMS } from './core/knowledge-recall.mjs';   // #1689
@@ -1818,7 +1819,7 @@ async function embedTexts(texts, { timeoutMs = SEARCH_EMBED_TIMEOUT_MS, refresh 
           await new Promise((r) => setImmediate(r));
         }
         const next = refresh ? refresh() : null;
-        if (Array.isArray(next)) batch = next;
+        if (Array.isArray(next)) { batch = next; if (!batch.length) return []; }   // #2593: nothing left to embed
         continue;   // a load has finished; the embedder is warm now — send this caller's own batch
       }
       // The leader's refusal was about its own texts (a 400 batch, say), not about ours: go round the loop with
@@ -2317,6 +2318,19 @@ function graphWatermark(projectedThrough) {
 // #1485 — the dense card ranking, shared by board_search and search_all. It
 // returns what the old handler computed inline; every early exit is an
 // `available:false` with its reason, exactly as board_search reported it.
+// #2593 — one question, one embedding. Bounded in-memory store of recent question vectors + single-flight for the
+// same question; shared by the card search and the door so one search embeds its question once, not twice at once.
+let _questionVectors = null;
+function questionVectors() {
+  if (!_questionVectors) {
+    _questionVectors = createQuestionVectors({
+      embed: (texts, o) => embedTexts(texts, o),
+      model: () => SEARCH_EMBED_MODEL,
+      max: 64,
+    });
+  }
+  return _questionVectors;
+}
 // #1810 R10 — the Sources the extraction service published, read from the executor, as search documents beside cards:
 // {id, title, description} is what planIndexUpdate ranks, plus kind and the shared url for the answer. Executor down or
 // unset ⇒ no sources and a note, never a failed search: cards still answer.
@@ -2375,24 +2389,31 @@ async function denseCardSearch(q, k, S, thresholds) {
       return { available: false, reason: e.message, ...thresholds, k };
     }
     let plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
-    // ONE embedder call: the query first, then this batch of changed cards.
-    let vectors;
+    // #2593 — the question goes through the shared store (one call for concurrent asks; a cached repeat costs nothing),
+    // then the changed cards as their own batch. A caller that waited on a cold load re-reads the index first, so it
+    // sends only what is still needed.
+    let qv;
     try {
-      vectors = await embedTexts([q, ...plan.toEmbed.map((t) => t.text)], {
-        // #2538: if this search waited on another caller's cold load, that caller has written the batch it
-        // embedded by the time we wake; re-read the index and plan again so we send only our own query.
-        refresh: () => {
-          try {
-            index = readSearchIndex(S);
-            plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
-            return [q, ...plan.toEmbed.map((t) => t.text)];
-          } catch { return null; }
-        },
-      });
+      qv = await questionVectors().get(q, { timeoutMs: SEARCH_EMBED_TIMEOUT_MS });
     } catch (e) {
       return { available: false, reason: `embedder unavailable — ${e.message}. Nothing was searched.`, ...thresholds, k };
     }
-    const [qv, ...cardVecs] = vectors;
+    const replan = () => {
+      try {
+        index = readSearchIndex(S);
+        plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS });
+        return plan.toEmbed.map((t) => t.text);
+      } catch { return null; }
+    };
+    let cardVecs = [];
+    const cardTexts = replan() ?? [];
+    if (cardTexts.length) {
+      try {
+        cardVecs = await embedTexts(cardTexts, { timeoutMs: SEARCH_EMBED_TIMEOUT_MS, refresh: replan });
+      } catch (e) {
+        return { available: false, reason: `embedder unavailable — ${e.message}. Nothing was searched.`, ...thresholds, k };
+      }
+    }
     const dims = qv.length;
     const generation = index.generation ?? { model: SEARCH_EMBED_MODEL, dims, textShape: S.TEXT_SHAPE, builtAt: new Date().toISOString() };
     if (generation.dims !== dims) {
@@ -8538,6 +8559,9 @@ function doorUnit() {
     // recall's vectors only when recall itself can run here; the door's own index fills the rest
     main: recallOffReason() ? null : recallUnit().engine,
     embed: embedOn ? (texts, o) => embedTexts(texts, o) : async () => { throw new Error('no embedder is configured on this server (SEARCH_EMBED_URL, SEARCH_EMBED_MODEL)'); },
+    // #2593 — the question's own vector comes from the shared store, so a board search's card half and door half share
+    // one embedder request for the same question (and a repeat is served from memory).
+    questionVector: embedOn ? (text, o) => questionVectors().get(text, o) : undefined,
     model: SEARCH_EMBED_MODEL || 'none', indexFile: DOOR_INDEX_FILE, maxEmbedChars: SEARCH_MAX_EMBED_CHARS,   // batches of 8, rested: the service's default
   });
   return _door;

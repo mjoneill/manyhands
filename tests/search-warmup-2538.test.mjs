@@ -140,7 +140,7 @@ test('T1 caller timeout on a cold load does not abort it; the next search uses t
     assert.equal(second.top.shortId, 1);
     assert.equal(emb.st.loads, 1, 'later search used the finished load; no restart');
     assert.equal(emb.st.cancelled, 0);
-    assert.equal(emb.st.calls, 2);
+    assert.equal(emb.st.calls, 3, 'the question again (its first attempt timed out), then the card batch');
   } finally { await srv.stop(); await emb.stop(); }
 });
 
@@ -166,7 +166,7 @@ test('T2 a burst of cold callers leaves at most one background load attempt', as
     assert.equal(later.available, true, JSON.stringify(later));
     assert.equal(later.top.shortId, 1);
     assert.equal(emb.st.loads, 1, 'no restarted load after the burst');
-    assert.equal(emb.st.calls, 2);
+    assert.equal(emb.st.calls, 3, 'the question, then the card batch');
   } finally { await srv.stop(); await emb.stop(); }
 });
 
@@ -238,9 +238,13 @@ test('T5 waiters with time left send their own private query after the leader wa
     assert.equal(a.top.shortId, 1, 'leader ranked with its own query vector');
     assert.equal(b.top.shortId, 3, 'waiter ranked with its own query vector, never the leader\'s');
     assert.equal(emb.st.loads, 1, 'one cold load');
-    assert.equal(emb.st.calls, 2, 'leader request, then the waiter\'s own request once warm');
-    assert.equal(emb.st.inputs[0].length, 5, 'leader request: query plus the four-card batch');
-    assert.deepEqual(emb.st.inputs[1], ['gate gate'], 'waiter sends only its own query, not the leader\'s text or vector');
+    // #2593: each search embeds its own question alone through the shared store (one request per question), then a
+    // batch of the card texts that still need vectors. The leader's question is never sent on the waiter's request.
+    assert.deepEqual(emb.st.inputs[0], ['deploy deploy'], 'leader request: its own question only');
+    const gateReq = emb.st.inputs.find((x) => x.includes('gate gate'));
+    assert.deepEqual(gateReq, ['gate gate'], 'waiter sends only its own query, not the leader text or vector');
+    assert.ok(!emb.st.inputs.some((x) => x.includes('deploy deploy') && x.includes('gate gate')), 'no request mixes the two questions');
+    assert.ok(emb.st.inputs.slice(2).every((x) => x.every((t) => t.startsWith('# '))), 'the rest are card batches');
   } finally { await srv.stop(); await emb.stop(); }
 });
 
@@ -251,7 +255,8 @@ test('T6 once warm, concurrent searches still run concurrently', async () => {
     SEARCH_EMBED_TIMEOUT_MS: '2000', SEARCH_EMBED_BACKGROUND_TIMEOUT_MS: '4000',
   } });
   try {
-    const prime = await search(srv, { q: 'deploy deploy' });
+    // a third question primes the index and the model; deploy and gate are not in the question store yet (#2593)
+    const prime = await search(srv, { q: 'presence presence' });
     assert.equal(prime.available, true, JSON.stringify(prime));
     emb.st.maxActive = 0;
     const [a, b] = await Promise.all([

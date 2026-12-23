@@ -80,10 +80,13 @@ test('a clear question ANSWERS with the right card, builds the index on first us
     assert.equal(r.partial, false);
     assert.equal(r.abstainBelow, 0.5); assert.equal(r.askWithin, 0.03); assert.equal(r.k, 8);
     assert.equal(r.generation.model, 'fake'); assert.equal(r.generation.dims, 5);
-    assert.equal(emb.calls.length, 1, 'ONE embedder call: query + the batch');
+    // #2593 — the question is embedded alone (so a concurrent door/shared ask reuses it), then the four-card batch
+    assert.equal(emb.calls.length, 2, 'the question, then the card batch');
+    assert.equal(emb.calls[0].input.length, 1, 'the question alone');
+    assert.equal(emb.calls[0].input[0], 'deploy deploy');
     assert.equal(emb.calls[0].truncate, true, 'the request says out loud that over-context inputs are truncated, not refused');
-    assert.equal(emb.calls[0].input.length, 5, 'the query and four cards');
-    assert.equal(emb.calls[0].input[1], '# The deploy script asks CI before it exports\n\ndeploy deploy deploy', 'the measured text shape, byte for byte');
+    assert.equal(emb.calls[1].input.length, 4, 'the four cards');
+    assert.equal(emb.calls[1].input[0], '# The deploy script asks CI before it exports\n\ndeploy deploy deploy', 'the measured text shape, byte for byte');
     // the index file and the verbatim log exist beside the board data
     const dir = path.dirname(srv.boardFile);
     const idx = fs.readFileSync(path.join(dir, 'search-index.jsonl'), 'utf8').trim().split('\n');
@@ -100,11 +103,12 @@ test('the second search re-embeds NOTHING; a changed card re-embeds only itself'
   const srv = await startRestServer({ board: board(), env: { SEARCH_EMBED_URL: emb.url, SEARCH_EMBED_MODEL: 'fake' } });
   try {
     await search(srv, { q: 'gate' });
+    const n0 = emb.calls.length;
     await search(srv, { q: 'gate' });
-    assert.equal(emb.calls[1].input.length, 1, 'only the query on a warm index');
+    assert.equal(emb.calls.length, n0, 'a warm index and a stored question: the repeat embeds nothing at all');
     await fetch(`${srv.baseUrl}/api/cards/uuid-3`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ description: 'gate gate gate — edited', ifVersion: (await (await fetch(`${srv.baseUrl}/api/cards/uuid-3`)).json()).version ?? 0 }) });
     const r = await search(srv, { q: 'gate' });
-    assert.equal(emb.calls[2].input.length, 2, 'the query and the one changed card');
+    assert.equal(emb.calls.at(-1).input.length, 1, 'the one changed card; the question is cached');
     assert.equal(r.top.shortId, 3);
     assert.equal(r.coverage.stale, 0);
   } finally { await srv.stop(); await emb.stop(); }

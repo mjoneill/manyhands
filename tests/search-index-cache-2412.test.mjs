@@ -72,10 +72,11 @@ test('#2412 C1 a warm search rewrites nothing: bytes, inode and ctime are unchan
   await withServer(async (srv, emb, idx) => {
     await search(srv, { q: 'gate' });                       // builds the index: this one writes
     const before = stamp(idx); const bytes = fs.readFileSync(idx);
+    const n0 = emb.calls.length;
     await sleep(20);                                        // a write now would move ctime visibly
     const r = await search(srv, { q: 'gate' });
     assert.equal(r.top.shortId, 3, 'the warm search still answers');
-    assert.equal(emb.calls[1].input.length, 1, 'only the query was embedded');
+    assert.equal(emb.calls.length, n0, 'the question is stored and the index warm: nothing was embedded');
     assert.deepEqual(stamp(idx), before, 'a search that embedded nothing does not touch the file');
     assert.ok(fs.readFileSync(idx).equals(bytes));
   });
@@ -90,13 +91,14 @@ test('#2412 C2 a search that embeds a changed card writes it, and the next searc
     assert.equal(p.status, 200);
     await sleep(20);
     const r1 = await search(srv, { q: 'banana' });
-    assert.equal(emb.calls.at(-1).input.length, 2, 'the query and the one changed card');
+    assert.equal(emb.calls.at(-1).input.length, 1, 'the one changed card; the question is cached');
     assert.equal(r1.top?.shortId, 4);
     assert.notDeepEqual(stamp(idx), before, 'the changed row was written');
     const row = fs.readFileSync(idx, 'utf8').trim().split('\n').slice(1).map(JSON.parse).find((x) => x.id === 'uuid-4');
     assert.deepEqual(row.vec, [0, 0, 0, 1, 3], 'the file holds the new vector (title: presence; body: banana ×3)');
+    const n1 = emb.calls.length;
     const r2 = await search(srv, { q: 'banana' });
-    assert.equal(emb.calls.at(-1).input.length, 1, 'and is not re-embedded next time');
+    assert.equal(emb.calls.length, n1, 'and is not re-embedded next time');
     assert.equal(r2.top?.shortId, 4);
   });
 });
@@ -110,8 +112,9 @@ test('#2412 C3 a file replaced under the server (new inode) is read again, not s
     const tmp = `${idx}.tmp`;
     fs.writeFileSync(tmp, indexText(swapped));
     fs.renameSync(tmp, idx);
+    const n0 = emb.calls.length;
     const r = await search(srv, { q: 'deploy' });
-    assert.equal(emb.calls.at(-1).input.length, 1, 'nothing re-embedded: the replaced rows are current by hash');
+    assert.equal(emb.calls.length, n0, 'nothing re-embedded: the replaced rows are current by hash');
     assert.equal(r.top?.shortId, 2, 'the ranking comes from the replaced file');
   });
 });
@@ -147,8 +150,9 @@ test('#2412 C5 a deleted card is dropped from the file even though nothing new w
     await search(srv, { q: 'presence' });
     const del = await fetch(`${srv.baseUrl}/api/cards/uuid-4`, { method: 'DELETE' });
     assert.ok(del.status < 300, `delete answered ${del.status}`);
+    const n0 = emb.calls.length;
     const r = await search(srv, { q: 'presence' });
-    assert.equal(emb.calls.at(-1).input.length, 1, 'nothing re-embedded');
+    assert.equal(emb.calls.length, n0, 'nothing re-embedded');
     assert.notEqual(r.top?.shortId, 4);
     const ids = fs.readFileSync(idx, 'utf8').trim().split('\n').slice(1).map((l) => JSON.parse(l).id);
     assert.deepEqual(ids.sort(), ['uuid-1', 'uuid-2', 'uuid-3']);

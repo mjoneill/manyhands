@@ -25,8 +25,10 @@ const iri = (v) => ({ type: 'uri', value: v });
  * @param claimsVersion async () => a string that moves when the claims do (optional: without it the 15-minute age decides)
  * @param main          the recall engine (vectorOf)
  * @param embed         (texts, { timeoutMs }) => vectors — the same embedder and model recall uses
+ * @param questionVector optional (text, { timeoutMs }) => vector — the question's own vector from a shared store
+ *                      (#2593); without it `embed([question])` is called as before
  */
-export function createDoorService({ readClaims, readTitles, claimsVersion = null, main = null, embed, model, indexFile,
+export function createDoorService({ readClaims, readTitles, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
   deadlineMs = 5000, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = 8, fillPauseMs = 2000,
   maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
   let extrasRows = [];
@@ -143,9 +145,13 @@ export function createDoorService({ readClaims, readTitles, claimsVersion = null
     const built = current();
     let qv = null; let meaningUnavailable = null;
     try {
-      const got = await within(embed([String(q).slice(0, MAX_QUESTION_CHARS)], { timeoutMs: Math.max(1, left()) + 250 }), left());
+      const text = String(q).slice(0, MAX_QUESTION_CHARS);
+      const pending = questionVector
+        ? questionVector(text, { timeoutMs: Math.max(1, left()) + 250 })
+        : embed([text], { timeoutMs: Math.max(1, left()) + 250 }).then((r) => r[0]);
+      const got = await within(pending, left());
       if (got === LATE) meaningUnavailable = `the embedder did not answer within ${deadlineMs} ms`;
-      else qv = Float32Array.from(got[0]);
+      else qv = Float32Array.from(got);
     } catch (e) { meaningUnavailable = `the embedder is unavailable: ${e?.message ?? e}`; }
     fill();
     const out = askDoor(built, { q, qv, meaningUnavailable, short });

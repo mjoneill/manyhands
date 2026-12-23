@@ -50,6 +50,13 @@ export const READ_FIRST = 'Sentences from documents this team saved to learn fro
   + 'document, with its status beside it. If none of them settles it, say so.';
 
 /**
+ * #2593 — when the question could not be searched by meaning, READ_FIRST opens with this first: a words-only answer may
+ * miss the idea that fits, and the asker should ask again in a few seconds. Used in both answer lengths.
+ */
+export const READ_FIRST_WORDS_ONLY = 'This answer matched words only: the question could not be searched by meaning, so an idea '
+  + 'that fits may be missing. Ask the same question again in a few seconds. ' + READ_FIRST;
+
+/**
  * #2589 slice 3: an everyday word a reading suggested for an idea counts in matching at this weight, against 1 for a word
  * the sentence itself holds. The rehearsal that set it added each word to its idea's sentences at this term weight.
  */
@@ -323,6 +330,7 @@ export function askDoor(door, opts) { return { ...answerOf(door, opts), ask_agai
 
 function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short = false, sentences = 30, more = 10 }) {
   const full = String(given ?? '');
+  const first = meaningUnavailable ? READ_FIRST_WORDS_ONLY : READ_FIRST;   // #2593 — say it first
   const asked = full.slice(0, MAX_QUESTION_CHARS);   // #2586 audit: 60 KB of words held the event loop 2.1 s
   const { q, did } = spellOut(door, asked);
   const { order, anyWords, closest } = rankFacts(door, q, qv);
@@ -361,7 +369,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
     }
     const shownIdeas = new Set(relevant.map((i) => pick(door.facts[i])));
     return {
-      read_first: READ_FIRST, full_answer: FULL_ANSWER,
+      read_first: first, full_answer: FULL_ANSWER,
       by_document: [...groups].map(([src, sentences]) => ({ source: door.titles.get(src) ?? src, sentences })),
       also_near: near.filter((c) => !shownIdeas.has(c)).slice(0, 5).map(label),
       ...tail, means: SHORT_MEANS,
@@ -398,7 +406,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
     ...tail,
     means: DOOR_MEANS,
   };
-  if (out.ideas.length) return { read_first: READ_FIRST, ...out };
+  if (out.ideas.length) return { read_first: first, ...out };
   {
     out.note = meaningUnavailable
       ? `no idea matched your words, and meaning could not be searched (${meaningUnavailable}). This is NOT "the graph holds nothing": try other words, or ask again shortly.`
