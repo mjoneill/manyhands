@@ -8,6 +8,8 @@
  *
  *   D1  a question started just after a 6 s chunk starts gets its meaning half (byMeaning true); the control at the old
  *       5 s budget times out.
+ *   D2  meaningWaitMs is read again when the vector is requested, so a chunk starting during the claims read still
+ *       extends the vector's wait (and searched names the larger wait and why).
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,4 +67,24 @@ test('#2572 D1 a graph question started during a 6 s index chunk keeps its meani
   await ix.idle();
   await withWait.idle();
   await control.idle();
+});
+
+test('#2572 D2 meaningWaitMs is read again at the vector request, so a chunk starting during the claims read still extends it', { timeout: 10000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-index-2572-d2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let reads = 0;
+  const embed = async (texts) => { await new Promise((r) => setTimeout(r, 600)); return texts.map(() => [1, 0, 0]); };
+  const svc = createDoorService({
+    readClaims: async () => [], readTitles: async () => [], claimsVersion: async () => 'v1',
+    embed, model: 'fake', indexFile: path.join(dir, 'door.jsonl'), deadlineMs: 300, log: () => {},
+    meaningWaitMs: () => (++reads === 1 ? null : { ms: 1500, why: 'a card-index chunk started during the claims read' }),
+  });
+  const r = await svc.ask('what is alpha');
+  assert.ok(reads >= 2, 'meaningWaitMs was read at the start and again at the vector request');
+  assert.equal(r.available, true, JSON.stringify(r));
+  assert.equal(r.searched.byMeaning, true, JSON.stringify(r.searched));
+  assert.equal(r.searched.meaningWaitMs, 1500);
+  assert.match(r.searched.meaningWaitWhy ?? '', /started during the claims read/);
+  assert.equal(r.searched.meaningUnavailable, undefined);
+  await svc.idle();
 });

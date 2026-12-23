@@ -168,10 +168,13 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     const t0 = now();
     // #2572 — a card-index chunk can hold the embedder for several seconds. The vector may wait longer when
     // meaningWaitMs() says so; the claims read keeps deadlineMs.
-    const askedWait = typeof meaningWaitMs === 'function' ? meaningWaitMs() : null;
-    const wait = askedWait == null ? null
-      : (typeof askedWait === 'number' ? { ms: askedWait, why: null } : { ms: askedWait.ms ?? deadlineMs, why: askedWait.why ?? null });
-    const vectorWaitMs = Math.max(1, Math.floor(wait?.ms ?? deadlineMs));
+    const readWait = () => {
+      const v = typeof meaningWaitMs === 'function' ? meaningWaitMs() : null;
+      if (v == null) return null;
+      return typeof v === 'number' ? { ms: v, why: null } : { ms: v.ms ?? deadlineMs, why: v.why ?? null };
+    };
+    let wait = readWait();
+    let vectorWaitMs = Math.max(1, Math.floor(wait?.ms ?? deadlineMs));
     const left = () => deadlineMs - (now() - t0);
     let got;
     try { got = await claims(left); } catch (e) { return { available: false, reason: `the graph could not be searched: the claims could not be read (${e?.message ?? e})` }; }
@@ -181,6 +184,12 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     let qv = null; let meaningUnavailable = null;
     try {
       const text = String(q).slice(0, MAX_QUESTION_CHARS);
+      // Read again when the vector is asked for: a chunk may have started while the claims were being read, or ended.
+      const later = readWait();
+      if (later) {
+        const ms = Math.max(1, Math.floor(later.ms ?? deadlineMs));
+        if (ms > vectorWaitMs || (ms === vectorWaitMs && later.why && !wait?.why)) { vectorWaitMs = ms; wait = later; }
+      }
       const v0 = now();
       const vLeft = () => (wait ? vectorWaitMs : deadlineMs) - (now() - (wait ? v0 : t0));
       const pending = questionVector
