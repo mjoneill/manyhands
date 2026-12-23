@@ -61,6 +61,9 @@ export const IRI = Object.freeze({
   // flattened onto the card as literals, two checks give six values and no way
   // to say which ask belongs to which claim.
   check: 'https://scrumboard.local/check/',
+  // #2577 — the concept pass writes W3C SKOS terms (definition, scopeNote, broader, exactMatch; core/concept-publish.mjs),
+  // so a seat asking for a definition typed skos: and was refused as an unknown prefix.
+  skos: 'http://www.w3.org/2004/02/skos/core#',
 });
 
 /** Prepended to every query so agents never hand-declare a prefix. */

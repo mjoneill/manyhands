@@ -104,7 +104,7 @@ def main():
 
     def short(v):
         s = v.value if hasattr(v, 'value') else str(v)
-        for prefix, tag in (('http://www.w3.org/ns/prov#', 'prov:'), ('https://schema.org/', 'schema:'), ('http://schema.org/', 'schema:'), ('http://www.w3.org/2000/01/rdf-schema#', 'rdfs:'), ('http://www.w3.org/1999/02/22-rdf-syntax-ns#', 'rdf:'), ('https://scrumboard.local/ns#', 'scrum:'), ('https://scrumboard.local/scrum/', 'scrum:'), ('https://scrumboard.local/schema/', 'schema:')):
+        for prefix, tag in (('http://www.w3.org/ns/prov#', 'prov:'), ('https://schema.org/', 'schema:'), ('http://schema.org/', 'schema:'), ('http://www.w3.org/2000/01/rdf-schema#', 'rdfs:'), ('http://www.w3.org/1999/02/22-rdf-syntax-ns#', 'rdf:'), ('https://scrumboard.local/ns#', 'scrum:'), ('https://scrumboard.local/scrum/', 'scrum:'), ('https://scrumboard.local/schema/', 'schema:'), ('http://www.w3.org/2004/02/skos/core#', 'skos:')):
             if s.startswith(prefix):
                 return tag + s[len(prefix):]
         if 'scrumboard.local/' in s:
@@ -137,7 +137,18 @@ def main():
     for q in store.quads_for_pattern(None, None, None, graph_name=px.DefaultGraph()):
         if q.predicate.value == RDF_TYPE:
             stype.setdefault(q.subject.value, []).append(q.object)
+    # #2577 — a predicate held only inside a live claim (rdf:reifies <<( s p o )>>) and never stated as a plain triple
+    # answers a direct question with a misleading zero. Count both, for every namespace, so the zero-explainer can say
+    # so. scrum:withdrawnReifies is deliberately not counted: a withdrawn claim holds nothing.
+    RDF_REIFIES = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies'
+    plain = Counter()
+    reified = {}
     for q in store.quads_for_pattern(None, None, None, graph_name=px.DefaultGraph()):
+        plain[q.predicate.value] += 1
+        if q.predicate.value == RDF_REIFIES and isinstance(q.object, px.Triple):
+            inner = q.object.predicate.value
+            row = reified.setdefault(inner, {'iri': inner, 'claims': 0})
+            row['claims'] += 1
         p = short(q.predicate)
         if not (p.startswith('scrum:') or p.startswith('schema:')):
             continue
@@ -188,6 +199,7 @@ def main():
         'measuredAt': measured_at,
         'commitSeq': commit_seq,
         'predicates': out,
+        'reifiedPredicates': {short(px.NamedNode(iri)): {**row, 'plainTriples': plain[iri]} for iri, row in sorted(reified.items())},
     })
     print(f'wrote {len(out)} predicate profiles ({sum(len(v) for v in out.values())} class-predicate rows) to {out_path}')
     print(f'  measuredAt={measured_at} commitSeq={commit_seq}')

@@ -416,7 +416,35 @@ function _alternativeOnClass(prof, cls, value) {
   return best;
 }
 
-function _explainBranch(triples, prof) {
+/**
+ * #2577 — THE MISLEADING ZERO. A concept's definition is stored only as a CLAIM: an Assertion whose rdf:reifies object
+ * is the triple term <<( concept:x skos:definition "..." )>>. The plain triple is never asserted, so the direct question
+ * answers zero while a claim holds the answer. The snapshot's `reifiedPredicates` (scripts/predicate-profiles.py)
+ * counts, per predicate, the live claims holding it and the plain triples stating it. Only plainTriples === 0 proves
+ * the pattern cannot match as written. Whether a claim exists for THIS subject is not checked here (no store query on
+ * this path, #885), so the line says so, and the query it suggests answers that.
+ */
+function _reifiedOnly(pred, reified) {
+  if (!reified || typeof reified !== 'object') return null;
+  const full = /^<([^>]*)>$/.exec(pred)?.[1];
+  for (const [name, row] of Object.entries(reified)) {
+    if (!row || Number(row.plainTriples ?? 1) !== 0 || !(Number(row.claims) > 0)) continue;
+    if (name === pred || (full && row.iri === full)) return { name, claims: Number(row.claims) };
+  }
+  return null;
+}
+
+function _claimsLine(t, hit) {
+  const subjectFilter = _SUBJECT_KINDS.var.test(t.s) ? '' : ` FILTER(SUBJECT(?t) = ${t.s})`;
+  const claims = hit.claims === 1 ? '1 claim holds it' : `${hit.claims} claims hold it`;
+  return `${t.p} is never stated as a plain triple: ${claims}, each inside an RDF 1.2 triple term on a scrum:Assertion `
+    + '(rdf:reifies), so this zero does not mean nothing is stored. Ask through the claim: '
+    + `\`SELECT ?s ?o WHERE { ?claim rdf:reifies ?t . FILTER(PREDICATE(?t) = ${t.p})${subjectFilter} `
+    + 'BIND(SUBJECT(?t) AS ?s) BIND(OBJECT(?t) AS ?o) }`. '
+    + 'Whether a claim exists for this subject was not checked; that query answers it.';
+}
+
+function _explainBranch(triples, prof, reified) {
   const classesByVar = new Map();
   for (const t of triples) {
     if ((t.p === 'a' || t.p === 'rdf:type') && _SUBJECT_KINDS.var.test(t.s) && _SUBJECT_KINDS.pref.test(t.o)) {
@@ -430,6 +458,8 @@ function _explainBranch(triples, prof) {
 
   for (const t of triples) {
     if (t.p === 'a' || t.p === 'rdf:type') continue;
+    const hit = _reifiedOnly(t.p, reified);
+    if (hit) { add(_claimsLine(t, hit)); continue; }
     const classes = prof[t.p];
     if (!classes) continue;
     const declared = classesByVar.get(t.s) ?? null;
@@ -473,7 +503,7 @@ export function explainZero(sparql, snapshot) {
   if (!branches.length) return null;
   const out = []; const seen = new Set();
   for (const triples of branches) {
-    const lines = _explainBranch(triples, prof);
+    const lines = _explainBranch(triples, prof, snapshot.reifiedPredicates);
     if (!lines.length) return null;
     for (const line of lines) if (!seen.has(line)) { seen.add(line); out.push(line); }
   }
