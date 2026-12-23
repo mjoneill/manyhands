@@ -581,8 +581,20 @@ test('#1762 S3 CH17 CONTROL — a KNOWN lane keeps its cursor when F appears, an
   await W.plantFrontier();
   assert.equal((await reg()).json.fresh, false, 'a known lane is not fresh once F exists');
   assert.deepEqual(await state(), before, 'planting F moved nothing: the lane keeps exactly the cursor it had');
-  const first = await changesOf(`since=${SINCE_ALL}&history=true&limitCards=2`);
-  for (const q of [`since=${SINCE_ALL}`, `since=${SINCE_ALL}&history=true`, `since=${encodeURIComponent(first.cursor)}`]) assert.equal((await W.get(`/api/changes?${q}`)).status, 200, `/api/changes?${q} answered`);
+  // #2274 — a page read twice while the store moved answers 503 HISTORY_FRONTIER_INVALID "ask again" (CH18 pins that
+  // refusal). This row is about the LANE, not about a quiet store: a write still landing from the writes above failed it on
+  // CI (12-07). So a read here asks again, as the answer says, a bounded number of times, and the lane is checked after.
+  const settled = async (q) => {
+    for (let i = 0; ; i++) {
+      const r = await W.get(`/api/changes?${q}`);
+      if (!(r.status === 503 && r.json?.code === 'HISTORY_FRONTIER_INVALID' && /ask again/.test(r.json?.error ?? '')) || i === 4) return r;
+      await new Promise((res) => setTimeout(res, 250));
+    }
+  };
+  const firstR = await settled(`since=${SINCE_ALL}&history=true&limitCards=2`);
+  assert.equal(firstR.status, 200, `/api/changes answered 200 (got ${firstR.status}: ${firstR.text.slice(0, 300)})`);
+  const first = firstR.json;
+  for (const q of [`since=${SINCE_ALL}`, `since=${SINCE_ALL}&history=true`, `since=${encodeURIComponent(first.cursor)}`]) assert.equal((await settled(q)).status, 200, `/api/changes?${q} answered`);
   assert.deepEqual(await state(), before, 'and four /api/changes reads with F present did not move it either');
 });
 
