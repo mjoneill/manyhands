@@ -67,7 +67,7 @@ async function until(fn, ms = 4000) {
 
 test('#2572 B1 concurrent searches share card batches; pending coverage is explicit; a new question embeds before remaining chunks', async () => {
   const emb = await embedServer();
-  const cards = Array.from({ length: 8 }, (_, i) => card(i + 1, i % 2 ? 'gamma card' : 'alpha card', i % 2 ? 'gamma' : 'alpha'));
+  const cards = Array.from({ length: 8 }, (_, i) => card(i + 1, `${i % 2 ? 'gamma' : 'alpha'} card ${i + 1}`, `${i % 2 ? 'gamma' : 'alpha'} ${i + 1}`));
   const srv = await startRestServer({
     board: makeBoardFixture({ cards, conversations: [], nextShortId: 9 }),
     env: { SEARCH_EMBED_URL: emb.url, SEARCH_EMBED_MODEL: 'fake', SEARCH_INDEX_CHUNK: '2', SEARCH_INDEX_REST_MS: '250' },
