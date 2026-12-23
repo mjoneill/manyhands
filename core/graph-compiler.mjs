@@ -545,6 +545,8 @@ export const LOGBORN_TERMS = Object.freeze({
   ofMemory: `${RS}ofMemory`, version: `${RS}version`, body: `${RS}body`,
   revision: `${RS}revision`, priorName: `${RS}priorName`, priorTag: `${RS}priorTag`, priorPriority: `${RS}priorPriority`,
   priorCurrentVersion: `${RS}priorCurrentVersion`, priorRelatedTo: `${RS}priorRelatedTo`,
+  // #2600 — an everyday question a sentence answers, and the finished-load record its load's last write carries
+  answersQuestion: `${RS}answersQuestion`, questionTotal: `${RS}questionTotal`, questionSource: `${RS}questionSource`,
   statement: `${RS}statement`, decidedBy: `${RS}decidedBy`, constrains: `${RS}constrains`, reopensIf: `${RS}reopensIf`,
   supersedes: `${RS}supersedes`, duplicateOf: `${RS}duplicateOf`,
   declaredSeat: `${RS}declaredSeat`, mode: `${RS}mode`, acceptsRoutineWork: `${RS}acceptsRoutineWork`, constraint: `${RS}constraint`,
@@ -815,12 +817,12 @@ const CONSOLIDATION_PREDICATES = Object.freeze({
   statement: [`${SKOS_NS}note`], everydayName: [`${SKOS_NS}altLabel`],
   // #2600 — an everyday question a sentence answers: its subject is the SENTENCE's own assertion IRI (never a concept), so
   // two documents with one identical sentence keep two parents. A model suggested it; it is never the document's words.
-  question: [`${RS}answersQuestion`],
+  question: [LOGBORN_TERMS.answersQuestion],
 });
 const CONSOLIDATION_LITERAL = new Set(['definition', 'scopeNote', 'statement', 'everydayName', 'question']);
 const ASSERTION_IRI_PREFIX = 'https://scrumboard.local/assertion/';
 /** #2600 — the status a consolidation assertion carries while live: a question is a model's suggestion. */
-const liveStatusOf = (triple) => (triple?.predicate === `${RS}answersQuestion` ? 'machine-suggested' : 'machine-consolidated');
+const liveStatusOf = (triple) => (triple?.predicate === LOGBORN_TERMS.answersQuestion ? 'machine-suggested' : 'machine-consolidated');
 function canonConsolidation(i) {
   const run = checkIri(i.run, 'run');
   const quoted = (t, type, what) => {
@@ -1524,7 +1526,7 @@ function planRecord(c) {
     add(R.report.iri, TM.type, I(TM.ConsolidationReport)); add(R.report.iri, TM.ofRun, I(R.run));
     add(R.report.iri, TM.publishedCount, L(R.report.published)); add(R.report.iri, TM.at, L(R.report.at)); add(R.report.iri, TM.recordedBy, ref(c.opId));
     if (R.report.questionTotal != null) {
-      add(R.report.iri, `${RS}questionTotal`, L(R.report.questionTotal)); add(R.report.iri, `${RS}questionSource`, I(R.report.questionSource));
+      add(R.report.iri, TM.questionTotal, L(R.report.questionTotal)); add(R.report.iri, TM.questionSource, I(R.report.questionSource));
     }
   } else if (c.kind === 'consolidation.withdraw') {
     // #2278 — each named assertion must be an Assertion OF THIS RUN that currently quotes exactly this triple on the side

@@ -68,3 +68,12 @@ test('bookkeeping stays out: scrum:entityJson is written, and is still not a que
   assert.equal(BOOKKEEPING.has(`${S}entityJson`), true, 'it is bookkeeping');
   assert.equal(EXECUTOR_VOCABULARY.has('scrum:entityJson'), false);
 });
+
+test('#2600 the question terms are ones graph_query accepts: a direct question query is not refused', async () => {
+  const { prepareGraphQuery } = await import('../core/graph-replica.mjs');
+  assert.deepEqual(undeclared(['scrum:answersQuestion', 'scrum:questionTotal', 'scrum:questionSource']), []);
+  const q = 'SELECT ?claim ?q WHERE { ?claim rdf:reifies ?t . FILTER(PREDICATE(?t) = scrum:answersQuestion) BIND(OBJECT(?t) AS ?q) } LIMIT 5';
+  assert.doesNotThrow(() => prepareGraphQuery(q, { vocabulary: EXECUTOR_VOCABULARY }));
+  const load = 'SELECT ?run ?n ?src WHERE { ?r scrum:ofRun ?run ; scrum:questionTotal ?n ; scrum:questionSource ?src }';
+  assert.doesNotThrow(() => prepareGraphQuery(load, { vocabulary: EXECUTOR_VOCABULARY }));
+});

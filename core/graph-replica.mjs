@@ -2969,6 +2969,7 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   'scrum:retrievedBy',   // #1902 delivery.retrieved
   'scrum:latestFetchedBy', 'scrum:latestFetchedPost', 'scrum:latestFetchedSeq', 'scrum:latestFetchedPostAt', 'scrum:latestFetchedAt',  // #1902 seat.latestFetched
   'scrum:ConsolidationReport', 'scrum:withdrawnReifies', 'scrum:withdrawnAt', 'scrum:withdrawnBy',  // #2278 consolidation.publish/withdraw
+  'scrum:answersQuestion', 'scrum:questionTotal', 'scrum:questionSource',  // #2600 an everyday question a sentence answers; a finished question load
   'scrum:RefusalRecord', 'scrum:route', 'scrum:refusedAction', 'scrum:code', 'scrum:rule', 'scrum:entityId',  // #1217 refusal.record
   'scrum:RedactedPost', 'scrum:redactedBy',   // post.redact
   'scrum:opId', 'scrum:priorRelatedTo',   // a created or imported post's op id; memory.revise's prior relatedTo, beside priorName
