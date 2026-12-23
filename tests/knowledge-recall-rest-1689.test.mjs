@@ -514,3 +514,27 @@ test('X2 the offer cache is a projection: delete it, restart the server, and the
   assert.ok(fs.existsSync(path.join(dir, 'recall-offers.json')), 'and the cache file is written again');
   assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(path.join(dir, 'recall-offers.json'), 'utf8')).posts, redactedId), false, 'the rebuilt cache agrees: the redacted post is not in it');
 });
+
+test('#2584 X4 an index file the server cannot read is moved aside, not written over; /api/recall and a post\'s recall say so, by code, with no path', T, async () => {
+  const dir = path.dirname(w.boardFile);
+  const file = path.join(dir, 'recall-index.jsonl');
+  assert.ok(fs.existsSync(file), 'PRECONDITION: the earlier rows built an index file');
+  const bytes = fs.readFileSync(file);
+  if (restarted) { restarted.kill(); await new Promise((r) => setTimeout(r, 300)); }
+  fs.chmodSync(file, 0o000);   // exists, cannot be opened: the read throws EACCES
+  restarted = await startRestServer({ boardFile: w.boardFile, env: { SCRUM_GRAPH_DATASET_ID: WB_DATASET, SCRUM_GRAPH_EXECUTOR_URL: w.frontUrl,
+    SCRUM_GRAPH_UNIT_CARDS: '1', SCRUM_GRAPH_UNIT_COLUMNS: '1', SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', ...ENV } });
+  const base = restarted.baseUrl;
+  const r = await call('POST', '/api/recall', { text: 'kiwi' }, { base });
+  assert.equal(r.status, 200, r.text);
+  assert.match(r.json.index ?? '', /could not be read \(EACCES\); it was moved aside to recall-index\.jsonl\.unreadable-/, r.text);
+  assert.equal(r.json.index.includes(dir), false, `no path on this machine in the answer: ${r.json.index}`);
+  const aside = fs.readdirSync(dir).filter((n) => n.startsWith('recall-index.jsonl.unreadable-'));
+  assert.equal(aside.length, 1, `moved aside: ${fs.readdirSync(dir)}`);
+  fs.chmodSync(path.join(dir, aside[0]), 0o644);
+  assert.deepEqual(fs.readFileSync(path.join(dir, aside[0])), bytes, 'byte for byte: nothing was written over it');
+  const p = await call('POST', '/api/conversations', { author: 'seat-a', body: long('kiwi kiwi kiwi after the index went missing') }, { seat: 'seat-a', base });
+  assert.equal(p.status, 201, p.text);
+  const g = await until(async () => { const x = (await call('GET', `/api/conversations/${p.json.id}`, null, { seat: null, base })).json; return x.recall?.index ? x : null; });
+  assert.match(g.recall.index, /moved aside/, JSON.stringify(g.recall));
+});

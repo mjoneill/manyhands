@@ -8445,6 +8445,8 @@ function withRecall(post) {
     if (old) r = { ...(r ?? {}), ...old };
     const part = u.queue.loaded() ? u.queue.partialOf(post.id) : undefined;   // #2584
     if (part) r = { ...(r ?? {}), ...part };
+    const ix = u.queue.loaded() ? u.queue.indexOf(post.id) : undefined;      // #2584 — the index file could not be read
+    if (ix) r = { ...(r ?? {}), ...ix };
   } catch { return post; }
   return r ? { ...post, recall: r } : post;
 }
@@ -8505,7 +8507,7 @@ async function handleRecall(req, res) {
     const r = await recallUnit().engine.recall(body.text, { k: body.k ?? null });
     // unavailable is a 200, as /api/search answers an unconfigured or failing embedder: "could not look" is an answer
     if (!r.available) return sendJSON(res, 200, { available: false, reason: r.reason, items: [] });
-    sendJSON(res, 200, { available: true, bar: r.bar, partial: r.partial, items: r.items.map(recallPublicItem), searched: r.searched, means: r.means });
+    sendJSON(res, 200, { available: true, bar: r.bar, partial: r.partial, items: r.items.map(recallPublicItem), searched: r.searched, means: r.means, ...(typeof r.index === 'string' ? { index: r.index } : {}) });
   } catch (e) {
     console.error('POST /api/recall:', e.message);
     sendJSON(res, 500, { error: e.message });

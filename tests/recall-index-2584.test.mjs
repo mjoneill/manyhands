@@ -166,6 +166,13 @@ test('#2584 I5 an index file that exists and cannot be read is never overwritten
     assert.deepEqual(fs.readFileSync(path.join(d, aside[0])), before, 'byte for byte: nothing was overwritten');
     assert.ok(logs.some((m) => /moved aside/.test(m) && m.includes(aside[0])), logs.join('\n'));
     assert.match(r.index ?? '', /moved aside/, `the answer says so: ${JSON.stringify(r.index)}`);
+    assert.match(r.index, /\(EIO\)/, 'it names the error code');
+    assert.equal(r.index.includes(d), false, `and no path on this machine: ${r.index}`);
+    // once every claim is embedded again, the note has served its purpose
+    let last = r; for (let i = 0; i < 5 && last.partial !== false; i++) last = await two.e.recall('gist number 1');
+    last = await two.e.recall('gist number 1');
+    assert.equal(last.searched.embedded, 3);
+    assert.equal(last.index, undefined, `rebuilt: no note (${last.index})`);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -185,6 +192,20 @@ test('#2584 I5b when the unreadable file cannot even be moved aside, it is left 
     assert.equal(r.available, true);
     assert.deepEqual(fs.readFileSync(file), before, 'the file is untouched');
     assert.match(r.index ?? '', /left alone/, JSON.stringify(r.index));
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('#2584 I5c a post decided while the index could not be read carries the note, and a guest wake prints it', async () => {
+  const d = tmp();
+  try {
+    const queue = createRecallQueue({ file: path.join(d, 'q.json') }); queue.load();
+    const note = 'the recall index could not be read (EIO); it was moved aside to recall-index.jsonl.unreadable-x and its claims are being embedded again';
+    queue.decide('p1', { seq: 1, at: 'a', none: true, index: note });
+    queue.decide('p2', { seq: 2, at: 'b', none: true });
+    assert.deepEqual(queue.indexOf('p1'), { index: note });
+    assert.equal(queue.indexOf('p2'), undefined);
+    const wake = { kind: 'channel', id: 'w', posts: [{ id: 'p1', author: 'bo', body: 'x', createdAt: 't', recall: queue.indexOf('p1') }], messageIds: ['p1'], deliveries: [] };
+    assert.equal(text(buildMessages({ agent: AGENT, wake })).split('moved aside to recall-index.jsonl.unreadable-x').length - 1, 1);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -209,6 +230,12 @@ test('#2584 I6 a post decided on a partly embedded index records what was search
     const wake = { kind: 'channel', id: 'w', posts: [{ id: 'p1', author: 'bo', body: 'x', createdAt: 't', recall: s }], messageIds: ['p1'], deliveries: [] };
     const t = text(buildMessages({ agent: AGENT, wake }));
     assert.equal(t.split('searched 2 of 10 claims').length - 1, 1, t);
+    // at 95% or more searched the counts are kept and the sentence is not shown (PO, 12-23)
+    queue.decide('p95', { seq: 50, at: 'x', none: true, searched: { claims: 20, embedded: 19 } });
+    assert.equal(queue.partialOf('p95'), undefined, '19 of 20 searched: no sentence');
+    assert.deepEqual(queue.raw('p95').searched, { claims: 20, embedded: 19 }, 'but the counts are kept');
+    queue.decide('p94', { seq: 51, at: 'x', none: true, searched: { claims: 100, embedded: 94 } });
+    assert.match(queue.partialOf('p94')?.partial ?? '', /searched 94 of 100 claims/);
     // once every claim is embedded, a post decided then carries no line
     for (let i = 0; i < 6; i++) await e.recall('warm up');
     hook.afterPost({ id: 'p2', seq: 2, text: 'nothing like any gist at all, entirely unrelated words here' });

@@ -156,6 +156,8 @@ export const publicItem = ({ sourceIri, runId, offer, ...item }) => item;
 // A row's vector is its float32 bytes as base64 (`v64`, ~5.3 chars a number instead of ~12 as text); a row in the older
 // text form (`vec`, an array of numbers) still loads, so an index built before this change is kept.
 export const INDEX_CHUNK_BYTES = 8 * 1024 * 1024;
+/** #2584 — a post's "searched N of M" sentence shows only when less than this share of the index was searched (PO, 12-23). */
+export const PARTIAL_LINE_BELOW = 0.95;
 const headerLine = (gen) => `${JSON.stringify({ generation: gen })}\n`;
 const v64Of = (vec) => { const f = vec instanceof Float32Array ? vec : Float32Array.from(vec); return Buffer.from(f.buffer, f.byteOffset, f.byteLength).toString('base64'); };
 const rowLine = (id, hash, vec) => `${JSON.stringify({ id, hash, v64: v64Of(vec) })}\n`;
@@ -310,12 +312,14 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
         const aside = `${indexFile}.unreadable-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`;
         try {
           fsImpl.renameSync(indexFile, aside);
-          indexNote = `the recall index could not be read (${e.message}); it was moved aside to ${path.basename(aside)} and its claims are being embedded again`;
+          indexNote = `the recall index could not be read (${e.code ?? 'error'}); it was moved aside to ${path.basename(aside)} and its claims are being embedded again`;
         } catch (e2) {
           persist = false;
-          indexNote = `the recall index could not be read (${e.message}) and could not be moved aside (${e2.message}); it was left alone, and nothing is written to it until someone looks`;
+          indexNote = `the recall index could not be read (${e.code ?? 'error'}) and could not be moved aside (${e2.code ?? 'error'}); it was left alone, and nothing is written to it until someone looks`;
         }
-        log(`[#2584] ${indexNote}`);
+        // the note names only the file and the error CODE (a system message can carry this machine's full path); the log
+        // keeps the message for whoever looks
+        log(`[#2584] ${indexNote} — ${e.message}`);
       }
     }
     if (p.discarded) log(`[#1689] recall index discarded (${p.discarded}): its claims are embedded again`);
@@ -423,6 +427,9 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     // #2568 — answered from a kept copy that has not been refreshed for over outOfDateAfterMs: say how old it is
     // counted from the last time the copy was read OR confirmed by an unchanged version (#2568 audit of 5a702b5b)
     const copyAt = kept && rows === kept.rows && now() - Math.max(kept.at, kept.confirmedAt ?? kept.at) > outOfDateAfterMs ? new Date(kept.at).toISOString() : null;
+    // #2584 — "moved aside, being embedded again" is said until a call finds every claim ALREADY embedded (so the answer
+    // that finishes the rebuild still says what happened); "left alone" stays true for as long as this process runs
+    if (indexNote && persist && !pending.length) indexNote = null;
     return { available: true, bar: cfg.minScore, partial: embedded < claims.length, items, searched: { claims: claims.length, embedded, sources }, means: RECALL_MEANS, ...(copyAt ? { copyAt } : {}), ...(indexNote ? { index: indexNote } : {}) };
   }
   return { recall, warm, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
@@ -528,8 +535,15 @@ export function createRecallQueue({ file, cap = POST_CAP, fsImpl = fs }) {
     partialOf(id) {
       const e = posts && Object.hasOwn(posts, id) ? posts[id] : null;
       const s = e && typeof e.unavailable !== 'string' ? e.searched : null;
-      if (!(s && Number.isSafeInteger(s.claims) && Number.isSafeInteger(s.embedded) && s.embedded < s.claims)) return undefined;
+      // the counts are always kept; the sentence only below PARTIAL_LINE_BELOW of the index, since every new reading leaves a
+      // few claims for the next posts to embed, and "searched 11,404 of 11,429" is no reason to doubt a "nothing matched"
+      if (!(s && Number.isSafeInteger(s.claims) && Number.isSafeInteger(s.embedded) && s.claims > 0 && s.embedded / s.claims < PARTIAL_LINE_BELOW)) return undefined;
       return { partial: `recall searched ${s.embedded} of ${s.claims} claims for this post; the rest were not embedded yet, so ${e.none ? '"nothing matched" is not a finding' : 'more may match'}` };
+    },
+    /** #2584 — a post decided while the index file could not be read: { index } (moved aside, or left alone), else undefined. */
+    indexOf(id) {
+      const e = posts && Object.hasOwn(posts, id) ? posts[id] : null;
+      return e && typeof e.index === 'string' ? { index: e.index } : undefined;
     },
     /** #2568 — a post answered from a copy of the claims over an hour old: { outOfDate } in words, else undefined. */
     outOfDateOf(id) {
@@ -627,7 +641,7 @@ export const MAX_TRIES = 3;
  * last failure leaves it unavailable with gaveUp. Recall OFF (not configured) stores nothing.
  */
 /** #2584 — what a decided post keeps of its answer: the copy's age (#2568) and, on a partly embedded index, what was searched. */
-const answerExtra = (r) => ({ ...(r.copyAt ? { copyAt: r.copyAt } : {}), ...(r.partial && r.searched ? { searched: { claims: r.searched.claims, embedded: r.searched.embedded } } : {}) });
+const answerExtra = (r) => ({ ...(r.copyAt ? { copyAt: r.copyAt } : {}), ...(r.partial && r.searched ? { searched: { claims: r.searched.claims, embedded: r.searched.embedded } } : {}), ...(typeof r.index === 'string' ? { index: r.index } : {}) });
 
 export function createRecallHook({ engine, queue, projection, ready = async () => {}, readConfig, readPostText, writeOffers, log = (m) => console.error(m), now = () => Date.now() }) {
   let chain = Promise.resolve();

@@ -476,7 +476,7 @@ const TALK_CONTRACT = 'Posts marked [in a 1:1 talk with …] belong to a focused
 // that only reads its wake must read it there, ONCE (the newest post's): "nothing matched" carries no line at all.
 function failingRecallLine(posts) {
   const pick = (k) => [...posts].reverse().map((m) => m?.recall?.[k]).find((f) => typeof f === 'string' && f);
-  const line = pick('failing') ?? pick('outOfDate') ?? pick('partial');   // #2568 — out of date: answered from a copy over an hour old; #2584 — partial: only part of the index was searched
+  const line = pick('failing') ?? pick('index') ?? pick('outOfDate') ?? pick('partial');   // #2568 — out of date: answered from a copy over an hour old; #2584 — partial: only part of the index was searched
   return line ? `\n\n(The board: ${line.slice(0, 300)}.)` : '';
 }
 
