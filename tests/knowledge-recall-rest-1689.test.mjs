@@ -520,7 +520,8 @@ test('#2584 X4 an index file the server cannot read is moved aside, not written 
   const file = path.join(dir, 'recall-index.jsonl');
   assert.ok(fs.existsSync(file), 'PRECONDITION: the earlier rows built an index file');
   const bytes = fs.readFileSync(file);
-  if (restarted) { restarted.kill(); await new Promise((r) => setTimeout(r, 300)); }
+  // kill, not stop(): stop() unlinks the board file this restart needs; so the old server's attachments folder is ours to remove
+  if (restarted) { restarted.kill(); await new Promise((r) => setTimeout(r, 300)); fs.rmSync(restarted.attachmentsDir, { recursive: true, force: true }); }
   fs.chmodSync(file, 0o000);   // exists, cannot be opened: the read throws EACCES
   restarted = await startRestServer({ boardFile: w.boardFile, env: { SCRUM_GRAPH_DATASET_ID: WB_DATASET, SCRUM_GRAPH_EXECUTOR_URL: w.frontUrl,
     SCRUM_GRAPH_UNIT_CARDS: '1', SCRUM_GRAPH_UNIT_COLUMNS: '1', SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', ...ENV } });
