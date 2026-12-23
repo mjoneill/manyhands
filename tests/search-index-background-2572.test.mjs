@@ -186,6 +186,7 @@ test('#2572 B3 a warm-index search answers without waiting for a held chunk; an 
     assert.equal(r.partial, true);
     assert.equal(r.coverage.stale, 1);
     assert.equal(r.indexing.pending, 1, JSON.stringify(r.indexing));
+    assert.match(r.note ?? '', /ranked on old words after an edit — it is out of date/, 'the answer says in plain words that the hit is on old words');
     const hit = r.results.find((x) => x.id === 'uuid-1');
     assert.ok(hit, JSON.stringify(r.results));
     assert.equal(hit.stale, true, 'the edited card is ranked from its old vector and marked stale');
@@ -199,6 +200,7 @@ test('#2572 B3 a warm-index search answers without waiting for a held chunk; an 
     assert.ok(fresh, JSON.stringify(full.results));
     assert.equal(fresh.stale, undefined, 'the re-embedded row is no longer marked stale');
     assert.equal(full.coverage.stale, 0);
+    assert.equal(full.note, undefined);
   } finally {
     if (release) release();
     await srv.stop(); await emb.stop();

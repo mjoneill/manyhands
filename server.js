@@ -2476,6 +2476,12 @@ async function denseCardSearch(q, k, S, thresholds) {
 
 /** #2586 — board_search's graph section: present when asked for, `null` never shown as an answer. */
 async function graphWith(p) { const g = await p; return g ? { graph: g } : {}; }
+/** #2572 — plain words when a search answer ranked an edited document on its old vector. */
+function staleWords(n) {
+  return n === 1
+    ? '1 result was ranked on old words after an edit — it is out of date (marked stale:true) and is being re-embedded.'
+    : `${n} results were ranked on old words after an edit — they are out of date (marked stale:true) and are being re-embedded.`;
+}
 async function handleSearch(req, res) {
   try {
     const body = JSON.parse(await readBody(req));
@@ -2530,10 +2536,12 @@ async function handleSearch(req, res) {
           : { reason: agent ? r.reason : 'no reader model is configured on this server — set SEARCH_READER_MODEL (an Ollama model) and optionally SEARCH_READER_URL. The cosine verdict above still stands; nothing was read.' }),
       };
     }
+    const staleCount = results.filter((r) => r.stale).length;
     const out = {
       available: true, model: SEARCH_EMBED_MODEL, k,
       verdict: d.verdict, reason: d.reason,
       top: pick(d.top), contenders: d.contenders.map(pick).filter(Boolean),
+      ...(staleCount ? { note: staleWords(staleCount) } : {}),
       abstainBelow: d.abstainBelow, askWithin: d.askWithin,
       results, coverage, partial, reader, sources: dense.sourcesIndexed,   // #1810 R10: the Sources beside the card coverage
       pending: dense.indexing.pending, indexing: dense.indexing,   // #2572: how many docs are still queued for background indexing
@@ -2624,8 +2632,8 @@ async function handleSearchAll(req, res) {
       const dense = await denseCardSearch(q, k, S, { abstainBelow: SEARCH_ABSTAIN_BELOW, askWithin: SEARCH_ASK_WITHIN });
       if (dense.available) {
         // each kind ranked AMONG ITSELF (51219): not a shared top-k split afterwards, which at k=1 left cards.hits empty when a Source won
-        cardHits = dense.perKindResults.cards.map((r) => ({ id: String(r.shortId ?? r.id), score: r.score, title: r.title, column: r.column }));
-        sourceHits = dense.perKindResults.sources.map((r) => ({ id: r.id, kind: 'source', score: r.score, title: r.title, url: r.url, synopsis: r.synopsis }));   // #1810 R10
+        cardHits = dense.perKindResults.cards.map((r) => ({ id: String(r.shortId ?? r.id), score: r.score, title: r.title, column: r.column, ...(r.stale ? { stale: true } : {}) }));
+        sourceHits = dense.perKindResults.sources.map((r) => ({ id: r.id, kind: 'source', score: r.score, title: r.title, url: r.url, synopsis: r.synopsis, ...(r.stale ? { stale: true } : {}) }));   // #1810 R10
         const S0 = dense.sourcesIndexed ?? {};
         const cardsOnly = dense.coverage.total - S0.documents;
         cardCoverage = { method: 'dense', model: SEARCH_EMBED_MODEL, searched: Math.max(0, dense.coverage.indexed - S0.embeddedRows), total: cardsOnly, stale: dense.staleCards, pending: dense.indexing?.pending ?? dense.staleCards, inFlight: !!dense.indexing?.inFlight };   // cards' own stale (51219)
@@ -2639,8 +2647,10 @@ async function handleSearchAll(req, res) {
       cardCoverage = { method: 'dense', searched: 0, total: (data.cards || []).length, error: e.message };
     }
 
+    const staleCount = [...cardHits, ...sourceHits].filter((h) => h.stale).length;
     sendJSON(res, 200, {
       q, k, asOf,
+      ...(staleCount ? { note: staleWords(staleCount) } : {}),
       cards: { hits: cardHits },
       sources: { hits: sourceHits },   // #1810 R10
       posts: { hits: postHits },
@@ -2651,7 +2661,7 @@ async function handleSearchAll(req, res) {
         posts: { method: 'bm25-scan', searched: scanned.searched, total: conversations.length, ms: scanMs },
         decisions: decisionError ? { method: 'bm25-scan', searched: 0, error: decisionError } : { method: 'bm25-scan', searched: wires.length, total: wires.length },
       },
-      means: 'Each surface is ranked by its own method; scores are NOT comparable across surfaces. `searched: 0` with an `error` means that surface was NOT searched — never read it as "nothing found". sources.hits are Sources the extraction service published, addressed by IRI (not a graph_neighbors id), each with the shared url and its synopsis. Talk posts are included; a hit inside a talk carries `talk`. Card, post and decision hit ids are in graph_neighbors\' grammar; a Source hit is its IRI.',
+      means: 'Each surface is ranked by its own method; scores are NOT comparable across surfaces. `searched: 0` with an `error` means that surface was NOT searched — never read it as "nothing found". sources.hits are Sources the extraction service published, addressed by IRI (not a graph_neighbors id), each with the shared url and its synopsis. Talk posts are included; a hit inside a talk carries `talk`. Card, post and decision hit ids are in graph_neighbors\' grammar; a Source hit is its IRI. A card or source hit marked stale:true was ranked on old words after an edit — it is out of date.',
     });
   } catch (e) {
     console.error('POST /api/search/all:', e.message);
