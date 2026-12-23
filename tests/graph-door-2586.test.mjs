@@ -200,7 +200,8 @@ test('D12b (#2599) the shared start of a claim address is said once, in look_up,
   const r = askDoor(door(), { q: 'who can cancel a sprint', qv: null });
   assert.ok(r.ideas.length, 'control: there is an answer');
   assert.ok(!JSON.stringify(r.ideas).includes('https://scrumboard.local/assertion/'), JSON.stringify(r.ideas[0]));
-  assert.match(r.look_up.claim, /<https:\/\/scrumboard\.local\/assertion\/CLAIM>/);
+  for (const x of Object.values(r.look_up)) assert.match(x.query, /^SELECT .*\}$/, 'the query is SPARQL and nothing else');
+  assert.match(r.look_up.claim.query, /<https:\/\/scrumboard\.local\/assertion\/CLAIM>/);
   assert.equal(askDoor(door(), { q: 'zxqv blorp', qv: null }).look_up, undefined, 'nothing to look up in an empty answer');
 });
 

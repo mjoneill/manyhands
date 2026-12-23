@@ -48,11 +48,16 @@ export const DOOR_MEANS = 'Ideas from the knowledge graph, closest first; the cl
 const ASSERTION = 'https://scrumboard.local/assertion/';
 /** #2599 — a claim's id: its address without the start every claim shares, which look_up gives once. Any other IRI stays whole. */
 const claimId = (iri) => (String(iri).startsWith(ASSERTION) ? String(iri).slice(ASSERTION.length) : iri);
-/** #2599 — said once per full answer, so no sentence and no everyday word has to carry a whole address. Each is a query to run as it is. */
+/**
+ * #2599 — said once per full answer, so no sentence and no everyday word has to carry a whole address. `query` is SPARQL and
+ * nothing else, so it can be copied whole: `replace` names the one word in it to swap, and what to put there.
+ */
 export const LOOK_UP = Object.freeze({
-  claim: `SELECT ?p ?o WHERE { <${ASSERTION}CLAIM> ?p ?o } with CLAIM replaced by an id from claims`,
-  also_called: 'SELECT ?claim ?word ?status WHERE { ?claim rdf:reifies <<( IDEA skos:altLabel ?word )>> ; scrum:status ?status } '
-    + 'with IDEA replaced by an entry\'s id',
+  claim: Object.freeze({ query: `SELECT ?p ?o WHERE { <${ASSERTION}CLAIM> ?p ?o }`, replace: 'CLAIM with a claim from claims' }),
+  also_called: Object.freeze({
+    query: 'SELECT ?claim ?word ?status WHERE { ?claim rdf:reifies <<( IDEA skos:altLabel ?word )>> ; scrum:status ?status }',
+    replace: 'IDEA with the id of an entry in ideas',
+  }),
 });
 
 /**
