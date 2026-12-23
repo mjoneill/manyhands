@@ -7,13 +7,15 @@
  *
  *   · SINGLE-FLIGHT — one worker owns batches and persistence. Callers that arrive while a batch is in flight join
  *     that batch's outcome; one card text is never embedded twice for two concurrent searches.
- *   · BOUNDED — a batch is capped by card count and characters (`maxEmbed`, `maxEmbedChars`), and the worker yields
- *     between batches (`restMs`) so a question's own embedding can get a turn.
+ *   · BOUNDED — a batch is capped by card count and characters (`maxEmbed`, `maxEmbedChars`: a chunk holds at most
+ *     6,000 chars, so one long card goes alone), and the worker yields between batches (`restMs`) so a question's own
+ *     embedding can get a turn.
  *   · BACKGROUND — a caller waits at most the current/next ONE batch; remaining pending cards continue after the
  *     answer, and every answer's caller computes pending/stale coverage from what is actually in the index.
  *   · HONEST — rows are persisted only for the current board text hash. A card edited or deleted while its old text
- *     is in the embedder has its stale result rejected; the next batch embeds the new text. The index never keeps
- *     a stale row around as if it were searchable, and pending documents stay visible in coverage.
+ *     is in the embedder has its stale result rejected; the next batch embeds the new text. An edited card keeps its
+ *     old row only as a stale, rankable row (planIndexUpdate.staleRows), a deleted card's row is dropped, and pending
+ *     documents stay visible in coverage.
  *   · GENERATION-SAFE — the file's generation (model + dimensions) is checked before writing. A dimension mismatch,
  *     malformed/mixed vector batch, or a model change during a request refuses/discards the batch without writing.
  *   · ATOMIC — writes go to a temp file and rename over the index, so readers never see a torn index; reads are
@@ -47,7 +49,7 @@ function checkedVec(v, index) {
 export function createCardIndexer({
   file, model, embed, snapshot,
   retainRow = () => false,
-  maxEmbed = 8, maxEmbedChars = 12_000, restMs = 25,
+  maxEmbed = 8, maxEmbedChars = 6_000, restMs = 25,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   fsImpl = fs, now = () => Date.now(), log = (m) => console.error(m),
 } = {}) {
@@ -169,13 +171,11 @@ export function createCardIndexer({
       const nextMap = new Map(latest.rows.map((r) => [r.id, r]));
       for (const id of [...nextMap.keys()]) {
         const hash = latestDocs.get(id);
-        const have = nextMap.get(id);
         if (hash === undefined) {
           if (!retained(id, snap1)) nextMap.delete(id);
-        } else if (!have || have.hash !== hash) {
-          // A stale row is not searchable and is not kept: coverage reports it pending until re-embedded.
-          nextMap.delete(id);
         }
+        // #2572 PO call: an edited card keeps its old row until the new text is embedded. It is ranked marked
+        // stale (planIndexUpdate names it in staleRows), and coverage keeps reporting it pending.
       }
       const accepted = [];
       batch.forEach((t, i) => {
@@ -249,6 +249,9 @@ export function createCardIndexer({
     });
   }
 
+  /** Start the background worker if it is idle, without waiting for a batch (#2572: a warm index answers at once). */
+  function kick() { if (!running) startLoop(); }
+
   /** Current index snapshot (reloads if the file was replaced or the model changed). */
   function read() { return loadIndex(); }
 
@@ -266,5 +269,5 @@ export function createCardIndexer({
     if (pauseResolve) { const r = pauseResolve; pauseResolve = null; r(); }
   }
 
-  return { advance, read, status, idle, stop };
+  return { advance, kick, read, status, idle, stop };
 }

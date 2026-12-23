@@ -113,6 +113,7 @@ export function planIndexUpdate(cards, rows, { maxEmbed = 50, maxEmbedChars = MA
   const live = new Set();
   const toEmbed = [];
   const keep = [];
+  const staleRows = [];   // #2572: an edited card keeps its old row so a search can rank it, marked stale
   for (const c of cards || []) {
     if (!c || !c.id) continue;
     live.add(c.id);
@@ -120,7 +121,10 @@ export function planIndexUpdate(cards, rows, { maxEmbed = 50, maxEmbedChars = MA
     const hash = contentHash(text);
     const have = byId.get(c.id);
     if (have && have.hash === hash) keep.push(have);
-    else toEmbed.push({ id: c.id, text, hash });
+    else {
+      toEmbed.push({ id: c.id, text, hash });
+      if (have) staleRows.push(have);
+    }
   }
   const drop = [...byId.keys()].filter((id) => !live.has(id));
   const total = live.size;
@@ -137,7 +141,7 @@ export function planIndexUpdate(cards, rows, { maxEmbed = 50, maxEmbedChars = MA
   }
   return {
     toEmbed: batch,
-    keep, drop,
+    keep, staleRows, drop,
     coverage: { indexed: keep.length, total, stale },
   };
 }

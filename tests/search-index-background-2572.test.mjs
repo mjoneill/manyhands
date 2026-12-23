@@ -10,6 +10,9 @@
  *       embedding is sent before the remaining card chunks (so card indexing is not a wall in front of it).
  *   B2  a card edited while its old text is in the embedder is not overwritten by that stale vector: the first
  *       response says pending rather than ranking stale text, and the background worker embeds the new text next.
+ *   B3  a search on a warm index answers without waiting for a held chunk; an edited card is ranked from its old
+ *       vector and marked stale until its new text is embedded.
+ *   B4  a chunk the embedder refuses is reported in indexing.lastError while the search still answers.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,7 +33,7 @@ const card = (shortId, title, description = '') => ({
   relationships: { relatedTo: [], blockedBy: [], supersedes: [], derivedFrom: [] }, claimedBy: null, claimedAt: null,
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function embedServer({ hold = null } = {}) {
+async function embedServer({ hold = null, fail = null } = {}) {
   const st = { inputs: [], active: 0, maxActive: 0 };
   const srv = http.createServer((req, res) => {
     let raw = '';
@@ -41,6 +44,7 @@ async function embedServer({ hold = null } = {}) {
       st.active += 1; st.maxActive = Math.max(st.maxActive, st.active);
       try {
         if (hold && hold.match(body.input)) await hold.promise;
+        if (fail && fail.match(body.input)) { res.statusCode = 500; res.end(JSON.stringify({ error: 'injected embed failure' })); return; }
         await sleep(body.input.some((t) => String(t).startsWith('# ')) ? 20 : 5);
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ model: body.model, embeddings: body.input.map(fakeVec) }));
@@ -93,14 +97,14 @@ test('#2572 B1 concurrent searches share card batches; pending coverage is expli
     const other = await search(srv, { q: q2, by: 'ada' });
     assert.equal(other.available, true, JSON.stringify(other));
     const q2At = emb.st.inputs.findIndex((x) => x.length === 1 && x[0] === q2);
-    const lastCardBatchAt = emb.st.inputs.reduce((last, x, i) => (x.some((t) => String(t).startsWith('# ')) ? i : last), -1);
     assert.ok(q2At >= 0, `the second question was embedded: ${JSON.stringify(emb.st.inputs)}`);
-    assert.ok(q2At < lastCardBatchAt, 'the second question was sent before the remaining card chunks, not blocked behind the index build');
 
     const full = await until(async () => {
       const r = await search(srv, { q: 'alpha alpha', by: 'ada' });
       return r.available && r.partial === false ? r : false;
     });
+    const lastCardBatchAt = emb.st.inputs.reduce((last, x, i) => (x.some((t) => String(t).startsWith('# ')) ? i : last), -1);
+    assert.ok(q2At < lastCardBatchAt, 'the second question was sent before the remaining card chunks, not blocked behind the index build');
     assert.deepEqual(full.coverage, { indexed: 8, total: 8, stale: 0 });
     assert.equal(full.indexing.pending, 0);
     assert.equal(full.pending, 0);
@@ -151,5 +155,82 @@ test('#2572 B2 an edit during embedding is pending, never silently answered from
     const { contentHash } = await import('../core/semantic-search.mjs');
     assert.equal(row.hash, contentHash(wantText), 'the hash is the edited text, not the superseded text');
     assert.deepEqual(row.vec, [0, 2, 0, 0], 'and the vector is the edited text vector');
+  } finally { await srv.stop(); await emb.stop(); }
+});
+
+test('#2572 B3 a warm-index search answers without waiting for a held chunk; an edited card is ranked stale until re-embedded', async () => {
+  let gate = null; let release = null;
+  const hold = { match: (input) => !!(gate && gate.match(input)), get promise() { return gate.promise; } };
+  const emb = await embedServer({ hold });
+  const cards = [card(1, 'alpha one', 'alpha'), card(2, 'beta two', 'beta')];
+  const srv = await startRestServer({
+    board: makeBoardFixture({ cards, conversations: [], nextShortId: 3 }),
+    env: { SEARCH_EMBED_URL: emb.url, SEARCH_EMBED_MODEL: 'fake', SEARCH_INDEX_CHUNK: '2', SEARCH_INDEX_REST_MS: '20' },
+  });
+  try {
+    const first = await search(srv, { q: 'alpha', by: 'ada' });
+    assert.equal(first.partial, false, JSON.stringify(first));
+    const cur = await (await fetch(`${srv.baseUrl}/api/cards/uuid-1`)).json();
+    const patched = await fetch(`${srv.baseUrl}/api/cards/uuid-1`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: 'new alpha words', ifVersion: cur.version ?? 0 }),
+    });
+    assert.equal(patched.status, 200, `PATCH failed: ${patched.status}`);
+    const held = new Promise((r) => { release = r; });
+    gate = { match: (input) => input.some((t) => String(t).includes('new alpha words')), promise: held };
+    const t0 = Date.now();
+    const r = await search(srv, { q: 'alpha', by: 'ada' });
+    const ms = Date.now() - t0;
+    assert.equal(r.available, true, JSON.stringify(r));
+    assert.ok(ms < 1000, `a warm index answers without waiting for the held chunk (${ms} ms)`);
+    assert.equal(r.partial, true);
+    assert.equal(r.coverage.stale, 1);
+    assert.equal(r.indexing.pending, 1, JSON.stringify(r.indexing));
+    const hit = r.results.find((x) => x.id === 'uuid-1');
+    assert.ok(hit, JSON.stringify(r.results));
+    assert.equal(hit.stale, true, 'the edited card is ranked from its old vector and marked stale');
+    assert.ok(r.results.find((x) => x.id === 'uuid-2' && !x.stale), 'the unchanged card is current');
+    release(); gate = null;
+    const full = await until(async () => {
+      const q = await search(srv, { q: 'alpha', by: 'ada' });
+      return q.partial === false ? q : false;
+    });
+    const fresh = full.results.find((x) => x.id === 'uuid-1');
+    assert.ok(fresh, JSON.stringify(full.results));
+    assert.equal(fresh.stale, undefined, 'the re-embedded row is no longer marked stale');
+    assert.equal(full.coverage.stale, 0);
+  } finally {
+    if (release) release();
+    await srv.stop(); await emb.stop();
+  }
+});
+
+test('#2572 B4 a chunk the embedder refuses is reported in the answer while the search still works', async () => {
+  let poison = null;
+  const fail = { match: (input) => !!poison && input.some((t) => String(t).includes(poison)) };
+  const emb = await embedServer({ fail });
+  const cards = [card(1, 'alpha one', 'alpha'), card(2, 'beta two', 'beta')];
+  const srv = await startRestServer({
+    board: makeBoardFixture({ cards, conversations: [], nextShortId: 3 }),
+    env: { SEARCH_EMBED_URL: emb.url, SEARCH_EMBED_MODEL: 'fake', SEARCH_INDEX_CHUNK: '2', SEARCH_INDEX_REST_MS: '20' },
+  });
+  try {
+    const first = await search(srv, { q: 'alpha', by: 'ada' });
+    assert.equal(first.partial, false, JSON.stringify(first));
+    const cur = await (await fetch(`${srv.baseUrl}/api/cards/uuid-2`)).json();
+    const patched = await fetch(`${srv.baseUrl}/api/cards/uuid-2`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: 'poison beta words', ifVersion: cur.version ?? 0 }),
+    });
+    assert.equal(patched.status, 200, `PATCH failed: ${patched.status}`);
+    poison = 'poison';
+    const r = await until(async () => {
+      const q = await search(srv, { q: 'alpha', by: 'ada' });
+      return q.available && q.indexing?.lastError ? q : false;
+    });
+    assert.equal(r.available, true, 'the search still answers');
+    assert.match(r.indexing.lastError, /500|embed/i, JSON.stringify(r.indexing));
+    assert.ok(r.results.some((x) => x.id === 'uuid-1'), 'the indexed good card is still ranked');
+    assert.equal(r.partial, true);
   } finally { await srv.stop(); await emb.stop(); }
 });

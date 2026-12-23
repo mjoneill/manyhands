@@ -27,6 +27,8 @@ const iri = (v) => ({ type: 'uri', value: v });
  * @param embed         (texts, { timeoutMs }) => vectors — the same embedder and model recall uses
  * @param questionVector optional (text, { timeoutMs }) => vector — the question's own vector from a shared store
  *                      (#2593); without it `embed([question])` is called as before
+ * @param indexing      optional () => boolean — true while a background card-index chunk is holding the embedder
+ *                      (#2572); then the question's deadline is deadlineWhileIndexingMs, not deadlineMs
  */
 /** The fill's pace, exported so a loader can say how long indexing what it wrote will take (scripts/question-load.mjs). */
 export const DOOR_FILL_BATCH = 8;
@@ -35,7 +37,7 @@ export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts
 
 export function createDoorService({ readClaims, readTitles, readQuestionLoads = null, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
   questionIndexFile = indexFile ? `${indexFile}.questions` : null,
-  deadlineMs = 5000, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
+  deadlineMs = 5000, deadlineWhileIndexingMs = 10_000, indexing = null, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
   maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
   let extrasRows = [];
   const extras = createRecallEngine({
@@ -163,11 +165,14 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
   /** One question → the door's answer. Never throws. */
   async function ask(q, { short = false } = {}) {
     const t0 = now();
-    const left = () => deadlineMs - (now() - t0);
+    // #2572 — a card-index chunk can hold the embedder for most of this budget a few seconds; when one is in flight
+    // the question may wait up to deadlineWhileIndexingMs for its meaning half, and only then.
+    const limitMs = indexing && indexing() ? Math.max(deadlineMs, deadlineWhileIndexingMs) : deadlineMs;
+    const left = () => limitMs - (now() - t0);
     let got;
     try { got = await claims(left); } catch (e) { return { available: false, reason: `the graph could not be searched: the claims could not be read (${e?.message ?? e})` }; }
     if (got.refuse) return { available: false, reason: `the graph could not be searched: ${got.refuse}` };
-    if (got.k === LATE || !got.k) return { available: false, reason: `the graph could not be searched: the claims were not read within ${deadlineMs} ms; ask again shortly` };
+    if (got.k === LATE || !got.k) return { available: false, reason: `the graph could not be searched: the claims were not read within ${limitMs} ms; ask again shortly` };
     const built = current();
     let qv = null; let meaningUnavailable = null;
     try {
@@ -176,7 +181,7 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
         ? questionVector(text, { timeoutMs: Math.max(1, left()) + 250 })
         : embed([text], { timeoutMs: Math.max(1, left()) + 250 }).then((r) => r[0]);
       const got = await within(pending, left());
-      if (got === LATE) meaningUnavailable = `the embedder did not answer within ${deadlineMs} ms`;
+      if (got === LATE) meaningUnavailable = `the embedder did not answer within ${limitMs} ms`;
       else qv = Float32Array.from(got);
     } catch (e) { meaningUnavailable = `the embedder is unavailable: ${e?.message ?? e}`; }
     fill();

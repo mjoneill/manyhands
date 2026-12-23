@@ -4,7 +4,8 @@
  * The regression these pin:
  *   C1  concurrent searches join ONE card batch instead of embedding the same cards twice;
  *   C2  background indexing is small-chunked, yields between chunks, and leaves stale counts explicit;
- *   C3  a stale/deleted row is dropped rather than ranked, and pending cards are re-embedded next chunk;
+ *   C3  a deleted row is dropped, and a changed card is re-embedded with the current hash (its old row stays
+ *       only as a stale, rankable row until then);
  *   C4  a model change or dimension mismatch refuses the batch and writes nothing;
  *   C5  a card edited while its old text is embedding is NOT overwritten by the old vector: the new text
  *       is embedded on the next chunk and the file ends with the current hash;
@@ -32,7 +33,7 @@ function deferred() {
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
-function makeIndexer({ dir, docsRef, embed, maxEmbed = 2, maxEmbedChars = 60000, restMs = 25, model = 'fake', timeoutMs = 1000, log = () => {} }) {
+function makeIndexer({ dir, docsRef, embed, maxEmbed = 2, maxEmbedChars = undefined, restMs = 25, model = 'fake', timeoutMs = 1000, log = () => {} }) {
   return createCardIndexer({
     file: path.join(dir, 'search-index.jsonl'),
     model: typeof model === 'function' ? model : () => model,
@@ -110,7 +111,7 @@ test('#2572 C2 indexing is backgrounded in small chunks and reports pending expl
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('#2572 C3 stale/deleted rows are dropped and updated text is re-embedded with the current hash', async () => {
+test('#2572 C3 a deleted row is dropped and updated text is re-embedded with the current hash', async () => {
   const dir = tmp();
   try {
     const keep = card('keep', 'gate', 'still here');
@@ -301,5 +302,21 @@ test('#2572 C7 an external index replacement is read again, not served from the 
     assert.equal(calls.length, 1, 'replacement matches the card hash, so nothing is re-embedded');
     assert.deepEqual(ix.read().rows[0].vec, [0, 9, 0], 'the next read sees the replaced row');
     assert.equal(ix.read().rows[0].hash, hash);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2572 C9 the default chunk cap is 6,000 chars, so a longest-size card goes alone', async () => {
+  const dir = tmp();
+  try {
+    const big = card('big', 'Big', 'x'.repeat(6000));   // cardText caps at MAX_TEXT_CHARS = 6000
+    const small = card('small', 'Small', 'tiny');
+    const calls = [];
+    const ix = makeIndexer({ dir, docsRef: [big, small], embed: async (texts) => { calls.push(texts.slice()); return texts.map(vec); }, maxEmbed: 8, restMs: 0 });
+    await ix.advance();
+    assert.equal(calls[0].length, 1, 'the 6,000-char card was sent alone');
+    assert.equal(calls[0][0].length, 6000);
+    await ix.idle();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], [cardText(small)]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -114,6 +114,7 @@ test('planIndexUpdate: new cards and changed cards are embedded; unchanged are k
   const plan = planIndexUpdate(cards, have, { maxEmbed: 50 });
   assert.deepEqual(plan.toEmbed.map((t) => t.id), ['b', 'c']);
   assert.deepEqual(plan.keep.map((t) => t.id), ['a']);
+  assert.deepEqual(plan.staleRows.map((t) => t.id), ['b'], 'the changed card keeps its old row as a stale, rankable row');
   assert.deepEqual(plan.drop, ['z']);
   assert.deepEqual(plan.coverage, { indexed: 1, total: 3, stale: 2 });
 

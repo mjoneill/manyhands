@@ -59,6 +59,15 @@ const search = (srv, body) => fetch(`${srv.baseUrl}/api/search`, {
 }).then((r) => r.json());
 const stamp = (f) => { const s = fs.statSync(f, { bigint: true }); return { ino: s.ino, size: s.size, mtimeNs: s.mtimeNs, ctimeNs: s.ctimeNs }; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms = 4000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    assert.ok(Date.now() < end, `condition held within ${ms} ms`);
+    await sleep(25);
+  }
+}
 const withServer = async (fn) => {
   const emb = await fakeEmbedder();
   const srv = await startRestServer({ board: board(), env: { SEARCH_EMBED_URL: emb.url, SEARCH_EMBED_MODEL: 'fake' } });
@@ -91,8 +100,14 @@ test('#2412 C2 a search that embeds a changed card writes it, and the next searc
     assert.equal(p.status, 200);
     await sleep(20);
     const r1 = await search(srv, { q: 'banana' });
+    assert.equal(r1.available, true, JSON.stringify(r1));
+    // #2572: a warm index answers at once, so the changed card is embedded in the background; wait for it to land.
+    const full = await until(async () => {
+      const q = await search(srv, { q: 'banana' });
+      return q.partial === false ? q : false;
+    });
     assert.equal(emb.calls.at(-1).input.length, 1, 'the one changed card; the question is cached');
-    assert.equal(r1.top?.shortId, 4);
+    assert.equal(full.top?.shortId, 4);
     assert.notDeepEqual(stamp(idx), before, 'the changed row was written');
     const row = fs.readFileSync(idx, 'utf8').trim().split('\n').slice(1).map(JSON.parse).find((x) => x.id === 'uuid-4');
     assert.deepEqual(row.vec, [0, 0, 0, 1, 3], 'the file holds the new vector (title: presence; body: banana ×3)');

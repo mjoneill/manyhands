@@ -55,6 +55,15 @@ const board = () => makeBoardFixture({
 const search = (srv, body) => fetch(`${srv.baseUrl}/api/search`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 }).then((r) => r.json());
+async function until(fn, ms = 4000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    assert.ok(Date.now() < end, `condition held within ${ms} ms`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
 
 test('unconfigured embedder ⇒ available:false with the reason and the thresholds — never a zero-result answer', async () => {
   const srv = await startRestServer({ board: board() });
@@ -107,7 +116,10 @@ test('the second search re-embeds NOTHING; a changed card re-embeds only itself'
     await search(srv, { q: 'gate' });
     assert.equal(emb.calls.length, n0, 'a warm index and a stored question: the repeat embeds nothing at all');
     await fetch(`${srv.baseUrl}/api/cards/uuid-3`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ description: 'gate gate gate — edited', ifVersion: (await (await fetch(`${srv.baseUrl}/api/cards/uuid-3`)).json()).version ?? 0 }) });
-    const r = await search(srv, { q: 'gate' });
+    const r = await until(async () => {
+      const q = await search(srv, { q: 'gate' });
+      return q.coverage.stale === 0 ? q : false;
+    });
     assert.equal(emb.calls.at(-1).input.length, 1, 'the one changed card; the question is cached');
     assert.equal(r.top.shortId, 3);
     assert.equal(r.coverage.stale, 0);
@@ -144,7 +156,10 @@ test('a bounded batch answers PARTIAL and says how much was searched; the next c
     const a = await search(srv, { q: 'presence' });
     assert.equal(a.partial, true);
     assert.deepEqual(a.coverage, { indexed: 2, total: 4, stale: 2 });
-    const b2 = await search(srv, { q: 'presence' });
+    const b2 = await until(async () => {
+      const q = await search(srv, { q: 'presence' });
+      return q.partial === false ? q : false;
+    });
     assert.equal(b2.partial, false);
     assert.deepEqual(b2.coverage, { indexed: 4, total: 4, stale: 0 });
     assert.equal(b2.top.shortId, 4);

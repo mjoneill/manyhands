@@ -1736,7 +1736,7 @@ const SEARCH_MAX_EMBED_CHARS = Math.max(1, Math.floor(numEnv('SEARCH_MAX_EMBED_C
 // #2572 — card indexing is a bounded background worker: small chunks (never a 50-card / 60k-char wall in a question's
 // path), with a short rest between chunks so another question's embedding can go to the embedder between them.
 const SEARCH_INDEX_CHUNK = Math.max(1, Math.min(SEARCH_MAX_EMBED, Math.floor(numEnv('SEARCH_INDEX_CHUNK', 8))));
-const SEARCH_INDEX_CHUNK_CHARS = Math.max(1, Math.min(SEARCH_MAX_EMBED_CHARS, Math.floor(numEnv('SEARCH_INDEX_CHUNK_CHARS', 12000))));
+const SEARCH_INDEX_CHUNK_CHARS = Math.max(1, Math.min(SEARCH_MAX_EMBED_CHARS, Math.floor(numEnv('SEARCH_INDEX_CHUNK_CHARS', 6000))));
 const SEARCH_INDEX_REST_MS = Math.max(0, Math.floor(numEnv('SEARCH_INDEX_REST_MS', 25)));
 // Below undici's own 300 s so the failure is NAMED here rather than surfacing as "fetch failed".
 const SEARCH_EMBED_TIMEOUT_MS = Math.max(1, Math.floor(numEnv('SEARCH_EMBED_TIMEOUT_MS', 240000)));
@@ -2398,7 +2398,9 @@ async function denseCardSearch(q, k, S, thresholds) {
   const ix = cardIndexer();
   // Load the index under the model this server runs before spending anything; a different generation is refused
   // with the remedy rather than silently mixed.
-  try { ix.read(); } catch (e) { return { available: false, reason: e.message, ...thresholds, k }; }
+  let indexBefore;
+  try { indexBefore = ix.read(); } catch (e) { return { available: false, reason: e.message, ...thresholds, k }; }
+  const warm = indexBefore.rows.length > 0;
   const data = readBoard();
   const cards = data.cards.filter((c) => c && c.id);
   const { sources, note: sourcesNote, unavailable: sourcesUnavailable } = await searchableSources();   // #1810 R10
@@ -2411,14 +2413,19 @@ async function denseCardSearch(q, k, S, thresholds) {
   } catch (e) {
     return { available: false, reason: `embedder unavailable — ${e.message}. Nothing was searched.`, ...thresholds, k };
   }
-  // #2572 — join the one in-flight card batch (or start the background worker) and wait at most ONE small chunk. The
-  // worker keeps going between chunks after this answer; coverage below names exactly what is still pending.
-  let outcome;
-  try { outcome = await ix.advance({ expectedDims: qv.length }); } catch (e) { outcome = { ok: false, error: e }; }
-  if (!outcome.ok) {
-    const msg = outcome.error?.message ?? String(outcome.error);
-    if (/^search index:/.test(msg)) return { available: false, reason: msg, ...thresholds, k };
-    return { available: false, reason: `embedder unavailable — ${msg}. Nothing was searched.`, ...thresholds, k };
+  // #2572 — a warm index answers from what it has and lets the worker catch up; it never waits on a chunk. A cold
+  // (empty) index has nothing to rank yet and waits for ONE small chunk, whose callers share it. A failed chunk
+  // is reported in indexing.lastError and the search still answers; an index generation mismatch still refuses.
+  let outcome = null; let indexError = null;
+  if (warm) {
+    ix.kick();
+  } else {
+    try { outcome = await ix.advance({ expectedDims: qv.length }); } catch (e) { outcome = { ok: false, error: e }; }
+    if (!outcome.ok) {
+      const msg = outcome.error?.message ?? String(outcome.error);
+      if (/^search index:|^the embedding model changed/.test(msg)) return { available: false, reason: msg, ...thresholds, k };
+      indexError = msg;
+    }
   }
   let index;
   try { index = ix.read(); } catch (e) { return { available: false, reason: e.message, ...thresholds, k }; }
@@ -2435,13 +2442,14 @@ async function denseCardSearch(q, k, S, thresholds) {
   const plan = S.planIndexUpdate(docs, index.rows, { maxEmbed: SEARCH_INDEX_CHUNK, maxEmbedChars: SEARCH_INDEX_CHUNK_CHARS });
   // #1810 R10 (51190 finding 3): sources unavailable ⇒ their rows are RETAINED in the index file (a cache nobody could
   // re-verify is not deleted) but NOT ranked (nothing is answered from a cache nobody could verify), and the answer is partial.
-  // plan.keep only contains live documents whose stored hash matches; stale/pending rows are excluded from ranking.
-  const rankable = plan.keep;
+  // #2572 PO call: an edited card's old row stays rankable, marked stale in its result, until its new text is embedded.
+  const staleIds = new Set(plan.staleRows.map((r) => r.id));
+  const rankable = [...plan.keep, ...plan.staleRows];
   const coverage = plan.coverage;   // { indexed, total, stale } — pinned shape; stale counts docs still pending
   const retainedSourceRows = sourcesUnavailable ? index.rows.filter((r) => isSourceRowId(r.id)) : [];
-  const embeddedSourceRows = rankable.filter((r) => isSourceRowId(r.id)).length;
+  const embeddedSourceRows = plan.keep.filter((r) => isSourceRowId(r.id)).length;
   // stale PER KIND (51219): a doc with no matching row is stale; Sources count their own, never into the cards' number
-  const held = new Set(rankable.map((r) => r.id));
+  const held = new Set(plan.keep.map((r) => r.id));
   const staleSources = docs.filter((d) => isSourceRowId(d.id) && !held.has(d.id)).length;
   const staleCards = coverage.stale - staleSources;
   // documents = Sources read from the executor this call; embeddedRows = their current rows in the index now (batching
@@ -2455,12 +2463,14 @@ async function denseCardSearch(q, k, S, thresholds) {
   const toResult = (r) => {
     const c = byId.get(r.id);
     const score = Math.round(r.score * 1000) / 1000;
-    if (c?.kind === 'source') return { id: r.id, kind: 'source', title: c.title ?? null, url: c.url ?? null, synopsis: (c.description ?? '').slice(0, 600), score };   // #1810 R10: the synopsis IS the reminder (51190 finding 1)
-    return { id: r.id, shortId: c?.shortId ?? null, title: c?.title ?? null, column: c?.column ?? null, score };
+    const stale = staleIds.has(r.id) ? { stale: true } : {};
+    if (c?.kind === 'source') return { id: r.id, kind: 'source', title: c.title ?? null, url: c.url ?? null, synopsis: (c.description ?? '').slice(0, 600), score, ...stale };   // #1810 R10: the synopsis IS the reminder (51190 finding 1)
+    return { id: r.id, shortId: c?.shortId ?? null, title: c?.title ?? null, column: c?.column ?? null, score, ...stale };
   };
   const results = ranked.map(toResult);
   const st = ix.status();
-  const indexing = { pending: coverage.stale, inFlight: st.inFlight, batches: st.batches, ...(st.lastError ? { lastError: st.lastError } : {}) };
+  const lastError = st.lastError || indexError;
+  const indexing = { pending: coverage.stale, inFlight: st.inFlight, batches: st.batches, ...(lastError ? { lastError } : {}) };
   return { available: true, S, ranked, results, coverage, partial, generation, byId, cards: currentCards, sourcesIndexed, staleCards, indexing, perKindResults: { cards: perKind.cards.map(toResult), sources: perKind.sources.map(toResult) } };
 }
 
@@ -2529,11 +2539,11 @@ async function handleSearch(req, res) {
       pending: dense.indexing.pending, indexing: dense.indexing,   // #2572: how many docs are still queued for background indexing
       generation: { model: generation.model, dims: generation.dims, builtAt: generation.builtAt },
       means: {   // ONE object (51219: a second `means` key shadowed the first and the delivered text said cards only)
-        coverage: 'coverage counts cards AND the Sources the extraction service published (coverage.total includes both; sources.stale is the Sources\' own un-embedded count). pending/indexing.pending is the same count of documents still awaiting background indexing; stale rows are never ranked. A result with kind "source" is a published Source, addressed by its IRI, carrying the shared url and its synopsis.',
+        coverage: 'coverage counts cards AND the Sources the extraction service published (coverage.total includes both; sources.stale is the Sources\' own un-embedded count). pending/indexing.pending is the same count of documents still awaiting background indexing. A result marked stale:true was ranked from its document\'s old vector after an edit — it is out of date and is re-embedded next. A result with kind "source" is a published Source, addressed by its IRI, carrying the shared url and its synopsis.',
         sources: 'sources.unsearched true means the executor could not be asked this call: cards still answered, no Source was ranked, and their index rows were retained.',
         verdict: 'answer = a clear top hit · ask = ≥2 candidates within askWithin of the top (they are the question) · abstain = top cosine below abstainBelow, or an empty index',
         reader: 'null unless the request said read:true. Then a local model READS the top-k and gives its own answer/ask/abstain with the cards it names and one sentence why — a second instrument beside the cosine verdict, never a replacement. available:false with a reason when no model is configured, the model cannot be reached, or its reply could not be read: that is "could not read", never "found nothing". ledgerId is the model-call row that made it (#1202).',
-        partial: 'true when cards or Sources remain un-embedded, or the Sources could not be asked for; the answer was computed over `coverage.indexed` of `coverage.total` documents — could-not-search-everything is not found-nothing. Cards marked pending are picked up by the bounded single-flight background indexer and appear on later searches.',
+        partial: 'true when cards or Sources remain un-embedded, or the Sources could not be asked for; the answer was computed over `coverage.indexed` of `coverage.total` documents — could-not-search-everything is not found-nothing. Cards marked pending are picked up by the bounded single-flight background indexer and appear on later searches. indexing.lastError is present when the last background chunk failed; the search still answered from the index.',
       },
     };
     // The verbatim query log — ask.py's guard 2: the first month's questions
@@ -8574,6 +8584,9 @@ function doorUnit() {
     // one embedder request for the same question (and a repeat is served from memory).
     questionVector: embedOn ? (text, o) => questionVectors().get(text, o) : undefined,
     model: SEARCH_EMBED_MODEL || 'none', indexFile: DOOR_INDEX_FILE, maxEmbedChars: SEARCH_MAX_EMBED_CHARS,   // batches of 8, rested: the service's default
+    // #2572 — while a card-index chunk holds the embedder, a graph question may wait up to 10 s for its meaning half;
+    // otherwise its 5 s default stands.
+    indexing: () => !!_cardIndexer && _cardIndexer.status().inFlight,
   });
   return _door;
 }
