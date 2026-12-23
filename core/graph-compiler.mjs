@@ -813,8 +813,14 @@ const CONSOLIDATION_PREDICATES = Object.freeze({
   relation: [`${SKOS_NS}broader`, `${SKOS_NS}narrower`, `${SKOS_NS}exactMatch`], alias: [`${SKOS_NS}exactMatch`],
   definition: [`${SKOS_NS}definition`], scopeNote: [`${SKOS_NS}scopeNote`],
   statement: [`${SKOS_NS}note`], everydayName: [`${SKOS_NS}altLabel`],
+  // #2600 — an everyday question a sentence answers: its subject is the SENTENCE's own assertion IRI (never a concept), so
+  // two documents with one identical sentence keep two parents. A model suggested it; it is never the document's words.
+  question: [`${RS}answersQuestion`],
 });
-const CONSOLIDATION_LITERAL = new Set(['definition', 'scopeNote', 'statement', 'everydayName']);
+const CONSOLIDATION_LITERAL = new Set(['definition', 'scopeNote', 'statement', 'everydayName', 'question']);
+const ASSERTION_IRI_PREFIX = 'https://scrumboard.local/assertion/';
+/** #2600 — the status a consolidation assertion carries while live: a question is a model's suggestion. */
+const liveStatusOf = (triple) => (triple?.predicate === `${RS}answersQuestion` ? 'machine-suggested' : 'machine-consolidated');
 function canonConsolidation(i) {
   const run = checkIri(i.run, 'run');
   const quoted = (t, type, what) => {
@@ -848,11 +854,14 @@ function canonConsolidation(i) {
     const span = rOpt(x.span, `${k}.span`);
     const source = rOptIri(x.source, `${k}.source`);
     const triple = quoted(x.triple, type, `${k}.triple`);
-    if (type === 'everydayName') {
-      if (source == null) fail(`${k}: an everydayName carries its source (prov:wasDerivedFrom)`);
-      if (passage != null || lastPassage != null || span != null) fail(`${k}: an everydayName carries no passage and no span`);
+    if (type === 'everydayName' || type === 'question') {
+      if (source == null) fail(`${k}: an ${type} carries its source (prov:wasDerivedFrom)`);
+      if (passage != null || lastPassage != null || span != null) fail(`${k}: an ${type} carries no passage and no span`);
+      if (type === 'question' && !triple.subject.startsWith(ASSERTION_IRI_PREFIX)) {
+        fail(`${k}: a question is about one sentence claim (${ASSERTION_IRI_PREFIX}…), never a concept`);
+      }
     } else {
-      if (source != null) fail(`${k}: only an everydayName carries a source`);
+      if (source != null) fail(`${k}: only an everydayName or a question carries a source`);
       if (lastPassage != null && (passage == null || lastPassage === passage)) fail(`${k}: lastPassage needs a different first passage`);
       if (type !== 'statement' && lastPassage != null) fail(`${k}: only a statement carries lastPassage`);
       if (type !== 'alias' && (passage == null || span == null)) fail(`${k}: a ${type} carries the passage and the verbatim span it rests on`);
@@ -1487,7 +1496,14 @@ function planRecord(c) {
     for (const a of R.assertions) {
       fresh.push(a.iri);
       add(a.iri, TM.type, I(TM.Assertion)); add(a.iri, TM.reifies, quote(a.triple));
-      add(a.iri, TM.assertionType, L(a.type)); add(a.iri, TM.status, L('machine-consolidated')); add(a.iri, TM.assertedBy, I(c.actor));
+      add(a.iri, TM.assertionType, L(a.type)); add(a.iri, TM.status, L(liveStatusOf(a.triple))); add(a.iri, TM.assertedBy, I(c.actor));
+      // #2600 — a question lands only while its parent is a live statement read in the same source, checked in THIS update:
+      // a parent withdrawn between the writer's read and this write refuses the whole write, so no question is orphaned
+      if (a.type === 'question') {
+        const k = pre.length;
+        pre.push(`    FILTER EXISTS { ${I(a.triple.subject)} ${I(TM.type)} ${I(TM.Assertion)} ; ${I(TM.assertionType)} "statement" ; `
+          + `${I(TM.reifies)} ?qpt${k} ; ${I(TM.expressedIn)} ?qpb${k} FILTER(STRSTARTS(STR(?qpb${k}), ${JSON.stringify(`${a.source}/block/`)})) }`);
+      }
       add(a.iri, TM.expressedIn, a.passage && I(a.passage)); add(a.iri, TM.lastPassage, a.lastPassage && I(a.lastPassage));
       add(a.iri, TM.anchorText, a.span == null ? null : L(a.span));
       // #2589 — an everydayName carries only its source, on prov:wasDerivedFrom, never expressedIn or anchorText
@@ -1509,7 +1525,7 @@ function planRecord(c) {
     for (const a of R.assertions) {
       pre.push(`    ${I(a.iri)} ${I(TM.type)} ${I(TM.Assertion)} .`, `    ${I(a.iri)} ${I(TM.ofRun)} ${I(R.run)} .`, `    ${I(a.iri)} ${I(from)} ${quote(a.triple)} .`);
       delAll.push({ s: a.iri, p: from }, { s: a.iri, p: TM.status });
-      add(a.iri, to, quote(a.triple)); add(a.iri, TM.status, L(R.direction === 'withdraw' ? 'withdrawn' : 'machine-consolidated'));
+      add(a.iri, to, quote(a.triple)); add(a.iri, TM.status, L(R.direction === 'withdraw' ? 'withdrawn' : liveStatusOf(a.triple)));
     }
     delAll.push({ s: R.run, p: TM.withdrawnAt }, { s: R.run, p: TM.withdrawnBy });
     if (R.direction === 'withdraw') { add(R.run, TM.withdrawnAt, L(R.at)); add(R.run, TM.withdrawnBy, I(c.actor)); }

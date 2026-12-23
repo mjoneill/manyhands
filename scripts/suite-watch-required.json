@@ -79,6 +79,7 @@
   "tests/export-graph-kinds-1825.test.mjs",
   "tests/false-zero-2577.test.mjs",
   "tests/count-zero-2597.test.mjs",
+  "tests/questions-2600-s1.test.mjs",
   "tests/graph-door-rest-2586.test.mjs",
   "tests/graph-door-integrated-2589.test.mjs",
   "tests/graph-door-named-2594.test.mjs",

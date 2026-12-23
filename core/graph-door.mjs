@@ -29,6 +29,8 @@ const SKOS = 'http://www.w3.org/2004/02/skos/core#';
 const CONCEPT = 'https://scrumboard.local/concept/';
 const RELATED = 'https://scrumboard.local/ns#relatedTo';
 const DEAD = new Set(['withdrawn', 'rejected', 'superseded']);
+/** #2600 — the predicate of an everyday question about one sentence claim (core/question-reading.mjs). */
+export const ANSWERS_QUESTION = 'https://scrumboard.local/ns#answersQuestion';
 
 export const DOOR_MEANS = 'Ideas from the knowledge graph, closest first; the closest can still be far, so an idea here does not '
   + 'show the documents answer your question. If one of these sentences settles the question, that is the answer, even when it '
@@ -106,7 +108,9 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
   const link = (m, c, src) => { if (!m.has(c)) m.set(c, new Set()); m.get(c).add(src); };
   const facts = [];
   const everyday = new Map();   // "idea\nsource" → [{ word, claim, status }] (#2589 slice 3)
+  const asked = [];   // #2600 — question claims, kept apart: read only once their parent sentence is known to be shown
   for (const c of claims) {
+    if (c && !DEAD.has(c.st) && String(c.p ?? '') === ANSWERS_QUESTION) { asked.push(c); continue; }
     if (!c || DEAD.has(c.st) || !isConcept(c.s)) continue;
     const src = c.src ?? null;
     const p = String(c.p ?? '');
@@ -135,6 +139,19 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     const con = [c.s, ...(objConcept ? [c.o] : [])];
     const v = vectorOf(c.a);
     facts.push({ a: c.a, x: t, span: x, gist: c.g ?? null, st: c.st ?? null, src, con, short: t.split(/\s+/).length < 6 ? 0.4 : 1, b: bag(tokens(`${t} ${c.g ?? ''} ${con.map(label).join(' ')}`)), v: v && v.length ? v : null, vn: v && v.length ? len(v) : 0 });
+  }
+  // #2600 — a question belongs to the one sentence claim it names, and only while that sentence is live and shown here, read
+  // in the same source the question was written for. A withdrawn or restored load takes its questions with it, with no
+  // second write. Questions are never a sentence: not in facts, the shown sentences, also_called, names, or the claims count.
+  const shownFact = new Map(facts.map((f) => [f.a, f]));
+  const questions = new Map();   // parent sentence claim → [{ q, claim, status }]
+  let questionCount = 0;
+  for (const c of asked) {
+    const f = shownFact.get(c.s); const q = String(c.o ?? '').trim();
+    if (!f || !q || !c.der || c.der !== f.src) continue;
+    if (!questions.has(c.s)) questions.set(c.s, []);
+    questions.get(c.s).push({ q, claim: c.a, status: c.st ?? null });
+    questionCount += 1;
   }
   // door7's full(): how many sentences hold each word of four letters or more (sentence and idea names, as written)
   const words = new Map();
@@ -172,7 +189,7 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
   const addName = (s, c, src) => { const k = nameKey(s); if (!k) return; if (!names.has(k)) names.set(k, []); names.get(k).push([c, src]); };
   for (const c of ideas.keys()) addName(label(c), c, null);
   for (const [k, es] of everyday) { const [c, src] = k.split('\n'); for (const e of es) addName(e.word, c, src); }
-  const door = { ideas, facts, df, avg, perSource, bySrc, countIn, titles, words, everyday, names, ideaVecs: new Map(), titleVecs: new Map() };
+  const door = { ideas, facts, df, avg, perSource, bySrc, countIn, titles, words, everyday, names, questions, questionCount, ideaVecs: new Map(), titleVecs: new Map() };
   for (const src of bySrc.keys()) { const t = titles.get(src); const v = t ? titleVectorOf(t) : null; if (v && v.length) door.titleVecs.set(src, { v, vn: len(v) }); }
   for (const t of ideaTexts(door)) { const v = ideaVectorOf(t.text); if (v && v.length) door.ideaVecs.set(t.idea, { v, vn: len(v) }); }
   return door;
@@ -357,7 +374,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
   const tail = {
     ...(Object.keys(did).length ? { read_as: did } : {}),
     ...(full.length > MAX_QUESTION_CHARS ? { cut: { from: full.length, to: MAX_QUESTION_CHARS } } : {}),
-    searched: { claims: door.facts.length, byWords: true, byMeaning: !!qv, ...(closest !== null ? { closest: Math.round(closest * 1000) / 1000 } : {}), ...(meaningUnavailable ? { meaningUnavailable } : {}) },
+    searched: { claims: door.facts.length, ...(door.questionCount ? { questions: door.questionCount } : {}), byWords: true, byMeaning: !!qv, ...(closest !== null ? { closest: Math.round(closest * 1000) / 1000 } : {}), ...(meaningUnavailable ? { meaningUnavailable } : {}) },
   };
   if (short && relevant.length) {
     // board_search (#2581 rehearsal): the sentences, grouped by document, each with its idea and claim; no link lists
