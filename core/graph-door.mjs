@@ -55,6 +55,15 @@ export const READ_FIRST = 'Sentences from documents this team saved to learn fro
  */
 export const EVERYDAY_WEIGHT = 0.6;
 
+/**
+ * #2594: what a sentence of a NAMED idea gains in the fused ranking (and in its own document's), when the question's words
+ * are exactly that idea's name or one of its everyday words: the most words and meaning together can give a sentence
+ * (3/15 + 1/15). A one-word question sits about equally close in meaning to every sentence, so meaning alone ranks noise.
+ */
+export const NAMED_LIFT = 4 / 15;
+/** The words of a name or a question, as one key: stop words out, each word once, in order. */
+const nameKey = (s) => [...new Set(tokens(s))].sort().join(' ');
+
 /** A meaning match this close stands without a shared word (cosine; measured on the live graph, see askDoor). */
 export const MEANING_ALONE = 0.75;
 const STOP = new Set('a an the of to in on for and or is are be we our do does did what who which how when can could should it its this that with from by at as i my if they them their there has have was were will would than then not no yes any some'.split(' '));
@@ -151,7 +160,12 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     // a known everyday word is not spelled out as a longer word ("demo" stays "demo")
     for (const c of f.con) for (const e of everyday.get(`${c}\n${f.src}`) ?? []) for (const w of new Set(e.word.toLowerCase().match(/[a-z]{4,}/g) ?? [])) words.set(w, (words.get(w) ?? 0) + 1);
   }
-  const door = { ideas, facts, df, avg, perSource, bySrc, countIn, titles, words, everyday, ideaVecs: new Map(), titleVecs: new Map() };
+  // #2594: every idea's name, and each everyday word with the document it was read from (null: the name holds in any)
+  const names = new Map();
+  const addName = (s, c, src) => { const k = nameKey(s); if (!k) return; if (!names.has(k)) names.set(k, []); names.get(k).push([c, src]); };
+  for (const c of ideas.keys()) addName(label(c), c, null);
+  for (const [k, es] of everyday) { const [c, src] = k.split('\n'); for (const e of es) addName(e.word, c, src); }
+  const door = { ideas, facts, df, avg, perSource, bySrc, countIn, titles, words, everyday, names, ideaVecs: new Map(), titleVecs: new Map() };
   for (const src of bySrc.keys()) { const t = titles.get(src); const v = t ? titleVectorOf(t) : null; if (v && v.length) door.titleVecs.set(src, { v, vn: len(v) }); }
   for (const t of ideaTexts(door)) { const v = ideaVectorOf(t.text); if (v && v.length) door.ideaVecs.set(t.idea, { v, vn: len(v) }); }
   return door;
@@ -209,6 +223,11 @@ function rankFacts(door, q, qv, { sources = 3, plan = [22, 8, 5] } = {}) {
   if (m) for (let i = 0; i < facts.length; i++) { const c = m(i); if (c > (closest ?? -2)) closest = c; }
   const Ls = all.map((i) => bm25(Q, facts[i], door.df, facts.length, door.avg));
   const A = fuse(door, all, m, (i) => Ls[i], -0.99);
+  // #2594: a question that IS a name (exactly, never "contains": that cost whole questions on the live graph) lifts that
+  // idea's sentences; an everyday word lifts them only in the document that suggested it
+  const named = new Set();
+  for (const [c, src] of door.names?.get(nameKey(q)) ?? []) for (const i of all) if (facts[i].con.includes(c) && (src === null || facts[i].src === src)) named.add(i);
+  for (const i of named) A.set(i, (A.get(i) ?? 0) + NAMED_LIFT);
   const mx = Math.max(0, ...A.values()) || 1;
   // which sources the question is about: their five best sentences, plus how close the source's own title is in meaning
   const best = new Map();
@@ -218,7 +237,9 @@ function rankFacts(door, q, qv, { sources = 3, plan = [22, 8, 5] } = {}) {
     const tv = door.titleVecs.get(src);
     return top5 / 5 / mx + (tv ? cos(tv.v, tv.vn) ?? 0 : 0);
   };
-  const top = [...door.bySrc.keys()].map((src) => [src, srcScore(src)]).sort((a, b) => b[1] - a[1]).slice(0, sources).map(([src]) => src);
+  // a document that holds a named idea's sentence is picked first (#2594): its five best can still lose to meaning noise
+  const holds = new Set([...named].map((i) => facts[i].src));
+  const top = [...door.bySrc.keys()].map((src) => [src, srcScore(src) + (holds.has(src) ? 1e3 : 0)]).sort((a, b) => b[1] - a[1]).slice(0, sources).map(([src]) => src);
   const lists = [];
   for (const src of top) {
     const P = door.perSource.get(src);
@@ -231,6 +252,7 @@ function rankFacts(door, q, qv, { sources = 3, plan = [22, 8, 5] } = {}) {
       }
       const L2 = new Map(P.ii.map((i) => [i, bm25(Q, facts[i], P.df, P.n, P.avg)]));
       T = fuse(door, P.ii, m2, (i) => L2.get(i), -8);
+      for (const i of P.ii) if (named.has(i)) T.set(i, (T.get(i) ?? 0) + NAMED_LIFT);
     } else T = new Map(door.bySrc.get(src).filter((i) => A.has(i)).map((i) => [i, A.get(i)]));
     lists.push([...T.keys()].sort((a, b) => T.get(b) - T.get(a)));
   }

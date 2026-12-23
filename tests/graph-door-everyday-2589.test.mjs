@@ -74,7 +74,9 @@ test('W4 a word from another document is not shown on this document\'s entry', (
 test('W5 a sentence\'s own word counts more than an everyday word', () => {
   assert.equal(EVERYDAY_WEIGHT, 0.6);
   const OWN = 'Teams give a demo of the increment to stakeholders at the end of each cycle.';
-  const r = askDoor(door([said('increment', OWN, GUIDE), word('sprint-review', 'demo', GUIDE)]), { q: 'demo', qv: null });
+  // not "demo" alone: a question that IS an everyday word puts that idea first by design (#2594), so the weight is
+  // tested where it still decides, a question with one more word that neither sentence holds
+  const r = askDoor(door([said('increment', OWN, GUIDE), word('sprint-review', 'demo', GUIDE)]), { q: 'demo day', qv: null });
   const order = r.ideas.flatMap((i) => i.from_the_source);
   assert.ok(order.indexOf(OWN) >= 0 && order.indexOf(REVIEW) >= 0, JSON.stringify(order));
   assert.ok(order.indexOf(OWN) < order.indexOf(REVIEW), JSON.stringify(order));
