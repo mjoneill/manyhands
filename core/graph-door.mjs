@@ -31,6 +31,10 @@ const RELATED = 'https://scrumboard.local/ns#relatedTo';
 const DEAD = new Set(['withdrawn', 'rejected', 'superseded']);
 /** #2600 — the predicate of an everyday question about one sentence claim (core/question-reading.mjs). */
 export const ANSWERS_QUESTION = 'https://scrumboard.local/ns#answersQuestion';
+/** #2600 — a question's vector is the first QUESTION_DIMS numbers of the embedder's vector, and so is the asker's. */
+export const QUESTION_DIMS = 1024;
+/** #2600 — the questions' ranked list counts as much as meaning does, beside meaning and words. */
+export const QUESTION_WEIGHT = 3;
 
 export const DOOR_MEANS = 'Ideas from the knowledge graph, closest first; the closest can still be far, so an idea here does not '
   + 'show the documents answer your question. If one of these sentences settles the question, that is the answer, even when it '
@@ -101,7 +105,7 @@ export function isPlainWords(text) {
  * @param ideaVectorOf (text) => Float32Array | null — an idea text's vector, when one is held (optional)
  * @param titleVectorOf (title) => Float32Array | null — a source title's vector, when one is held (optional)
  */
-export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map(), ideaVectorOf = () => null, titleVectorOf = () => null }) {
+export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map(), ideaVectorOf = () => null, titleVectorOf = () => null, questionVectorOf = () => null }) {
   const ideas = new Map();
   // every link keeps the sources that asserted it: a link is shown only under its own source's entry (#2586 review)
   const idea = (c) => { if (!ideas.has(c)) ideas.set(c, { defs: [], notes: [], up: new Map(), down: new Map(), same: new Map(), related: new Map() }); return ideas.get(c); };
@@ -138,7 +142,7 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     const t = said || x;
     const con = [c.s, ...(objConcept ? [c.o] : [])];
     const v = vectorOf(c.a);
-    facts.push({ a: c.a, x: t, span: x, gist: c.g ?? null, st: c.st ?? null, src, con, short: t.split(/\s+/).length < 6 ? 0.4 : 1, b: bag(tokens(`${t} ${c.g ?? ''} ${con.map(label).join(' ')}`)), v: v && v.length ? v : null, vn: v && v.length ? len(v) : 0 });
+    facts.push({ a: c.a, x: t, stmt: !!said, span: x, gist: c.g ?? null, st: c.st ?? null, src, con, short: t.split(/\s+/).length < 6 ? 0.4 : 1, b: bag(tokens(`${t} ${c.g ?? ''} ${con.map(label).join(' ')}`)), v: v && v.length ? v : null, vn: v && v.length ? len(v) : 0 });
   }
   // #2600 — a question belongs to the one sentence claim it names, and only while that sentence is live and shown here, read
   // in the same source the question was written for. A withdrawn or restored load takes its questions with it, with no
@@ -150,9 +154,22 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     const f = shownFact.get(c.s); const q = String(c.o ?? '').trim();
     if (!f || !q || !c.der || c.der !== f.src) continue;
     if (!questions.has(c.s)) questions.set(c.s, []);
-    questions.get(c.s).push({ q, claim: c.a, status: c.st ?? null });
+    const v = questionVectorOf(c.a);
+    const ok = v && v.length === QUESTION_DIMS;   // a vector of another size is not this index's: it is not used
+    questions.get(c.s).push({ q, claim: c.a, status: c.st ?? null, v: ok ? v : null, vn: ok ? len(v) : 0 });
     questionCount += 1;
   }
+  // #2600 — THE GATE. Questions rank only while EVERY document read in with sentences (statements) has its questions, and
+  // every question has its vector. Offline, questions on two documents of eight cost the other six 9 sentences, so a
+  // document loaded without its questions (the twelfth, say) turns the list off, and the answer says why.
+  const read = new Set(facts.filter((f) => f.stmt).map((f) => f.src));
+  const asking = new Set(); let unvectored = 0;
+  for (const [parent, qs] of questions) { asking.add(shownFact.get(parent).src); for (const x of qs) if (!x.vn) unvectored += 1; }
+  const without = [...read].filter((src) => !asking.has(src));
+  const questionsOff = !questionCount ? null
+    : without.length ? `${without.length} of ${read.size} documents read in have no questions yet`
+      : unvectored ? `${unvectored} of ${questionCount} questions are not indexed yet` : null;
+  const questionsOn = questionCount > 0 && !questionsOff;
   // door7's full(): how many sentences hold each word of four letters or more (sentence and idea names, as written)
   const words = new Map();
   for (const f of facts) for (const w of new Set(`${f.x} ${f.con.map(label).join(' ')}`.toLowerCase().match(/[a-z]{4,}/g) ?? [])) words.set(w, (words.get(w) ?? 0) + 1);
@@ -189,7 +206,7 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
   const addName = (s, c, src) => { const k = nameKey(s); if (!k) return; if (!names.has(k)) names.set(k, []); names.get(k).push([c, src]); };
   for (const c of ideas.keys()) addName(label(c), c, null);
   for (const [k, es] of everyday) { const [c, src] = k.split('\n'); for (const e of es) addName(e.word, c, src); }
-  const door = { ideas, facts, df, avg, perSource, bySrc, countIn, titles, words, everyday, names, questions, questionCount, ideaVecs: new Map(), titleVecs: new Map() };
+  const door = { ideas, facts, df, avg, perSource, bySrc, countIn, titles, words, everyday, names, questions, questionCount, questionsOn, questionsOff, ideaVecs: new Map(), titleVecs: new Map() };
   for (const src of bySrc.keys()) { const t = titles.get(src); const v = t ? titleVectorOf(t) : null; if (v && v.length) door.titleVecs.set(src, { v, vn: len(v) }); }
   for (const t of ideaTexts(door)) { const v = ideaVectorOf(t.text); if (v && v.length) door.ideaVecs.set(t.idea, { v, vn: len(v) }); }
   return door;
@@ -219,9 +236,9 @@ const bm25 = (Q, f, df, n, avg) => {
  * Reciprocal-rank fusion (door5): meaning counts 3 to 1 over shared words, k = 15, the first 60 distinct sentences of each
  * ranking; the same sentence shares one rank; a sentence under six words counts 0.4 (a bare label matches too easily).
  */
-function fuse(door, ii, m, L, mFloor) {
+function fuse(door, ii, m, L, mFloor, D = null) {
   const s = new Map();
-  for (const [score, w, floor] of [[m, 3, mFloor], [L, 1, 0]]) {
+  for (const [score, w, floor] of [[m, 3, mFloor], [L, 1, 0], [D, QUESTION_WEIGHT, 0]]) {
     if (!score) continue;
     const seen = new Map();
     const val = new Map(); for (const i of ii) val.set(i, score(i));   // once each: a comparator that scores is O(n log n) cosines
@@ -246,7 +263,18 @@ function rankFacts(door, q, qv, { sources = 3, plan = [22, 8, 5] } = {}) {
   let closest = null;
   if (m) for (let i = 0; i < facts.length; i++) { const c = m(i); if (c > (closest ?? -2)) closest = c; }
   const Ls = all.map((i) => bm25(Q, facts[i], door.df, facts.length, door.avg));
-  const A = fuse(door, all, m, (i) => Ls[i], -0.99);
+  // #2600 — the third list: how close the asker's question is to the closest question its sentence answers, both cut to
+  // their first QUESTION_DIMS numbers. Only while the gate is open (buildDoor); otherwise the door ranks as it did.
+  const qd = qn && door.questionsOn && qv.length >= QUESTION_DIMS ? qv.subarray(0, QUESTION_DIMS) : null;
+  const qdn = qd ? len(qd) : 0;
+  const dBest = new Map();
+  const D = qdn ? (i) => {
+    if (dBest.has(i)) return dBest.get(i);
+    let b = -1;
+    for (const x of door.questions.get(facts[i].a) ?? []) if (x.vn) { const c = dot(qd, x.v) / (qdn * x.vn); if (c > b) b = c; }
+    dBest.set(i, b); return b;
+  } : null;
+  const A = fuse(door, all, m, (i) => Ls[i], -0.99, D);
   // #2594: a question that IS a name (exactly, never "contains": that cost whole questions on the live graph) lifts that
   // idea's sentences; an everyday word lifts them only in the document that suggested it
   const named = new Set();
@@ -275,7 +303,7 @@ function rankFacts(door, q, qv, { sources = 3, plan = [22, 8, 5] } = {}) {
         m2 = (i) => { const v = facts[i].v; if (!v || v.length !== qc.length) return -9; let t = 0; for (let d = 0; d < v.length; d++) t += qc[d] * (v[d] - P.mu[d]); return t; };
       }
       const L2 = new Map(P.ii.map((i) => [i, bm25(Q, facts[i], P.df, P.n, P.avg)]));
-      T = fuse(door, P.ii, m2, (i) => L2.get(i), -8);
+      T = fuse(door, P.ii, m2, (i) => L2.get(i), -8, D);
       for (const i of P.ii) if (named.has(i)) T.set(i, (T.get(i) ?? 0) + NAMED_LIFT);
     } else T = new Map(door.bySrc.get(src).filter((i) => A.has(i)).map((i) => [i, A.get(i)]));
     lists.push([...T.keys()].sort((a, b) => T.get(b) - T.get(a)));
@@ -294,7 +322,7 @@ function rankFacts(door, q, qv, { sources = 3, plan = [22, 8, 5] } = {}) {
       }
     });
   }
-  return { order: out, anyWords: Ls.some((x) => x > 0), anyMeaning: !!m, closest };
+  return { order: out, anyWords: Ls.some((x) => x > 0), anyMeaning: !!m, closest, byQuestions: !!D };
 }
 
 function rankIdeas(door, qv) {
@@ -350,7 +378,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
   const first = meaningUnavailable ? READ_FIRST_WORDS_ONLY : READ_FIRST;   // #2593 — say it first
   const asked = full.slice(0, MAX_QUESTION_CHARS);   // #2586 audit: 60 KB of words held the event loop 2.1 s
   const { q, did } = spellOut(door, asked);
-  const { order, anyWords, closest } = rankFacts(door, q, qv);
+  const { order, anyWords, closest, byQuestions } = rankFacts(door, q, qv);
   // "nothing close" (#2586 review): no sentence shares a word with the question AND no meaning match reaches MEANING_ALONE.
   // A cosine floor alone does not separate: on the live graph 2026-12-23 a nonsense string scored 0.722 against short
   // fragments while "what happens in a retro" scored 0.615; word overlap is what tells them apart.
@@ -374,7 +402,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
   const tail = {
     ...(Object.keys(did).length ? { read_as: did } : {}),
     ...(full.length > MAX_QUESTION_CHARS ? { cut: { from: full.length, to: MAX_QUESTION_CHARS } } : {}),
-    searched: { claims: door.facts.length, ...(door.questionCount ? { questions: door.questionCount } : {}), byWords: true, byMeaning: !!qv, ...(closest !== null ? { closest: Math.round(closest * 1000) / 1000 } : {}), ...(meaningUnavailable ? { meaningUnavailable } : {}) },
+    searched: { claims: door.facts.length, ...(door.questionCount ? { questions: door.questionCount, byQuestions, ...(door.questionsOff ? { questionsOff: door.questionsOff } : {}) } : {}), byWords: true, byMeaning: !!qv, ...(closest !== null ? { closest: Math.round(closest * 1000) / 1000 } : {}), ...(meaningUnavailable ? { meaningUnavailable } : {}) },
   };
   if (short && relevant.length) {
     // board_search (#2581 rehearsal): the sentences, grouped by document, each with its idea and claim; no link lists

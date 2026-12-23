@@ -9,7 +9,7 @@
  */
 import crypto from 'node:crypto';
 import { createRecallEngine } from './knowledge-recall.mjs';
-import { buildDoor, askDoor, ideaTexts, doorClaimsOfRows, doorTitlesOfRows, MAX_QUESTION_CHARS } from './graph-door.mjs';
+import { buildDoor, askDoor, ideaTexts, doorClaimsOfRows, doorTitlesOfRows, MAX_QUESTION_CHARS, QUESTION_DIMS } from './graph-door.mjs';
 
 const LATE = Symbol('late');
 const within = (p, ms) => Promise.race([p, new Promise((r) => { const t = setTimeout(() => r(LATE), Math.max(0, ms)); t.unref?.(); })]);
@@ -29,6 +29,7 @@ const iri = (v) => ({ type: 'uri', value: v });
  *                      (#2593); without it `embed([question])` is called as before
  */
 export function createDoorService({ readClaims, readTitles, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
+  questionIndexFile = indexFile ? `${indexFile}.questions` : null,
   deadlineMs = 5000, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = 8, fillPauseMs = 2000,
   maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
   let extrasRows = [];
@@ -36,6 +37,16 @@ export function createDoorService({ readClaims, readTitles, claimsVersion = null
     readConfig: () => ({ ok: true, minScore: 1, maxItems: 1, quietPosts: 0, minChars: 0, deadlineMs }),
     queryClaims: async () => extrasRows, embed, model, indexFile, maxEmbed, maxEmbedChars, log,
   });
+  // #2600 — a third index, for the everyday questions: each question's vector cut to its first QUESTION_DIMS numbers before
+  // it is kept (about 4 KB, not 16). The cut is part of the model name the index records, so an index of another size or
+  // model is discarded and embedded again, never compared. Filled after the second index, a batch at a time, the same way.
+  let askRows = [];
+  const cut = async (texts, o) => (await embed(texts, o)).map((v) => Array.from(v).slice(0, QUESTION_DIMS));
+  const asks = createRecallEngine({
+    readConfig: () => ({ ok: true, minScore: 1, maxItems: 1, quietPosts: 0, minChars: 0, deadlineMs }),
+    queryClaims: async () => askRows, embed: cut, model: `${model}#first-${QUESTION_DIMS}`, indexFile: questionIndexFile, maxEmbed, maxEmbedChars, log,
+  });
+  let asksEmbedded = 0;
   let kept = null;        // { version, claims, titles, at }
   let reading = null;
   let generation = 0;
@@ -102,11 +113,12 @@ export function createDoorService({ readClaims, readTitles, claimsVersion = null
   }
 
   function current() {
-    const key = `${kept.gen}|${extrasEmbedded}`;
+    const key = `${kept.gen}|${extrasEmbedded}|${asksEmbedded}`;
     if (door && (door.key === key || (door.gen === kept.gen && now() - door.at < rebuildEveryMs))) return door.built;
     const vectorOf = (a) => main?.vectorOf(a) ?? extras.vectorOf(a);
     const built = buildDoor({ claims: kept.claims, vectorOf, titles: kept.titles,
-      ideaVectorOf: (t) => extras.vectorOf(ideaKey(t)), titleVectorOf: (t) => extras.vectorOf(titleKey(t)) });
+      ideaVectorOf: (t) => extras.vectorOf(ideaKey(t)), titleVectorOf: (t) => extras.vectorOf(titleKey(t)),
+      questionVectorOf: (a) => asks.vectorOf(a) });
     door = { built, key, at: now(), gen: kept.gen };
     // what the second index must hold: claims recall does not embed, idea texts, titles
     const rows = [];
@@ -114,6 +126,8 @@ export function createDoorService({ readClaims, readTitles, claimsVersion = null
     for (const t of ideaTexts(built)) rows.push({ a: iri(ideaKey(t.text)), gist: lit(t.text) });
     for (const t of new Set(kept.titles.values())) rows.push({ a: iri(titleKey(t)), gist: lit(t) });
     extrasRows = rows;
+    // only the questions the door holds (a live, shown parent): a withdrawn load's questions are never embedded
+    askRows = [...built.questions.values()].flat().map((x) => ({ a: iri(x.claim), gist: lit(x.q) }));
     return built;
   }
 
@@ -121,14 +135,16 @@ export function createDoorService({ readClaims, readTitles, claimsVersion = null
   function fill() {
     if (filling) return filling;
     filling = (async () => {
-      for (let i = 0; i < 1000; i++) {
-        const p = await extras.prepare({ deadlineMs: extrasDeadlineMs });
-        if (!p.ok || p.embedded <= extrasEmbedded) { if (p.ok) extrasEmbedded = p.embedded; break; }
-        extrasEmbedded = p.embedded;
-        if (p.embedded >= p.claims) break;
-        // #2586 audit: a batch of 50 held the embedder 9.3 s, past a question's 5 s; small batches with a rest between let a
-        // question's own embedding in within about one batch (8 ≈ 2 s on the live embedder)
-        await new Promise((r) => setTimeout(r, fillPauseMs));
+      for (const [engine, get, set] of [[extras, () => extrasEmbedded, (n) => { extrasEmbedded = n; }], [asks, () => asksEmbedded, (n) => { asksEmbedded = n; }]]) {
+        for (let i = 0; i < 1000; i++) {
+          const p = await engine.prepare({ deadlineMs: extrasDeadlineMs });
+          if (!p.ok || p.embedded <= get()) { if (p.ok) set(p.embedded); break; }
+          set(p.embedded);
+          if (p.embedded >= p.claims) break;
+          // #2586 audit: a batch of 50 held the embedder 9.3 s, past a question's 5 s; small batches with a rest between let a
+          // question's own embedding in within about one batch (8 ≈ 2 s on the live embedder)
+          await new Promise((r) => setTimeout(r, fillPauseMs));
+        }
       }
     })().catch((e) => log(`[#2586] door index fill stopped: ${e?.message ?? e}`)).finally(() => { filling = null; });
     return filling;
