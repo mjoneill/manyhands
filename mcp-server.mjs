@@ -445,6 +445,10 @@ async function claimApiCall(method, path, body) {
 function jsonResult(value) {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
 }
+/** #2599 — no indentation: on a plain-words graph answer the spaces and line breaks were a fifth of what an agent reads. */
+function compactResult(value) {
+  return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+}
 function textResult(msg) {
   return { content: [{ type: 'text', text: msg }] };
 }
@@ -2362,7 +2366,7 @@ function buildMcpServer() {
       source: z.enum(['replica', 'executor']).optional().describe('Which store answers (#1658): omit for the server default; the result names the source that answered'),
     },
   }, async ({ query, limit, by, source } = {}) => {
-    if (isPlainWords(query)) return jsonResult(await apiCall('POST', '/api/door', { query, by }));   // #2586
+    if (isPlainWords(query)) return compactResult(await apiCall('POST', '/api/door', { query, by }));   // #2586, #2599
     return jsonResult(await apiCall('POST', '/api/graph', { query, limit, by, source }));
   });
 

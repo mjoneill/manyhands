@@ -7,6 +7,7 @@
  *   M2          `source: 'replica'` reaches POST /api/graph as `source: 'replica'`
  *   M3          `source: 'both'` (neither) is refused at the tool: an error result, and NOTHING reaches /api/graph
  *   M4          the tool's registered input schema names `source` with exactly the two values (a seat can SEE the choice)
+ *   M5 (#2599)  a plain-words answer from POST /api/door is printed as compact JSON, unaltered
  *
  * NOT covered, by name: board-tools (the resident seats' own graph_query), what the server does with the value (tests/graph-query-source-1658.test.mjs), that a seat is allowed to choose.
  */
@@ -21,12 +22,14 @@ async function withTool(fn) {
   const rest = http.createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json');
     if (req.method === 'POST' && req.url.startsWith('/api/graph')) { sent.push(JSON.parse(await readBody(req))); return res.end(JSON.stringify({ rows: [{ s: 'x' }], returned: 1, truncated: false, limit: 100, source: 'replica' })); }
+    if (req.method === 'POST' && req.url.startsWith('/api/door')) { await readBody(req); return res.end(JSON.stringify(DOOR)); }
     res.end('{}');
   });
   await new Promise((r) => rest.listen(0, '127.0.0.1', r));
   const mcp = await startMcpServer({ restApiBase: `http://127.0.0.1:${rest.address().port}` });
   try { const session = await mcpSession(mcp.mcpUrl); await fn({ session, sent }); } finally { await mcp.stop(); rest.close(); }
 }
+const DOOR = { ideas: [{ idea: 'sprint', from_the_source: ['A  sentence with two  spaces.'] }], means: 'x' };
 const Q = 'SELECT ?s WHERE { ?s ?p ?o } LIMIT 1';
 
 test('M0 CONTROL: without `source` the tool forwards query, limit and by, sends no source, and passes the answer through', { timeout: 60000 }, async () => {
@@ -56,5 +59,11 @@ test('M4 the tool\'s registered input schema names `source` with exactly the two
     const tools = await session.listTools(); const list = tools.result?.tools ?? tools.tools ?? tools; const t = list.find((x) => x.name === 'graph_query');
     assert.ok(t, 'graph_query is registered'); const p = t.inputSchema?.properties?.source;
     assert.ok(p, `the input schema has a source property (properties: ${Object.keys(t.inputSchema?.properties ?? {})})`); assert.deepEqual([...(p.enum ?? [])].sort(), ['executor', 'replica']);
+  });
+});
+test('M5 (#2599) a plain-words answer is printed without indentation, with nothing in it changed', { timeout: 60000 }, async () => {
+  await withTool(async ({ session, sent }) => {
+    const r = await session.callTool('graph_query', { query: 'how long is a sprint' }); assert.ok(!r.error && !r.result?.isError, JSON.stringify(r).slice(0, 300));
+    assert.equal(r.result.content[0].text, JSON.stringify(DOOR)); assert.equal(sent.length, 0, 'plain words never reach /api/graph');
   });
 });

@@ -193,7 +193,15 @@ test('D12 every sentence shown carries its claim and that claim\'s status', () =
   const r = askDoor(door(), { q: 'who can cancel a sprint', qv: null });
   const top = r.ideas[0];
   assert.equal(top.claims.length, top.from_the_source.length);
-  assert.deepEqual(top.claims[0], { claim: rows[0].a, status: 'machine-consolidated' });
+  assert.deepEqual(top.claims[0], { claim: rows[0].a.replace('https://scrumboard.local/assertion/', ''), status: 'machine-consolidated' });
+});
+
+test('D12b (#2599) the shared start of a claim address is said once, in look_up, and no idea repeats it', () => {
+  const r = askDoor(door(), { q: 'who can cancel a sprint', qv: null });
+  assert.ok(r.ideas.length, 'control: there is an answer');
+  assert.ok(!JSON.stringify(r.ideas).includes('https://scrumboard.local/assertion/'), JSON.stringify(r.ideas[0]));
+  assert.match(r.look_up.claim, /<https:\/\/scrumboard\.local\/assertion\/CLAIM>/);
+  assert.equal(askDoor(door(), { q: 'zxqv blorp', qv: null }).look_up, undefined, 'nothing to look up in an empty answer');
 });
 
 test('D13 no shared word and only a weak meaning match: the graph holds nothing close, with the score it saw', () => {

@@ -42,8 +42,18 @@ export const DOOR_MEANS = 'Ideas from the knowledge graph, closest first; the cl
   + 'to follow. source names the document; a name read in two documents is two entries. from_the_source holds the sentences '
   + 'that matched and claims the claim behind each one (in the same order) with its status, what_it_is that document\'s own '
   + 'definition, also_called everyday words a model reading that document suggested for the idea (the document may never use '
-  + 'them, so they are not its words), part_of and leads_to the named links that document makes, related a count of its looser links. Names in leads_to, part_of, related and also_near can be asked about next. These are claims a model extracted, not '
+  + 'them, so they are not its words), look_up how to open the claim behind a sentence or a word, part_of and leads_to the named links that document makes, related a count of its looser links. Names in leads_to, part_of, related and also_near can be asked about next. These are claims a model extracted, not '
   + 'facts a person confirmed.';
+
+const ASSERTION = 'https://scrumboard.local/assertion/';
+/** #2599 — a claim's id: its address without the start every claim shares, which look_up gives once. Any other IRI stays whole. */
+const claimId = (iri) => (String(iri).startsWith(ASSERTION) ? String(iri).slice(ASSERTION.length) : iri);
+/** #2599 — said once per full answer, so no sentence and no everyday word has to carry a whole address. Each is a query to run as it is. */
+export const LOOK_UP = Object.freeze({
+  claim: `SELECT ?p ?o WHERE { <${ASSERTION}CLAIM> ?p ?o } with CLAIM replaced by an id from claims`,
+  also_called: 'SELECT ?claim ?word ?status WHERE { ?claim rdf:reifies <<( IDEA skos:altLabel ?word )>> ; scrum:status ?status } '
+    + 'with IDEA replaced by an entry\'s id',
+});
 
 /**
  * #2586: the first key of every answer that has ideas, so it is read first; `means` sits at the end of a long answer. Two
@@ -451,9 +461,10 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
       idea: label(c), id: `concept:${c.slice(CONCEPT.length)}`,
       what_it_is: de, from_the_source: short ? xs.slice(0, 1) : xs,
       // the claim behind each sentence, in the same order, and who stands behind it (machine-extracted, machine-consolidated…)
-      claims: short ? cl.slice(0, 1) : cl,
-      // everyday words a reading of this document suggested for the idea: never the document's own words (#2589)
-      also_called: door.everyday?.get(`${c}\n${src}`) ?? null,
+      claims: (short ? cl.slice(0, 1) : cl).map((x) => ({ claim: claimId(x.claim), status: x.status })),
+      // everyday words a reading of this document suggested for the idea: never the document's own words (#2589). Words only:
+      // a claim address on each was 39% of an answer (#2599); look_up says how to reach the claims
+      also_called: door.everyday?.get(`${c}\n${src}`)?.map((x) => x.word) ?? null,
       part_of: up.map(label), leads_to: down.sort().map(label).slice(0, 12), same_as: here(I.same).map(label),
       related: rel.length ? { count: rel.length, names: rel.sort().slice(0, 5).map(label) } : null,
       source: door.titles.get(src) ?? src,
@@ -466,6 +477,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
     ideas: short ? ideas.slice(0, 3) : ideas,
     also_near: short ? alsoNear.slice(0, 5) : alsoNear,
     ...tail,
+    ...(ideas.length ? { look_up: LOOK_UP } : {}),
     means: DOOR_MEANS,
   };
   if (out.ideas.length) return { read_first: first, ...out };

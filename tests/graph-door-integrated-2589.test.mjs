@@ -79,8 +79,14 @@ test('I2 an everyday word helps only its own document\'s entry, shown apart', { 
   const r = askDoor(await door(), { q: 'when is the demo', qv: null });
   const g = entry(r, 'A synthetic guide');
   assert.deepEqual(g?.from_the_source, [G_REVIEW], JSON.stringify(r.ideas));
-  assert.deepEqual(g.also_called.map((x) => x.word), ['demo']);
-  assert.equal(g.also_called[0].claim, demo.iri);
+  assert.deepEqual(g.also_called, ['demo']);
+  // #2599: the answer alone leads from the word to its claim, and from the sentence to its claim, by the queries it prints
+  const run = async (text, name, id) => { const q = await client.query(`PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> PREFIX skos: <http://www.w3.org/2004/02/skos/core#> PREFIX scrum: <https://scrumboard.local/ns#> PREFIX concept: <https://scrumboard.local/concept/> ${text.slice(0, text.indexOf(' with ')).replace(name, id)}`); assert.ok(q.ok, JSON.stringify(q)); return q.rows; };
+  const words = await run(r.look_up.also_called, 'IDEA', g.id);
+  assert.deepEqual(words.filter((x) => x.word.value === 'demo').map((x) => x.claim.value), [demo.iri], JSON.stringify(words));
+  // this client refuses a triple as a value (graph_query prints one), so the test leaves that single row out
+  const said = await run(r.look_up.claim.replace('?p ?o } with', '?p ?o FILTER(!isTRIPLE(?o)) } with'), 'CLAIM', g.claims[0].claim);
+  assert.ok(said.some((x) => x.p.value.endsWith('anchorText') && x.o.value === G_REVIEW), JSON.stringify(said));
   assert.equal(entry(r, 'A synthetic paper'), undefined, 'the other document gets no help');
 });
 
@@ -89,7 +95,7 @@ test('I3 an everyday word whose source is not the passages\' document attaches t
   const r = askDoor(d, { q: 'showcase', qv: null });
   assert.equal(r.ideas.length, 0, JSON.stringify(r.ideas));
   const both = askDoor(d, { q: 'review', qv: null });
-  for (const e of both.ideas) assert.ok(!(e.also_called ?? []).some((x) => x.word === 'showcase'), JSON.stringify(e));
+  for (const e of both.ideas) assert.ok(!(e.also_called ?? []).some((x) => x === 'showcase'), JSON.stringify(e));
 });
 
 test('I4 withdrawing the everyday word\'s run takes the help away', { skip: SKIP }, async () => {

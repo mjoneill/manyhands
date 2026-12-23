@@ -5,7 +5,7 @@
  *
  *   W1  an everyday word reaches its idea's sentences in its own document
  *   W2  …and only there: the same idea in another document gets no help from it
- *   W3  it is shown apart, in also_called with the claim and status behind it, never as the document's words
+ *   W3  it is shown apart, in also_called, never as the document's words
  *   W4  a word from another document is not shown on this document's entry
  *   W5  a sentence's own word counts more than an everyday word (weight 0.6)
  *   W6  spell-out leaves a known everyday word alone ("demo" is not read as a longer word)
@@ -51,13 +51,13 @@ test('W2 the same idea in another document gets no help from it', () => {
   assert.equal(entry(r, 'sprint review', 'A paper about planning'), undefined, JSON.stringify(r.ideas));
 });
 
-test('W3 it is shown apart, with the claim and status behind it, never as the document\'s words', () => {
+test('W3 it is shown apart, as a plain word, never as the document\'s words', () => {
   const w = word('sprint-review', 'demo', GUIDE);
   const r = askDoor(door([w]), { q: 'when is the demo', qv: null });
   const e = entry(r, 'sprint review', 'The Scrum Guide');
-  assert.deepEqual(e.also_called, [{ word: 'demo', claim: w.a, status: 'machine-extracted' }]);
+  assert.deepEqual(e.also_called, ['demo']);
   assert.ok(!e.from_the_source.includes('demo') && !(e.what_it_is ?? []).includes('demo'));
-  assert.ok(!e.claims.some((c) => c.claim === w.a), 'the word is not listed as a sentence\'s claim');
+  assert.ok(!e.claims.some((c) => w.a.endsWith(c.claim)), 'the word is not listed as a sentence\'s claim');
   assert.match(r.means, /also_called/);
 });
 
