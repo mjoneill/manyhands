@@ -173,6 +173,19 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
     const blk = typeof c.blk === 'string' && c.blk.startsWith(`${src}/block/`) && (!c.lb || c.lb === c.blk) ? c.blk : null;
     facts.push({ a: c.a, x: t, stmt: !!said, span: x, gist: c.g ?? null, st: c.st ?? null, src, blk, con, short: t.split(/\s+/).length < 6 ? 0.4 : 1, b: bag(tokens(`${t} ${c.g ?? ''} ${con.map(label).join(' ')}`)), v: v && v.length ? v : null, vn: v && v.length ? len(v) : 0 });
   }
+  // #2613 — one document can be read more than once, and only the full reading files orders under their own idea. Every
+  // sentence of the same document that holds a filed order, or is a part of one, is that order too, whichever idea the
+  // other reading gave it: it is shown under the order's name and is never brought along.
+  const orders = new Map();   // document → the filed orders, spaces evened
+  const even = (t) => String(t).replace(/\s+/g, ' ').trim();
+  for (const f of facts) if (f.con.includes(QUOTED_ORDER)) { if (!orders.has(f.src)) orders.set(f.src, []); orders.get(f.src).push(even(f.x)); }
+  if (orders.size) for (const f of facts) {
+    if (!orders.has(f.src) || f.con.includes(QUOTED_ORDER)) continue;
+    const t = even(f.x);
+    if (!orders.get(f.src).some((o) => t.includes(o) || (t.split(' ').length >= 3 && o.includes(t)))) continue;
+    f.con = [QUOTED_ORDER];
+    f.b = bag(tokens(`${f.x} ${f.gist ?? ''} ${label(QUOTED_ORDER)}`));
+  }
   // #2600 — a question belongs to the one sentence claim it names, and only while that sentence is live and shown here, read
   // in the same source the question was written for. A withdrawn or restored load takes its questions with it, with no
   // second write. Questions are never a sentence: not in facts, the shown sentences, also_called, names, or the claims count.
