@@ -44,7 +44,9 @@ function store({ epoch = '3', inc = INC } = {}) {
     if (counted) {   // how many of the named commit numbers have a record stored under exactly that number
       s.counts += 1;
       const set = new Set(counted[1].trim().split(' ').map(Number));
-      const n = new Set(s.ops.filter((o) => set.has(o.commit) && !s.textCommits.has(o.commit)).map((o) => o.commit)).size;
+      const found = new Set(s.ops.filter((o) => set.has(o.commit) && !s.textCommits.has(o.commit)).map((o) => o.commit));
+      if (set.has(s.head) && !q.includes(`<${NS}outcome>`)) found.add(s.head);   // the dataset marker carries the head's number too, and has no outcome
+      const n = found.size;
       return { ok: true, rows: [{ n: { value: String(n), datatype: XSD_INT } }] };
     }
     const range = /\?c > (\d+)/.exec(q);
@@ -234,4 +236,11 @@ test('#1607 L11 a block holding more than one batch of posts is read to its end,
   }
   assert.equal(new Set(seen).size, 450, 'every post once');
   assert.equal(s.rangeScans, 0);
+});
+
+test('#1607 L12 the head itself stored in another form is a SHORT COUNT too: the marker\'s copy of the head does not stand in for the missing record', async () => {
+  const s = store(); const c0 = s.head; s.other(3); const id = s.post({ body: 'HEAD-AS-TEXT' }); s.textCommits.add(s.head);
+  const page = await poll(postFeed, s, c0);
+  assert.ok(page.conversations.some((p) => p.id === id), 'the post at the head is not lost');
+  assert.deepEqual(page, await oracle(s, c0));
 });

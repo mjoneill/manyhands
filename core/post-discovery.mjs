@@ -78,9 +78,11 @@ const commitList = (lo, hi) => { const a = []; for (let c = lo; c <= hi; c++) a.
  * (card work included, before any post or outcome filter). Every commit writes one record (live store, 12-24: 1 to
  * 428,799, no gaps), so a block of k numbers must find k. Fewer means a number is stored in another form, or a commit left
  * no record; either way the named read could miss a post, so the poll falls back to the range query and says so.
+ * Only records WITH an outcome are counted: the dataset marker carries the head's number too, and would otherwise stand in
+ * for a missing record at the head, where most polls end (review e41bb293).
  */
 async function namedCount(client, list) {
-  const rows = await read(client, `SELECT (COUNT(DISTINCT ?c) AS ?n) WHERE { VALUES ?c { ${list} } GRAPH ${BK} { ?r <${COMMIT}> ?c } }`);
+  const rows = await read(client, `SELECT (COUNT(DISTINCT ?c) AS ?n) WHERE { VALUES ?c { ${list} } GRAPH ${BK} { ?r <${COMMIT}> ?c ; <${OUTCOME}> ?o } }`);
   return rows.length === 1 && rows[0].n ? Number(rows[0].n.value) : -1;
 }
 let shortLoggedAt = 0;
