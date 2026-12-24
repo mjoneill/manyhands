@@ -17,6 +17,9 @@
  *   P10 an assertion the graph returns with two blocks (or two last blocks) is ambiguous: it neither brings nor is brought,
  *       whichever row came first (review, 01:27Z)
  *   P11 a brought sentence about another idea says which idea it is about, so the entry's idea is not claimed for it
+ *   P12 one sentence held as several claims (one per idea) is brought once, and the claim about the entry's own idea is the
+ *       one brought (run on 40de551b: 2,404 repeats over 228 questions)
+ *   P13 the same-words rule is exact text, spaces evened only: "fell to -5" and "fell to 5" are two sentences, both brought
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -154,4 +157,28 @@ test('P11 a brought sentence about another idea says which idea it is about', ()
   assert.equal(c?.idea, 'outcome', `the brought sentence names its own idea: ${JSON.stringify(c)}`);
   assert.equal(claimsOf(r).find((x) => x.claim === id(ask))?.idea, undefined, 'a sentence in its own idea\'s entry carries no extra label');
   assert.match(r.means, /idea names what it is about/);
+});
+
+test('P12 one sentence held as several claims is brought once, under the entry\'s own idea where one exists', () => {
+  const lead = note('budget', 'The budget was charged per API call each month.', B(DOC, 60));
+  // the question holds no idea name, so neither twin matches a word of it and both can only come along
+  const twinOther = note('spend', 'Spending then  fell by a third.', B(DOC, 60));          // same words, another idea, extra space
+  const twinOwn = note('budget', 'Spending then fell by a third.', B(DOC, 60));           // same words, the lead's idea
+  const r = askDoor(buildDoor({ claims: [lead, twinOther, twinOwn], vectorOf: () => null, titles }), { q: 'charged per API call each month', qv: null });
+  const s = shown(r);
+  assert.equal(s.filter((t) => /^Spending then\s+fell by a third\.$/.test(t)).length, 1, `brought once: ${JSON.stringify(s)}`);
+  const c = claimsOf(r).find((x) => x.came_with);
+  assert.equal(c?.claim, id(twinOwn), `the claim about the entry's own idea is the one brought: ${JSON.stringify(claimsOf(r))}`);
+  assert.equal(c?.idea, undefined, 'so it needs no idea label');
+});
+
+test('P13 the same-words rule is exact text: a sign or a unit makes two sentences', () => {
+  // the four share no word with the question (nor does their idea's name), so each can only come along with the lead
+  const lead = note('scores', 'Scores were charged per API call in the trial.', B(DOC, 70));
+  const a = note('trial-results', 'The score fell to -5.', B(DOC, 70));
+  const b = note('trial-results', 'The score fell to 5.', B(DOC, 70));
+  const c = note('trial-results', 'The rate was 5%.', B(DOC, 70));
+  const d = note('trial-results', 'The rate was 5.', B(DOC, 70));
+  const s = shown(askDoor(buildDoor({ claims: [lead, a, b, c, d], vectorOf: () => null, titles }), { q: 'were scores charged per API call', qv: null }));
+  for (const t of [a.x, b.x, c.x, d.x]) assert.ok(s.includes(t), `${t} is brought: ${JSON.stringify(s)}`);
 });

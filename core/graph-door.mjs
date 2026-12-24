@@ -449,15 +449,23 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
   // after them and marked came_with: Test B's agents were shown a paragraph's first sentence and never the next, which held
   // the answer. Only sentences the graph holds; a sentence already in the answer is not shown twice.
   const inAnswer = new Set(relevant);
+  // #2607 review — one sentence is often held as several claims, one per idea it mentions: a brought sentence whose exact
+  // text (spaces evened, nothing else: "-5" is not "5") is already in the answer is not brought again
+  const same = (t) => String(t).replace(/\s+/g, ' ').trim();
+  const said = new Set(relevant.map((i) => same(door.facts[i].x)));
   for (const [k, i] of relevant.entries()) {
-    const f = door.facts[i]; const key = `${pick(f)}\n${f.src}`;
-    if (!entries.has(key)) entries.set(key, { c: pick(f), src: f.src, xs: [], cl: [] });
+    const f = door.facts[i]; const c = pick(f); const key = `${c}\n${f.src}`;
+    if (!entries.has(key)) entries.set(key, { c, src: f.src, xs: [], cl: [] });
     entries.get(key).xs.push(f.x); entries.get(key).cl.push({ claim: f.a, status: f.st });
     if (short || k >= BRING || !f.blk) continue;
-    for (const j of door.byBlock?.get(f.blk) ?? []) {
-      if (inAnswer.has(j)) continue;
+    const mates = (door.byBlock?.get(f.blk) ?? []).filter((j) => !inAnswer.has(j));
+    // where several claims carry one sentence, the one about this entry's idea is brought, so it needs no idea label
+    const own = (j) => (pick(door.facts[j]) === c ? 0 : 1);
+    for (const j of [...mates].sort((x, y) => own(x) - own(y))) {
+      const m = door.facts[j]; const t = same(m.x);
       inAnswer.add(j);
-      const m = door.facts[j];
+      if (said.has(t)) continue;
+      said.add(t);
       entries.get(key).xs.push(m.x); entries.get(key).cl.push({ claim: m.a, status: m.st, with: f.a, idea: pick(m) });
     }
   }
