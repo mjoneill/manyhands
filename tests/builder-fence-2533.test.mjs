@@ -168,3 +168,46 @@ test('#2533 F6 replace refs, unknown ref namespaces and the commit-graph are ref
   assert.equal(ok.status, 0, `stash or slashed tag failed: ${(ok.stderr || '').slice(0, 400)}`);
   assert.equal(sh('git', ['-C', w.wt, 'tag', '--list', 'release/1']).stdout.trim(), 'release/1');
 });
+
+// The rows above make the profile without --confine-reads, so file contents everywhere stay readable. A real build is
+// launched with the launcher's full arguments, reads confined to "/" plus a short list, and git still has to work there.
+test('#2533 F7 with the launcher\'s full arguments (confined reads, a read-also, an egress port), commit, fetch and tag work in a linked worktree; a file outside stays unreadable and hooks, config and another branch stay unwritable', { skip: SKIP }, () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fence2533f7-')));
+  DIRS.push(base);
+  const main = path.join(base, 'main'); const wt = path.join(base, 'wt'); const tmp = path.join(base, 'tmp');
+  fs.mkdirSync(tmp); fs.mkdirSync(main);
+  const git = (cwd, ...a) => { const r = sh('git', ['-C', cwd, ...a]); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+  git(main, 'init', '-q', '-b', 'trunk'); git(main, 'config', 'user.email', 'a@b.c'); git(main, 'config', 'user.name', 'A');
+  fs.writeFileSync(path.join(main, 'f'), 'one\n'); git(main, 'add', 'f'); git(main, 'commit', '-qm', 'init');
+  git(main, 'worktree', 'add', '-q', '-b', 'card/build', wt, 'HEAD');
+  const common = path.join(main, '.git');
+  const gitdir = fs.realpathSync(git(wt, 'rev-parse', '--absolute-git-dir'));
+  fs.mkdirSync(path.join(common, 'refs', 'heads', 'card'), { recursive: true });
+  fs.mkdirSync(path.join(common, 'logs', 'refs', 'heads', 'card'), { recursive: true });
+  fs.mkdirSync(path.join(common, 'refs', 'remotes'), { recursive: true });
+  const readAlso = path.join(base, 'tool-config'); fs.writeFileSync(readAlso, '[core]\n');
+  const secret = path.join(base, 'outside.txt'); fs.writeFileSync(secret, 'not for the build\n');
+  const r = sh(process.execPath, [PROFILER, '--protect-ports', '3141,3143,3001,18789', '--worktree', wt, '--tmp', tmp,
+    '--git-common', common, '--git-worktree-dir', gitdir, '--git-branch', 'card/build',
+    '--confine-reads', '/', '--read-also', readAlso, '--egress-port', '59473']);
+  assert.equal(r.status, 0, `profile generator: ${r.stderr}`);
+  assert.match(r.stdout, /\(deny file-read-data \(subpath "\/"\)\)/, 'the profile confines reads, as the launcher\'s does');
+  const prof = path.join(base, 'profile.sb'); fs.writeFileSync(prof, r.stdout);
+  const env = { ...process.env, HOME: tmp, TMPDIR: tmp, GIT_CONFIG_GLOBAL: readAlso };
+  const inBox = (script) => sh('sandbox-exec', ['-f', prof, 'sh', '-c', script], { cwd: wt, env });
+
+  const work = inBox(`cd '${wt}' && echo two >> f && git add f && git commit -qm second && git fetch -q '${common}' +refs/heads/trunk:refs/remotes/up/trunk && git tag built`);
+  assert.equal(work.status, 0, `commit, fetch and tag failed under confined reads: ${(work.stderr || '').slice(0, 400)}`);
+  assert.match(sh('git', ['-C', wt, 'log', '--oneline', '-1']).stdout, /second/);
+  assert.equal(git(main, 'rev-parse', 'refs/remotes/up/trunk'), git(main, 'rev-parse', 'trunk'), 'the fetch wrote its remote-tracking ref');
+  assert.equal(git(main, 'tag', '--list', 'built'), 'built');
+
+  const peek = inBox(`cat '${secret}'`);
+  assert.notEqual(peek.status, 0, 'a file outside the worktree was readable');
+  assert.doesNotMatch(peek.stdout, /not for the build/);
+  for (const p of [path.join(common, 'hooks', 'pre-commit'), path.join(common, 'config'), path.join(common, 'refs', 'heads', 'trunk')]) {
+    const before = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null;
+    assert.notEqual(inBox(`printf tamper > '${p}'`).status, 0, `write to ${path.relative(base, p)} was not refused`);
+    assert.equal(fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null, before, `${path.relative(base, p)} changed`);
+  }
+});

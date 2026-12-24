@@ -82,7 +82,9 @@ export function buildProfile({ protectPorts = DEFAULT_PROTECTED_PORTS, worktree,
   }
   const reads = confineReads == null ? null : {
     root: canon(confineReads, 'confine-reads'),
-    allow: [...new Set([...writable, ...readAlso.map((d) => canon(d, 'read-also')), ...SYSTEM_READ_PATHS.filter((d) => { try { realpathSync(d); return true; } catch { return false; } })])],
+    // #2533: a git fence makes the shared .git unwritable except its allow-list, but git still has to READ all of it
+    // (commondir, config, objects, refs). Before the fence it was readable because it was writable.
+    allow: [...new Set([...writable, ...(git == null ? [] : [git.common]), ...readAlso.map((d) => canon(d, 'read-also')), ...SYSTEM_READ_PATHS.filter((d) => { try { realpathSync(d); return true; } catch { return false; } })])],
   };
   return [
     '(version 1)',

@@ -55,6 +55,11 @@
     "reason": "UNAVAILABLE: needs sandbox-exec and git"
   },
   {
+    "file": "tests/builder-fence-2533.test.mjs",
+    "name": "#2533 F7 with the launcher's full arguments (confined reads, a read-also, an egress port), commit, fetch and tag work in a linked worktree; a file outside stays unreadable and hooks, config and another branch stay unwritable",
+    "reason": "UNAVAILABLE: needs sandbox-exec and git"
+  },
+  {
     "file": "tests/tmpstore-leak-1672.test.mjs",
     "name": "RL the runner cannot inspect processes: the run fails, the suite folder is retained and named, and the output says why",
     "reason": "UNAVAILABLE: inspection failure can only be injected through `ps` on macOS; on Linux the runner reads /proc"
