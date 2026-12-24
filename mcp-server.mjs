@@ -124,6 +124,7 @@ import { residentSlotShadow } from './core/ring-shadow.mjs';   // #1513 — log-
 import { hostAllowed, parseAllowedHosts, refuseHost } from './core/host-guard.mjs';
 import { foreignWebOrigin, fromAWebPage, refuseBrowser } from './core/browser-guard.mjs';
 import { appliedReadBackNotice } from './core/applied-read-back.mjs';   // #1868
+import { DATE_ADVICE } from './core/typed-date-retry.mjs';   // #2609
 
 // #359 — timestamp every log line. The 2026-07-09 empty-response incident could
 // not even be LOCATED in this log afterward: bare console.log carries no clock,
@@ -2297,6 +2298,7 @@ function buildMcpServer() {
       + "Ask the whole question in the person's own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). "
       + RESULTS_ARE_QUOTED   // #2613
       + 'Or ask a precise question in SPARQL — everything below is about SPARQL. '
+      + DATE_ADVICE   // #2609 — DATE_FILTER_EXAMPLE, the form that works on text-stored dates
       + '⚠️ SILENT FAILURE IS THIS TOOL\'S DEFAULT FAILURE MODE: a wrong predicate, '
       + 'class or prefix returns a well-formed ZERO — no error, no warning — which is '
       + 'indistinguishable from a true negative. 13 traps measured as of 2026-08-30; read '

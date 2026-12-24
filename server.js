@@ -71,6 +71,7 @@ import { inFlight } from './core/in-flight.mjs';
 import { appendEvent, ENTITY_KINDS, EVENT_OPS } from './core/event-log.mjs';
 import { KIND_DECLARATIONS, PROJECTED_TYPES, divergence } from './core/kind-registry.mjs';
 import { SHAPE_QUERY, withObjectShapes, withSnapshotShapes, explainZero, isZeroCountAnswer } from './core/predicate-shapes.mjs';
+import { retryTypedDate } from './core/typed-date-retry.mjs';   // #2609
 import { doneGateRefusal } from './core/done-gate.mjs';
 import { shortenTypeIri, PERSON_IRI_BASE } from './core/jsonld.mjs';
 // #805 — the boot migration's inputs (the live flat sources) and its builder.
@@ -2984,16 +2985,18 @@ async function handleGraphQuery(req, res) {
       return sendJSON(res, 503, { error: 'the executor was asked for, but this process has no SCRUM_GRAPH_EXECUTOR_URL; not answering from the replica instead', code: 'SOURCE_UNAVAILABLE' });
     }
     const { queryGraph, queryGraphExecutor } = await loadGraphModules();
-    let result; let rebuiltMs = null;
+    let result; let rebuiltMs = null; let runAgain = null;   // #2609 — the same store answers a retry
     if (source === 'executor') {
       // #1570 — the switch: answered by the executor's PUBLIC dataset (default graph, no named graphs),
       // with the same checks first. No replica, no sync, so no rebuild time and no replica watermark.
       result = await queryGraphExecutor(process.env.SCRUM_GRAPH_EXECUTOR_URL, body.query, { limit: body.limit });
+      runAgain = (q) => queryGraphExecutor(process.env.SCRUM_GRAPH_EXECUTOR_URL, q, { limit: body.limit });
       result.source = 'executor';
     } else {
       const view = await warmGraphView();   // #1570
       rebuiltMs = view.rebuiltMs;
       result = queryGraph(view.store, body.query, { limit: body.limit });
+      runAgain = async (q) => queryGraph(view.store, q, { limit: body.limit });
       if (view.executorPosition) result.executorPosition = view.executorPosition;   // #1570 — the executor records this answer includes
       // #949 — read AFTER the sync, so `storeHead` reflects anything that landed
       // during it. That ordering is the whole point: a write arriving mid-sync is
@@ -3001,6 +3004,11 @@ async function handleGraphQuery(req, res) {
       result.watermark = graphWatermark(view.projectedThrough);
       result.source = 'replica';   // #1658 — every answer names the store that answered
     }
+    // #2609 — A TYPED DATE AGAINST A TEXT DATE IS A ZERO WITH A KNOWN CAUSE: answer the question, then say so. On a zero
+    // (a COUNT of 0 included), a plain `?v op "…"^^xsd:dateTime` is run once more with the stored side cast; its rows
+    // replace the zero only when it finds some. Any other typed date gets the note alone, and a retry that fails says so
+    // (retry-failed). See core/typed-date-retry.mjs.
+    try { result = await retryTypedDate(body.query, result, runAgain); } catch { /* the first answer stands */ }
     // #2362 slice 3 — A ZERO-ROW ANSWER SAYS WHY, FROM THE PRECOMPUTED PROFILE.
     // Read the snapshot in memory (never a store query, #885) and name any
     // pattern the profile proves cannot match, plus the form that does occur.

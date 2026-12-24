@@ -1,5 +1,6 @@
 import { isPlainWords, ROWS_READ_FIRST, RESULTS_ARE_QUOTED } from './graph-door.mjs';   // #2586
 import { claimIriOf } from './knowledge-linking.mjs';   // #1905 — one rule for what a claim address is, shared with the route
+import { DATE_ADVICE } from './typed-date-retry.mjs';   // #2609
 /**
  * #1196 slice B — THE READ-ONLY SURFACE A COLLEAGUE MAY REACH.
  *
@@ -96,7 +97,7 @@ export const BOARD_TOOLS = Object.freeze([
     function: {
       name: 'graph_query',
       // #2586 — the wording Round 1 measured (7 right of 11 with no map, against 1 of 11 before): plain words first
-      description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each one is, what was said about it, where it was read, and the ideas around it to step to next. ' + RESULTS_ARE_QUOTED + 'You can also ask a precise question in SPARQL when you need facts and their relationships rather than documents: who holds what, what changed when, which cards belong to a body of work.',
+      description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each one is, what was said about it, where it was read, and the ideas around it to step to next. ' + RESULTS_ARE_QUOTED + 'You can also ask a precise question in SPARQL when you need facts and their relationships rather than documents: who holds what, what changed when, which cards belong to a body of work. ' + DATE_ADVICE,   // #2609
       parameters: {
         type: 'object',
         properties: { query: { type: 'string', description: 'plain words (the whole question, in the person\'s own words: not search terms), or a SPARQL SELECT' } },
