@@ -9085,7 +9085,10 @@ const SEAT_KEY_RE = /^[A-Za-z0-9_-]+$/;
 function unansweredHumanWaitQuery(roster) {
   const humans = Object.entries(roster || {}).filter(([k, v]) => v && v.kind === 'human' && SEAT_KEY_RE.test(k)).map(([k]) => k);
   const values = humans.map((k) => `<https://scrumboard.local/person/${k}>`).join(' ');
-  return 'SELECT ?card ?waitingOn ?since WHERE { '
+  // #2628 — join the card's posts and keep the waits where none qualifies (MAX of the per-post hit is 0). The same
+  // test as a per-wait FILTER NOT EXISTS, which the engine took 4–8 s over (once a minute, from the MCP checks tick);
+  // this wording takes 15–38 ms on the same store. Grouped by the wait (?b), so two waits on one card stay two answers.
+  return 'SELECT ?card ?waitingOn ?since WHERE { { SELECT ?card ?waitingOn ?since ?b (MAX(?hit) AS ?answered) WHERE { '
     + `VALUES ?who { ${values} } `
     + '?b scrum:blocks ?c ; scrum:status "open" ; scrum:blockedByPerson ?who . '
     + '?c schema:identifier ?card ; scrum:column ?col . FILTER(?col != <https://scrumboard.local/column/done>) '
@@ -9093,8 +9096,9 @@ function unansweredHumanWaitQuery(roster) {
     + `BIND(COALESCE(STR(?openedAt), "${UNANSWERED_WAIT_SINCE}") AS ?from) `
     + 'BIND(COALESCE(STR(?openedAt), "not recorded") AS ?since) '
     + 'BIND(STRAFTER(STR(?who), "/person/") AS ?waitingOn) '
-    + 'FILTER NOT EXISTS { ?p schema:about ?c ; schema:author ?a ; schema:dateCreated ?t . '
-    + 'FILTER(?a != <https://scrumboard.local/person/board> && (!BOUND(?opener) || ?a != ?opener) && STR(?t) > ?from) } }';
+    + 'OPTIONAL { ?p schema:about ?c ; schema:author ?a ; schema:dateCreated ?t } '
+    + 'BIND(IF(BOUND(?p) && ?a != <https://scrumboard.local/person/board> && (!BOUND(?opener) || ?a != ?opener) && STR(?t) > ?from, 1, 0) AS ?hit) '
+    + '} GROUP BY ?card ?waitingOn ?since ?b } FILTER(?answered = 0) }';
 }
 
 const STANDING_CHECKS = [
