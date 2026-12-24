@@ -187,6 +187,7 @@
   "tests/passage-pages-2611.test.mjs",
   "tests/person-checks-words-2596.test.mjs",
   "tests/person-ref-1821.test.mjs",
+  "tests/private-data-2531.test.mjs",
   "tests/post-import-referenced-1626.test.mjs",
   "tests/post-redaction-r4a-addendum.test.mjs",
   "tests/post-redaction-r4a.test.mjs",

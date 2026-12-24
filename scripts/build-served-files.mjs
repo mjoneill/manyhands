@@ -25,7 +25,8 @@ function scanImports(text) {
   const add = (ref) => { if (ref) out.push(ref); };
   // [^;] rather than [^'"\n] so an import written over several lines (import { / a, / b / } from './x')
   // is still followed. A JS import statement cannot contain a semicolon, so this cannot run into the next one.
-  for (const m of text.matchAll(/(?:import|export)\b[^;]*?\bfrom\s*['"]([^'"]+)['"]/g)) add(m[1]);
+  // A statement starts at a line, or after ;, > or } (one-line <script>, two imports on a line); not in a comment.
+  for (const m of text.matchAll(/(?:^|[;>}])\s*(?:import|export)\b[^;]*?\bfrom\s*['"]([^'"]+)['"]/gm)) add(m[1]);
   for (const m of text.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) add(m[1]);
   for (const m of text.matchAll(/\bimport\s*['"]([^'"]+)['"]/g)) add(m[1]);
   return out;

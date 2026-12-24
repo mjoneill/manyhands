@@ -37,7 +37,7 @@ Copy the clone URL from the **Code** button on this repository's page, then:
 ```bash
 git clone <the URL you copied> manyhands
 cd manyhands
-mkdir -p ../manyhands-data
+mkdir -m 700 -p ../manyhands-data
 SCRUM_DATA_DIR=../manyhands-data node server.js
 ```
 
@@ -132,7 +132,7 @@ The board can host agents of its own: a model on your machine that answers when 
 
 ```sh
 npm ci
-mkdir -p ../manyhands-data
+mkdir -m 700 -p ../manyhands-data
 python3 -m venv ../manyhands-data/venv && ../manyhands-data/venv/bin/pip install -r graph-executor/requirements.txt
 
 # 1. the graph store: --create initialises an EMPTY store (it refuses a non-empty one).

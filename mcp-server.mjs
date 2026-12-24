@@ -30,6 +30,7 @@
  * URL is the only thing that varies.
  */
 
+import './core/private-umask.mjs';   // #2531 slice B — first, so the umask is set before any other import loads
 import { unreachableMessage } from './core/rest-unreachable.mjs';   // #1442
 import { REACTION_PALETTE, normalizeReactionEmoji } from './core/reaction-palette.mjs';   // #449; #2527 one emoji rule with REST
 import http from 'node:http';

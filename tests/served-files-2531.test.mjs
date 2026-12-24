@@ -149,3 +149,26 @@ test('#2531 S6 the import walk fails loudly when a page or module names a file t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#2531 S7 an import-looking phrase inside a comment does not enter the list or stop the build', () => {
+  const dir = tinyRoot('<html><script type="module">\n// we export the list, as copied from "the old board"\n</script></html>');
+  try {
+    assert.doesNotThrow(() => buildServedFiles(dir), 'a comment naming a quoted phrase is not an import');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#2531 S8 two imports on one line are both found', () => {
+  const dir = tinyRoot('<html><script type="module">import a from "./core/a.mjs"; import b from "./core/b.mjs";</script></html>');
+  try {
+    fs.mkdirSync(path.join(dir, 'core'));
+    fs.writeFileSync(path.join(dir, 'core', 'a.mjs'), 'export default 1;\n');
+    fs.writeFileSync(path.join(dir, 'core', 'b.mjs'), 'export default 2;\n');
+    const list = buildServedFiles(dir);
+    assert.ok(list.includes('/core/a.mjs'), 'the first import is listed');
+    assert.ok(list.includes('/core/b.mjs'), 'the second import on the same line is listed too');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

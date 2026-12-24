@@ -147,6 +147,10 @@ test('#1648 (R1) a clean paired set restores into the layout: copied, verified, 
     for (const p of restored) {
       assert.equal(setInodes.has(`${fs.statSync(p).dev}:${fs.statSync(p).ino}`), false, `${path.relative(to, p)} shares no inode with ANY retained set`);
       assert.ok(fs.statSync(p).mode & 0o200, `${path.relative(to, p)} is writable`);
+      assert.equal(fs.statSync(p).mode & 0o077, 0, `${path.relative(to, p)} is owner-only (#2531 slice B)`);
+    }
+    for (const k of ['executorStore', 'attachments', 'eventLog', 'workStore', 'config']) {
+      assert.equal(fs.statSync(L[k]).mode & 0o077, 0, `layout.${k} folder is owner-only (#2531 slice B)`);
     }
     // without --port (43266): `next` is null, never a template presented as a command; nextTemplate carries the placeholder form
     assert.equal(r.rep.next, null, `with no --port, next is null (got ${JSON.stringify(r.rep.next)})`);

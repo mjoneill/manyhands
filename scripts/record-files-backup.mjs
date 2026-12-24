@@ -236,7 +236,7 @@ function prune(dest, { keepHourly, keepDaily }) {
       // Only DIRECTORIES are made writable: a file may be a hard link shared with a newer set, and its mode is shared too.
       const dirs = [path.join(dest, v.name)];
       for (let i = 0; i < dirs.length; i++) {
-        fs.chmodSync(dirs[i], 0o755);
+        fs.chmodSync(dirs[i], 0o700);
         for (const e of fs.readdirSync(dirs[i], { withFileTypes: true })) if (e.isDirectory()) dirs.push(path.join(dirs[i], e.name));
       }
       removeWithin(dest, v.name); deleted.push(v.name);
@@ -600,10 +600,10 @@ export async function runBackup(o, { source, free }) {
   for (let i = 0; i < dirs.length; i++) {
     for (const e of fs.readdirSync(dirs[i], { withFileTypes: true })) {
       const p = path.join(dirs[i], e.name);
-      if (e.isDirectory()) dirs.push(p); else fs.chmodSync(p, fs.lstatSync(p).mode & 0o555);
+      if (e.isDirectory()) dirs.push(p); else fs.chmodSync(p, fs.lstatSync(p).mode & 0o500);   // #2531 slice B: owner-only, read-only
     }
   }
-  for (const d of dirs.reverse()) fs.chmodSync(d, 0o555);
+  for (const d of dirs.reverse()) fs.chmodSync(d, 0o500);   // #2531 slice B: owner-only, read-only
   fs.renameSync(partial, final);
   fsyncDir(o.dest);
   report.published = true; report.setDir = final;

@@ -18,7 +18,7 @@
  *   board-data-events/   the event-log segments and cursors.json
  *   work-store/          the work ledger
  *   config/              each config, by its name
- * Restored files are writable (0644) and directories 0755. Then every restored file is checked against the set's manifest
+ * Restored files are writable and private (0600) and directories 0700. Then every restored file is checked against the set's manifest
  * (size and sha256), and against the INODES of every file under the set's backup root (all retained sets): a restored
  * file may share none. A set's files may be hard links shared with other sets, so no executor may ever run on them; the
  * restore is the independent copy an executor runs on.
@@ -67,7 +67,7 @@ export function destinationOf(f, snapshotDir) {
 function copyBytes(src, dst) {
   const h = crypto.createHash('sha256'); const buf = Buffer.allocUnsafe(1 << 20);
   const fi = fs.openSync(src, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  const fo = fs.openSync(dst, 'wx', 0o644);
+  const fo = fs.openSync(dst, 'wx', 0o600);
   let n0 = 0;
   try {
     for (;;) {
@@ -78,7 +78,7 @@ function copyBytes(src, dst) {
     }
     fs.fsyncSync(fo);
   } finally { fs.closeSync(fi); fs.closeSync(fo); }
-  fs.chmodSync(dst, 0o644);   // writable whatever the umask
+  fs.chmodSync(dst, 0o600);   // writable and owner-only whatever the umask (#2531 slice B)
   return { bytes: n0, sha256: h.digest('hex') };
 }
 
@@ -135,7 +135,7 @@ export function plan({ set, to, python = null }) {
 
 export function restore(p, { python = null, port = null } = {}) {
   const layout = Object.fromEntries(Object.entries(LAYOUT).map(([k, rel]) => [k, path.join(p.target, rel)]));
-  for (const d of Object.values(layout)) fs.mkdirSync(d, { recursive: true, mode: 0o755 });
+  for (const d of Object.values(layout)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   const files = []; const failures = [];
   for (const { f, rel } of p.copies) {
     const dst = path.join(p.target, rel);

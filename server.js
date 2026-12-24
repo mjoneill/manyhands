@@ -28,7 +28,9 @@
  * Port:  3141
  */
 
+import './core/private-umask.mjs';   // #2531 slice B — first, so the umask is set before any other import loads
 import { parseGoalCommand, goalCardPayload, goalStatusBody, goalClearTarget, isCommandGoal } from './core/goal-command.mjs';   // #2448, #2466
+import { dataFolderOpenLine } from './core/private-mode.mjs';   // #2531 slice B
 import { collectionFamilies } from './core/collection-families.mjs';   // #1624
 import http from 'node:http';
 import os from 'node:os';
@@ -291,6 +293,7 @@ const PROJECT_DIR = path.dirname(fileURLToPath(import.meta.url));
 // own (every path below is then exactly what it was before). Every explicit per-file variable still wins.
 const BOARD_DATA_FILE = process.env.SCRUM_BOARD_FILE || path.join(process.env.SCRUM_DATA_DIR || PROJECT_DIR, 'board-data.json');
 const DATA_DIR = process.env.SCRUM_DATA_DIR || path.dirname(BOARD_DATA_FILE);
+const DATA_FOLDER_OPEN_LINE = dataFolderOpenLine(DATA_DIR);   // #2531 slice B — printed once at start, never changes the folder
 setCursorsDataDir(DATA_DIR);   // #1762 S4 — a relocated cursors.json in the data folder is THE lane state once it exists
 // #2362 — the precomputed predicate profile, ONE FACT ONE HOME (9f3f7c06):
 // the producer (scripts/predicate-profiles.py, scheduled) writes this snapshot under
@@ -18423,6 +18426,7 @@ const server = http.createServer(handleRequest);
 server.keepAliveTimeout = 0;
 
 startSeatInbox();   // #1902
+if (DATA_FOLDER_OPEN_LINE) console.log(DATA_FOLDER_OPEN_LINE);   // #2531 slice B
 server.listen(PORT, '127.0.0.1', () => {
   try { _announcementsPending = countPendingAnnouncements(readBoard()); } catch (e) { console.error(`#1574 1b: pending announcements could not be counted at boot: ${e.message}`); }
   BOUND_PORT = server.address().port;   // #1338 — the port the Host guard checks against

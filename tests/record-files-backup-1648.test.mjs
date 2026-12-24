@@ -116,7 +116,9 @@ test('#1648 (B1) a clean run publishes a read-only set holding every source, eac
       assert.equal(byName(r.rep, n).sha256, sha(p), `${n}: the recorded sha256 is the backup file's own`);
       assert.equal(byName(r.rep, n).bytes, fs.statSync(p).size, `${n}: and so is its size`);
       assert.equal(fs.statSync(p).mode & 0o222, 0, `${n}: published read-only`);
+      assert.equal(fs.statSync(p).mode & 0o077, 0, `${n}: published owner-only (#2531 slice B)`);
     }
+    assert.equal(fs.statSync(r.rep.setDir).mode & 0o077, 0, 'the published set folder is owner-only (#2531 slice B)');
     assert.ok((r.rep.notCovered || []).some((s) => /attachments/i.test(s) && /not captured/i.test(s)), `notCovered says attachments were not captured (got ${JSON.stringify(r.rep.notCovered)})`);
     assert.equal(r.rep.pruned, 'not requested', 'B11 (no retention flags): nothing pruned, and it says so');
   } finally { clean(w); }

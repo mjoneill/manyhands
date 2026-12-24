@@ -1767,6 +1767,7 @@ def make_handler(ex):
 
 
 def main(argv):
+    os.umask(0o077)   # #2531 slice B — store files this process creates are owner-only
     a = parse_args(argv)
     ex = Executor(a.store, a.dataset_id, create=a.create, log=a.log, promote_epoch=a.promote_epoch,
                   checkpoint_dir=a.checkpoint_dir, adopt_home=a.adopt_home, read_only=a.read_only,
