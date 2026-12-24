@@ -39,6 +39,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { extractFile } from './knowledge-extraction-file.mjs';
+import { DEFAULT_MAX_BYTES } from './knowledge-extraction-fetch.mjs';
 import { ingestSource } from './knowledge-extraction.mjs';
 import { hollowReason, HOLLOW_MIN_CHARS } from './knowledge-blocks.mjs';
 import { linkPublished, linkAgain, linkSummary } from './knowledge-linking-supply.mjs';
@@ -51,6 +52,10 @@ export const NON_SOURCE_AUTHORS = Object.freeze(['board', 'system']);
 /** #2296 slice 2 — the attached files a sharer's /extract reads, by the attachment id's extension, and the most it downloads. */
 export const FILE_KINDS = Object.freeze(['.md', '.txt', '.pdf', '.docx']);
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** A text file, and any file's converted text, is held to the limit a fetched page has (review: 20 MB of text is ~1,700 paid calls). */
+export const MAX_TEXT_BYTES = DEFAULT_MAX_BYTES;
+const TEXT_KINDS = new Set(['.md', '.txt']);
+const FILE_RETRY_HOW = 'put a 📚 on the post to try again: it resumes from the checkpoint';
 const ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;   // a plain file name, as the board issues them: never a path
 /** The attachments a file job can read: a plain id whose extension is one of FILE_KINDS. */
 const readableOf = (atts) => (Array.isArray(atts) ? atts : []).filter((a) => ATTACHMENT_ID_RE.test(String(a?.id ?? '')) && FILE_KINDS.includes(path.extname(String(a.id)).toLowerCase()));
@@ -572,17 +577,18 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
      * A reply names the attachment by its id, never by the poster's file name. The graph gets what the file says; the card
      * and the lesson a teach request makes for a link are not made for a file yet, and the reply says so.
      */
-    async function filesFor(post, readable, mode) {
-      let saved = false;
+    async function filesFor(post, readable, mode, rerun = false) {
+      let saved = false, already = false;
+      const say = async (kind, reason, how = 'notice') => {
+        await tell({ kind: how, url: null, postId: post.id, reason, forms: FORMS, kindDetail: kind });
+        notices.push({ postId: post.id, reason, kind });
+      };
       for (const a of readable) {
         const id = String(a.id);
         const label = `attachment ${id}`;
-        if (Number(a.size) > MAX_FILE_BYTES) {
-          const reason = `${label} is too big to read: ${Math.ceil(Number(a.size) / 1048576)} MB, and the limit is ${MAX_FILE_BYTES / 1048576} MB.`;
-          await tell({ kind: 'notice', url: null, postId: post.id, reason, forms: FORMS, kindDetail: 'file-too-big' });
-          notices.push({ postId: post.id, reason, kind: 'file-too-big' });
-          continue;
-        }
+        const cap = TEXT_KINDS.has(path.extname(id).toLowerCase()) ? MAX_TEXT_BYTES : MAX_FILE_BYTES;
+        const mb = (n) => `${Math.round((n / 1e6) * 10) / 10} MB`;
+        if (Number(a.size) > cap) { await say('file-too-big', `${label} is too big to read: ${mb(Number(a.size))}, and the limit for this kind is ${mb(cap)}.`); continue; }
         let dir = null;
         try {
           let bytes;
@@ -596,35 +602,42 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
             await tell({ kind: 'fail', url: label, reason, retry: false });
             continue;
           }
-          if (bytes.length > MAX_FILE_BYTES) {
-            const reason = `${label} is too big to read: the limit is ${MAX_FILE_BYTES / 1048576} MB.`;
-            await tell({ kind: 'notice', url: null, postId: post.id, reason, forms: FORMS, kindDetail: 'file-too-big' });
-            notices.push({ postId: post.id, reason, kind: 'file-too-big' });
-            continue;
-          }
+          if (bytes.length > cap) { await say('file-too-big', `${label} is too big to read: ${mb(bytes.length)}, and the limit for this kind is ${mb(cap)}.`); continue; }
           dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extract-attachment-'));
           const file = path.join(dir, id);
           fs.writeFileSync(file, bytes, { mode: 0o600 });
           let told = false;
-          const r = await extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn: post.id, link,
-            report: async (e) => { told = true; await tell(e); }, now }).catch(async (e) => {
+          const runOnce = (jobSuffix = '') => extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn: post.id, link, now,
+            retryHow: FILE_RETRY_HOW, maxTextBytes: MAX_TEXT_BYTES, jobSuffix, report: async (e) => { told = true; await tell(e); } });
+          let r;
+          try {
+            r = await runOnce();
+            // a re-run asked for is a fresh attempt at a job whose every attempt FAILED (.r1, .r2 … as for a link); one that ever
+            // completed or partly completed is never re-run
+            for (let n = 1; rerun && r?.skipped === 'known: failed' && n <= MAX_RERUNS; n += 1) r = await runOnce(`.r${n}`);
+          } catch (e) {
             const reason = `${label} could not be read: ${e?.message ?? e}`;
             failed.push({ url: label, jobId: null, reason });
             if (!told) await tell({ kind: 'fail', url: label, reason, retry: false });   // a run that started has reported its own failure
-            return null;
-          });
-          if (!r) continue;
+            continue;
+          }
           fileRuns.push({ postId: post.id, attachment: id, jobId: r.jobId, runId: r.runId ?? null, ...(r.outcome ? { outcome: r.outcome } : {}), ...(r.skipped ? { skipped: r.skipped } : {}),
             ...(r.published ? { published: r.published.length } : {}) });
-          if (r.outcome === 'complete' || r.outcome === 'partial' || r.skipped) saved = true;
+          if (r.outcome === 'complete' || r.outcome === 'partial') saved = true;
+          else if (r.skipped === 'known: complete' || r.skipped === 'known: partial') already = true;
+          else if (r.skipped === 'known: failed') {
+            await say('file-failed-before', rerun
+              ? `Every read of ${label} has failed, ${MAX_RERUNS} re-runs included, so nothing was saved and it is not tried again.`
+              : `An earlier read of ${label} failed, so nothing was saved. To try again, post \`${EXTRACT_COMMAND} re-run\` with the file attached.`);
+          }
         } finally {
           if (dir) fs.rmSync(dir, { recursive: true, force: true });
         }
       }
-      if (saved && (mode === 'teach' || mode === 'visual')) {
-        const reason = "I read the file and saved what it says. I haven't made the card or the lesson yet: for an attached file that comes next (#2296).";
-        await tell({ kind: 'notice', url: null, postId: post.id, reason, forms: '', kindDetail: 'file-no-card' });
-        notices.push({ postId: post.id, reason, kind: 'file-no-card' });
+      const teach = mode === 'teach' || mode === 'visual';
+      const done = saved ? 'I read the file and saved what it says.' : already ? 'I had already read this file and saved what it says, so nothing new was read.' : null;
+      if (done && (teach || !saved)) {
+        await say('file-no-card', teach ? `${done} I haven't made the card or the lesson yet: for an attached file that comes next.` : done, 'note');
       }
     }
     /** #2374 — the jobs for one post's links, asked for (by its words, or by a 📚 on it): the same path either way. */
@@ -821,7 +834,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           await tell({ kind: 'notice', url: links[0] ?? null, postId: post.id, reason: say.reason, forms: FORMS, kindDetail: say.kind });
           notices.push({ postId: post.id, reason: say.reason, kind: say.kind });
         }
-        if (readable.length) await filesFor(post, readable, parsed.mode);
+        if (readable.length) await filesFor(post, readable, parsed.mode, parsed.rerun === true);
         if (!links.length) continue;
         await jobsFor(post, links, parsed.rerun === true, {
           mode: parsed.mode, visuals: parsed.visuals, command: parsed.command,

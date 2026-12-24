@@ -251,7 +251,12 @@ export function noticeBody({ url = null, reason = 'not run', forms = VALID_FORMS
   return [`⚠️ extraction not started${url ? `: ${url}` : ''}`, reason, forms, '(#2374)'].join('\n');
 }
 
-const BODIES = { start: startBody, finish: finishBody, fail: failBody, links: linksBody, 'links-gave-up': linksGaveUpBody, notice: noticeBody };
+/** #2296 slice 2 review — a plain note about work that WAS done (a file read, or already read): never headed "not started". */
+export function noteBody({ reason = '' }) {
+  return [`📄 ${reason}`, '(#2296)'].join('\n');
+}
+
+const BODIES = { start: startBody, finish: finishBody, fail: failBody, links: linksBody, 'links-gave-up': linksGaveUpBody, notice: noticeBody, note: noteBody };
 
 /** Wrap a `post(body)` so that reporting never fails a job: every outcome is RETURNED, nothing is thrown. */
 export function createAnnouncer({ post }) {

@@ -38,10 +38,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createIntake, jobIdFor, BOOKS, MAX_CARD_TRIES, MAX_FILE_BYTES } from '../core/knowledge-extraction-intake.mjs';
+import { createIntake, jobIdFor, BOOKS, MAX_CARD_TRIES, MAX_FILE_BYTES, MAX_TEXT_BYTES } from '../core/knowledge-extraction-intake.mjs';
 import { parseExtractCommand, VALID_FORMS, DEFAULT_TEACHING_AUDIENCE, VISUAL_ITEMS, VISUAL_ITEMS_TEXT, validForms } from '../core/extract-command.mjs';
 import { cardRequestIdFor, researchCardPayload } from '../core/extraction-card.mjs';
 import { createAnnouncer, finishBody } from '../core/knowledge-extraction-report.mjs';
+import { extractFile } from '../core/knowledge-extraction-file.mjs';
 import { readable } from './helpers/readable-article.mjs';
 
 const ARTICLE = readable(['What is a harness?', 'A harness is the layer between a model and the world.', 'Tools are how it acts.']);
@@ -1089,5 +1090,100 @@ test('F10 a 📚 on a post with neither a link nor a readable file is still skip
     assert.equal(ctx.extractor.shared.runs, 0);
     assert.ok(t.skipped.some((x) => /no link/.test(x.reason)), JSON.stringify(t.skipped));
     assert.equal(posted.length, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+// #2296 slice 2 review (rows from the reviewer, pasted as written apart from their diagnostic logging)
+test('R1 a file whose earlier run FAILED is not reported as saved', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx; const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [f.meta]); await ctx.makeIntake().tick();
+    for (const s of ctx.extractor.states.values()) s.outcome = 'failed';
+    const n = posted.length; board.files.set('a2.md', Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [{ ...f.meta, id: 'a2.md' }]); const t = await ctx.makeIntake().tick();
+    assert.ok(!posted.slice(n).some((b) => /saved what it says/i.test(b)));
+  } finally { await ctx.srv.stop(); }
+});
+test('R2 --graph on a file already read still gets a reply', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx; const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]); await ctx.makeIntake().tick();
+    const n = posted.length; board.files.set('a2.md', Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [{ ...f.meta, id: 'a2.md' }]); await ctx.makeIntake().tick();
+    assert.ok(posted.length > n);
+  } finally { await ctx.srv.stop(); }
+});
+test('R3 a text file past the 3 MB a web page is allowed is refused', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx; const f = md('big.txt', 'x', ('A line of plain words here.\n').repeat(150000)); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]); await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('R4 the good-news reply about a read file is not headed "extraction not started"', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx; const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [f.meta]); await ctx.makeIntake().tick();
+    const note = posted.find((b) => /saved what it says/i.test(b));
+    assert.ok(note, JSON.stringify(posted));
+    assert.ok(!/not started/i.test(note), note);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('R5 a file whose run fails is told how the sharer can try again: a 📚, not "run the same file"', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx; const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    ctx.extractor.run = async () => { throw new Error('provider 529'); };
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]); await ctx.makeIntake().tick();
+    const fail = posted.find((b) => /provider 529/.test(b));
+    assert.ok(fail, JSON.stringify(posted));
+    assert.match(fail, /📚/);
+    assert.ok(!/run the same file/i.test(fail), fail);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('R6 /extract re-run with the file attached tries a FAILED file again, once per re-run, and never a read that succeeded', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx; const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]); await ctx.makeIntake().tick();
+    for (const s of ctx.extractor.states.values()) s.outcome = 'failed';
+    board.files.set('a2.md', Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract re-run --graph', [{ ...f.meta, id: 'a2.md' }]); const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 2, JSON.stringify(t.files));
+    assert.equal(t.files[0].outcome, 'complete');
+    board.files.set('a3.md', Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract re-run --graph', [{ ...f.meta, id: 'a3.md' }]); const t2 = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 2, 'a completed re-run is not run again');
+    assert.match(t2.files[0].skipped ?? '', /known: complete/);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('R7 a file whose CONVERTED text is past the limit is refused before any model call', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r7-'));
+  try {
+    const file = path.join(dir, 'x.pdf'); fs.writeFileSync(file, '%PDF-1.4 fake');
+    const ex = fakeExtractor();
+    const long = 'A sentence of converted text.\n'.repeat(200);
+    await assert.rejects(extractFile({ file, extractor: ex, sourcesDir: path.join(dir, 's'), modelKey: 'm', prompt: 'p', askedIn: 'post-1',
+      exec: () => long, maxTextBytes: 1000 }), /too long/i);
+    assert.equal(ex.shared.runs, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('R3b a text file listed past the page limit is never downloaded (the size check comes before the fetch)', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    await post(srv.baseUrl, 'owner', '/extract --graph', [{ id: 'big.md', name: 'big.md', mime: 'text/markdown', size: MAX_TEXT_BYTES + 1 }]);
+    await ctx.makeIntake().tick();
+    assert.deepEqual(board.fileGets, []);
+    assert.ok(posted.some((b) => /too big/i.test(b)), JSON.stringify(posted));
   } finally { await ctx.srv.stop(); }
 });

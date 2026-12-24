@@ -247,15 +247,22 @@ export function fileJobId(file, conversion = CONVERSION[path.extname(file).toLow
 // nothing ticks a file: a failed run resumes from its checkpoint only when the same bytes are run again
 const RETRY_HOW = 'run the same file again to resume';
 
-export async function extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn, exec, report = null, link = null, now = () => new Date().toISOString() }) {
+// #2296 slice 2 review: an attached file is asked for by someone who cannot run a script, so the caller may say how THEY try
+// again (`retryHow`), cap the converted text (`maxTextBytes`: a 3 MB page is the link limit, and a PDF must not get around it),
+// and name a re-run of a FAILED job (`jobSuffix` ".rN", as a link's re-run is named).
+export async function extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn, exec, report = null, link = null, now = () => new Date().toISOString(),
+  retryHow = RETRY_HOW, maxTextBytes = null, jobSuffix = '' }) {
   for (const [k, v] of Object.entries({ file, extractor, sourcesDir, modelKey, askedIn })) if (!v) throw new Error(`extractFile needs ${k}`);
   if (typeof prompt !== 'string') throw new Error('extractFile needs the prompt text');
   const converted = convertFile(file, exec ? { exec } : {});   // refuses an unsupported format BEFORE any state read or model call
+  if (Number.isFinite(maxTextBytes) && Buffer.byteLength(converted.text) > maxTextBytes) {
+    throw new Error(`${path.basename(file)} is too long to read: its text is ${Math.ceil(Buffer.byteLength(converted.text) / 1e6)} MB, and the limit is ${maxTextBytes / 1e6} MB; nothing was sent anywhere`);
+  }
   const original = sha256(fs.readFileSync(file));
   // #1866: the job is the file's bytes, its conversion AND what the model is told. A changed prompt or registry is a new
   // extraction (and a new paid run); the same one is the same job and is never paid for twice.
   if (typeof extractor.promptVersion !== 'function') throw new Error('extractFile needs an extractor with promptVersion(prompt): the job id names the prompt it ran');
-  const jobId = `${fileJobId(file)}.p${String(extractor.promptVersion(prompt)).replace(/[^A-Za-z0-9]+/g, '').slice(0, 12)}`;
+  const jobId = `${fileJobId(file)}.p${String(extractor.promptVersion(prompt)).replace(/[^A-Za-z0-9]+/g, '').slice(0, 12)}${/^(\.r\d+)?$/.test(jobSuffix) ? jobSuffix : ''}`;
   const known = await extractor.state({ jobId });
   if (known.outcome) return { file: path.basename(file), jobId, runId: known.runId, skipped: `known: ${known.outcome}` };
   // #1862's announcer: a start, then a finish or a failure. A report never fails the run: its errors are only counted.
@@ -281,7 +288,7 @@ export async function extractFile({ file, extractor, sourcesDir, modelKey, promp
   if (Array.isArray(known.next) && known.next.length) {
     await tell({ kind: 'start', url: label, modelKey, jobId, resumed: true });
     let r;
-    try { r = await extractor.resume({ jobId }); } catch (e) { await tell({ kind: 'fail', url: label, reason: `resume: ${e?.message ?? e}`, retry: true, retryHow: RETRY_HOW }); throw e; }
+    try { r = await extractor.resume({ jobId }); } catch (e) { await tell({ kind: 'fail', url: label, reason: `resume: ${e?.message ?? e}`, retry: true, retryHow }); throw e; }
     return finish(r, ingestSource({ text: converted.text }).blocks);
   }
 
@@ -294,7 +301,7 @@ export async function extractFile({ file, extractor, sourcesDir, modelKey, promp
   let r;
   try { r = await extractor.run({ source, modelKey, prompt, jobId }); } catch (e) {
     // the checkpoint survives a death mid-run: running the same file again resumes it (above)
-    await tell({ kind: 'fail', url: label, reason: `run: ${e?.message ?? e}`, retry: true, retryHow: RETRY_HOW });
+    await tell({ kind: 'fail', url: label, reason: `run: ${e?.message ?? e}`, retry: true, retryHow });
     throw e;
   }
   return { ...(await finish(r, source.blocks)), contentUrl: source.contentUrl };
