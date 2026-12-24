@@ -20,6 +20,8 @@
  *   P12 one sentence held as several claims (one per idea) is brought once, and the claim about the entry's own idea is the
  *       one brought (run on 40de551b: 2,404 repeats over 228 questions)
  *   P13 the same-words rule is exact text, spaces evened only: "fell to -5" and "fell to 5" are two sentences, both brought
+ *   P14 the same-words rule is per document: a sentence shown from one document is still brought from another, so its
+ *       second source stays visible (review of 8d9e4126)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -181,4 +183,16 @@ test('P13 the same-words rule is exact text: a sign or a unit makes two sentence
   const d = note('trial-results', 'The rate was 5.', B(DOC, 70));
   const s = shown(askDoor(buildDoor({ claims: [lead, a, b, c, d], vectorOf: () => null, titles }), { q: 'were scores charged per API call', qv: null }));
   for (const t of [a.x, b.x, c.x, d.x]) assert.ok(s.includes(t), `${t} is brought: ${JSON.stringify(s)}`);
+});
+
+test('P14 the same-words rule is per document: the same sentence from another document is still brought', () => {
+  // the shared sentence holds no word of the question: here it can only come along, and in the other document it is
+  // matched only through its idea's name
+  const words = 'It started again every Monday morning.';
+  const lead = note('quota', 'Each team was charged per API call against a quota.', B(DOC, 80));
+  const mate = note('reset', words, B(DOC, 80));
+  const other = note('quota', `${words}`, B(OTHER, 3));          // matched from another document on its own
+  const r = askDoor(buildDoor({ claims: [lead, mate, other], vectorOf: () => null, titles }), { q: 'team charged per API call quota', qv: null });
+  const bySource = (r.ideas ?? []).filter((i) => (i.from_the_source ?? []).includes(words)).map((i) => i.source);
+  assert.deepEqual([...new Set(bySource)].sort(), ['A saved page', 'Another page'], `both documents show it: ${JSON.stringify(r.ideas)}`);
 });

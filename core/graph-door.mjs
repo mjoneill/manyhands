@@ -450,9 +450,10 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
   // the answer. Only sentences the graph holds; a sentence already in the answer is not shown twice.
   const inAnswer = new Set(relevant);
   // #2607 review — one sentence is often held as several claims, one per idea it mentions: a brought sentence whose exact
-  // text (spaces evened, nothing else: "-5" is not "5") is already in the answer is not brought again
-  const same = (t) => String(t).replace(/\s+/g, ' ').trim();
-  const said = new Set(relevant.map((i) => same(door.facts[i].x)));
+  // text (spaces evened, nothing else: "-5" is not "5") is already in the answer FROM THE SAME DOCUMENT is not brought again.
+  // Per document, so a sentence two documents both hold keeps both sources on show.
+  const same = (f) => `${f.src}\n${String(f.x).replace(/\s+/g, ' ').trim()}`;
+  const said = new Set(relevant.map((i) => same(door.facts[i])));
   for (const [k, i] of relevant.entries()) {
     const f = door.facts[i]; const c = pick(f); const key = `${c}\n${f.src}`;
     if (!entries.has(key)) entries.set(key, { c, src: f.src, xs: [], cl: [] });
@@ -462,7 +463,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
     // where several claims carry one sentence, the one about this entry's idea is brought, so it needs no idea label
     const own = (j) => (pick(door.facts[j]) === c ? 0 : 1);
     for (const j of [...mates].sort((x, y) => own(x) - own(y))) {
-      const m = door.facts[j]; const t = same(m.x);
+      const m = door.facts[j]; const t = same(m);
       inAnswer.add(j);
       if (said.has(t)) continue;
       said.add(t);
