@@ -44,9 +44,22 @@ export function readableSentence(raw) {
   return '';
 }
 
+/** Blank character ranges in a same-length copy: offsets of everything left still point at the raw page. */
+function maskRanges(text, ranges) {
+  let s = String(text ?? '');
+  if (!Array.isArray(ranges) || !ranges.length) return s;
+  for (const [a0, b0] of [...ranges].sort((x, y) => y[0] - x[0])) {
+    const a = Math.max(0, Math.min(s.length, a0)); const b = Math.max(a, Math.min(s.length, b0));
+    if (b > a) s = s.slice(0, a) + s.slice(a, b).replace(/[^\n]/g, ' ') + s.slice(b);
+  }
+  return s;
+}
+
 /** The words of a text, each with where it starts and ends. `markup: 'hidden'` is for document text only. */
-export function wordsOfText(raw, { markup = 'counts', captions = false } = {}) {
-  const s = markup === 'hidden' ? hideMarkup(String(raw ?? ''), captions) : String(raw ?? '');
+export function wordsOfText(raw, { markup = 'counts', captions = false, mask = null } = {}) {
+  let s = String(raw ?? '');
+  if (mask && mask.length) s = maskRanges(s, mask);
+  s = markup === 'hidden' ? hideMarkup(s, captions) : s;
   const out = [];
   for (const m of s.matchAll(/(?:(?<![\p{L}\p{N}])[-\u2212](?=[$€£]?\p{N}))?(?:[$€£](?=\p{N}))?[\p{L}\p{N}]+(?:-[ \t]*\r?\n[ \t]*(?=\p{Ll})[\p{L}\p{N}]+)*(?:(?<=\p{N})%)?/gu)) {
     out.push({ w: m[0].replace(/-[ \t]*\r?\n[ \t]*/g, '').replace('\u2212', '-').toLowerCase(), start: m.index, end: m.index + m[0].length });
@@ -55,25 +68,29 @@ export function wordsOfText(raw, { markup = 'counts', captions = false } = {}) {
 }
 
 /** Does the stored sentence hold the same words, in the same order, as the document's raw span? The writer's check. */
-export function sameWords(sentence, span) {
+export function sameWords(sentence, span, { mask = null } = {}) {
   const x = wordsOfText(sentence).map((t) => t.w);
   for (const captions of [false, true]) {
-    const y = wordsOfText(span, { markup: 'hidden', captions }).map((t) => t.w);
+    const y = wordsOfText(span, { markup: 'hidden', captions, mask }).map((t) => t.w);
     if (x.length && x.length === y.length && x.every((w, i) => w === y[i])) return true;
   }
   return false;
 }
 
 /** Read a document once: its passages joined by line breaks, so a sentence may run on into the next passage. */
-export function readPassages(passages) {
+export function readPassages(passages, { skips = [] } = {}) {
   const starts = []; let raw = '';
   for (const p of passages) { starts.push(raw.length); raw += `${p.text}\n`; }
-  const index = (captions) => {
-    const words = wordsOfText(raw, { markup: 'hidden', captions }); const at = new Map(); let joined = ' ';
+  const index = (text, captions) => {
+    const words = wordsOfText(text, { markup: 'hidden', captions }); const at = new Map(); let joined = ' ';
     words.forEach((t, i) => { at.set(joined.length, i); joined += `${t.w} `; });
     return { words, at, joined };
   };
-  return { passages, starts, raw, plain: index(false), captions: index(true) };
+  const masked = (Array.isArray(skips) ? skips : []).map((ranges) => {
+    const text = maskRanges(raw, ranges);
+    return { ranges, plain: index(text, false), captions: index(text, true) };
+  });
+  return { passages, starts, raw, plain: index(raw, false), captions: index(raw, true), skipped: masked };
 }
 
 /**
@@ -82,14 +99,28 @@ export function readPassages(passages) {
  */
 export function placeSentence(doc, sentence) {
   const words = wordsOfText(sentence).map((t) => t.w); if (!words.length) return null;
-  for (const captions of [false, true]) {
-    const { words: W, at, joined } = captions ? doc.captions : doc.plain; const need = ` ${words.join(' ')} `;
-    const first = joined.indexOf(need); if (first < 0) continue;
+  const find = (index) => {
+    const { words: W, at, joined } = index; const need = ` ${words.join(' ')} `;
+    const first = joined.indexOf(need); if (first < 0) return null;
     let times = 0; for (let p = first; p >= 0; p = joined.indexOf(need, p + 1)) times += 1;
     const a = at.get(first + 1); const from = W[a].start; const to = W[a + words.length - 1].end;
     const blockAt = (x) => { let k = 0; while (k + 1 < doc.starts.length && doc.starts[k + 1] <= x) k += 1; return k; };
-    const index = blockAt(from);
-    return { passage: doc.passages[index].iri, index, lastIndex: blockAt(to - 1), span: doc.raw.slice(from, to), times };
+    const idx = blockAt(from);
+    return { passage: doc.passages[idx].iri, index: idx, lastIndex: blockAt(to - 1), span: doc.raw.slice(from, to), times, from, to };
+  };
+  for (const captions of [false, true]) {
+    const hit = find(captions ? doc.captions : doc.plain);
+    if (hit) return hit;
+  }
+  for (const masked of doc.skipped || []) {
+    const lo = Math.min(...masked.ranges.map(([a]) => a)); const hi = Math.max(...masked.ranges.map(([, b]) => b));
+    for (const captions of [false, true]) {
+      const hit = find(captions ? masked.captions : masked.plain);
+      if (!hit) continue;
+      // A sentence may step over ONE listed break, and only if it has words on both sides of it:
+      // the span starts before the first skipped line and ends after the last. Anything else fails.
+      if (hit.from < lo && hit.to > hi) return { ...hit, usedSkip: true, maskRanges: masked.ranges };
+    }
   }
   return null;
 }

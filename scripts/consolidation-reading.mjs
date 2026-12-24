@@ -6,6 +6,7 @@
  *
  *   node scripts/consolidation-reading.mjs --reading <reading.json> --source <source.txt|source.json> \
  *        --run <run IRI> --actor <person IRI> [--at <ISO>] [--source-iri <IRI>] [--chunk N] [--dump <file>]
+ *        [--pages <pages.json>]
  *        [--write]
  *   node scripts/consolidation-reading.mjs --undo --run <run IRI> --actor <person IRI> \
  *        [--at <ISO>] [--write]
@@ -55,7 +56,7 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 if (has('--help') || has('-h')) {
   console.log(`usage:
-  node scripts/consolidation-reading.mjs --reading <reading.json> --source <source> --run <run IRI> --actor <person IRI> [--at <ISO>] [--source-iri <IRI>] [--chunk N] [--dump <file>] [--write]
+  node scripts/consolidation-reading.mjs --reading <reading.json> --source <source> --run <run IRI> --actor <person IRI> [--at <ISO>] [--source-iri <IRI>] [--chunk N] [--dump <file>] [--pages <pages.json>] [--write]
   node scripts/consolidation-reading.mjs --undo --run <run IRI> --actor <person IRI> [--at <ISO>] [--write]
 
 Dry-run (default) never writes. Reading JSON is ONLY the process format
@@ -117,6 +118,16 @@ const chunkOpt = opt('--chunk');
 const chunk = chunkOpt == null ? 200 : Number(chunkOpt);
 if (!Number.isInteger(chunk) || chunk < 1) fail('--chunk must be a positive integer');
 
+let pages = null;
+let pagesFile = opt('--pages');
+if (!pagesFile) {
+  const beside = path.join(path.dirname(path.resolve(readingFile)), 'pages.json');
+  if (fs.existsSync(beside)) pagesFile = beside;
+}
+if (pagesFile) {
+  if (!fs.existsSync(pagesFile)) fail(`pages file not found: ${pagesFile}`);
+  try { pages = JSON.parse(fs.readFileSync(pagesFile, 'utf8')); } catch (e) { fail(`pages file is not valid JSON: ${e.message}`); }
+}
 let reading;
 try { reading = JSON.parse(fs.readFileSync(readingFile, 'utf8')); } catch (e) { fail(`reading is not valid JSON: ${e.message}`); }
 let sourceInput;
@@ -130,7 +141,7 @@ if (path.extname(sourceFile).toLowerCase() === '.json') {
 let prepared;
 try {
   const source = resolveSource(sourceInput, { iri: opt('--source-iri') });
-  prepared = prepareConsolidation({ reading, source, run, actor, at, chunk });
+  prepared = prepareConsolidation({ reading, source, run, actor, at, chunk, pages });
 } catch (e) {
   fail(e.message);
 }

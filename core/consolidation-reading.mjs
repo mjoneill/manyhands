@@ -600,13 +600,87 @@ export async function queryGraphOverlaps({ client, prepared = null, concepts = n
  * `unmatched` lists every one of them. A sentence whose raw span crosses passages keeps `passage` (first)
  * and `lastPassage` (last) explicitly; all crossed passage IRIs are listed in `multiPassage`.
  */
-export function prepareConsolidation({ reading, source, run, actor, at, chunk = 200 } = {}) {
+const PAGE_FOOTNOTE = /^\s*\d{1,3}\s+\S/;
+
+/**
+ * #2611 — the page-break list (pages.json from pages.py) as character ranges into the source `readPassages` builds.
+ * Deleted lines must match the saved page word for word; moved blocks must start with a footnote number. A list that
+ * does not fit the saved page is refused, never used to hide text.
+ */
+function skipRangesFromPages(pages, src) {
+  if (pages == null) return [];
+  if (!isObj(pages) || !Array.isArray(pages.deleted) || !Array.isArray(pages.moved)
+      || !Array.isArray(pages.joins) || !Array.isArray(pages.breaks)) {
+    fail('pages list must be a JSON object with breaks, deleted, moved and joins arrays');
+  }
+  const blocks = Array.isArray(src.blocks) ? src.blocks : blocksOf(src.text ?? '');
+  const starts = []; let off = 0;
+  for (const b of blocks) { starts.push(off); off += b.length + 1; }
+  const lineText = (n) => (Number.isInteger(n) && n >= 1 && n <= blocks.length) ? blocks[n - 1] : null;
+  const breakLines = new Set();
+  for (const [i, b] of pages.breaks.entries()) {
+    if (!b || !Number.isInteger(b.line) || b.line < 1 || b.line > blocks.length || !blocks[b.line - 1].startsWith('\f')) {
+      fail(`pages.breaks[${i}] must name a line of the source that starts with a form feed`);
+    }
+    breakLines.add(b.line);
+  }
+  const deletedRanges = new Map();
+  const deletedLines = new Set();
+  for (const [i, d] of pages.deleted.entries()) {
+    if (!d || !Number.isInteger(d.line) || typeof d.text !== 'string') fail(`pages.deleted[${i}] needs line and text`);
+    const line = lineText(d.line);
+    if (line === null) fail(`pages.deleted[${i}] line ${d.line} is not in the source`);
+    if (line !== d.text) {
+      fail(`pages.deleted[${i}] line ${d.line} does not match the saved page word for word: list says ${JSON.stringify(d.text.slice(0, 80))}, page has ${JSON.stringify(line.slice(0, 80))}`);
+    }
+    deletedLines.add(d.line);
+    if (d.text.length) deletedRanges.set(d.line, [starts[d.line - 1], starts[d.line - 1] + d.text.length]);
+  }
+  const movedBlocks = [];
+  for (const [i, m] of pages.moved.entries()) {
+    if (!m || !Number.isInteger(m.from) || !Number.isInteger(m.to) || m.from < 1 || m.to < m.from || m.to > blocks.length) {
+      fail(`pages.moved[${i}] needs an in-range from and to`);
+    }
+    if (!PAGE_FOOTNOTE.test(blocks[m.from - 1])) fail(`pages.moved[${i}] line ${m.from} is not a footnote line`);
+    movedBlocks.push({ from: m.from, to: m.to, range: [starts[m.from - 1], starts[m.to - 1] + blocks[m.to - 1].length] });
+  }
+  // Each join is its own mask: a sentence may step over the lines of ONE listed break, never a collection
+  // of unrelated holes. A join with no deleted or moved lines has nothing to step over (the words are already
+  // adjacent across the line break) and is left to the exact match.
+  const listed = new Set([...deletedLines]);
+  for (const m of movedBlocks) for (let line = m.from; line <= m.to; line += 1) listed.add(line);
+  for (const line of listed) {
+    let lo = line; let hi = line;
+    while (listed.has(lo - 1)) lo -= 1;
+    while (listed.has(hi + 1)) hi += 1;
+    if (![...breakLines].some((b) => b >= lo && b <= hi + 1)) {
+      fail(`pages line ${line} is not next to a page break (a deleted or moved line must sit in a break's stretch)`);
+    }
+  }
+  const groups = [];
+  for (const [i, j] of pages.joins.entries()) {
+    if (!j || !Number.isInteger(j.first) || !Number.isInteger(j.second) || j.first < 1 || j.second <= j.first || j.second > blocks.length) {
+      fail(`pages.joins[${i}] needs first < second inside the source`);
+    }
+    if (![...breakLines].some((b) => b > j.first && b <= j.second)) {
+      fail(`pages.joins[${i}] does not cross a listed page break`);
+    }
+    const ranges = [];
+    for (const [line, range] of deletedRanges) if (line > j.first && line < j.second) ranges.push(range);
+    for (const m of movedBlocks) if (m.from > j.first && m.to < j.second) ranges.push(m.range);
+    if (ranges.length) groups.push(ranges);
+  }
+  return groups;
+}
+
+export function prepareConsolidation({ reading, source, run, actor, at, chunk = 200, pages = null } = {}) {
   if (!isRunIri(run)) fail('run must be a board run IRI (activity/run-<id>) or run/<id>');
   if (typeof actor !== 'string' || !IRI_RE.test(actor)) fail(`actor must be an absolute IRI: ${JSON.stringify(actor)}`);
   if (typeof at !== 'string' || !at.trim()) fail('at must be an ISO timestamp string');
   if (!Number.isInteger(chunk) || chunk < 1) fail('chunk must be a positive integer');
   const src = resolveSource(source);
-  const doc = readPassages(src.passages);
+  const skipGroups = skipRangesFromPages(pages, src);
+  const doc = readPassages(src.passages, { skips: skipGroups });
   const norm = normalizeReading(reading);
   const unmatched = [];
   const assertions = [];
@@ -621,7 +695,17 @@ export function prepareConsolidation({ reading, source, run, actor, at, chunk = 
   };
   for (const s of norm.statements) {
     const hit = placeSentence(doc, s.sentence);
-    if (!hit || !sameWords(s.sentence, hit.span)) {
+    let wordsMatch = false;
+    let spanMask = null;
+    if (hit) {
+      if (hit.usedSkip) {
+        spanMask = hit.maskRanges.map(([a, b]) => [a - hit.from, b - hit.from]);
+        wordsMatch = spanMask.length > 0 && sameWords(s.sentence, hit.span, { mask: spanMask });
+      } else {
+        wordsMatch = sameWords(s.sentence, hit.span);
+      }
+    }
+    if (!hit || !wordsMatch) {
       unmatched.push({ concept: s.conceptIri, sentence: s.sentence, reason: 'sentence not found word-for-word in the source' });
       continue;
     }
@@ -634,6 +718,7 @@ export function prepareConsolidation({ reading, source, run, actor, at, chunk = 
     const triple = { subject: s.conceptIri, predicate: `${SKOS}note`, object: null, literal: s.sentence };
     const assertion = {
       iri: assertionIri(run, triple), type: 'statement', triple, passage: first, span: hit.span,
+      ...(spanMask ? { spanMask } : {}),
       ...(crossing ? { lastPassage: last } : {}),
     };
     if (crossing) {

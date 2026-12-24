@@ -849,11 +849,23 @@ function canonConsolidation(i) {
     return { run, direction: i.direction, assertions, at: rStr(i.at, 'at') };
   }
   const assertions = rList(i.assertions, 'assertions', (a, k) => {
-    const x = obj(a, ['iri', 'type', 'triple', 'passage', 'lastPassage', 'span', 'source'], k);
+    const x = obj(a, ['iri', 'type', 'triple', 'passage', 'lastPassage', 'span', 'spanMask', 'source'], k);
     const type = rStr(x.type, `${k}.type`);
     if (!CONSOLIDATION_PREDICATES[type]) fail(`${k}.type must be one of ${Object.keys(CONSOLIDATION_PREDICATES).join(', ')}`);
     const passage = rOptIri(x.passage, `${k}.passage`); const lastPassage = rOptIri(x.lastPassage, `${k}.lastPassage`);
     const span = rOpt(x.span, `${k}.span`);
+    let spanMask = null;
+    if (x.spanMask !== undefined && x.spanMask !== null) {
+      if (type !== 'statement') fail(`${k}: only a statement carries spanMask`);
+      if (!Array.isArray(x.spanMask) || !x.spanMask.length) fail(`${k}.spanMask must be a non-empty array of [start, end] ranges`);
+      spanMask = x.spanMask.map((r, n) => {
+        if (!Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1]) || r[0] < 0 || r[1] <= r[0]) {
+          fail(`${k}.spanMask[${n}] must be [start, end] with 0 <= start < end`);
+        }
+        return r;
+      });
+      if (span == null || spanMask.some(([, end]) => end > span.length)) fail(`${k}.spanMask must lie inside the span`);
+    }
     const source = rOptIri(x.source, `${k}.source`);
     const triple = quoted(x.triple, type, `${k}.triple`);
     if (type === 'everydayName' || type === 'question') {
@@ -868,9 +880,10 @@ function canonConsolidation(i) {
       if (type !== 'statement' && lastPassage != null) fail(`${k}: only a statement carries lastPassage`);
       if (type !== 'alias' && (passage == null || span == null)) fail(`${k}: a ${type} carries the passage and the verbatim span it rests on`);
       if (type === 'statement' && span != null && !span.trim()) fail(`${k}: a statement carries a non-empty verbatim span`);
-      if (type === 'statement' && !sameWords(triple.literal, span)) fail(`${k}: a statement span must hold the same words in the same order as its sentence`);
+      if (type === 'statement' && !sameWords(triple.literal, span, spanMask ? { mask: spanMask } : {})) fail(`${k}: a statement span must hold the same words in the same order as its sentence`);
     }
     return { iri: checkIri(x.iri, `${k}.iri`), type, triple, passage, span,
+      ...(spanMask == null ? {} : { spanMask }),
       ...(lastPassage == null ? {} : { lastPassage }), ...(source == null ? {} : { source }) };
   });
   if (!assertions.length) fail('a consolidation.publish carries at least one assertion');
