@@ -30,6 +30,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { startRestServer, freePort, PROJECT_DIR } from './helpers/harness.mjs';
+import { readExecutorHealth } from './helpers/executor-health.mjs';   // #2630
 import { mintToken, hashToken } from '../core/credentials.mjs';
 import { loadCursors } from '../core/cursors.mjs';
 import { queryChangesFromLog, epochResyncBaseline, incarnationTag } from '../core/changes-log-query.mjs';
@@ -74,7 +75,7 @@ async function boot({ dsid, store, eventDir, tokens }) {
   } });
   for (let i = 0; i < 200; i++) {
     const c = await (await fetch(`${srv.baseUrl}/api/trial/counters`, { headers: { authorization: `Bearer ${TOK.bob}` } })).json();
-    if (c.executor) { LIVE.add(srv); return Object.assign(srv, { executorUrl, store, eventDir }); }
+    if (c.executor) { LIVE.add(srv); return Object.assign(srv, { executorUrl, store, eventDir, dsid }); }
     await pause(50);
   }
   throw new Error(`executor never came up: ${srv.stderr().slice(-800)}`);
@@ -127,7 +128,8 @@ const ack = async (srv, identity) => {
 };
 const changes = (srv, since) => call(srv, 'GET', `/api/changes?since=${encodeURIComponent(since)}&history=true&limit=500`);
 const memIds = (rows) => rows.filter((r) => r.graph).map((r) => (r.entity ? r.entity.id : r.id));
-const health = async (srv) => (await fetch(`${srv.executorUrl}/health`)).json();
+// #2630 — this executor's answer or a refusal that says what answered instead (a stranger on a reused port, an error).
+const health = (srv) => readExecutorHealth(srv.executorUrl, { datasetId: srv.dsid });
 async function drain(srv, lane) {
   const served = [];
   for (let i = 0; i < 5; i++) {
