@@ -983,17 +983,113 @@ test('F2 the same file asked for again is not run again', async () => {
   } finally { await ctx.srv.stop(); }
 });
 
-test('F3 a teach-mode /extract on a file says it saved what the file says and has not made the card or lesson yet', async () => {
+const fileUrn = (bytes = TALK) => `urn:sha256:${crypto.createHash('sha256').update(bytes).digest('hex')}`;
+
+test('F3 a teach-mode /extract on a file makes one Planned research card for that file, in the one result post, and names no file', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board, state } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1);
+    const cards = await allCards(srv.baseUrl);
+    assert.equal(cards.length, 1, 'one card');
+    const card = cards[0];
+    assert.equal(card.column, 'planned');
+    assert.equal(card.createRequestId, cardRequestIdFor(fileUrn()), 'keyed on the file\'s bytes, not on the attachment id');
+    for (const want of [fileUrn(), t.files[0].runId, 'teach', 'concept-first', AUDIENCE, 'Exact typed command: /extract']) assert.ok(card.description.includes(want), `${want} in card description`);
+    assert.equal(t.notices.filter((n) => n.kind === 'file-no-card').length, 0, JSON.stringify(t.notices));
+    assert.equal(posted.length, 2, `start + one result: ${JSON.stringify(posted)}`);
+    assert.match(posted[0], /^🧪 extraction started/);
+    assert.match(posted[1], /^✅ extraction finished/);
+    assert.ok(posted[1].includes(`research card: #${card.shortId}`), posted[1]);
+    for (const b of [...posted, card.title, card.description]) assert.ok(!b.includes('call notes') && !b.includes('private'), `no file name: ${b}`);
+    assert.ok(!posted.some((b) => /haven't made the card/i.test(b)), 'the old "not yet" reply is gone');
+    assert.equal(state().pendingCards ?? undefined, undefined, 'no pending card work remains');
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F3b the same file attached again under another id: no second run, the same card, said as reused', async () => {
   const ctx = await setup();
   try {
     const { srv, posted, board } = ctx;
     const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
     await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
-    const t = await ctx.makeIntake().tick();
-    assert.equal(ctx.extractor.shared.runs, 1);
-    assert.equal((await allCards(srv.baseUrl)).length, 0, 'no card');
-    assert.ok(t.notices.some((n) => n.kind === 'file-no-card'), JSON.stringify(t.notices));
-    assert.ok(posted.some((b) => /saved what it says/i.test(b) && /haven't made the card or the lesson yet/i.test(b)), JSON.stringify(posted));
+    await ctx.makeIntake().tick();
+    const first = (await allCards(srv.baseUrl))[0];
+    board.files.set('a2.md', Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [{ ...f.meta, id: 'a2.md' }]);
+    const before = posted.length;
+    await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1, 'still one run');
+    const cards = await allCards(srv.baseUrl);
+    assert.equal(cards.length, 1, 'still one card');
+    const again = posted.slice(before);
+    assert.equal(again.length, 1, `one reply: ${JSON.stringify(again)}`);
+    assert.ok(again[0].includes(`research card: #${first.shortId}`) && /existing card reused/.test(again[0]), again[0]);
+    assert.match(again[0], /reused the successful run .*no new fetch or extraction/, 'says the file was not read again');
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F3c --graph on a file makes no card; a later /extract on the same file makes it without a second run', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]);
+    await ctx.makeIntake().tick();
+    assert.equal((await allCards(srv.baseUrl)).length, 0, 'graph only: no card');
+    await post(srv.baseUrl, 'owner', '/extract --visual', [f.meta]);
+    await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1, 'one run');
+    const cards = await allCards(srv.baseUrl);
+    assert.equal(cards.length, 1);
+    assert.ok(cards[0].description.includes(VISUAL_ITEMS_TEXT), cards[0].description);
+    assert.ok(posted.at(-1).includes(`research card: #${cards[0].shortId}`), posted.at(-1));
+    assert.match(posted.at(-1), /reused the successful run/, posted.at(-1));
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F3d a refused card for a file: one result that says why, nothing left pending, and the next tick is quiet', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board, state } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
+    const rejecting = async (url, init = {}) => (String(url).endsWith('/api/cards') && init.method === 'POST'
+      ? new Response(JSON.stringify({ error: 'UNTRUSTED_BODY_SECRET_400' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      : ctx.board.fetch(url, init));
+    await ctx.makeIntake({ fetchImpl: rejecting }).tick();
+    assert.equal((await allCards(srv.baseUrl)).length, 0);
+    assert.equal(posted.length, 2, JSON.stringify(posted));
+    assert.match(posted[1], /research card: not created/);
+    assert.ok(!posted[1].includes('UNTRUSTED_BODY_SECRET_400'));
+    assert.equal(state().pendingCards ?? undefined, undefined);
+    const n = posted.length;
+    await ctx.makeIntake({ fetchImpl: rejecting }).tick();
+    assert.equal(posted.length, n, 'quiet');
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F3e a card POST that fails in transit stays pending and is made on the next tick, with one result post in all', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board, state } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
+    const down = async (url, init = {}) => { if (String(url).endsWith('/api/cards') && init.method === 'POST') throw new Error('ECONNRESET'); return ctx.board.fetch(url, init); };
+    await ctx.makeIntake({ fetchImpl: down }).tick();
+    assert.equal((await allCards(srv.baseUrl)).length, 0);
+    assert.equal(state().pendingCards?.length, 1, 'card work kept');
+    assert.equal(posted.filter((b) => /extraction finished/.test(b)).length, 0, 'no result while the card is owed');
+    await ctx.makeIntake().tick();
+    const cards = await allCards(srv.baseUrl);
+    assert.equal(cards.length, 1);
+    assert.equal(ctx.extractor.shared.runs, 1, 'never read again');
+    const results = posted.filter((b) => /extraction finished/.test(b));
+    assert.equal(results.length, 1, JSON.stringify(posted));
+    assert.ok(results[0].includes(`research card: #${cards[0].shortId}`), results[0]);
   } finally { await ctx.srv.stop(); }
 });
 
@@ -1072,7 +1168,10 @@ test('F9 a sharer\'s 📚 on an earlier post with an attached file and no link r
     const t = await ctx.makeIntake().tick();
     assert.equal(ctx.extractor.shared.runs, 1, JSON.stringify(t));
     assert.deepEqual(board.fileGets, ['a1.md']);
-    assert.ok(posted.some((b) => /haven't made the card or the lesson yet/i.test(b)), 'a 📚 is teach: the reply says the card is not made yet');
+    const cards = await allCards(srv.baseUrl);
+    assert.equal(cards.length, 1, 'a 📚 is teach: the file gets its card');
+    assert.match(cards[0].description, /Provenance: 📚 reaction on post/);
+    assert.ok(!/Exact typed command/.test(cards[0].description), 'a reaction never invents a typed command');
     const again = await ctx.makeIntake().tick();
     assert.equal(ctx.extractor.shared.runs, 1, 'the same reaction is not acted on twice');
     assert.equal(again.files, undefined);
@@ -1128,8 +1227,9 @@ test('R4 the good-news reply about a read file is not headed "extraction not sta
   const ctx = await setup();
   try {
     const { srv, posted, board } = ctx; const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
-    await post(srv.baseUrl, 'owner', '/extract', [f.meta]); await ctx.makeIntake().tick();
-    const note = posted.find((b) => /saved what it says/i.test(b));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]); await ctx.makeIntake().tick();
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]); await ctx.makeIntake().tick();
+    const note = posted.find((b) => /already read this file and saved what it says/i.test(b));
     assert.ok(note, JSON.stringify(posted));
     assert.ok(!/not started/i.test(note), note);
   } finally { await ctx.srv.stop(); }

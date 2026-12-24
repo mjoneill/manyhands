@@ -574,10 +574,15 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
      * #2296 slice 2 — a sharer's /extract on attached files: each one goes through the same file job a named file does
      * (core/knowledge-extraction-file.mjs: the job id from its bytes, so asking again costs nothing; the PDF converted in its
      * sandbox). It is fetched from our own board's attachment route into a private folder that is removed after the run.
-     * A reply names the attachment by its id, never by the poster's file name. The graph gets what the file says; the card
-     * and the lesson a teach request makes for a link are not made for a file yet, and the reply says so.
+     * A reply names the attachment by its id, never by the poster's file name. The graph gets what the file says.
+     * #2296 slice 3 — a teach/visual ask gets what a link gets: one Planned research card, through the same card work (so a
+     * card POST that fails in transit is retried next tick, and a refusal is said once). The card is keyed on the file's
+     * BYTES (urn:sha256), so the same file attached again under another id replays the same card. Its finish report is held
+     * and posted once, by the card work, with the card's receipt in it — as a link's is.
      */
-    async function filesFor(post, readable, mode, rerun = false) {
+    async function filesFor(post, readable, ask, rerun = false) {
+      const mode = ask.mode;
+      const teach = mode === 'teach' || mode === 'visual';
       let saved = false, already = false;
       const say = async (kind, reason, how = 'notice') => {
         await tell({ kind: how, url: null, postId: post.id, reason, forms: FORMS, kindDetail: kind });
@@ -606,9 +611,12 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extract-attachment-'));
           const file = path.join(dir, id);
           fs.writeFileSync(file, bytes, { mode: 0o600 });
+          const urn = `urn:sha256:${crypto.createHash('sha256').update(bytes).digest('hex')}`;
           let told = false;
+          let held = null;   // a teach ask's finish report: posted once, by the card work, with the card in it
           const runOnce = (jobSuffix = '') => extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn: post.id, link, now,
-            retryHow: FILE_RETRY_HOW, maxTextBytes: MAX_TEXT_BYTES, jobSuffix, report: async (e) => { told = true; await tell(e); } });
+            retryHow: FILE_RETRY_HOW, maxTextBytes: MAX_TEXT_BYTES, jobSuffix,
+            report: async (e) => { told = true; if (teach && e?.kind === 'finish') { held = e; return; } await tell(e); } });
           let r;
           try {
             r = await runOnce();
@@ -630,8 +638,26 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           }
           fileRuns.push({ postId: post.id, attachment: id, jobId: r.jobId, runId: r.runId ?? null, ...(r.outcome ? { outcome: r.outcome } : {}), ...(r.skipped ? { skipped: r.skipped } : {}),
             ...(r.published ? { published: r.published.length } : {}) });
-          if (r.outcome === 'complete' || r.outcome === 'partial') saved = true;
-          else if (r.skipped === 'known: complete' || r.skipped === 'known: partial') already = true;
+          const ok = r.outcome === 'complete' || r.outcome === 'partial';
+          const known = r.skipped === 'known: complete' || r.skipped === 'known: partial';
+          if (ok) saved = true;
+          else if (known) already = true;
+          if (teach && (ok || known)) {
+            let result = held?.result ?? null;
+            if (!result) {   // an earlier read: its saved result, read from the job's state, never re-run
+              const k = await extractor.state({ jobId: r.jobId });
+              const v = k?.values?.result && typeof k.values.result === 'object' ? k.values.result : {};
+              result = { ...v, runId: r.runId, outcome: ok ? r.outcome : r.skipped.slice('known: '.length),
+                published: Array.isArray(v.published) ? v.published : [], rejected: Array.isArray(v.rejected) ? v.rejected : [] };
+            }
+            const work = { ...makeCardWork({ baseId: r.jobId.replace(/\.r\d+$/, ''), url: urn, runId: r.runId, outcome: result.outcome, result, ask, reused: !ok }),
+              ...(held?.links ? { links: held.links } : {}) };
+            held = null;
+            pendingCards = [...pendingCards, work];
+            saveState();
+            await finishCardWork(work);
+          }
+          if (held) await tell(held);   // a teach ask whose run made nothing still gets its result
           else if (r.skipped === 'known: failed') {
             await say('file-failed-before', rerun
               ? `Every read of ${label} has failed, ${MAX_RERUNS} re-runs included, so nothing was saved and it is not tried again.`
@@ -641,11 +667,8 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           if (dir) fs.rmSync(dir, { recursive: true, force: true });
         }
       }
-      const teach = mode === 'teach' || mode === 'visual';
-      const done = saved ? 'I read the file and saved what it says.' : already ? 'I had already read this file and saved what it says, so nothing new was read.' : null;
-      if (done && (teach || !saved)) {
-        await say('file-no-card', teach ? `${done} I haven't made the card or the lesson yet: for an attached file that comes next.` : done, 'note');
-      }
+      // a graph-only ask for a file already read: nothing new ran, so nothing else would say so
+      if (!teach && already && !saved) await say('file-known', 'I had already read this file and saved what it says, so nothing new was read.', 'note');
     }
     /** #2374 — the jobs for one post's links, asked for (by its words, or by a 📚 on it): the same path either way. */
     async function jobsFor(post, links, asksRerun, ask) {
@@ -771,10 +794,10 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           if (!g.ok) { failed.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: GET → ${g.status}` }); continue; }
           const post = await g.json();
           const links = linksOf(post?.body, { allowHttp });
-          // #2296 slice 2 — a 📚 on a post with attached files reads them as /extract would (teach, so the reply says the card
-          // is not made yet). It is how a sharer asks again for a post the cursor has already passed.
+          // #2296 slice 2 — a 📚 on a post with attached files reads them as /extract would (teach: each file gets its card). It is how a sharer asks again for a post the cursor has already passed.
           const books = readableOf(post?.attachments);
-          if (books.length) { asked += 1; await filesFor({ ...post, id: String(post?.id ?? r.post) }, books, 'teach'); }
+          if (books.length) { asked += 1; await filesFor({ ...post, id: String(post?.id ?? r.post) }, books, { mode: 'teach', visuals: false,
+            provenance: { kind: 'reaction', emoji: BOOKS, post: r.post, postId: r.post, by: String(r.by ?? ''), at: r.at ?? null } }); }
           if (!links.length) { if (!books.length) skipped.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: it has no link` }); continue; }
           if (!books.length) asked += 1;
           // #2374 slice 2 — a 📚 defaults to teach, carries reaction provenance, and never invents a typed command.
@@ -841,7 +864,8 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           await tell({ kind: 'notice', url: links[0] ?? null, postId: post.id, reason: say.reason, forms: FORMS, kindDetail: say.kind });
           notices.push({ postId: post.id, reason: say.reason, kind: say.kind });
         }
-        if (readable.length) await filesFor(post, readable, parsed.mode, parsed.rerun === true);
+        if (readable.length) await filesFor(post, readable, { mode: parsed.mode, visuals: parsed.visuals, command: parsed.command,
+          provenance: { kind: 'post', post: post.id, postId: post.id, author } }, parsed.rerun === true);
         if (!links.length) continue;
         await jobsFor(post, links, parsed.rerun === true, {
           mode: parsed.mode, visuals: parsed.visuals, command: parsed.command,
