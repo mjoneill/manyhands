@@ -36,6 +36,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runToolLoop } from './tool-loop.mjs';
+import { stripToolCallMarkup } from './tool-call-markup.mjs';   // #2631
 import { classifyStatus, opencodeSessionId, isOpencodeGoModel } from './model-adapter.mjs';   // #2169 — which refusals are final, one policy with the adapter's; #2385 — stable per-wake session, Go only
 import { readWithheldState, writePending, clearPending, preservePending, handBackFromState, defaultWithheldStatePath, isBareDecline } from './withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded per-seat local record of every withheld reply
@@ -769,6 +770,14 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
   // standalone line, post the rest. A reason that summarised "your last reply
   // was withheld" would fail this prompt the way a summarised refusal would
   // fail #1441 — recovery would be guesswork.
+  // #2631 — a tool call written as text in the last wake's closing reply did NOT run. Say which, hand the text back.
+  const notRun = (Array.isArray(priorWithheld) ? priorWithheld : []).filter((m) => String(m?.reason ?? '').startsWith('tool-call-not-run'));
+  priorWithheld = (Array.isArray(priorWithheld) ? priorWithheld : []).filter((m) => !notRun.includes(m));
+  if (notRun.length) {
+    ctx.push('⚠️ Your last wake ended with a tool call written as text, after your lookups had run out. It did NOT run, and it was not posted:\n'
+      + notRun.slice(0, 5).map((m) => `- tool: ${String(m.reason).slice('tool-call-not-run:'.length) || 'unnamed'}\n  what you wrote: "${m.text}"`).join('\n')
+      + '\nIf the call is still needed, make it now with the tool, before anything else.');
+  }
   if (Array.isArray(priorWithheld) && priorWithheld.length) {
     ctx.push('⚠️ Your last reply was withheld — it was NOT posted to the room, and it is not in any memory above:\n'
       + priorWithheld.slice(0, 5).map((m) => `- withheld text: "${m.text}"\n  reason: ${m.reason ?? 'standalone-no-reply'}`).join('\n')
@@ -1241,8 +1250,27 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // never looked, which is the same lie as a dropped tool call one layer up.
   const toolRecord = { toolHops: hops, modelCalls, ...(stoppedBecause ? { stoppedBecause } : {}), ...(finalTurn ? { finalTurn } : {}) };   // #1444 — what the ceiling's closing call did
   const raw = String(result?.text ?? '').trim();
+  // #2631 — a tool call the model WROTE as text (its lookups had run out, so the closing call had no tools) is taken
+  // out before anything is posted. It did not run; the full reply is kept privately so the next wake is told which.
+  const markup = stripToolCallMarkup(raw);
+  const unrunCalls = markup.removed ? (markup.calls.length ? markup.calls : ['an unnamed tool']) : [];
+  const unrunReason = unrunCalls.length ? `tool-call-not-run:${unrunCalls.join(',')}` : null;
+  const replyText = markup.removed ? markup.text : raw;
   // #1226 — directives come OUT of the post before it is made.
-  const { post: text, remember, claims } = agent.residency === 'resident' ? splitDirectives(raw) : { post: raw, remember: [], claims: [] };
+  const { post: text, remember, claims } = agent.residency === 'resident' ? splitDirectives(replyText) : { post: replyText, remember: [], claims: [] };
+  if (!text && !remember.length && unrunCalls.length) {
+    // #2631 — nothing but the call: nothing is posted. Private file FIRST (#1428's order), then the row says why.
+    let withheldStateOutcome = null;
+    if (agent.residency === 'resident' && withheldStateFile) {
+      try { writePending(withheldStateFile, { text: raw, reason: unrunReason, wakeId: wake?.id ?? null, at: now() }); withheldStateOutcome = 'retained'; }
+      catch (e) { withheldStateOutcome = 'retain-failed'; onError(`[#2631] withheld-state retain failed for ${agent.seatKey}: ${e?.message ?? e}`); }
+    }
+    const row = { ...base, ...toolRecord, ok: false, error: `the closing reply was only a tool call (${unrunCalls.join(', ')}), which did not run; nothing was posted`,
+      withheldReason: 'tool-call-not-run', ...(withheldStateOutcome ? { withheldStateOutcome } : {}),
+      stopReason: result?.stopReason ?? null, usage: result?.usage ?? null, latencyMs: Date.now() - started };
+    await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
+    return { posted: false, reason: 'tool-call-not-run', ledger: row };
+  }
   if (!text && !remember.length) {
     const row = { ...base, ...toolRecord, ok: false, error: 'empty reply', stopReason: result?.stopReason ?? null, usage: result?.usage ?? null, latencyMs: Date.now() - started };
     await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
@@ -1426,7 +1454,11 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let withheldStateOutcome = null;
   if (agent.residency === 'resident' && withheldStateFile) {
     try {
-      if (declined && !bareDecline) {
+      if (unrunCalls.length) {
+        // #2631 — words went out, the call did not run: the next wake is told which tool, with the full reply.
+        writePending(withheldStateFile, { text: raw, reason: unrunReason, wakeId: wake?.id ?? null, at: now() });
+        withheldStateOutcome = 'retained';
+      } else if (declined && !bareDecline) {
         // Content-aware retention: store the FULL ORIGINAL text. The runner
         // does not strip the sentinel — the recoverable body is what the
         // seat wrote, byte-for-byte, and stripping would change what the
