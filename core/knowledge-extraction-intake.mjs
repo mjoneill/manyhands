@@ -715,6 +715,35 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           for (const url of links) skipped.push({ url, jobId: jobIdFor(url), reason: `not run: ${reason}` });
           continue;
         }
+        // #2296 slice 1 — a sharer asked: what it cannot read is said, once, never skipped in silence (12-24: an attached
+        // markdown file was passed over with no word). Intake reads https links only. A file's name is the poster's text,
+        // so only the fact of a file is said, never its name. The commit feed carries no attachments (post-discovery.mjs
+        // shape), so the post itself is read once here. A read that fails is UNKNOWN, never "no file" (review on #2296).
+        let files = Array.isArray(post.attachments) ? post.attachments.length : null;
+        if (files === null) {
+          try {
+            const g = await fetchImpl(`${base}/api/conversations/${encodeURIComponent(post.id)}`, { headers: headers() });
+            const atts = g.ok ? (await g.json())?.attachments : undefined;
+            files = Array.isArray(atts) ? atts.length : null;   // an answer with no list is unknown too
+          } catch { files = null; }
+        }
+        const fileWords = files === 1 ? 'an attached file' : `${files} attached files`;
+        const notReadYet = `${EXTRACT_COMMAND} reads https links only: attached files are not read yet (#2296).`;
+        let say = null;
+        if (links.length) {
+          if (files === null) say = { kind: 'attachment-check-failed', reason: `I could not check this post for attached files. ${notReadYet} The link is handled on its own, and its result is posted separately.` };
+          else if (files) say = { kind: 'file-skipped', reason: `This post also has ${fileWords}. ${notReadYet} The link is handled on its own, and its result is posted separately.` };
+        } else if (files === null) {
+          say = { kind: 'attachment-check-failed', reason: `This post has no link, and I could not check it for attached files. ${notReadYet} Put the https link after ${EXTRACT_COMMAND}.` };
+        } else if (files) {
+          say = { kind: 'file-not-read', reason: `This post has ${fileWords} and no link. ${notReadYet} Put a link to the page in the post to have it read.` };
+        } else {
+          say = { kind: 'nothing-to-read', reason: `This post has no link, so there was nothing to read. Put the https link after ${EXTRACT_COMMAND}.` };
+        }
+        if (say) {
+          await tell({ kind: 'notice', url: links[0] ?? null, postId: post.id, reason: say.reason, forms: FORMS, kindDetail: say.kind });
+          notices.push({ postId: post.id, reason: say.reason, kind: say.kind });
+        }
         if (!links.length) continue;
         await jobsFor(post, links, parsed.rerun === true, {
           mode: parsed.mode, visuals: parsed.visuals, command: parsed.command,

@@ -130,7 +130,7 @@ function makeFakeBoard() {
   boardN += 1;
   const baseUrl = `http://fake-board.invalid-${boardN}`;
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-  const conversations = []; const cards = []; let reactions = []; let reactionsEnabled = true;
+  const conversations = []; const cards = []; let reactions = []; let reactionsEnabled = true; let feedOmitsAttachments = false; let postReadFails = false; let postOmitsAttachments = false;
   let seq = 0; let shortId = 0;
   const seqOf = (s) => { const m = /(\d+)$/.exec(decodeURIComponent(String(s ?? ''))); return m ? Number(m[1]) : 0; };
   const fetchImpl = async (url, init = {}) => {
@@ -138,18 +138,20 @@ function makeFakeBoard() {
     const method = (init.method ?? 'GET').toUpperCase();
     if (u.pathname === '/api/conversations' && method === 'POST') {
       const b = JSON.parse(init.body); const n = ++seq;
-      const c = { id: `post-${n}`, author: b.author, body: b.body, postSeq: n, createdAt: new Date().toISOString() };
+      const c = { id: `post-${n}`, author: b.author, body: b.body, postSeq: n, createdAt: new Date().toISOString(), ...(Array.isArray(b.attachments) ? { attachments: b.attachments } : {}) };
       conversations.push(c); return json(201, c);
     }
     if (u.pathname === '/api/conversations' && method === 'GET') {
       const after = seqOf(u.searchParams.get('afterSeq'));
-      const list = conversations.filter((c) => c.postSeq > after);
+      const list = conversations.filter((c) => c.postSeq > after).map((c) => (feedOmitsAttachments ? (({ attachments, ...rest }) => rest)(c) : c));
       return json(200, { conversations: list, nextAfterSeq: `ps1.seed.${Math.max(seq, ...conversations.map((c) => c.postSeq), 0)}` });
     }
     if (u.pathname.startsWith('/api/conversations/') && method === 'GET') {
+      if (postReadFails) return json(503, { error: 'graph unavailable' });
       const id = decodeURIComponent(u.pathname.slice('/api/conversations/'.length));
       const c = conversations.find((x) => x.id === id);
-      return c ? json(200, c) : json(404, { error: 'no such post' });
+      // as the live route does: a post always answers its attachments list, [] when it has none
+      return c ? json(200, postOmitsAttachments ? (({ attachments, ...rest }) => rest)(c) : { ...c, attachments: c.attachments ?? [] }) : json(404, { error: 'no such post' });
     }
     if (u.pathname === '/api/cards' && method === 'GET') return json(200, { cards: [...cards], cardsTotal: cards.length });
     if (u.pathname === '/api/cards' && method === 'POST') {
@@ -176,13 +178,16 @@ function makeFakeBoard() {
     throw new Error(`fake board: unexpected ${method} ${u.pathname}${u.search}`);
   };
   const board = { baseUrl, fetch: fetchImpl, cards, conversations,
-    setReactions: (list, enabled = true) => { reactions = list; reactionsEnabled = enabled; } };
+    setReactions: (list, enabled = true) => { reactions = list; reactionsEnabled = enabled; },
+    feedOmitsAttachments: (v = true) => { feedOmitsAttachments = v; },
+    postReadFails: (v = true) => { postReadFails = v; },
+    postOmitsAttachments: (v = true) => { postOmitsAttachments = v; } };
   BOARDS.set(baseUrl, board);
   return board;
 }
 
-const post = async (baseUrl, author, body) => {
-  const r = await BOARDS.get(baseUrl).fetch(`${baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body }) });
+const post = async (baseUrl, author, body, attachments = null) => {
+  const r = await BOARDS.get(baseUrl).fetch(`${baseUrl}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ author, body, ...(attachments ? { attachments } : {}) }) });
   assert.equal(r.status, 201);
   return r.json();
 };
@@ -770,5 +775,158 @@ test('C14 pre-slice-2 pending job with no stored mode: hand resume finishes extr
     assert.ok(!/teaching:|research card:/.test(ctx.posted[1]), ctx.posted[1]);
     assert.equal(ctx.state().pendingCards ?? undefined, undefined);
     assert.equal(ctx.state().pending.length, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+// #2296 slice 1 — a sharer's /extract with nothing it can read always gets a reply (12-24: an attached markdown
+// file was skipped with no word to him). Intake reads https links only, so a post with no link, or only a file, is told so.
+test('N1 /extract with no link and no file: one reply that says there was nothing to read and how to ask, no fetch, no run', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted } = ctx;
+    await post(srv.baseUrl, 'owner', '/extract');
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.notices.length, 1, 'one notice');
+    assert.equal(t.notices[0].kind, 'nothing-to-read');
+    assert.equal(posted.length, 1, 'one reply');
+    assert.match(posted[0], /no link/i, posted[0]);
+    assert.ok(posted[0].includes('Valid forms:'), posted[0]);
+    assert.equal(ctx.fetched.length, 0);
+    assert.equal(ctx.extractor.shared.runs, 0);
+    const again = await ctx.makeIntake().tick();   // the cursor moved: the same post is not answered twice
+    assert.equal(again.notices.length, 0);
+    assert.equal(posted.length, 1, 'still one reply');
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N2 /extract with an attached file and no link: the reply says attached files are not read yet, without echoing the file name', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted } = ctx;
+    const NAME = 'secret-plan-<b>.md';
+    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'f1.md', name: NAME, mime: 'text/markdown', size: 21186 }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.notices.length, 1);
+    assert.equal(t.notices[0].kind, 'file-not-read');
+    assert.equal(posted.length, 1);
+    assert.match(posted[0], /attached file/i, posted[0]);
+    assert.match(posted[0], /not read yet/i, posted[0]);
+    assert.match(posted[0], /#2296/, posted[0]);
+    assert.ok(!posted[0].includes(NAME) && !posted[0].includes('secret-plan'), `no file name echoed: ${posted[0]}`);
+    assert.equal(ctx.fetched.length, 0);
+    assert.equal(ctx.extractor.shared.runs, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N3 a non-sharer\'s /extract with nothing to read stays silent, as every non-sharer post does', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted } = ctx;
+    await post(srv.baseUrl, 'visitor', '/extract');
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.notices.length, 0);
+    assert.equal(posted.length, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N4 /extract with a link and a file runs the link AND says the file was not read: never a silent partial result', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.feedOmitsAttachments();   // as on the live feed: the file is only seen by reading the post
+    await post(srv.baseUrl, 'owner', `/extract --graph ${U}`, [{ id: 'f1.md', name: 'notes.md', mime: 'text/markdown', size: 10 }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.started.length, 1, 'the link ran');
+    assert.equal(t.notices.length, 1, JSON.stringify(t.notices));
+    assert.equal(t.notices[0].kind, 'file-skipped');
+    const note = posted.find((b) => /attached file/i.test(b));
+    assert.ok(note, `a reply names the skipped file: ${JSON.stringify(posted)}`);
+    assert.match(note, /not read yet/i);
+    assert.ok(!note.includes('notes.md'), 'no file name echoed');
+    assert.ok(!/being read/i.test(note), `promises no start before the run: ${note}`);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N4b /extract with a link and no file: no file notice, the link just runs', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, board } = ctx;
+    board.feedOmitsAttachments();
+    await post(srv.baseUrl, 'owner', `/extract --graph ${U}`);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.started.length, 1);
+    assert.equal(t.notices.length, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N5 the live feed carries no attachments: the post itself is read, and the reply still says a file was attached', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.feedOmitsAttachments();
+    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'f1.md', name: 'talk.md', mime: 'text/markdown', size: 21186 }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.notices.length, 1);
+    assert.equal(t.notices[0].kind, 'file-not-read', JSON.stringify(t.notices[0]));
+    assert.match(posted[0], /attached file/i, posted[0]);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N6 the post cannot be read, so whether a file is attached is unknown: the reply says so, and never "nothing to read"', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.feedOmitsAttachments(); board.postReadFails();
+    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'f1.md', name: 'talk.md', mime: 'text/markdown', size: 21186 }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.notices.length, 1);
+    assert.equal(t.notices[0].kind, 'attachment-check-failed');
+    assert.ok(!/nothing to read/i.test(posted[0]), posted[0]);
+    assert.match(posted[0], /could not check/i, posted[0]);
+    assert.match(posted[0], /not read yet/i, posted[0]);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N6b the post read throws (network): still unknown, never "nothing to read"', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.feedOmitsAttachments();
+    ctx.setFetch(async (u, i) => {
+      if (new URL(String(u)).pathname.startsWith('/api/conversations/')) throw new Error('socket hang up');
+      return board.fetch(u, i);
+    });
+    await post(srv.baseUrl, 'owner', '/extract');
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.notices.length, 1);
+    assert.equal(t.notices[0].kind, 'attachment-check-failed');
+    assert.ok(!/nothing to read/i.test(posted[0]), posted[0]);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N4c a link, and the file check fails: the link runs, and the reply says files could not be checked', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.feedOmitsAttachments(); board.postReadFails();
+    await post(srv.baseUrl, 'owner', `/extract --graph ${U}`, [{ id: 'f1.md', name: 'notes.md', mime: 'text/markdown', size: 10 }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.started.length, 1, 'the link ran');
+    assert.equal(t.notices.length, 1, JSON.stringify(t.notices));
+    assert.equal(t.notices[0].kind, 'attachment-check-failed');
+    const note = posted.find((b) => /could not check/i.test(b));
+    assert.ok(note, JSON.stringify(posted));
+  } finally { await ctx.srv.stop(); }
+});
+
+test('N6c the post answers with no attachments list at all: unknown, never "nothing to read"', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.feedOmitsAttachments(); board.postOmitsAttachments();
+    await post(srv.baseUrl, 'owner', '/extract');
+    const t = await ctx.makeIntake().tick();
+    assert.equal(t.notices[0].kind, 'attachment-check-failed');
+    assert.ok(!/nothing to read/i.test(posted[0]), posted[0]);
   } finally { await ctx.srv.stop(); }
 });
