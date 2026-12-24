@@ -90,6 +90,7 @@ import { moveFenceIds, moveFenceEntity } from './core/move-fences.mjs';   // #17
 import { labelAliasRows, labelAliasEntity, labelAliasIri } from './core/label-aliases.mjs';   // #1640
 import { OUTBOX_FIELD, outboxOf, withAnnouncement, listOutbox, auditOutbox, modeProblem, legacyProof, postMatchesEntry, opIdFor, announcePostId, postCreateIntention, obligationIdOf } from './core/announce-outbox.mjs';   // #1574 C3a/C3b/C3c
 import * as U3 from './core/unit3-graph.mjs';   // #1582 — deliveries and model calls in the graph
+import { makeCheckReuse, DONE_CARD_CHECK_EVERY_MS, cardCheckHolds, standingCheckHolds } from './core/check-cadence.mjs';   // #2633 — a check that cannot change in a minute does not run every minute
 import * as CPG from './core/check-posts-graph.mjs';   // #1885 — the decision-makers' posts, from the graph
 import { seatIndex as seatInboxIndex, concernedSeats, createSeatInboxReconciler, createRetrievalMarker } from './core/seat-inbox.mjs';   // #1902 — every seat's inbox
 import { createGraphClient, setExecutorMeter } from './core/graph-client.mjs';   // #1574 C3b — the conversations unit's executor door
@@ -9184,6 +9185,11 @@ const STANDING_CHECKS = [
     // the one place they must agree — pinned by the test that registers a kind
     // and watches its row vanish.
     id: 'unregistered-kinds',
+    // #2633 — every 5 minutes, not every pass (PO ruling): kinds are registered rarely, and its emitter (#1215) still
+    // tells a writer while the work is fresh. Only a holding (empty) result is reused, so a NEW unregistered kind keeps
+    // being re-read every pass until it is registered. ⚠️ Give this check a consumer that needs it within a minute and
+    // you remove this line in the same change.
+    everyMs: 5 * 60_000,
     claim: 'an entity in the graph carries a scrum: type that neither the runtime nor a KindDefinition declares — '
       + 'the room is using a kind of thing nobody has said the meaning of, and nothing will tell anyone until it is registered',
     // ⚠️ "DECLARED" HAS TWO SOURCES and the first version of this check knew
@@ -9411,6 +9417,9 @@ const CHECK_CEILING_MS = Number(process.env.SCRUM_CHECK_CEILING_MS ?? 2000);
 let _checksCache = null;     // { at: ms, payload }
 let _checksInflight = null;  // Promise<payload> while a pass runs
 let _checksPasses = 0;
+// #2633 — the last holding row of each check that has an interval (core/check-cadence.mjs). In-process on purpose: a
+// restart runs everything on its first pass.
+const _checkReuse = makeCheckReuse();
 // Two hops, not one: a NEW connection (a curl probe) needs one poll turn to be
 // accepted and a second for its request bytes to be read — one setImmediate
 // gave the accept and then ran the next check before the read (measured:
@@ -9552,6 +9561,10 @@ async function evaluateChecks() {
     let stale = 0, errors = 0, watched = 0, unwatched = 0;
     // #902 — how many armed checks can only see card identity, never a capability.
     let identityOnly = 0, checksTotal = 0;
+    // #2633 — rows reused from an earlier pass; keys carry the source so an executor pass never reuses a replica row.
+    let reusedChecks = 0;
+    const passKey = onExecutor ? 'executor' : 'replica';
+    _checkReuse.begin();
     // #857 §VI — the unwatched COUNT is not actionable. `793` is
     // indistinguishable from 793 typo reports, and this room has now had to
     // convert a number into a list four times in one day (npm audit's "0",
@@ -9585,8 +9598,23 @@ async function evaluateChecks() {
       // #1643 — one check at a time, awaited: the executor's answer is HTTP, and a card's checks must not all land on it at
       // once. `ms` is now network plus engine on the executor path (engine alone on the old copy, as before).
       const evaluated = [];
+      // #2633 — CHECKS ON A DONE CARD RUN ONCE A DAY (PO ruling). They are tripwires on finished work, and on the day of
+      // the ruling nothing read a card-check result faster than a seat asking by hand: the digest renders standing checks
+      // only, and the tick's other consumers read one standing check each. ⚠️ TRIPWIRE: whoever gives a Done-card check
+      // a faster reader takes that check out of this rule in the same change. A card that leaves Done runs on the next
+      // pass (the rule reads the column now); an edited check is keyed by its own text, so it runs at once; only a holding
+      // result is reused, so a red one runs again every pass.
+      const everyMs = card.column === 'done' ? DONE_CARD_CHECK_EVERY_MS : 0;
       for (const c of checks) evaluated.push(await (async () => {
         checksTotal += 1;
+        const reuseKey = `${passKey}:card:${card.shortId}:${JSON.stringify([c.claim, c.ask ?? null, c.compare ?? null, c.expect])}`;
+        const again = _checkReuse.take(reuseKey, everyMs, Date.now());
+        if (again) {
+          reusedChecks += 1;
+          if (again.looksAt?.referencesOnlyCardIdentity) identityOnly += 1;   // #902 counts it as the run that made it did
+          return again;
+        }
+        const row = await (async () => {
         const t0 = performance.now();
         const priced = (row) => { const ms = Math.round(performance.now() - t0); return { ...row, ms, ...(ms > CHECK_CEILING_MS ? { slow: true } : {}) }; };
         try {
@@ -9622,6 +9650,9 @@ async function evaluateChecks() {
           errors += 1;
           return priced({ claim: c.claim, status: 'error', error: e?.message || String(e) });
         }
+      })();
+        _checkReuse.keep(reuseKey, row, cardCheckHolds(row), Date.now());
+        return row;
       })());
       results.push({ shortId: card.shortId, title: card.title, checks: evaluated });
     }
@@ -9637,6 +9668,12 @@ async function evaluateChecks() {
     // it. Listing it as `disabled` put it on the digest's ⏸ line every day for something no one will ever re-enable there.
     // The replica pass still runs it, and the hourly meter log line still records the copy's readings whenever one exists.
     for (const c of STANDING_CHECKS) if (!(onExecutor && c.measuresReplica)) standing.push(await (async () => {
+      // #2633 — a standing check with `everyMs` reuses its last HOLDING result (no error, no rows: a standing check's rows
+      // are its failures) inside that interval. Without `everyMs` it runs every pass, as before.
+      const reuseKey = `${passKey}:standing:${c.id}`;
+      const again = _checkReuse.take(reuseKey, c.everyMs, Date.now());
+      if (again) { reusedChecks += 1; return again; }
+      const row = await (async () => {
       // #1574 — A DECISION-MAKER THAT CANNOT SEE GRAPH POSTS IS SWITCHED OFF, SAYING SO. With the conversations unit on,
       // a seat may post only to the graph; a check that reads the document's posts would read it as silent and nudge it
       // (stale-claims) or act on its role (role-expiry). It answers `disabled` with the reason, never an empty "nothing
@@ -9668,6 +9705,9 @@ async function evaluateChecks() {
         // never read as "nothing found" — the #792 lesson, on a second surface.
         return priced({ id: c.id, claim: c.claim, query: c.query, error: e?.message || String(e) });
       }
+    })();
+      _checkReuse.keep(reuseKey, row, standingCheckHolds(row), Date.now());
+      return row;
     })());
 
     // ⛔⛔ #896 — DOES EVERY SHA ON THE BOARD NAME A REAL COMMIT?
@@ -9719,6 +9759,7 @@ async function evaluateChecks() {
     });
 
     _checksPasses += 1;
+    _checkReuse.end();   // #2633 — only a pass that finished replaces what the next one may reuse
     const payload = {
       // #1404 — WHEN these verdicts were computed and what the pass cost. A
       // cached payload is a true statement about the board as of this stamp.
@@ -9727,6 +9768,9 @@ async function evaluateChecks() {
       passes: _checksPasses,
       generation,
       checkCeilingMs: CHECK_CEILING_MS,
+      // #2633 — how many rows this pass REUSED instead of running (each says `reused: true` with its age), and the rule.
+      reusedChecks,
+      cadence: { doneCardChecksEveryMs: DONE_CARD_CHECK_EVERY_MS, standingEveryMs: Object.fromEntries(STANDING_CHECKS.filter((c) => c.everyMs > 0).map((c) => [c.id, c.everyMs])), reusesOnly: 'a result that holds' },
       // #949 — WHICH STORE STATE THESE VERDICTS DESCRIBE. `stale: 0` computed
       // from a lagging projection is a true statement about the wrong board.
       // #1643 — and WHICH STORE: `source` names the one that answered (as /api/ready and /api/graph do). An executor
