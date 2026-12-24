@@ -157,7 +157,9 @@ test('R4 WAKE MODE KEEPS ITS SCAN: a resident that takes mention wakes still sca
     const p = await s.pass();
     const lists = listReqs(p.reqs);
     assert.ok(lists.length >= 1, 'the pass scans');
-    assert.ok(/^\/api\/conversations\?attachedTo=null&since=[^&]+&limit=500/.test(lists[0].url), `the scan keeps its shape: ${lists[0].url}`);
+    // #2627 — a first wake asks for the commit tip first (refused here: no graph unit), then scans by time as before
+    const scan = lists.find((q) => /[?&]since=/.test(q.url));
+    assert.ok(scan && /^\/api\/conversations\?attachedTo=null&since=[^&]+&limit=500/.test(scan.url), `the scan keeps its shape: ${lists.map((q) => q.url).join(' | ')}`);
     assert.equal(p.calls.length, 1, 'one model call');
     assert.ok(p.calls[0].body.includes('r4-marker'), 'carrying the mention');
     assert.equal((await s.replies()).length, 1, 'and one reply is posted');

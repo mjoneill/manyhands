@@ -29,6 +29,7 @@ import { defaultWithheldLogPath } from '../core/withheld-log.mjs';   // #1952 �
 import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
 import { wakePostOf } from '../core/guest-loop.mjs';   // #2615
 import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
+import { scanWindowSince, fetchCommitWindow, COMMIT_TIP_PATH, mergeRecent } from '../core/guest-loop.mjs';   // #2627
 import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
@@ -150,6 +151,12 @@ const getPage = async (p) => {
   const total = r.headers.get('x-total-count');   // #1010's count, taken BEFORE the limit
   return { rows, total: total == null ? null : Number(total) };
 };
+// #2627 — the commit-order feed answers refusals with a code the scan acts on (resync), so it is read whole, not thrown.
+const getFeed = async (p) => {
+  const r = await fetch(`${BOARD}${p}`);
+  let body = null; try { body = await r.json(); } catch { /* not json */ }
+  return { status: r.status, body };
+};
 // #1631 — settling a mention: its own pending entry leaves (settlePending) and the answer cursor moves only FORWARD.
 function settleMention(st, wakeId, createdAt) {
   const next = { ...st };
@@ -212,9 +219,42 @@ const scansMentions = effectiveWakeOn(agent).includes('mention') || Boolean(opt(
 // #1631 — the time every scan decision is made at. SCRUM_GUEST_NOW (an ISO instant) is the test seam for the clock: it
 // moves the runner's own time decisions (window, rewind, sweep due, sweep window), never the board's stamps.
 const NOW = (() => { const v = process.env.SCRUM_GUEST_NOW; if (v && Number.isFinite(Date.parse(v))) return new Date(Date.parse(v)).toISOString(); return new Date().toISOString(); })();
-const window_ = scansMentions
-  ? await fetchMentionWindow(getPage, state, NOW)
-  : { messages: [], complete: true, pages: 0, truncated: null };
+// #2627 — AN ORDINARY WAKE READS BY COMMIT ORDER. With a cursor, the scan is the posts committed after it (3–68 ms on the
+// live store, against about 3.5 s for each time window, two a wake). Without one — a first wake, or one the board refused
+// (another store, the unit off) — the wake reads the TIP first and then the time window once, as before, so a post
+// committed between the two is in the window and after the cursor both (deduped by id); the cursor is kept only if that
+// window was complete. `--once-id` scans by time, unchanged.
+let scanMode = 'time';
+let commitNext = null;
+let commitRedacted = [];
+let recentSeed = null;
+let window_ = { messages: [], complete: true, pages: 0, truncated: null };
+if (scansMentions && !opt('--once-id') && typeof state.scanCursor === 'string') {
+  const cw = await fetchCommitWindow(getFeed, state.scanCursor);
+  if (cw.status === 'ok') {
+    window_ = cw; scanMode = 'commit'; commitNext = cw.next; commitRedacted = cw.redacted;
+    console.log(`[#2627] ${agent.seatKey}: scanned by commit order: ${cw.messages.length} new post(s) in ${cw.pages} read(s)${cw.more ? ' — more committed than one wake reads; the rest is the next wake\'s, from this cursor' : ''}`);
+  } else console.error(`[#2627] ${agent.seatKey}: the scan cursor was refused (${cw.code}) — starting again from the tip`);
+}
+if (scansMentions && scanMode === 'time') {
+  if (!opt('--once-id')) {
+    const tip = await getFeed(COMMIT_TIP_PATH);
+    if (tip.status === 200 && typeof tip.body?.nextAfterCommit === 'string') commitNext = tip.body.nextAfterCommit;
+    else console.log(`[#2627] ${agent.seatKey}: no commit cursor (${tip.body?.code ?? `http ${tip.status}`}) — scanning by time`);
+  }
+  window_ = await fetchMentionWindow(getPage, state, NOW);
+  // The pair cap's hour, read once here to seed what later wakes carry (mergeRecent): the window itself when it already
+  // reaches back an hour, else the hour read as before.
+  if (commitNext && window_.complete) {
+    const hourAgo = new Date(Date.parse(NOW) - 3600_000).toISOString();
+    if (scanWindowSince(state, NOW) <= hourAgo) recentSeed = window_.messages;
+    else {
+      try { const h = await fetchMentionWindow(getPage, { lastAnsweredAt: hourAgo }, NOW); recentSeed = h.complete ? h.messages : null; }
+      catch (e) { console.error(`[#2627] ${agent.seatKey}: could not seed the pair cap's hour (${e.message}) — no cursor kept this wake`); }
+    }
+    if (!recentSeed) commitNext = null;
+  }
+}
 if (!scansMentions) console.log(`[#1608] ${agent.seatKey}: no mention scan (wakeOn has no mention in ${agent.deliveryMode ?? 'wake'} mode; deliveries carry the obligations)`);
 const messages = window_.messages;
 if (!window_.complete) {
@@ -234,10 +274,17 @@ if (!window_.complete) {
 // read, in ONE atomic state write BEFORE anything else this wake does: the next wake then reads only what is new, and a
 // mention this wake fails to answer (a refused reply post, a killed run) is still owed from `pending`.
 if (scansMentions && window_.complete && !opt('--once-id')) {
-  const before = { n: (state.pending || []).length, through: state.scannedThrough ?? null };
+  const before = { n: (state.pending || []).length, through: state.scannedThrough ?? null, cursor: state.scanCursor ?? null, recent: JSON.stringify(state.recent ?? null) };
   state = advanceScan(state, window_, agent.seatKey, { now: NOW });
+  // #2627 — the cursor and the carried hour land in the SAME write as the captures: the cursor never moves past a mention
+  // that was not captured (over capacity, advanceScan moves nothing, and neither does the cursor).
+  if (commitNext) {
+    state.recent = mergeRecent(scanMode === 'commit' ? state.recent : recentSeed, window_.messages, { seatKey: agent.seatKey, now: NOW, redacted: commitRedacted });
+    if (!state.pendingOverflow) state.scanCursor = commitNext;
+  } else { delete state.scanCursor; delete state.recent; }
   if (state.pendingOverflow) console.error(`[#1631] ${agent.seatKey}: PENDING FULL — ${state.pendingOverflow.owed} owed mentions over the ${state.pendingOverflow.max} cap; the scan cursor is NOT moved (no mention is dropped; the window stays wide until some are settled)`);
-  if (!dry && ((state.pending || []).length !== before.n || (state.scannedThrough ?? null) !== before.through)) writeStateAtomic(stateFile, state);
+  if (!dry && ((state.pending || []).length !== before.n || (state.scannedThrough ?? null) !== before.through
+    || (state.scanCursor ?? null) !== before.cursor || JSON.stringify(state.recent ?? null) !== before.recent)) writeStateAtomic(stateFile, state);
 }
 // #1631 — THE RECOVERY SWEEP (contract item 2): at most hourly, or now with --sweep-now. Its progress moves only on a
 // complete sweep whose captures were written; anything else leaves the interval to grow for the next one.
@@ -310,8 +357,12 @@ catch (e) { console.error(`[#1411] ${agent.seatKey}: could not read /api/config 
 // posts). Same pager, a fixed one-hour cursor.
 let history = messages;
 if (residents && scansMentions) {   // #1608 — the pair cap only governs mention wakes
-  try { history = (await fetchMentionWindow(getPage, { lastAnsweredAt: new Date(Date.now() - 3600_000).toISOString() })).messages; }
-  catch (e) { console.error(`[#1411] ${agent.seatKey}: could not read the last hour for the pair cap (${e.message}) — counting over the scan window`); }
+  // #2627 — with a commit cursor the hour is carried in state (mergeRecent, written with the cursor), not read again.
+  if (typeof state.scanCursor === 'string' && Array.isArray(state.recent) && !opt('--once-id')) history = state.recent;
+  else {
+    try { history = (await fetchMentionWindow(getPage, { lastAnsweredAt: new Date(Date.now() - 3600_000).toISOString() })).messages; }
+    catch (e) { console.error(`[#1411] ${agent.seatKey}: could not read the last hour for the pair cap (${e.message}) — counting over the scan window`); }
+  }
 }
 let wakes = findWakes({ agent, messages, cards, state, residents, perHour, history, pending: scansMentions && !opt('--once-id') ? (state.pending || []) : [] });   // #1631 — window ∪ pending
 // A capped mention is SAID ONCE, not silently dropped: one line from this seat

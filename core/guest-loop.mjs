@@ -1758,6 +1758,65 @@ export function mentionScanPath(state = {}, now = new Date().toISOString(), { be
 }
 
 /**
+ * #2627 — THE SCAN BY COMMIT ORDER. An ordinary wake reads the room posts COMMITTED after its cursor
+ * (`afterCommit=<gc1 token>`, core/post-discovery.mjs), which the board answers through the named-commit read (#1607:
+ * 3–68 ms on the live store), in place of the time window, which cost about 3.5 s of graph time per read and sometimes
+ * a 503. Commit order is also the order posts become VISIBLE, so a post stamped before one already read but committed
+ * after it still lies after the cursor: what the time window's rewind (SCAN_REWIND_MS) guarded against cannot happen here.
+ * The window is read whole: pages follow each other while a page comes back full, up to maxPages; whatever is left is the
+ * next wake's, from the cursor the last page returned, so a long window loses nothing by stopping.
+ *
+ * Returns {status:'ok', messages, complete:true, pages, next, more, redacted} — or {status:'resync', code} when the
+ * board refuses the cursor (409: another store or epoch; 400: a filter change, an unreadable token, or the unit turned
+ * off), so the caller starts again from the tip. Any other failure is thrown, as the time scan's was.
+ */
+export const commitScanPath = (after) => `/api/conversations?afterCommit=${encodeURIComponent(after)}&attachedTo=null&limit=${CONV_LIST_CAP}`;
+export const COMMIT_TIP_PATH = '/api/conversations?afterCommit=tip&attachedTo=null';
+export async function fetchCommitWindow(getFeed, cursor, { maxPages = 25 } = {}) {
+  const byId = new Map();
+  const redacted = new Set();
+  let after = cursor;
+  let pages = 0;
+  let more = false;
+  while (pages < maxPages) {
+    const res = await getFeed(commitScanPath(after));
+    pages += 1;
+    if (res.status === 409 || res.status === 400) return { status: 'resync', code: res.body?.code ?? `http ${res.status}`, pages };
+    if (res.status !== 200) throw new Error(`GET ${commitScanPath(after)} → ${res.status}${res.body?.code ? ` ${res.body.code}` : ''}`);
+    const rows = Array.isArray(res.body?.conversations) ? res.body.conversations : [];
+    const next = res.body?.nextAfterCommit;
+    if (typeof next !== 'string' || !next) throw new Error(`GET ${commitScanPath(after)} → 200 with no nextAfterCommit`);
+    for (const m of rows) {
+      if (!m || m.id == null) continue;
+      if (m.redacted) { redacted.add(m.id); byId.delete(m.id); } else byId.set(m.id, m);
+    }
+    after = next;
+    more = rows.length >= CONV_LIST_CAP;
+    if (!more) break;
+  }
+  const messages = [...byId.values()].sort((a, b) => (String(a.createdAt) < String(b.createdAt) ? -1 : 1));
+  return { status: 'ok', messages, complete: true, pages, next: after, more, redacted: [...redacted] };
+}
+/**
+ * #2627 — THE PAIR CAP'S HOUR, CARRIED. The cap counts a resident pair's posts over the last hour (pairSpend), which the
+ * wake used to read again from the room every minute. The commit scan delivers every new room post once, so the seat
+ * keeps the hour itself, in its private state: id, author, stamp and mentions, and the body only of its OWN posts (the
+ * once-an-hour "reply cap reached" line is found by its text). Pruned at an hour plus the rewind, redactions dropped.
+ */
+export const RECENT_MAX = 2000;
+export function mergeRecent(recent = [], messages = [], { seatKey, now = new Date().toISOString(), redacted = [] } = {}) {
+  const floor = new Date(Date.parse(now) - HOUR_MS - SCAN_REWIND_MS).toISOString();
+  const gone = new Set(redacted);
+  const byId = new Map();
+  for (const m of [...(Array.isArray(recent) ? recent : []), ...(Array.isArray(messages) ? messages : [])]) {
+    if (!m || m.id == null || m.redacted || gone.has(m.id) || typeof m.createdAt !== 'string' || m.createdAt <= floor) continue;
+    const own = lc(m.author) === lc(seatKey);
+    byId.set(m.id, { id: m.id, author: m.author, createdAt: m.createdAt, mentions: Array.isArray(m.mentions) ? m.mentions : [], ...(own && typeof m.body === 'string' ? { body: m.body } : {}) });
+  }
+  return [...byId.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1)).slice(-RECENT_MAX);
+}
+
+/**
  * #1274 — READ THE WHOLE WINDOW, not the newest page of it.
  *
  * `getPage(path)` returns `{ rows, total }`; `total` is X-Total-Count, the

@@ -312,5 +312,6 @@
   "tests/model-addresses-2530.test.mjs",
   "tests/consolidation-publish-2589.test.mjs",
   "tests/consolidation-reading-2589-s2-overlaps.test.mjs",
-  "tests/consolidation-reading-2589-s2.test.mjs"
+  "tests/consolidation-reading-2589-s2.test.mjs",
+  "tests/guest-scan-commit-2627.test.mjs"
 ]
