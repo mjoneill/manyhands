@@ -45,7 +45,7 @@ export const DOOR_MEANS = 'Ideas from the knowledge graph, closest first; the cl
   + 'to follow. source names the document; a name read in two documents is two entries. from_the_source holds the sentences '
   + 'that matched and claims the claim behind each one (in the same order) with its status; a claim with came_with was not a match '
   + 'itself: it was read in the same part of the document as the sentence came_with names, and is shown because it may finish '
-  + 'that sentence\'s point. what_it_is is that document\'s own '
+  + 'that sentence\'s point; when it is about another idea, its idea names what it is about. what_it_is is that document\'s own '
   + 'definition, also_called everyday words a model reading that document suggested for the idea (the document may never use '
   + 'them, so they are not its words), look_up how to open the claim behind a sentence or a word, part_of and leads_to the named links that document makes, related a count of its looser links. Names in leads_to, part_of, related and also_near can be asked about next. These are claims a model extracted, not '
   + 'facts a person confirmed.';
@@ -458,7 +458,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
       if (inAnswer.has(j)) continue;
       inAnswer.add(j);
       const m = door.facts[j];
-      entries.get(key).xs.push(m.x); entries.get(key).cl.push({ claim: m.a, status: m.st, with: f.a });
+      entries.get(key).xs.push(m.x); entries.get(key).cl.push({ claim: m.a, status: m.st, with: f.a, idea: pick(m) });
     }
   }
   const near = nothingClose ? [] : rankIdeas(door, qv).slice(0, 30);
@@ -486,6 +486,8 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
   const nz = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const ideas = [];
   for (const { c, src, xs, cl } of entries.values()) {
+    // #2607 review — a sentence brought into another idea's entry names its own idea, so the entry's idea is not claimed for it
+    const about = (x) => (x.idea && x.idea !== c ? { idea: label(x.idea) } : {});
     const I = door.ideas.get(c);
     const shownText = xs.map(nz);
     const de = [...new Set([...I.defs, ...I.notes].filter(([, s]) => s === src).map(([t]) => t))].slice(0, 2)
@@ -497,7 +499,7 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
       idea: label(c), id: `concept:${c.slice(CONCEPT.length)}`,
       what_it_is: de, from_the_source: short ? xs.slice(0, 1) : xs,
       // the claim behind each sentence, in the same order, and who stands behind it (machine-extracted, machine-consolidated…)
-      claims: (short ? cl.slice(0, 1) : cl).map((x) => ({ claim: claimId(x.claim), status: x.status, ...(x.with ? { came_with: claimId(x.with) } : {}) })),
+      claims: (short ? cl.slice(0, 1) : cl).map((x) => ({ claim: claimId(x.claim), status: x.status, ...(x.with ? { came_with: claimId(x.with) } : {}), ...about(x) })),
       // everyday words a reading of this document suggested for the idea: never the document's own words (#2589). Words only:
       // a claim address on each was 39% of an answer (#2599); look_up says how to reach the claims
       also_called: door.everyday?.get(`${c}\n${src}`)?.map((x) => x.word) ?? null,
@@ -563,7 +565,14 @@ export function doorClaimsOfRows(rows) {
   const out = new Map();
   for (const r of rows || []) {
     const a = val(r, 'a'); const s = val(r, 's'); const p = val(r, 'p');
-    if (!a || !s || !p || out.has(a)) continue;
+    if (!a || !s || !p) continue;
+    if (out.has(a)) {
+      // #2607 review — a claim read back with two blocks, or two last blocks, has no one place: it neither brings nor is
+      // brought, whichever row the query returned first
+      const c = out.get(a);
+      if (c.blk !== val(r, 'blk') || c.lb !== val(r, 'lb')) c.blk = null;
+      continue;
+    }
     out.set(a, { a, s, p, o: val(r, 'o'), src: sourceOfBlock(val(r, 'blk')), blk: val(r, 'blk'), lb: val(r, 'lb'), x: val(r, 'x'), g: val(r, 'g'), st: val(r, 'st'), der: val(r, 'der'), run: val(r, 'run') });
   }
   return [...out.values()];

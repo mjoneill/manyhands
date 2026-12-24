@@ -14,6 +14,9 @@
  *   P7 board_search's short answer is unchanged
  *   P8 reading the graph keeps the block and the last block: the query asks for lastPassage and the rows carry both
  *   P9 the answer says what came_with means, and that such a sentence was not a match itself
+ *   P10 an assertion the graph returns with two blocks (or two last blocks) is ambiguous: it neither brings nor is brought,
+ *       whichever row came first (review, 01:27Z)
+ *   P11 a brought sentence about another idea says which idea it is about, so the entry's idea is not claimed for it
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -127,4 +130,28 @@ test('P9 the answer says what came_with means, and that such a sentence was not 
   assert.equal(r.means, DOOR_MEANS);
   assert.match(r.means, /came_with was not a match/);
   assert.doesNotMatch(r.means, /paragraph|reading order/i, 'no whole paragraph or reading order is promised');
+});
+
+test('P10 an assertion read back with two blocks, or two last blocks, neither brings nor is brought', () => {
+  const v = (x) => ({ value: x });
+  const row = (a, text, blk, lb) => ({ a: v(a), s: v(C('pricing')), p: v(`${SK}note`), o: v(text), x: v(text), blk: v(blk), ...(lb ? { lb: v(lb) } : {}), st: v('machine-consolidated') });
+  const A = 'https://scrumboard.local/assertion/two-blocks', M = 'https://scrumboard.local/assertion/mate', L = 'https://scrumboard.local/assertion/two-last';
+  for (const order of [[0, 1], [1, 0]]) {
+    const twoBlocks = [row(A, 'Teams were charged per API call that quarter.', B(DOC, 40)), row(A, 'Teams were charged per API call that quarter.', B(DOC, 41))];
+    const rows = [order.map((k) => twoBlocks[k]), row(M, 'A quiet mate in block forty.', B(DOC, 40)), row(M, 'A quiet mate in block forty.', B(DOC, 40))].flat();
+    const claims = doorClaimsOfRows(rows);
+    assert.equal(claims.find((c) => c.a === A).blk, null, `two blocks read back as no block (order ${order})`);
+    const s = shown(askDoor(buildDoor({ claims, vectorOf: () => null, titles }), { q: 'teams charged per API call', qv: null }));
+    assert.ok(s.includes('Teams were charged per API call that quarter.') && !s.includes('A quiet mate in block forty.'), JSON.stringify(s));
+  }
+  const twoLast = doorClaimsOfRows([row(L, 't', B(DOC, 50), B(DOC, 50)), row(L, 't', B(DOC, 50), B(DOC, 51))]);
+  assert.equal(twoLast[0].blk, null, 'two last blocks read back as no block');
+});
+
+test('P11 a brought sentence about another idea says which idea it is about', () => {
+  const r = askDoor(door(), { q: Q, qv: null });
+  const c = claimsOf(r).find((x) => x.claim === id(result));
+  assert.equal(c?.idea, 'outcome', `the brought sentence names its own idea: ${JSON.stringify(c)}`);
+  assert.equal(claimsOf(r).find((x) => x.claim === id(ask))?.idea, undefined, 'a sentence in its own idea\'s entry carries no extra label');
+  assert.match(r.means, /idea names what it is about/);
 });
