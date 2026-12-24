@@ -16,13 +16,18 @@ import { applyPrivateUmask, dataFolderOpenLine } from '../core/private-mode.mjs'
 const mode = (p) => fs.statSync(p).mode & 0o777;
 
 function walk(root) {
+  // Read each file's mode at the same moment it is listed: RocksDB may remove a store file while a test is still
+  // looking, and a second stat() by path would race it (CI run 51560518945). A vanished entry is skipped; every
+  // file still present is checked from the mode captured here.
   const out = [];
   const stack = [root];
   while (stack.length) {
     const p = stack.pop();
     let st; try { st = fs.lstatSync(p); } catch { continue; }
-    if (st.isDirectory()) for (const e of fs.readdirSync(p)) stack.push(path.join(p, e));
-    else if (st.isFile()) out.push(p);
+    if (st.isDirectory()) {
+      let names; try { names = fs.readdirSync(p); } catch { continue; }
+      for (const e of names) stack.push(path.join(p, e));
+    } else if (st.isFile()) out.push({ path: p, mode: st.mode & 0o777 });
   }
   return out;
 }
@@ -71,11 +76,12 @@ test('#2531 B3 a fresh write by the server under umask 022 leaves no data file o
     assert.equal(made.status, 201, `card created (${made.status})`);
     assert.ok(fs.existsSync(boardFile), 'the board file exists after the write');
     const files = walk(dir);
-    assert.ok(files.length >= 2, `board and event/log files were written (${files.join(', ')})`);
-    for (const f of files) assert.equal(mode(f) & 0o077, 0, `${path.relative(dir, f)} is owner-only (mode ${mode(f).toString(8)})`);
+    assert.ok(files.length >= 2, `board and event/log files were written (${files.map((f) => f.path).join(', ')})`);
+    for (const f of files) assert.equal(f.mode & 0o077, 0, `${path.relative(dir, f.path)} is owner-only (mode ${f.mode.toString(8)})`);
     for (const d of fs.readdirSync(dir)) {
       const p = path.join(dir, d);
-      if (fs.statSync(p).isDirectory()) assert.equal(mode(p) & 0o077, 0, `${d}/ is owner-only`);
+      let st; try { st = fs.statSync(p); } catch { continue; }   // a .tmp file may be renamed away while the server runs
+      if (st.isDirectory()) assert.equal(st.mode & 0o077, 0, `${d}/ is owner-only (mode ${(st.mode & 0o777).toString(8)})`);
     }
     assert.equal(mode(dir), 0o755, 'the existing data folder itself is left as it was; only the warning names it');
   } finally {
@@ -93,9 +99,13 @@ test('#2531 B4 the graph process under umask 022 creates a private store', { ski
   try {
     x = await startExecutor({ store: dir, datasetId: 'private-data-test', create: true });
     process.umask(old);
+    // Stop the graph process before reading the store: at this point the store is still and every file it left
+    // behind is checked (RocksDB compaction cannot remove one mid-walk). The finally still handles the error path.
+    await killExecutor(x);
+    x = null;
     const files = walk(dir);
     assert.ok(files.length > 0, 'the store wrote files');
-    for (const f of files) assert.equal(mode(f) & 0o077, 0, `${path.relative(dir, f)} is owner-only (mode ${mode(f).toString(8)})`);
+    for (const f of files) assert.equal(f.mode & 0o077, 0, `${path.relative(dir, f.path)} is owner-only (mode ${f.mode.toString(8)})`);
   } finally {
     process.umask(old);
     if (x) await killExecutor(x);
