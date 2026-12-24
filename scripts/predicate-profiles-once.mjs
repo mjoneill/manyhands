@@ -18,6 +18,7 @@
  *   SCRUM_PREDICATE_PROFILES_PYTHON  the python with pyoxigraph
  *                               (default: the graph-executor venv next to the repo)
  */
+import '../core/private-umask.mjs';   // #2625 — first, so the snapshot this job writes is owner-only
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

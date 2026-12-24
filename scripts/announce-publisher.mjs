@@ -45,6 +45,7 @@
  *
  * The key file holds the board bearer token. It is sent as `Authorization: Bearer …` and never printed.
  */
+import '../core/private-umask.mjs';   // #2625 — first, so the status file this job writes is owner-only
 import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';

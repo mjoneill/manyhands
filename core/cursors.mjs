@@ -33,7 +33,7 @@
  * only the client saying what it got is. `recordInbound` is now liveness only.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, chmodSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 
 /** Reachability, from INBOUND evidence only. See `reachability`. */
@@ -157,9 +157,8 @@ export function saveCursors(eventDir, state) {
   const p = cursorsPath(eventDir);   // #1762 S4 — the relocated file when it is in use (and valid), else the old path
   if (!existsSync(dirname(p))) mkdirSync(dirname(p), { recursive: true });
   const tmp = join(dirname(p), `.cursors.${process.pid}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-  // #1762 S4 — the relocated state keeps its (access-restricted) mode across every save
-  if (relocatedDir && p.startsWith(relocatedDir) && existsSync(p)) chmodSync(tmp, statSync(p).mode & 0o777);
+  // #2625 — create the temp file owner-only whatever the caller's umask was; the rename carries that mode to the state file.
+  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, p);   // rename is atomic within a filesystem
   return state;
 }
