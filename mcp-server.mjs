@@ -102,7 +102,7 @@ const quietAfterMinutes = () => _tendingConfig.quietAfterMinutes;
 import { digestTick } from './core/digest.mjs';
 import { ceremonyBellTick, scheduleSource, restBellStore, restRecorder, restOpenerPosts } from './core/ceremony-bell.mjs';   // #1815, #2312
 import { makeChecksTick } from './core/checks-tick.mjs';   // #1388
-import { isPlainWords } from './core/graph-door.mjs';   // #2586
+import { isPlainWords, ROWS_READ_FIRST, RESULTS_ARE_QUOTED } from './core/graph-door.mjs';   // #2586
 import { staleClaimAskTick } from './core/stale-claim-ask.mjs';   // #455
 import { createDirectSegment } from './core/token-ring-direct.mjs';   // #1362
 // #1215 — the unregistered-thing emitter: the board announces a newly-seen
@@ -2294,6 +2294,7 @@ function buildMcpServer() {
       + 'with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each '
       + 'one is, what was said about it, where it was read, and the ideas around it to step to next. '
       + "Ask the whole question in the person's own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). "
+      + RESULTS_ARE_QUOTED   // #2613
       + 'Or ask a precise question in SPARQL — everything below is about SPARQL. '
       + '⚠️ SILENT FAILURE IS THIS TOOL\'S DEFAULT FAILURE MODE: a wrong predicate, '
       + 'class or prefix returns a well-formed ZERO — no error, no warning — which is '
@@ -2367,7 +2368,7 @@ function buildMcpServer() {
     },
   }, async ({ query, limit, by, source } = {}) => {
     if (isPlainWords(query)) return compactResult(await apiCall('POST', '/api/door', { query, by }));   // #2586, #2599
-    return jsonResult(await apiCall('POST', '/api/graph', { query, limit, by, source }));
+    return jsonResult({ read_first: ROWS_READ_FIRST, ...await apiCall('POST', '/api/graph', { query, limit, by, source }) });   // #2613
   });
 
   // ── #1559 remainder (2) — graph_authority: the SAME shared resolver resident seats reach
