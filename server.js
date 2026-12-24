@@ -14936,6 +14936,7 @@ const MAX_CONV_LIST_LIMIT = Number(process.env.SCRUM_MAX_CONV_LIST_LIMIT) || 200
  */
 const CONVERSATION_PARAMS = new Set([
   'attachedTo', 'author', 'since', 'mentions_me', 'before', 'limit', 'q',
+  'order',   // #2616 — `order=oldest`: the OLDEST N matches ("when did we first say this?"); `newest` is the default
   'conversation',   // #1401 — the 1:1 view: only posts carrying this talk tag
   ...SEQ_PARAMS,   // #1592 — afterSeq, beforeSeq, tail: opt-in seq mode (core/post-seq.mjs)
   'afterCommit',    // #1574 R3 — graph discovery by commit order (core/post-discovery.mjs), conversations unit ON only
@@ -14997,9 +14998,13 @@ async function handleListConversations(req, res) {
     // matching visible posts and the matching total, without reading every post. Any other shape takes the bulk path below.
     // #1607 — a `since` or `before` read with NO limit is targeted too (the browser's poll): the window is every match
     const hasLimit = typeof q.limit === 'string' && /^\d+$/.test(q.limit);
-    if (ANNOUNCE_EXECUTOR && !seqReq.mode && (hasLimit || typeof q.since === 'string' || typeof q.before === 'string')
+    if (q.order !== undefined && q.order !== 'oldest' && q.order !== 'newest') return sendJSON(res, 400, { error: `order must be "oldest" or "newest", not ${JSON.stringify(String(q.order).slice(0, 40))}`, code: 'BAD_ORDER' });
+    const oldest = q.order === 'oldest';
+    // #2616 — a word search is on the fast path too: the word goes into the graph query, so only the matching posts are read
+    const needle = typeof q.q === 'string' && q.q.trim() !== '' ? q.q.trim().toLowerCase() : null;
+    if (ANNOUNCE_EXECUTOR && !seqReq.mode && (hasLimit || typeof q.since === 'string' || typeof q.before === 'string' || needle !== null)
       && (q.limit === undefined || hasLimit)
-      && Object.keys(q).every((k) => q[k] === undefined || ['limit', 'author', 'attachedTo', 'since', 'before', 'mentions_me'].includes(k))
+      && Object.keys(q).every((k) => q[k] === undefined || ['limit', 'author', 'attachedTo', 'since', 'before', 'mentions_me', 'q', 'order'].includes(k))
       && (q.attachedTo === undefined || q.attachedTo === 'null' || data.cards.some((c) => c.id === q.attachedTo))) {
       const capped = hasLimit ? Math.min(parseInt(q.limit, 10), MAX_CONV_LIST_LIMIT) : Infinity;   // no limit: every match, as the bulk path answers
       let t;
@@ -15011,6 +15016,8 @@ async function handleListConversations(req, res) {
           ...(typeof q.since === 'string' ? { since: q.since } : {}),
           ...(typeof q.before === 'string' ? { before: q.before } : {}),
           ...(typeof q.mentions_me === 'string' ? { mentions: seatSpellings(q.mentions_me) } : {}),   // #2258
+          ...(needle !== null ? { text: needle, named: rosterKeysNamed(data, needle) } : {}),   // #2616 (and #1931: the display name)
+          ...(oldest ? { oldest: true } : {}),
         });
       } catch (e) { if (e && e.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${e.unavailable}`, code: 'GRAPH_UNAVAILABLE' }); throw e; }
       if (t) { res.setHeader('X-Total-Count', String(t.total)); return sendJSON(res, 200, t.posts.map(withRecall)); }   // #1689
@@ -15092,8 +15099,7 @@ async function handleListConversations(req, res) {
       // both and the corpus search must not find LESS than the window did.
       // #1931 — and the author's roster display NAME. People see a seat by its name, which can share nothing with its key, so a search
       // for the name they can see found none of that seat's posts.
-      const named = new Set(Object.entries(currentRoster(data))
-        .filter(([, s]) => typeof s?.name === 'string' && s.name.toLowerCase().includes(needle)).map(([k]) => k.toLowerCase()));
+      const named = new Set(rosterKeysNamed(data, needle).map((k) => k.toLowerCase()));
       convs = convs.filter((c) =>
         (typeof c.body === 'string' && c.body.toLowerCase().includes(needle))
         || (typeof c.author === 'string' && (c.author.toLowerCase().includes(needle) || named.has(c.author.toLowerCase()))));
@@ -15163,7 +15169,7 @@ async function handleListConversations(req, res) {
       const n = parseInt(q.limit, 10);
       if (Number.isFinite(n) && n >= 0) {
         const capped = Math.min(n, MAX_CONV_LIST_LIMIT);
-        convs = capped <= 0 ? [] : convs.slice(-capped);   // the N most-recent
+        convs = capped <= 0 ? [] : q.order === 'oldest' ? convs.slice(0, capped) : convs.slice(-capped);   // the N most-recent (#2616: or oldest)
       }
     }
     sendJSON(res, 200, convs.map(withRecall));   // #1689
@@ -15302,7 +15308,22 @@ async function buildDocHeld(docPosts, key) {
 // afterwards misses posts committed late with old timestamps (and recent posts with low numbers). Values outside these
 // shapes cannot go into a query safely and take the bulk path.
 const SAFE_SINCE = /^[0-9TZ:.+-]{1,40}$/;
-async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, since, before, mentions, order = 'seq', bulk = false } = {}) {
+/** #1931/#2616 — the roster keys whose display NAME holds the (lower-case) words: a search for the name people see finds that seat's posts. */
+function rosterKeysNamed(data, needle) {
+  return Object.entries(currentRoster(data)).filter(([, s]) => typeof s?.name === 'string' && s.name.toLowerCase().includes(needle)).map(([k]) => k);
+}
+/**
+ * #2616 — the person's words as a REGEX that matches exactly them, as written into a query string. Every character the
+ * pattern language gives a meaning is escaped first ("a.b(c" finds only "a.b(c"), then the whole pattern is quoted as a
+ * literal (JSON's escapes are SPARQL's: a quote or backslash cannot end the string). Case is the REGEX "i" flag, never
+ * LCASE (#927 hung the engine). Over 200 characters, or a control character: null, and the caller takes the bulk path.
+ */
+const SEARCH_MAX = 200;
+function searchPattern(text) {
+  if (typeof text !== 'string' || !text || text.length > SEARCH_MAX || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  return JSON.stringify(text.replace(/[.\\?*+{}()[\]^$|-]/g, '\\$&'));
+}
+async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, since, before, mentions, order = 'seq', bulk = false, text, named = [], oldest = false } = {}) {
   // #2258 — author and mentions may each be one key or several (a seat and its aliases)
   const authors = author === undefined ? undefined : [].concat(author);
   const mentionsAny = mentions === undefined ? undefined : [].concat(mentions);
@@ -15311,13 +15332,22 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   if (since !== undefined && !SAFE_SINCE.test(since)) return null;
   if (before !== undefined && !SAFE_SINCE.test(before)) return null;   // #1607/#1608 — the runner's scan pages backward with before=
   if (mentionsAny !== undefined && (!mentionsAny.length || !mentionsAny.every((m) => typeof m === 'string' && SAFE_ID.test(m)))) return null;
+  // #2616 — a word search: the pattern, and the roster keys whose display name holds the words (keys only, never free text)
+  const pat = text === undefined ? undefined : searchPattern(text);
+  if (pat === null) return null;
+  const namedKeys = text === undefined ? [] : [].concat(named);
+  if (!namedKeys.every((k) => typeof k === 'string' && SAFE_ID.test(k))) return null;
+  if (oldest && order === 'created') return null;   // only the post-number order has an oldest end here
   docPosts = Array.isArray(docPosts) ? docPosts : [];
   const held = await docHeldIds(docPosts);
   const match = (p) => (authors === undefined || authors.includes(p.author))
     && (attachedTo === undefined || (attachedTo === null ? p.attachedTo === null : p.attachedTo === attachedTo))
     && (since === undefined || (typeof p.createdAt === 'string' && p.createdAt >= since))
     && (before === undefined || (typeof p.createdAt === 'string' && p.createdAt < before))
-    && (mentionsAny === undefined || (Array.isArray(p.mentions) && p.mentions.some((m) => mentionsAny.includes(m))));
+    && (mentionsAny === undefined || (Array.isArray(p.mentions) && p.mentions.some((m) => mentionsAny.includes(m))))
+    // #1010/#1931 — body OR author key OR the author's display name, case-insensitive substring: the meaning the box always had
+    && (text === undefined || (typeof p.body === 'string' && p.body.toLowerCase().includes(text))
+      || (typeof p.author === 'string' && (p.author.toLowerCase().includes(text) || namedKeys.some((k) => k.toLowerCase() === p.author.toLowerCase()))));
   const docVisible = docPosts.filter((p) => p && !held.has(p.id) && match(p));
   let where = `?s <${G.type}> <${G.S}Comment> ; <${G.NS}postSeq> ?n .`;
   if (authors !== undefined) where += authors.length === 1 ? ` ?s <${G.S}author> <${G.PERSON}${authors[0]}> .`
@@ -15326,6 +15356,11 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   else if (attachedTo !== undefined) where += ` ?s <${G.S}about> <${G.ENTITY}${attachedTo}> .`;
   if (mentionsAny !== undefined) where += mentionsAny.length === 1 ? ` ?s <${G.NS}mentionsName> ${JSON.stringify(mentionsAny[0])} .`
     : ` VALUES ?mn { ${mentionsAny.map((m) => JSON.stringify(m)).join(' ')} } ?s <${G.NS}mentionsName> ?mn .`;
+  if (pat !== undefined) {
+    const byName = namedKeys.length ? ` || ?qa IN (${namedKeys.map((k) => `<${G.PERSON}${k}>`).join(', ')})` : '';
+    where += ` OPTIONAL { ?s <${G.S}text> ?qt } OPTIONAL { ?s <${G.S}author> ?qa }`
+      + ` FILTER((BOUND(?qt) && REGEX(STR(?qt), ${pat}, "i")) || (BOUND(?qa) && (REGEX(STRAFTER(STR(?qa), ${JSON.stringify(G.PERSON)}), ${pat}, "i")${byName})))`;
+  }
   if (since !== undefined || before !== undefined) {
     where += ` ?s <${G.S}dateCreated> ?sinceC .`;
     if (since !== undefined) where += ` FILTER(STR(?sinceC) >= ${JSON.stringify(since)})`;
@@ -15336,7 +15371,7 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   const margin = order === 'created' ? 10 : 0;   // equal createdAt across the window edge: a few extra candidates settle it
   const sel = order === 'created'
     ? `SELECT ?s WHERE { ${where} ?s <${G.S}dateCreated> ?c } ORDER BY DESC(?c) DESC(?n)`
-    : `SELECT ?s WHERE { ${where} } ORDER BY DESC(?n)`;
+    : `SELECT ?s WHERE { ${where} } ORDER BY ${oldest ? 'ASC' : 'DESC'}(?n)`;
   // #1609 — the budget is chosen by the CALLER'S INTENT, not by the absence of a limit. The list route asking for every match
   // (no limit: up to the whole history) passes `bulk` and gets the bulk reader's budget. A card page also sends no limit but is
   // a hot interactive read, so it keeps the short one. (Measured on a 37k-post copy: the unbounded list read sat at the 3 s
@@ -15344,7 +15379,7 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   const reader = bulk ? (POSTS_BULK_READER || POSTS_READER) : POSTS_READER;
   // #2379 — an unfiltered bounded read takes the highest number from the COUNT's own pass, then looks up only a window
   // of numbers below it (newestBySeqWindow). Every other shape keeps the two queries side by side.
-  const windowed = bounded && limit > 0 && authors === undefined && attachedTo === undefined && since === undefined && before === undefined && mentionsAny === undefined;
+  const windowed = bounded && limit > 0 && authors === undefined && attachedTo === undefined && since === undefined && before === undefined && mentionsAny === undefined && pat === undefined && !oldest;
   let cq, wq;
   if (windowed) {
     cq = await reader.query(`SELECT (COUNT(?s) AS ?c) (MAX(?n) AS ?mx) WHERE { ${where} }`);
@@ -15380,11 +15415,11 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   let docCand = ranked(docVisible, 0).sort(bySeq);
   if (bounded) {
     if (order === 'created') docCand = [...docCand].sort((a, b) => String(a.c.createdAt ?? '').localeCompare(String(b.c.createdAt ?? ''))).slice(-(limit + margin));
-    else docCand = docCand.slice(-limit);
+    else docCand = oldest ? docCand.slice(0, limit) : docCand.slice(-limit);
   }
   let merged = [...docCand, ...ranked(live, 1)].sort(bySeq).map((x) => x.c);
   if (order === 'created') merged = [...merged].sort((a, b) => String(a?.createdAt ?? '').localeCompare(String(b?.createdAt ?? '')));
-  if (bounded) merged = limit <= 0 ? [] : merged.slice(-limit);
+  if (bounded) merged = limit <= 0 ? [] : oldest ? merged.slice(0, limit) : merged.slice(-limit);
   return { posts: merged, total: docVisible.length + graphCount };
 }
 

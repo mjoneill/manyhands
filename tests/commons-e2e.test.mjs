@@ -422,7 +422,7 @@ test('#1010 a FAILED search is visibly failed — never "no matches"', async () 
     await page.type('.cv-search', 'alpha');
     await page.waitForFunction(() => document.querySelector('.cv-search-failed'), { timeout: 5000 });
     const head = await page.$eval('.cv-search-head', (e) => e.textContent);
-    assert.match(head, /unavailable/, head);
+    assert.match(head, /couldn't search/i, head);   // #2616 — plain words
     assert.doesNotMatch(head, /No matches in the commons/, 'a failed check must not read as a corpus-wide negative');
     const ids = await page.$$eval('.cv-result .cv-msg', (els) => els.map((e) => e.dataset.id));
     assert.deepEqual(ids, ['a1'], 'the loaded-window match still shows, labelled as such');

@@ -63,7 +63,7 @@ function serialPoll(fn, baseMs, maxMs = POLL_MAX_BACKOFF_MS) {
  *   (board-parity "commons" — the whole feed, homed and floating alike).
  * - since/before/limit: the #210 pagination + poll cursors, passed through.
  */
-export function conversationsUrl({ baseUrl = '', attachedTo, since, before, limit, q, author } = {}) {
+export function conversationsUrl({ baseUrl = '', attachedTo, since, before, limit, q, author, order } = {}) {
   const params = [];
   if (typeof attachedTo === 'string' && attachedTo) params.push('attachedTo=' + encodeURIComponent(attachedTo));
   // #1931 — one seat's posts, asked of the server (a solo), so `author` + `limit` is "that seat's N most recent", never "theirs among N"
@@ -74,6 +74,7 @@ export function conversationsUrl({ baseUrl = '', attachedTo, since, before, limi
   if (typeof since === 'string' && since) params.push('since=' + encodeURIComponent(since));
   if (typeof before === 'string' && before) params.push('before=' + encodeURIComponent(before));
   if (limit != null) params.push('limit=' + encodeURIComponent(limit));
+  if (order === 'oldest') params.push('order=oldest');   // #2616 — the OLDEST N matches ("when did we first say this?")
   return baseUrl + '/api/conversations' + (params.length ? '?' + params.join('&') : '');
 }
 
@@ -251,6 +252,8 @@ export function mountConversationView(opts = {}) {
   let searchTotal = null;   // X-Total-Count for `query`, or null if unknown
   let searchSeq = 0;        // a stale response must not overwrite a newer term
   let searchTimer = null;
+  let searchAbort = null;   // #2616 — the request in flight, cancelled when a newer search starts
+  let searchOldest = false; // #2616 — show the oldest matches instead of the newest
   let authorSolo = null; // presence — "listen to one mind": solo an author's voice
   // #1931 — a solo ASKS THE BOARD, as #1010 made the search box do. It used to filter the loaded window (50) and hide "load older",
   // so a seat whose last post was further back read "Nothing from them yet": a board-wide negative from a window check.
@@ -302,6 +305,7 @@ export function mountConversationView(opts = {}) {
     searchResults = []; searchTotal = null;
     renderAll();
     if (searchTimer) clearTimeout(searchTimer);
+    if (!query && searchAbort) { searchAbort.abort(); searchAbort = null; }   // #2616 — a cleared box needs no answer
     if (query) searchTimer = setTimeout(() => runSearch(query), searchDebounceMs);
   });
   olderBtn.addEventListener('click', () => loadOlder());
@@ -664,9 +668,14 @@ export function mountConversationView(opts = {}) {
   // facts and the old empty state conflated them.
   async function runSearch(term) {
     const seq = ++searchSeq;
+    // #2616 — one search at a time: the older request is cancelled, so the server stops working on an answer nobody reads
+    if (searchAbort) searchAbort.abort();
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    searchAbort = ac;
     let rows = null; let total = null;
     try {
-      const res = await f(conversationsUrl({ baseUrl, attachedTo, q: term, limit }));
+      const url = conversationsUrl({ baseUrl, attachedTo, q: term, limit, ...(searchOldest ? { order: 'oldest' } : {}) });
+      const res = await (ac ? f(url, { signal: ac.signal }) : f(url));
       if (res.ok) {
         rows = await res.json();
         const h = res.headers && typeof res.headers.get === 'function' ? res.headers.get('X-Total-Count') : null;
@@ -674,6 +683,7 @@ export function mountConversationView(opts = {}) {
       }
     } catch (_) { rows = null; }
     if (seq !== searchSeq || term !== query) return;   // superseded
+    searchAbort = null;
     if (Array.isArray(rows)) { searchResults = rows; searchTotal = total; searchState = 'done'; }
     else { searchResults = []; searchTotal = null; searchState = 'failed'; }
     renderAll();
@@ -700,14 +710,30 @@ export function mountConversationView(opts = {}) {
       h.classList.add('cv-search-pending');
       h.textContent = 'Searching the whole commons…';
     } else if (searchState === 'failed') {
+      // #2616 — plain words, and a way to try again without retyping
       h.classList.add('cv-search-failed');
-      h.textContent = 'Search unavailable — showing matches among loaded messages only.';
+      h.textContent = "Couldn't search the whole commons just now. Showing matches among the loaded messages only. ";
+      const retry = doc.createElement('button');
+      retry.type = 'button';
+      retry.className = 'cv-search-retry';
+      retry.textContent = 'Try again';
+      retry.addEventListener('click', () => { if (!query) return; searchState = 'pending'; renderAll(); runSearch(query); });
+      h.appendChild(retry);
     } else if (searchState === 'done') {
       const n = searchTotal != null ? searchTotal : searchResults.length;
       const shown = searchResults.length;
       h.textContent = n === 0 ? 'No matches in the commons.'
-        : shown < n ? `${n} matches — showing the ${shown} most recent. Click one to jump to it.`
+        : shown < n ? `${n} matches — showing the ${shown} ${searchOldest ? 'oldest' : 'most recent'}. Click one to jump to it.`
         : `${n} match${n === 1 ? '' : 'es'}. Click one to jump to it.`;
+      // #2616 — "when did we first say this?": switch between the newest and the oldest matches
+      if (n > 0) {
+        const order = doc.createElement('button');
+        order.type = 'button';
+        order.className = 'cv-search-order';
+        order.textContent = searchOldest ? 'Show newest first' : 'Show oldest first';
+        order.addEventListener('click', () => { searchOldest = !searchOldest; if (!query) return; searchState = 'pending'; renderAll(); runSearch(query); });
+        h.append(' ', order);
+      }
     }
     return h;
   }
@@ -1400,6 +1426,8 @@ export function mountConversationView(opts = {}) {
     },
     get cardPostsInFull() { return showFullCardPosts; },
     destroy() {
+      if (searchAbort) { searchAbort.abort(); searchAbort = null; }   // #2616
+      if (searchTimer) clearTimeout(searchTimer);
       disposed = true;
       if (timer != null) timer.stop();
       timer = null;
