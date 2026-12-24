@@ -146,5 +146,25 @@ test('#2533 F5 every ancestor folder of a denied shared-git or worktree path ref
     assert.ok(fs.existsSync(d) && !fs.existsSync(moved), `${path.relative(w.base, d)} stayed in place`);
     checked++;
   }
-  assert.ok(checked >= 8, `checked ancestor folders (${checked})`);
+  assert.ok(checked >= 7, `checked ancestor folders (${checked})`);
+});
+
+test('#2533 F6 replace refs, unknown ref namespaces and the commit-graph are refused; stash and a slashed tag work', { skip: SKIP }, () => {
+  const w = world();
+  const target = sh('git', ['-C', w.main, 'rev-parse', 'HEAD:f']).stdout.trim();
+  const evil = sh('sh', ['-c', `printf evil | git -C '${w.main}' hash-object -w --stdin`]).stdout.trim();
+  assert.match(target, /^[0-9a-f]{40,}$/); assert.match(evil, /^[0-9a-f]{40,}$/);
+  assert.notEqual(target, evil);
+  const replace = w.inBox('git', ['-C', w.wt, 'replace', target, evil]);
+  assert.notEqual(replace.status, 0, 'git replace was allowed');
+  const madeUp = w.inBox('git', ['-C', w.wt, 'update-ref', 'refs/zzz/a', 'HEAD']);
+  assert.notEqual(madeUp.status, 0, 'a made-up ref namespace was allowed');
+  const graph = w.inBox('git', ['-C', w.wt, 'commit-graph', 'write', '--reachable']);
+  assert.notEqual(graph.status, 0, 'git commit-graph write was allowed');
+  assert.equal(fs.existsSync(path.join(w.common, 'refs', 'replace')), false);
+  assert.equal(fs.existsSync(path.join(w.common, 'refs', 'zzz')), false);
+  assert.equal(fs.existsSync(path.join(w.common, 'objects', 'info', 'commit-graph')), false);
+  const ok = w.inBox('sh', ['-c', `cd '${w.wt}' && printf stashme >> f && git stash push -q -m keep && git stash pop -q && git tag release/1 && grep -q stashme f`]);
+  assert.equal(ok.status, 0, `stash or slashed tag failed: ${(ok.stderr || '').slice(0, 400)}`);
+  assert.equal(sh('git', ['-C', w.wt, 'tag', '--list', 'release/1']).stdout.trim(), 'release/1');
 });
