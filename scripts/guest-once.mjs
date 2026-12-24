@@ -621,7 +621,8 @@ const r = await guestOnce({
       });
       // #1895 - the route's own sentence goes back to the model, as put/del/patch already do: link_decide's refusals (a confirm
       // naming no card, an unknown link, links unavailable) are useless to a model as a bare status.
-      if (!r.ok) { const j = await r.json().catch(() => null); throw new Error(`POST ${p} → ${r.status}${j && j.error ? `: ${j.error}` : ''}`); }
+      // #2440 - and the board's hint after it, as the MCP adapter does: a made-up class is answered with the real name there.
+      if (!r.ok) { const j = await r.json().catch(() => null); throw new Error(`POST ${p} → ${r.status}${j && j.error ? `: ${j.error}` : ''}${j && j.hint ? `\nhint: ${j.hint}` : ''}`); }
       return r.json();
     },
     // #1383 - the seat's own declaration; the route's refusal text is worth
