@@ -35,7 +35,7 @@
 
 import { isMain } from '../core/is-main.mjs';
 import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, relative, sep } from 'node:path';
 
 export const DEFAULT_PROTECTED_PORTS = Object.freeze([3141, 3143, 3001, 18789]);
 /** #2387 (e): what a confined build may still read: the OS, the toolchain, and nothing that holds anyone's data. */
@@ -48,7 +48,7 @@ const canon = (d, what) => {
 
 /** The profile text. Every port must be an integer 1–65535 and every directory must exist, or it throws, so a typo can
  * never yield a profile that protects nothing or allows a path nobody meant. */
-export function buildProfile({ protectPorts = DEFAULT_PROTECTED_PORTS, worktree, tmp, writeAlso = [], confineReads = null, readAlso = [], egressPort = null }) {
+export function buildProfile({ protectPorts = DEFAULT_PROTECTED_PORTS, worktree, tmp, writeAlso = [], confineReads = null, readAlso = [], egressPort = null, gitCommon = null, gitWorktreeDir = null, gitBranch = null }) {
   if (!worktree) throw new Error('builder-sandbox: --worktree is required');
   if (!tmp) throw new Error('builder-sandbox: --tmp is required');
   if (readAlso.length && confineReads == null) throw new Error('builder-sandbox: --read-also needs --confine-reads');
@@ -59,6 +59,21 @@ export function buildProfile({ protectPorts = DEFAULT_PROTECTED_PORTS, worktree,
   }))];
   if (!ports.length) throw new Error('builder-sandbox: at least one protected port');
   const writable = [...new Set([canon(worktree, 'worktree'), canon(tmp, 'tmp'), ...writeAlso.map((d) => canon(d, 'write-also'))])];
+  let git = null;
+  if ((gitCommon == null) !== (gitWorktreeDir == null)) throw new Error('builder-sandbox: --git-common and --git-worktree-dir go together');
+  if (gitCommon != null) {
+    const common = canon(gitCommon, 'git-common');
+    const gd = canon(gitWorktreeDir, 'git-worktree-dir');
+    const rel = relative(common, gd).split(sep).join('/');
+    if (!/^worktrees\/[^/]+$/.test(rel)) throw new Error(`builder-sandbox: git-worktree-dir must be one worktree under git-common/worktrees (got ${gd})`);
+    if (writable.some((w) => w === common || w.startsWith(common + sep) || common.startsWith(w + sep))) throw new Error('builder-sandbox: a git-common allow-list cannot be mixed with a write-also that contains or sits inside git-common');
+    const branch = String(gitBranch ?? '');
+    if (!branch || branch.startsWith('-') || branch.endsWith('/') || branch.endsWith('.lock') || branch === 'HEAD'
+      || !/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..') || branch.includes('//') || branch.split('/').some((c) => !c || c === '.' || c.startsWith('.'))) {
+      throw new Error(`builder-sandbox: --git-branch must name one branch the worktree has checked out (got ${JSON.stringify(gitBranch)})`);
+    }
+    git = { common, worktreeDir: gd, branch };
+  }
   let egress = null;
   if (egressPort != null) {
     egress = Number(String(egressPort).trim());
@@ -93,6 +108,42 @@ export function buildProfile({ protectPorts = DEFAULT_PROTECTED_PORTS, worktree,
     ';; #1630 (d): writes only where building happens (/dev for /dev/null and terminals)',
     '(deny file-write*)',
     `(allow file-write* ${writable.map((d) => `(subpath ${quote(d)})`).join(' ')} (subpath "/dev"))`,
+    ...(git == null ? [] : [
+      ';; #2533: the shared git folder is allow-listed; only the build\'s own branch is writable under refs/heads',
+      `(allow file-write* ${[
+        `(subpath ${quote(git.common + '/objects')})`,
+        `(subpath ${quote(git.common + '/refs')})`,
+        `(subpath ${quote(git.common + '/logs')})`,
+        `(subpath ${quote(git.worktreeDir)})`,
+      ].join(' ')})`,
+      ';; #2533: packed refs and shared ref folders cannot be replaced; all of refs/heads is refused except the own branch below',
+      `(deny file-write* ${[
+        `(literal ${quote(git.common + '/objects')})`,
+        `(literal ${quote(git.common + '/objects/info')})`,
+        `(literal ${quote(git.common + '/logs')})`,
+        `(literal ${quote(git.common + '/packed-refs')})`,
+        `(literal ${quote(git.common + '/packed-refs.lock')})`,
+        `(literal ${quote(git.common + '/refs')})`,
+        `(literal ${quote(git.common + '/refs/tags')})`,
+        `(literal ${quote(git.common + '/refs/remotes')})`,
+        `(literal ${quote(git.common + '/refs/heads')})`,
+        `(subpath ${quote(git.common + '/refs/heads')})`,
+      ].join(' ')})`,
+      ';; #2533: exceptions inside the writable folders: no redirect of the worktree and no hook left for the next commit',
+      `(deny file-write* ${[
+        `(literal ${quote(writable[0])})`,
+        `(literal ${quote(writable[0] + '/.git')})`,
+        `(subpath ${quote(writable[0] + '/.githooks')})`,
+        `(literal ${quote(git.worktreeDir)})`,
+        `(literal ${quote(git.worktreeDir + '/commondir')})`,
+        `(literal ${quote(git.worktreeDir + '/gitdir')})`,
+        `(literal ${quote(git.worktreeDir + '/config.worktree')})`,
+        `(literal ${quote(git.common + '/objects/info/alternates')})`,
+        `(literal ${quote(git.common + '/objects/info/http-alternates')})`,
+      ].join(' ')})`,
+      ';; #2533: the one branch the worktree has checked out, and its lock file (parent folders prepared before launch)',
+      `(allow file-write* (literal ${quote(git.common + '/refs/heads/' + git.branch)}) (literal ${quote(git.common + '/refs/heads/' + git.branch + '.lock')}))`,
+    ]),
     ...(reads == null ? [] : [
       ';; #2387 (e): no file contents under the confined root except where the build works and what its tools need',
       `(deny file-read-data (subpath ${quote(reads.root)}))`,
@@ -113,6 +164,9 @@ export function parseArgs(argv) {
     else if (k === '--confine-reads') { out.confineReads = v; i++; }
     else if (k === '--read-also') { out.readAlso = [...(out.readAlso || []), v]; i++; }
     else if (k === '--egress-port') { out.egressPort = v; i++; }
+    else if (k === '--git-common') { out.gitCommon = v; i++; }
+    else if (k === '--git-worktree-dir') { out.gitWorktreeDir = v; i++; }
+    else if (k === '--git-branch') { out.gitBranch = v; i++; }
     else throw new Error(`builder-sandbox: unknown argument ${JSON.stringify(k)}`);
   }
   return out;
