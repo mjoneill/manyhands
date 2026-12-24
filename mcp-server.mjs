@@ -2971,6 +2971,9 @@ const firstTendingRead = refreshTendingConfig();   // #1785 — awaited before l
 const digestTickOnce = async (checks) => {
   const standing = Array.isArray(checks?.standing) ? checks.standing : null;
   if (!standing) return null;
+  // #2633 — the read is LAZY: digestTick calls it only on a tick that can still post (today's window not minted, and
+  // something to say). Read eagerly here it ran every minute and was thrown away on nearly every tick.
+  const readLastActivity = async () => {
   let activityAt = null;
   try {
     const recent = await apiCall('GET', '/api/conversations?attachedTo=null&limit=40');
@@ -2983,14 +2986,16 @@ const digestTickOnce = async (checks) => {
   // ⚠️ Found only by checking the neighbouring caller after fixing the whisper
   // path. One fix would have left the digest firing blind and #953 closed.
   } catch { activityAt = ACTIVITY_UNREADABLE; }
+  return () => {
+    if (activityAt === ACTIVITY_UNREADABLE) throw new Error('activity unreadable');
+    return activityAt;
+  };
+  };
   return digestTick({
     now: new Date().toISOString(),
     standing: () => standing,
     quietAfterMinutes: quietAfterMinutes(),
-    lastActivityAt: () => {
-      if (activityAt === ACTIVITY_UNREADABLE) throw new Error('activity unreadable');
-      return activityAt;
-    },
+    readLastActivity,
     post: (body) => apiCall('POST', '/api/conversations', body),
     // Provenance: the firing is a TendingMint like every whisper's; the rendered
     // body lives in the commons post it produced. Best-effort and after the post.

@@ -153,7 +153,7 @@ function writeState(file, value) {
  */
 export async function digestTick({
   now, file = digestStateFilePath(), standing, post, onMinted = null,
-  quietAfterMinutes = null, lastActivityAt = null, log = () => {}, onError = () => {},
+  quietAfterMinutes = null, lastActivityAt = null, readLastActivity = null, log = () => {}, onError = () => {},
 }) {
   const window = digestWindow(now);
   const st = readState(file);
@@ -173,11 +173,17 @@ export async function digestTick({
     return { minted: false, delivered: false, reason: 'nothing-to-say', key: window };
   }
 
+  // #2633 — the room's activity is READ only here, after the two early returns: a window already minted, or nothing to
+  // say. The digest posts at most once a day, and the tick runs every minute, so a read made before those returns was
+  // thrown away on nearly every tick (two ~600 ms executor reads a minute, 8.4% of graph time, measured 2026-12-24).
+  // `readLastActivity` resolves to the same function `lastActivityAt` is: it returns the time, or throws if unreadable.
+  const activity = typeof readLastActivity === 'function' ? await readLastActivity() : lastActivityAt;
+
   let mintedBody = null;
   const r = await tendingTick({
     now,
     quietAfterMinutes,
-    lastActivityAt,
+    lastActivityAt: activity,
     // The mint claims the window (before delivery, fail-silent, like a whisper)
     // and carries the rendered body; a second call in the same window returns
     // null because the state file already names it.
