@@ -76,7 +76,8 @@ test('#2382 a builder recording the clearing does not count as a demonstration',
     const before = await api(s.baseUrl, 'GET', '/api/cards/1');
     assert.deepEqual(before.body.builtBy, ['ada'], 'release does not clear the builder history');
     const r = await patchWithVersion(s.baseUrl, 1, {
-      blockers: [{ person: 'bo', kind: 'witness', status: 'cleared', object: 'b'.repeat(40) }],
+      // #2596 — ada clears her own named check, so the refusal under test is the Done gate's.
+      blockers: [{ person: 'ada', kind: 'witness', status: 'cleared', object: 'b'.repeat(40) }],
       column: 'done', by: 'ada',
     });
     assert.equal(r.status, 409, JSON.stringify(r.body));

@@ -60,7 +60,7 @@ function place(served) {
   return { serve, claimsDir: path.join(dir, 'deploy-claims') };
 }
 /** The bootstrap yes: a cleared permission whose object is the bare sha, recorded by `by`. */
-const bareYes = (base, sha, by = 'gizmo') => api(base, 'PATCH', '/api/cards/7', { by, blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'cleared', object: sha }] });
+const bareYes = (base, sha, by = 'gizmo') => api(base, 'PATCH', '/api/cards/7', { by, blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'cleared', object: sha, note: 'ada said "yes"' }] });
 const refused = async (p) => { try { await p; } catch (e) { return e; } assert.fail('expected a refusal'); };
 const claimFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
 
@@ -121,7 +121,7 @@ test('#2246 B4 the settle creates the board claim from the local one; afterwards
   const noDigest = await refused(claimDeploy({ api: base, card: 7, sha: NEW, by: 'zed' }));
   assert.equal(noDigest.code, 'NO_YES', noDigest.message);
   for (const status of ['open', 'cleared']) {
-    assert.equal((await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', kind: 'permission', status, object: deployDigest(NEW) }] })).status, 200);
+    assert.equal((await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', kind: 'permission', status, object: deployDigest(NEW), note: 'ada said "yes"' }] })).status, 200);
   }
   const used = await refused(claimDeploy({ api: base, card: 7, sha: NEW, by: 'zed' }));
   assert.equal(used.code, 'YES_USED', used.message);

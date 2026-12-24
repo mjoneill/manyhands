@@ -394,7 +394,7 @@ test('#2112 a clear that names what was checked records who and when, and the gr
       blockersUpsert: [{ person: 'ursa', kind: 'permission', status: 'open', note: 'push' }], by: 'pirro',
     });
     const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
-      blockersUpsert: [{ person: 'ursa', status: 'cleared', object: SHA }], by: 'pirro',
+      blockersUpsert: [{ person: 'ursa', status: 'cleared', object: SHA, note: 'ursa said "go ahead"' }], by: 'pirro',
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const [b] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;
@@ -471,7 +471,7 @@ test('#2112 object takes a full sha or an existing shortId; a short sha and a mi
     assert.equal(missing.status, 400, JSON.stringify(missing.body));
     assert.deepEqual((await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers ?? [], [], 'nothing was written');
     const card = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
-      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: 2 }], by: 'bo',
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: 2, note: 'ada said "read it"' }], by: 'bo',
     });
     assert.equal(card.status, 200, JSON.stringify(card.body));
     const rows = await clearingOf(s.baseUrl);
@@ -484,7 +484,7 @@ test('#2112 the record is the server\'s: a sent recordedBy is refused, an echo o
   const s = await startRestServer({ board: board() });
   try {
     await api(s.baseUrl, 'PATCH', '/api/cards/1', {
-      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA, note: 'ada said "read it"' }], by: 'bo',
     });
     const forged = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
       blockersUpsert: [{ person: 'cy', kind: 'review', status: 'cleared', object: SHA, recordedBy: 'ursa' }], by: 'bo',
@@ -502,7 +502,7 @@ test('#2112 re-sending the same clearing keeps the first record; a clearing reco
   const s = await startRestServer({ board: board() });
   try {
     await api(s.baseUrl, 'PATCH', '/api/cards/1', {
-      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA, note: 'ada said "read it"' }], by: 'bo',
     });
     const first = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers[0];
     await new Promise((r) => setTimeout(r, 15));
@@ -535,7 +535,7 @@ test('#2112 an everyday clear that leaves object out keeps the stored record (PO
   const s = await startRestServer({ board: board() });
   try {
     await api(s.baseUrl, 'PATCH', '/api/cards/1', {
-      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA, note: 'ada said "read it"' }], by: 'bo',
     });
     const first = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers[0];
     const r = await api(s.baseUrl, 'PATCH', '/api/cards/1', {
@@ -555,7 +555,7 @@ test('#2112 reopening a recorded blocker drops its record: a named limit, not a 
   const s = await startRestServer({ board: board() });
   try {
     await api(s.baseUrl, 'PATCH', '/api/cards/1', {
-      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA }], by: 'bo',
+      blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA, note: 'ada said "read it"' }], by: 'bo',
     });
     await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ person: 'ada', status: 'open' }], by: 'bo' });
     const [b] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;

@@ -52,7 +52,7 @@ async function askAndAnswer(base, asked, answered = asked) {
   const open = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'open', object: asked }] });
   assert.equal(open.status, 200, open.text);
   if (answered === null) return;
-  const yes = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: answered }] });
+  const yes = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: answered, note: 'ada said "yes"' }] });
   assert.equal(yes.status, 200, yes.text);
 }
 const refused = async (p) => { try { await p; } catch (e) { return e; } assert.fail('expected a refusal'); };

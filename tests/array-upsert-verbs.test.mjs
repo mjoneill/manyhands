@@ -133,7 +133,9 @@ test('#1137 blockersUpsert keys on card | person | anyHuman; checksUpsert keys o
         { claim: 'C2', ask: 'ASK { ?x a scrum:Card }', expect: true },   // replace by claim
         { claim: 'C3', ask: 'ASK { ?x a scrum:Wake }', expect: true },   // insert
       ],
-      by: 'bex',
+      // #2596 — the person-named entry is cleared by grace herself, so its note can be dropped
+      // by the whole-entry replace exactly as this test is about.
+      by: 'grace',
     });
     assert.equal(u.status, 200, JSON.stringify(u.body));
     const g = await api(s.baseUrl, 'GET', '/api/cards/1');

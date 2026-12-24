@@ -43,7 +43,7 @@ async function withServer(fn) {
 /** An ask for `digest`, answered by `by`. */
 async function yes(base, by, digest = deployDigest(SHA)) {
   assert.equal((await api(base, 'PATCH', '/api/cards/7', { by: 'ada', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'open', object: digest }] })).status, 200);
-  const r = await api(base, 'PATCH', '/api/cards/7', { by, blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'cleared', object: digest }] });
+  const r = await api(base, 'PATCH', '/api/cards/7', { by, blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'cleared', object: digest, note: 'ada said "yes"' }] });
   assert.equal(r.status, 200, r.text);
 }
 const refused = async (p) => { try { await p; } catch (e) { return e; } assert.fail('expected a refusal'); };
@@ -68,7 +68,7 @@ test('#2267 A2 CONTROL: a yes recorded by another seat is claimed', () => withSe
 }));
 
 test('#2267 A3 the bootstrap path refuses the same alias pair', () => withServer(async (base) => {
-  assert.equal((await api(base, 'PATCH', '/api/cards/7', { by: 'gz', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'cleared', object: SHA }] })).status, 200);
+  assert.equal((await api(base, 'PATCH', '/api/cards/7', { by: 'gz', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'cleared', object: SHA, note: 'ada said "yes"' }] })).status, 200);
   const old = spawnSync('git', ['-C', REPO, 'rev-parse', `${DIGEST_ASK_COMMIT}^`], { encoding: 'utf8' }).stdout.trim();
   const serve = path.join(TMP, `serve-${Date.now()}`); fs.mkdirSync(serve); fs.writeFileSync(path.join(serve, 'DEPLOYED-SHA'), `${old}\n`);
   const e = await refused(claimBootstrap({ api: base, card: 7, sha: SHA, by: 'gizmo', clone: REPO, serve, claimsDir: path.join(serve, 'claims') }));

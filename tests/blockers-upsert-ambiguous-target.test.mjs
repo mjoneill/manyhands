@@ -41,7 +41,9 @@ async function seeded(blockers, { blockedBy } = {}) {
       const e = await patchWithVersion(s.baseUrl, 1, { by: 'bo', relationships: { blockedBy } });
       assert.equal(e.status, 200, `edge seed failed: ${JSON.stringify(e.body).slice(0, 200)}`);
     }
-    const r = await patchWithVersion(s.baseUrl, 1, { by: 'bo', blockers });
+    // #2596 — the seed is ada's own check, so seed it as ada; a later relayer clearing it
+    // has to bring her words (the tests about ambiguity below use `bex` on separate cards).
+    const r = await patchWithVersion(s.baseUrl, 1, { by: 'ada', blockers });
     assert.equal(r.status, 200, `seed failed: ${JSON.stringify(r.body).slice(0, 200)}`);
     return s;
   } catch (err) { await s.stop(); throw err; }   // a failed seed must not leak a server

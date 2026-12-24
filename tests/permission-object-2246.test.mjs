@@ -100,7 +100,7 @@ test('#2246 P4 clearing keeps the ask\'s object; a clearing naming a different o
   assert.ok(wrong.body.error.includes(DIGEST) && wrong.body.error.includes(other), wrong.body.error);
   const push = await upsert(base, 1, { person: 'ada', status: 'cleared', object: `push:origin/main@${SHA}` });
   assert.equal(push.status, 400, 'a yes to deploy cannot be recorded as a yes to push the same commit');
-  const ok = await upsert(base, 1, { person: 'ada', status: 'cleared', object: DIGEST });
+  const ok = await upsert(base, 1, { person: 'ada', status: 'cleared', object: DIGEST, note: 'ada said "yes"' });
   assert.equal(ok.status, 200, ok.text);
   const [b] = (await api(base, 'GET', '/api/cards/1')).body.blockers;
   assert.equal(b.object, DIGEST);
@@ -114,7 +114,7 @@ test('#2246 P5 CONTROLS: an open review blocker still takes no object; an ask of
   assert.equal(review.status, 400, 'only a permission ask names its act while open');
   const seat = await upsert(base, 1, { person: 'gizmo', kind: 'permission', status: 'open', note: 'a seat-to-seat ask' });
   assert.equal(seat.status, 200, seat.text);
-  const cleared = await upsert(base, 1, { person: 'gizmo', status: 'cleared', object: SHA }, 'ada');
+  const cleared = await upsert(base, 1, { person: 'gizmo', status: 'cleared', object: SHA, note: 'gizmo said "yes"' }, 'ada');
   assert.equal(cleared.status, 200, cleared.text);
   const objs = await objectsInGraph(base);
   const c = objs.find((x) => x.where === 'clearing');
@@ -138,7 +138,7 @@ test('#2246 P7 a permission created already cleared with a digest is refused', (
 
 test('#2246 P8 CONTROL: an already-recorded digest yes sent back unchanged still passes', () => withServer(async (base) => {
   assert.equal((await upsert(base, 1, { person: 'ada', kind: 'permission', status: 'open', object: DIGEST })).status, 200);
-  assert.equal((await upsert(base, 1, { person: 'ada', status: 'cleared', object: DIGEST })).status, 200);
+  assert.equal((await upsert(base, 1, { person: 'ada', status: 'cleared', object: DIGEST, note: 'ada said "yes"' })).status, 200);
   const card = (await api(base, 'GET', '/api/cards/1')).body;
   const r = await api(base, 'PATCH', '/api/cards/1', { ifVersion: card.version, by: 'gizmo', title: 'retitled', blockers: card.blockers });
   assert.equal(r.status, 200, r.text);
@@ -153,7 +153,7 @@ test('#2246 P9 an open ask\'s digest cannot change while it is open; a new ask a
   const dropped = await upsert(base, 1, { person: 'gizmo', kind: 'permission', status: 'open', note: 'no digest now' });
   assert.equal(dropped.status, 400, 'dropping the digest is a change too');
   assert.equal((await api(base, 'GET', '/api/cards/1')).body.blockers[0].object, DIGEST, 'the ask still names what was asked');
-  assert.equal((await upsert(base, 1, { person: 'gizmo', status: 'cleared', object: DIGEST }, 'ada')).status, 200);
+  assert.equal((await upsert(base, 1, { person: 'gizmo', status: 'cleared', object: DIGEST, note: 'gizmo said "yes"' }, 'ada')).status, 200);
   const next = await upsert(base, 1, { person: 'gizmo', kind: 'permission', status: 'open', object: other });
   assert.equal(next.status, 200, `CONTROL: a new ask once the old one is answered: ${next.text}`);
 }));

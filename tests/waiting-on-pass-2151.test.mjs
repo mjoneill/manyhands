@@ -135,7 +135,7 @@ test('#2151 S5 a reopen is a new wait: it is stamped again, by the seat that reo
   try {
     await upsert(s, 1, { person: 'ursa', status: 'open', note: 'first wait' }, 'olwen');
     const first = (await get(s, 1)).blockers[0];
-    await upsert(s, 1, { person: 'ursa', status: 'cleared', note: 'resolved by the room' }, 'pirro');
+    await upsert(s, 1, { person: 'ursa', status: 'cleared', note: 'ursa said "resolved by the room"' }, 'pirro');
     const cleared = (await get(s, 1)).blockers[0];
     assert.equal(cleared.status, 'cleared', 'CONTROL: the clear landed');
     await new Promise((r) => setTimeout(r, 15));
@@ -191,7 +191,7 @@ test('#2151 P2 CONTROL: an echo or edit of an open blocker, a clear, and a block
     assert.equal((await upsert(s, 1, { ...stored }, 'bo')).status, 200);
     assert.equal((await upsert(s, 1, { person: 'hu', status: 'open', note: 'edited ask', kind: 'review' }, 'bo')).status, 200);
     assert.equal((await quiet(s, 'c1')).length, 1, 'an echo and an edit of an open blocker do not post again');
-    assert.equal((await upsert(s, 1, { person: 'hu', status: 'cleared', note: 'the room resolved it' }, 'bo')).status, 200);
+    assert.equal((await upsert(s, 1, { person: 'hu', status: 'cleared', note: 'hu said "the room resolved it"' }, 'bo')).status, 200);
     assert.equal((await quiet(s, 'c1')).length, 1, 'a clear does not post');
     assert.equal((await upsert(s, 2, { person: 'bo', status: 'open', note: 'an agent seat' }, 'hu')).status, 200);
     assert.equal((await quiet(s, 'c2')).length, 0, 'a blocker on a seat that is not human does not post');
@@ -203,7 +203,7 @@ test('#2151 P3 a reopen is a new wait, so it asks again', async () => {
   try {
     await upsert(s, 1, { person: 'hu', status: 'open', note: 'first wait' }, 'bo');
     await settle(s, 'c1', 1);
-    await upsert(s, 1, { person: 'hu', status: 'cleared' }, 'bo');
+    await upsert(s, 1, { person: 'hu', status: 'cleared', note: 'hu said "resolved"' }, 'bo');
     await upsert(s, 1, { person: 'hu', status: 'open', note: 'second wait' }, 'bo');
     const got = await settle(s, 'c1', 2);
     assert.equal(got.length, 2);

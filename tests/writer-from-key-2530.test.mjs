@@ -38,7 +38,7 @@ test('#2530 item 1 W1 a blocker cleared by one key is recorded as cleared by tha
   const id = made.body.id;
 
   // cleo's key clears it, while the body says the clearing was ada's, twice
-  const clear = await call('tok-cleo', 'PATCH', `/api/cards/${id}`, { blockers: [{ person: 'ada', kind: 'review', status: 'cleared', object: '1cf677d06f5294e1c75affd4c45ddccd48dafa7a', note: 'looked' }], ifVersion: made.body.version, by: 'ada', author: 'ada' });
+  const clear = await call('tok-cleo', 'PATCH', `/api/cards/${id}`, { blockers: [{ person: 'ada', kind: 'review', status: 'cleared', object: '1cf677d06f5294e1c75affd4c45ddccd48dafa7a', note: 'ada said "looked"' }], ifVersion: made.body.version, by: 'ada', author: 'ada' });
   if (clear.status === 400) {
     assert.match(clear.text, /author/, `a PATCH carrying \`author\` is refused by name, which closes this for cards (${clear.text.slice(0, 200)})`);
     return;
@@ -53,7 +53,7 @@ test('#2530 item 1 W1b CONTROL: the same clearing with only `by` is already reco
   const { call } = await serve(t);
   const made = await call('tok-bo', 'POST', '/api/cards', { title: 'needs a review', description: 'x', by: 'bo', blockers: [{ person: 'ada', kind: 'review', status: 'open', note: 'please look' }] });
   assert.equal(made.status, 201);
-  const clear = await call('tok-cleo', 'PATCH', `/api/cards/${made.body.id}`, { blockers: [{ person: 'ada', kind: 'review', status: 'cleared', object: '1cf677d06f5294e1c75affd4c45ddccd48dafa7a', note: 'looked' }], ifVersion: made.body.version, by: 'ada' });
+  const clear = await call('tok-cleo', 'PATCH', `/api/cards/${made.body.id}`, { blockers: [{ person: 'ada', kind: 'review', status: 'cleared', object: '1cf677d06f5294e1c75affd4c45ddccd48dafa7a', note: 'ada said "looked"' }], ifVersion: made.body.version, by: 'ada' });
   assert.equal(clear.status, 200, clear.text.slice(0, 200));
   const after = (await call('tok-cleo', 'GET', `/api/cards/${made.body.id}`)).body;
   assert.equal(after.blockers[0].recordedBy, 'cleo', 'a typed `by` alone is rewritten to the key, as it was before #2530');

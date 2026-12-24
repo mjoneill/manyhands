@@ -61,7 +61,7 @@ const deploy = (fx, board, ...args) => run(fx, board, '--no-restart', ...args);
 /** Card #7 gets an ask for `digest`, answered yes by the human. */
 async function yesFor(base, digest) {
   for (const status of ['open', 'cleared']) {
-    const r = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', kind: 'permission', status, object: digest }] });
+    const r = await api(base, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', kind: 'permission', status, object: digest, note: 'ada said "yes"' }] });
     assert.equal(r.status, 200, r.text);
   }
 }
@@ -92,7 +92,7 @@ test('#2246 S2 the yes for this sha deploys once and is settled; the same yes ag
     const fx = fixtureClone();
     const digest = `deploy:prod@${fx.sha}`;
     assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', kind: 'permission', status: 'open', object: digest }] })).status, 200);
-    assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: digest }] })).status, 200);
+    assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: digest, note: 'ada said "yes"' }] })).status, 200);
     const r = deploy(fx, s.baseUrl, '--yes', '7', '--as', 'zed');
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(served(fx), fx.sha);
@@ -162,7 +162,7 @@ test('#2246 S5 export of the served sha is a free refresh; export of any other H
     // the yes for the NEW head lets export serve it, and is used once
     const ask = await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'open', object: `deploy:prod@${sha2}` }] });
     assert.equal(ask.status, 200, ask.text);
-    assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: `deploy:prod@${sha2}` }] })).status, 200);
+    assert.equal((await api(s.baseUrl, 'PATCH', '/api/cards/7', { by: 'gizmo', blockersUpsert: [{ person: 'ada', status: 'cleared', object: `deploy:prod@${sha2}`, note: 'ada said "yes"' }] })).status, 200);
     const ok = run(fx, s.baseUrl, 'export', '--yes', '7', '--as', 'zed');
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
     assert.equal(served(fx), sha2);

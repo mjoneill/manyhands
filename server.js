@@ -11294,7 +11294,158 @@ function blockerMatch(list, b) {
  * already carry gets `recordedBy` (the write's `by`) and `recordedAt` (now). Sending the same
  * clearing back keeps the first record, so a read-modify-write cycle changes nothing.
  */
-function finishBlockerRecords(data, blockers, prev, by) {
+// #2596 — A CHECK THAT NAMES A PERSON IS NOT SOMEONE ELSE'S YES TO GIVE.
+//
+// A witness or decision check on a person (for example, a deploy yes only one person can give) can be cleared by
+// that person directly. When someone else records the clearing, the write has to say where the
+// person's words are: a link to a post or decision of theirs or a quote of them in the note. If
+// there are no words, the check can be withdrawn with a reason instead — no `object`, so the Done
+// gate does not count it as a passed check.
+const BLOCKER_NOTE_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const BLOCKER_NOTE_POST_REF = /\bpost\s*[:#]?\s*([0-9a-f]{8,40})(?![0-9a-f-])/gi;
+const BLOCKER_NOTE_DECISION_REF = /\bdecision\s*[:#]?\s*([0-9a-f]{8,40})(?![0-9a-f-])/gi;
+const BLOCKER_NOTE_QUOTE = /["“]([^"”]{2,})["”]/;
+const BLOCKER_NOTE_WITHDRAWN = /^\s*withdrawn\b/i;
+
+function decisionAliases(d) {
+  const raw = [d?.id, d?.identifier, d?.['@id']].filter((x) => typeof x === 'string' && x);
+  const out = new Set();
+  for (const x of raw) {
+    out.add(x.toLowerCase());
+    const tail = x.split('/').pop();
+    if (tail) out.add(tail.toLowerCase());
+  }
+  return [...out];
+}
+
+function personKeyOf(v, roster) {
+  return typeof v === 'string' && v ? canonicalKey(v, roster) : null;
+}
+
+function personKeyOfIri(v) {
+  const s = typeof v === 'string' ? v : '';
+  return s.startsWith('https://scrumboard.local/person/') ? s.slice('https://scrumboard.local/person/'.length) : s;
+}
+
+/** The post/decision references a person-clear note carries, for the graph lookup before the write. */
+function citedRefsFromBlockers(entries, by, prev = []) {
+  const roster = currentRoster() || {};
+  const byKey = personKeyOf(by, roster);
+  const uuids = new Set(); const posts = new Set(); const decisions = new Set();
+  for (const b of Array.isArray(entries) ? entries : []) {
+    if (!b || typeof b !== 'object' || b.status !== 'cleared' || typeof b.person !== 'string' || !b.person) continue;
+    if (Array.isArray(prev) && prev.some((x) => x && typeof x === 'object' && x.person === b.person && x.status === 'cleared' && x.note === b.note)) continue;
+    const personKey = personKeyOf(b.person, roster);
+    if (byKey && personKey === byKey) continue;   // the named person clearing their own check needs no words
+    const note = typeof b.note === 'string' ? b.note : '';
+    for (const m of note.matchAll(BLOCKER_NOTE_UUID)) uuids.add(m[0].toLowerCase());
+    for (const m of note.matchAll(BLOCKER_NOTE_POST_REF)) posts.add(m[1].toLowerCase());
+    for (const m of note.matchAll(BLOCKER_NOTE_DECISION_REF)) decisions.add(m[1].toLowerCase());
+  }
+  return { uuids, posts, decisions };
+}
+
+/**
+ * #2596 — read the authors of cited posts and decisions OUTSIDE the write lock, from the graph when the
+ * conversations unit is on (the document has no live posts then). Throws {unavailable} if the graph cannot be
+ * read, so the route answers 503 and never silently reads a citation as "no words".
+ */
+async function prefetchCitedWords(entries, by, prev = []) {
+  const refs = citedRefsFromBlockers(entries, by, prev);
+  if (!refs.uuids.size && !refs.posts.size && !refs.decisions.size) return null;
+  const out = { postAuthors: new Map(), decisionAuthors: [], fromGraph: false };
+  if (!POSTS_READER) return out;   // conversations unit off: hasPersonWords reads the document instead
+  const ask = async (sparql) => {
+    const r = await POSTS_READER.query(sparql);
+    if (!r.ok) {
+      const e = new Error(`the graph could not be read: ${r.reason || 'unreadable'}`);
+      e.unavailable = r.reason || 'unreadable';
+      throw e;
+    }
+    return r.rows || [];
+  };
+  const val = (x) => (x && typeof x === 'object' && 'value' in x ? x.value : x);
+  const POST_TYPES = '(?t = <https://schema.org/Comment> || ?t = <https://scrumboard.local/ns#RedactedPost>)';
+  out.fromGraph = true;
+  if (refs.uuids.size) {
+    const postVals = [...refs.uuids].map((id) => `<https://scrumboard.local/entity/${id}>`).join(' ');
+    const decVals = [...refs.uuids].map((id) => `"${id}"`).join(' ');
+    const rows = await ask(`SELECT ?kind ?id ?by WHERE {
+      { VALUES ?p { ${postVals} } ?p <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?t ; <https://schema.org/author> ?by .
+        FILTER(${POST_TYPES}) BIND("post" AS ?kind) BIND(STR(?p) AS ?id) }
+      UNION
+      { ?d <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scrumboard.local/ns#Decision> ;
+           <https://schema.org/identifier> ?did ; <https://scrumboard.local/ns#decidedBy> ?by .
+        VALUES ?did { ${decVals} } BIND("decision" AS ?kind) BIND(STR(?did) AS ?id) }
+    }`);
+    for (const r of rows) {
+      const kind = String(val(r.kind)); const id = String(val(r.id)); const by = personKeyOfIri(val(r.by));
+      if (kind === 'post') out.postAuthors.set(id.split('/').pop().toLowerCase(), by);
+      else if (kind === 'decision') out.decisionAuthors.push({ id: id.toLowerCase(), by });
+    }
+  }
+  for (const tok of refs.posts) {
+    const rows = await ask(`SELECT ?p ?a WHERE { ?p <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?t ; <https://schema.org/author> ?a . FILTER(${POST_TYPES}) FILTER(STRSTARTS(STR(?p), "https://scrumboard.local/entity/${tok}")) }`);
+    for (const r of rows) out.postAuthors.set(String(val(r.p)).split('/').pop().toLowerCase(), personKeyOfIri(val(r.a)));
+  }
+  for (const tok of refs.decisions) {
+    const rows = await ask(`SELECT ?id ?by WHERE { ?d <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://scrumboard.local/ns#Decision> ; <https://schema.org/identifier> ?id ; <https://scrumboard.local/ns#decidedBy> ?by . FILTER(STRSTARTS(STR(?id), "${tok}")) }`);
+    for (const r of rows) out.decisionAuthors.push({ id: String(val(r.id)).toLowerCase(), by: personKeyOfIri(val(r.by)) });
+  }
+  return out;
+}
+
+function hasPersonWords(data, note, person, roster, cited = null) {
+  if (typeof note !== 'string' || !note.trim()) return false;
+  const want = personKeyOf(person, roster);
+  if (!want) return false;
+  const authorKey = (v) => personKeyOf(v, roster) === want;
+  const convs = Array.isArray(data?.conversations) ? data.conversations : [];
+  const decs = Array.isArray(data?.decisions) ? data.decisions : [];
+  const convMatches = (test) => convs.some((c) => c && authorKey(c.author) && test(String(c.id || '').toLowerCase()));
+  const decMatches = (test) => decs.some((d) => d && authorKey(d.decidedBy ?? d['scrum:decidedBy']) && decisionAliases(d).some(test));
+  const postInCited = (test) => cited && [...cited.postAuthors.entries()].some(([id, byKey]) => test(id) && authorKey(byKey));
+  const decisionInCited = (test) => cited && cited.decisionAuthors.some((d) => test(d.id) && authorKey(d.by));
+  for (const m of note.matchAll(BLOCKER_NOTE_UUID)) {
+    const t = m[0].toLowerCase();
+    if (convMatches((id) => id === t) || decMatches((id) => id === t) || postInCited((id) => id === t) || decisionInCited((id) => id === t)) return true;
+  }
+  for (const m of note.matchAll(BLOCKER_NOTE_POST_REF)) {
+    const t = m[1].toLowerCase();
+    if (convMatches((id) => id.startsWith(t)) || postInCited((id) => id.startsWith(t))) return true;
+  }
+  for (const m of note.matchAll(BLOCKER_NOTE_DECISION_REF)) {
+    const t = m[1].toLowerCase();
+    if (decMatches((id) => id.startsWith(t)) || decisionInCited((id) => id.startsWith(t))) return true;
+  }
+  return BLOCKER_NOTE_QUOTE.test(note);
+}
+
+function checkPersonClear(data, b, before, by, cited = null) {
+  if (!b || typeof b !== 'object' || b.status !== 'cleared') return null;
+  if (!(typeof b.person === 'string' && b.person)) return null;
+  if (before && before.status === 'cleared') return null;
+  const roster = currentRoster(data) || {};
+  const named = personKeyOf(b.person, roster);
+  const writer = personKeyOf(by, roster);
+  if (named && writer && named === writer) return null;
+  const note = typeof b.note === 'string' ? b.note : '';
+  if (BLOCKER_NOTE_WITHDRAWN.test(note)) {
+    if (b.object !== undefined) {
+      return `a withdrawn check is not passed, so it takes no \`object\`: leave \`object\` out so the Done gate does not count it.`
+        + ` (This check names ${b.person} and was cleared by ${by || 'someone else'}.)`;
+    }
+    const reason = note.replace(BLOCKER_NOTE_WITHDRAWN, '').replace(/^[\s:;,.—–-]+/, '').trim();
+    if (reason.length >= 2) return null;
+    return 'a withdrawal needs a reason: write `withdrawn: <why>` in the blocker\'s note.';
+  }
+  if (hasPersonWords(data, note, b.person, roster, cited)) return null;
+  return `clearing a check that names ${b.person} needs ${b.person}'s own words: put a link to their post or decision `
+    + `(its id) or a quote of their words in the blocker's note, or clear it as withdrawn with no \`object\` and `
+    + `\`withdrawn: <reason>\` in the note. ${b.person} can always clear their own check.`;
+}
+
+function finishBlockerRecords(data, blockers, prev, by, cited = null) {
   if (!Array.isArray(blockers)) return null;
   const now = new Date().toISOString();
   for (const b of blockers) {
@@ -11310,6 +11461,9 @@ function finishBlockerRecords(data, blockers, prev, by) {
       b.object = data.cards[idx].id;
     }
     const before = blockerMatch(prev, b).entry;   // #2270
+    // #2596 — a person-named check cleared by someone else needs that person's words, or a withdrawal.
+    const personClearError = checkPersonClear(data, b, before, by, cited);
+    if (personClearError) return personClearError;
     // #2112 (PO, c060bf4a) — the seat an anyoneBut excludes cannot clear it AT ALL, the moot clear
     // included: "it went moot" is also a judgment about her own work. Tested on the TRANSITION to
     // cleared, so her read-modify-write of an array someone else already cleared is an echo and passes.
@@ -12978,6 +13132,19 @@ async function handleCreateCard(req, res) {
         && !(typeof body.requestId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(body.requestId))) {
       return sendJSON(res, 400, { error: 'requestId must be 8–64 characters of [A-Za-z0-9-] (a client-generated UUID)' });
     }
+    // #2596 — read the authors of any post/decision a person-check clearing cites, before the write lock.
+    let citedWords = null;
+    if (Array.isArray(body.blockers) && body.blockers.length) {
+      const creator = (typeof body.createdBy === 'string' && body.createdBy)
+        || (typeof body.by === 'string' && body.by) || null;
+      try { citedWords = await prefetchCitedWords(body.blockers, creator, []); }
+      catch (e) {
+        if (e.unavailable) {
+          return sendJSON(res, 503, { error: `the graph could not be read while checking the words cited for a person's check: ${e.unavailable}. Try again. Nothing was written.`, code: 'GRAPH_UNAVAILABLE' });
+        }
+        throw e;
+      }
+    }
     let replayed = null;
     let createErr = null;
     let createHeld = null;   // #2112 — the Done guard, answered 409 like the PATCH
@@ -13040,7 +13207,7 @@ async function handleCreateCard(req, res) {
       if (Array.isArray(card.blockers)) {
         // The writer of a create is its `createdBy`, the field card_create sends.
         const be = finishBlockerRecords(data, card.blockers, [],
-          typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : null);
+          typeof body.createdBy === 'string' && body.createdBy ? body.createdBy : null, citedWords);
         if (be) { createErr = be; return null; }
         const roster = currentRoster(data);
         createAsks = humanWaitsOpened(card.blockers, [], roster).map((b) => waitAskPost(card, b, roster));
@@ -13270,6 +13437,25 @@ async function handleUpdateCard(req, res, idOrShortId) {
         if (i >= 0) projectionPosts = (await targetedPosts(d.conversations, { attachedTo: d.cards[i].id }))?.posts ?? null;
       } catch (e) { if (postsUnavailable(res, e)) return; throw e; }
     }
+    // #2596 — read the authors of any post/decision a person-check clearing cites, before the write lock.
+    let citedWords = null;
+    {
+      const entries = [
+        ...(Array.isArray(patch.blockers) ? patch.blockers : []),
+        ...(Array.isArray(patch.blockersUpsert) ? patch.blockersUpsert : []),
+      ];
+      if (entries.length) {
+        try {
+          citedWords = await prefetchCitedWords(entries, typeof patch.by === 'string' ? patch.by : null,
+            Array.isArray(_existing?.blockers) ? _existing.blockers : []);
+        } catch (e) {
+          if (e.unavailable) {
+            return sendJSON(res, 503, { error: `the graph could not be read while checking the words cited for a person's check: ${e.unavailable}. Try again. Nothing was written.`, code: 'GRAPH_UNAVAILABLE' });
+          }
+          throw e;
+        }
+      }
+    }
     const updated = await withWriteLock(async () => {
       shifted = [];
       if (editOpId) { const st = cardWriteContext.getStore(); if (st) st.opId = editOpId; }   // #1598 K5
@@ -13459,7 +13645,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
       if (patch.blockers !== undefined || patch.blockersUpsert !== undefined) {
         // #2530 item 1 — `patch.by` is the key's seat when keys are required (set where the body is parsed).
         const blockerError = finishBlockerRecords(data, card.blockers, prevBlockers,
-          typeof patch.by === 'string' && patch.by ? patch.by : null);
+          typeof patch.by === 'string' && patch.by ? patch.by : null, citedWords);
         if (blockerError) return { blockerError };
         const roster = currentRoster(data);
         waitAsks = humanWaitsOpened(card.blockers, prevBlockers, roster).map((b) => waitAskPost(card, b, roster));

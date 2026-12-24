@@ -51,10 +51,13 @@ function buildersOf(card) {
 
 function hasRecordedDemonstration(card, ctx) {
   const builders = buildersOf(card);
+  // #2596 — a check withdrawn with a reason was not passed, even if an old record carries an object.
+  const isWithdrawnNote = (b) => typeof b?.note === 'string' && /^\s*withdrawn\b/i.test(b.note);
   const cleared = (Array.isArray(card?.blockers) ? card.blockers : [])
     .filter((b) => b && typeof b === 'object'
       && (b.kind === 'review' || b.kind === 'witness')
       && b.status === 'cleared'
+      && !isWithdrawnNote(b)
       && b.object !== undefined && b.object !== null
       && typeof b.recordedBy === 'string' && b.recordedBy);
   return cleared.some((b) => {
