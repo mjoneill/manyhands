@@ -615,6 +615,13 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
             // a re-run asked for is a fresh attempt at a job whose every attempt FAILED (.r1, .r2 … as for a link); one that ever
             // completed or partly completed is never re-run
             for (let n = 1; rerun && r?.skipped === 'known: failed' && n <= MAX_RERUNS; n += 1) r = await runOnce(`.r${n}`);
+            // no re-run asked: a FAILED first attempt may since have been saved by a re-run. Read the re-runs' saved state, start
+            // nothing, so the reply says what is true (review 7b771cb4)
+            for (let n = 1; !rerun && r?.skipped === 'known: failed' && n <= MAX_RERUNS; n += 1) {
+              const k = await extractor.state({ jobId: `${r.jobId}.r${n}` });
+              if (k?.outcome === 'complete' || k?.outcome === 'partial') r = { ...r, jobId: `${r.jobId}.r${n}`, runId: k.runId ?? null, skipped: `known: ${k.outcome}` };
+              else if (!k?.outcome) break;
+            }
           } catch (e) {
             const reason = `${label} could not be read: ${e?.message ?? e}`;
             failed.push({ url: label, jobId: null, reason });

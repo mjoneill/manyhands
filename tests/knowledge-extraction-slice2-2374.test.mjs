@@ -1187,3 +1187,19 @@ test('R3b a text file listed past the page limit is never downloaded (the size c
     assert.ok(posted.some((b) => /too big/i.test(b)), JSON.stringify(posted));
   } finally { await ctx.srv.stop(); }
 });
+
+test('R8 after a re-run saved the file, a plain /extract on it says it was already read, never that nothing was saved', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx; const f = md(); const again = async (id, body) => { board.files.set(id, Buffer.from(f.bytes)); await post(srv.baseUrl, 'owner', body, [{ ...f.meta, id }]); return ctx.makeIntake().tick(); };
+    await again('a1.md', '/extract --graph');
+    for (const s of ctx.extractor.states.values()) s.outcome = 'failed';
+    await again('a2.md', '/extract re-run --graph');
+    const n = posted.length;
+    await again('a3.md', '/extract --graph');
+    const said = posted.slice(n).join('\n');
+    assert.ok(!/nothing was saved/i.test(said), said);
+    assert.match(said, /already read this file/i);
+    assert.equal(ctx.extractor.shared.runs, 2);
+  } finally { await ctx.srv.stop(); }
+});
