@@ -16,8 +16,8 @@
 import { unreadLine } from './knowledge-unread-images.mjs';
 import { withheldReason } from './knowledge-extraction-withheld.mjs';
 import { conceptIri } from './knowledge-extraction.mjs';
-import { DEFAULT_TEACHING_AUDIENCE, VALID_FORMS, VISUAL_ITEMS_TEXT, teachingAudienceText } from './extract-command.mjs';
-import { provenanceLabel } from './extraction-card.mjs';
+import { DEFAULT_TEACHING_AUDIENCE, EXTRACT_COMMAND, VALID_FORMS, VISUAL_ITEMS_TEXT, teachingAudienceText } from './extract-command.mjs';
+import { provenanceLabel, readingPath } from './extraction-card.mjs';
 
 const SHOWN = 5;
 const RS = 'https://scrumboard.local/ns#';
@@ -134,7 +134,6 @@ function linkLines(links, runId = null) {
  * plain text: the commons renders bold, italic, lists and #NNN card links and nothing else (core/render.mjs), and nothing in
  * the code knows the board's public address, so there is no form of this that would be a link there today.
  */
-const readingPath = (runId) => `/reading.html?run=${encodeURIComponent(String(runId).split('/').pop())}`;
 /** The command that links one run by hand. The threshold is named when the linker got far enough to read it. */
 const byHand = (runId, minScore) => `scripts/link-run.mjs --run ${runId}${typeof minScore === 'number' ? ` --min-score ${minScore}` : ''}`;
 
@@ -239,9 +238,9 @@ export function finishBody({ url, result, links = null, chars = null, card = nul
 /** `retryHow` says how a retry happens when it is not the tick (a file is resumed only by running it again, #1854). */
 export function failBody({ url, reason, retry = false, retryHow = null }) {
   // #2292 — an honest "I can't get this" is not a failure, and sharing it again cannot help: say so, in the owner's own
-  // phrasing (12-07), and name the one route that exists today. #2296 rewrites the last sentence when attachments land.
+  // phrasing (12-07), and name the route that works: since #2296, /extract reads an attached file.
   const withheld = retry ? null : withheldReason(reason);
-  if (withheld) return `🚫 ${url}\nI'm sorry, I can't get this resource with my tools (${withheld}). Sharing it again won't help. If you have the file, the owner can run it through extract-file.\n(detail: ${String(reason).trim()}) (#1862, #2292)`;
+  if (withheld) return `🚫 ${url}\nI'm sorry, I can't get this resource with my tools (${withheld}). Sharing it again won't help. If you have the file, attach it to a new post that starts with ${EXTRACT_COMMAND} and I'll read it.\n(detail: ${String(reason).trim()}) (#1862, #2292)`;
   const pending = `still pending: ${retryHow || 'the next tick resumes it from its checkpoint'}.`;
   return `❌ extraction failed: ${url}\n${reason}\n${retry ? pending : 'not retried until someone shares it again.'} (#1862)`;
 }

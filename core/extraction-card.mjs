@@ -12,6 +12,8 @@ const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 export const cardRequestIdFor = (url) => `job-${sha256(url)}`.slice(0, 64);
 export const RESEARCH_CARD_COLUMN = 'planned';
 export const RESEARCH_CARD_TYPE = 'task';
+/** The board page that shows what a run saved. */
+export const readingPath = (runId) => `/reading.html?run=${encodeURIComponent(String(runId).split('/').pop())}`;
 
 /** A human-readable provenance line; a reaction names the reaction and its post, never an invented typed command. */
 export function provenanceLabel(provenance) {
@@ -27,13 +29,18 @@ export function provenanceLabel(provenance) {
 }
 
 /** The card payload. Same requestId, different mode text is fine: the API replays the first card and keeps its number. */
-export function researchCardPayload({ url, runId, mode, command, provenance, actor = 'extractor', requestId, teachingAudience = DEFAULT_TEACHING_AUDIENCE }) {
+export function researchCardPayload({ url, runId, mode, command, provenance, actor = 'extractor', requestId, teachingAudience = DEFAULT_TEACHING_AUDIENCE, file = null }) {
   const visual = mode === 'visual';
   const who = teachingAudienceText(teachingAudience);
+  // #2296 — an attached file has no link to open: `url` is its label (kind, attachment id, post), and the card says what
+  // the file's bytes are and where the saved text is read
+  const source = file?.urn
+    ? [`Source: ${url}`, `File contents: ${file.urn}`, `Saved text: ${readingPath(runId)}`]
+    : [`Source link: ${url}`];
   const lines = [
     `Please prepare concept-first teaching for ${who} from this source: ${url}`,
     '',
-    `Source link: ${url}`,
+    ...source,
     `Successful run ID: ${runId}`,
     `Mode: ${mode}${visual ? ` — teach plus ${VISUAL_ITEMS_TEXT}` : ' — teach'}`,
     ...(visual ? [`Requested visuals: ${VISUAL_ITEMS_TEXT}.`] : []),

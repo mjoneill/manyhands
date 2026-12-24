@@ -170,7 +170,8 @@ test('#2292 S1 a withheld share is answered in plain words, in the owner\'s own 
   await ann({ kind: 'fail', url: 'https://www.researchgate.net/publication/1', reason: 'fetch: fetch: 403', retry: false });
   await ann({ kind: 'fail', url: 'https://kaggle.com/whitepaper-agents', reason: 'too short to read: 15 characters of text, fewer than the 700 a page needs (often page chrome, or a page that renders by script). ', retry: false });
   assert.equal(posted.length, 2);
-  assert.match(posted[0], /I'm sorry, I can't get this resource with my tools \(the site refused my request \(HTTP 403\)\)\. Sharing it again won't help\. If you have the file, the owner can run it through extract-file\./);
+  assert.match(posted[0], /I'm sorry, I can't get this resource with my tools \(the site refused my request \(HTTP 403\)\)\. Sharing it again won't help\. If you have the file, attach it to a new post that starts with \/extract and I'll read it\./);
+  assert.ok(!/extract-file/.test(posted[0]), 'the by-hand route is no longer the advice');
   assert.ok(posted[0].includes('https://www.researchgate.net/publication/1'), 'the post names the link');
   assert.match(posted[1], /I'm sorry, I can't get this resource with my tools \(the page has almost no readable text/);
   for (const p of posted) assert.doesNotMatch(p, /not retried until someone shares it again|extraction failed/, `no failure framing, no re-share advice: ${p}`);

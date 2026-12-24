@@ -990,11 +990,16 @@ test('F3 a teach-mode /extract on a file makes one Planned research card for tha
   try {
     const { srv, posted, board, state } = ctx;
     const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
-    await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
+    const p = await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
     const t = await ctx.makeIntake().tick();
     assert.equal(ctx.extractor.shared.runs, 1);
     const cards = await allCards(srv.baseUrl);
     assert.equal(cards.length, 1, 'one card');
+    const label = `Markdown file \`a1.md\`, attached to post ${p.id}`;
+    assert.ok(cards[0].title.includes(label), `the title says which file: ${cards[0].title}`);
+    assert.ok(cards[0].description.includes(`Source: ${label}`), cards[0].description);
+    assert.ok(!/Source link/.test(cards[0].description), 'a file has no link to give');
+    assert.ok(cards[0].description.includes(`Saved text: /reading.html?run=`), cards[0].description);
     const card = cards[0];
     assert.equal(card.column, 'planned');
     assert.equal(card.createRequestId, cardRequestIdFor(fileUrn()), 'keyed on the file\'s bytes, not on the attachment id');
@@ -1004,6 +1009,7 @@ test('F3 a teach-mode /extract on a file makes one Planned research card for tha
     assert.match(posted[0], /^🧪 extraction started/);
     assert.match(posted[1], /^✅ extraction finished/);
     assert.ok(posted[1].includes(`research card: #${card.shortId}`), posted[1]);
+    assert.ok(posted[1].includes(label), `the result says which file: ${posted[1]}`);
     for (const b of [...posted, card.title, card.description]) assert.ok(!b.includes('call notes') && !b.includes('private'), `no file name: ${b}`);
     assert.ok(!posted.some((b) => /haven't made the card/i.test(b)), 'the old "not yet" reply is gone');
     assert.equal(state().pendingCards ?? undefined, undefined, 'no pending card work remains');
@@ -1019,7 +1025,7 @@ test('F3b the same file attached again under another id: no second run, the same
     await ctx.makeIntake().tick();
     const first = (await allCards(srv.baseUrl))[0];
     board.files.set('a2.md', Buffer.from(f.bytes));
-    await post(srv.baseUrl, 'owner', '/extract', [{ ...f.meta, id: 'a2.md' }]);
+    const p2 = await post(srv.baseUrl, 'owner', '/extract', [{ ...f.meta, id: 'a2.md' }]);
     const before = posted.length;
     await ctx.makeIntake().tick();
     assert.equal(ctx.extractor.shared.runs, 1, 'still one run');
@@ -1029,6 +1035,31 @@ test('F3b the same file attached again under another id: no second run, the same
     assert.equal(again.length, 1, `one reply: ${JSON.stringify(again)}`);
     assert.ok(again[0].includes(`research card: #${first.shortId}`) && /existing card reused/.test(again[0]), again[0]);
     assert.match(again[0], /reused the successful run .*no new fetch or extraction/, 'says the file was not read again');
+    assert.ok(again[0].includes(`\`a2.md\`, attached to post ${p2.id}`), `names the attachment just posted: ${again[0]}`);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F3f two different files in one post: two cards, each named for its own attachment, each result naming the right one', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    const a = md('a1.md'); const b = md('b2.txt', 'other.txt', 'A different file about release notes and their audience.\n');
+    board.files.set('a1.md', Buffer.from(a.bytes)); board.files.set('b2.txt', Buffer.from(b.bytes));
+    const p = await post(srv.baseUrl, 'owner', '/extract', [a.meta, { ...b.meta, mime: 'text/plain' }]);
+    await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 2);
+    const cards = await allCards(srv.baseUrl);
+    assert.equal(cards.length, 2, 'two cards');
+    const byId = (id) => cards.find((c) => c.title.includes(`\`${id}\``));
+    const ca = byId('a1.md'); const cb = byId('b2.txt');
+    assert.ok(ca && cb && ca.id !== cb.id, cards.map((c) => c.title).join(' | '));
+    assert.ok(ca.title.includes(`Markdown file \`a1.md\`, attached to post ${p.id}`) && cb.title.includes(`text file \`b2.txt\`, attached to post ${p.id}`));
+    assert.ok(ca.description.includes(fileUrn(a.bytes)) && cb.description.includes(fileUrn(b.bytes)));
+    const results = posted.filter((x) => /extraction finished/.test(x));
+    assert.equal(results.length, 2, JSON.stringify(posted));
+    const ra = results.find((x) => x.includes('`a1.md`')); const rb = results.find((x) => x.includes('`b2.txt`'));
+    assert.ok(ra.includes(`research card: #${ca.shortId}`), ra);
+    assert.ok(rb.includes(`research card: #${cb.shortId}`), rb);
   } finally { await ctx.srv.stop(); }
 });
 

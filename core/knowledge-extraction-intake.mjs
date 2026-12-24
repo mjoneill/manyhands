@@ -55,6 +55,8 @@ export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** A text file, and any file's converted text, is held to the limit a fetched page has (review: 20 MB of text is ~1,700 paid calls). */
 export const MAX_TEXT_BYTES = DEFAULT_MAX_BYTES;
 const TEXT_KINDS = new Set(['.md', '.txt']);
+/** #2296 — how a reply and a card name an attached file: its kind, never the poster's file name. */
+const KIND_NAMES = { '.md': 'Markdown file', '.txt': 'text file', '.pdf': 'PDF', '.docx': 'Word file' };
 const FILE_RETRY_HOW = 'put a 📚 on the post to try again: it resumes from the checkpoint';
 const ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;   // a plain file name, as the board issues them: never a path
 /** The attachments a file job can read: a plain id whose extension is one of FILE_KINDS. */
@@ -336,7 +338,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
    */
   async function postResearchCard(entry) {
     const requestId = entry.cardRequestId ?? cardRequestIdFor(entry.url);
-    const payload = researchCardPayload({ url: entry.url, runId: entry.runId, mode: entry.mode, command: entry.command, provenance: entry.provenance, actor, requestId, teachingAudience: TEACHING_AUDIENCE });
+    const payload = researchCardPayload({ url: entry.url, runId: entry.runId, mode: entry.mode, command: entry.command, provenance: entry.provenance, actor, requestId, teachingAudience: TEACHING_AUDIENCE, ...(entry.file ? { file: entry.file } : {}) });
     try {
       const res = await fetchImpl(`${base}/api/cards`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers() }, body: JSON.stringify(payload) });
       let data = null; try { data = await res.json(); } catch { data = null; }
@@ -650,8 +652,11 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
               result = { ...v, runId: r.runId, outcome: ok ? r.outcome : r.skipped.slice('known: '.length),
                 published: Array.isArray(v.published) ? v.published : [], rejected: Array.isArray(v.rejected) ? v.rejected : [] };
             }
-            const work = { ...makeCardWork({ baseId: r.jobId.replace(/\.r\d+$/, ''), url: urn, runId: r.runId, outcome: result.outcome, result, ask, reused: !ok }),
-              ...(held?.links ? { links: held.links } : {}) };
+            // the card is KEYED on the bytes (the same file under another id replays it) and NAMED for this attachment, so the
+            // result, a refusal and a later retry all say which file they are about (review 4da89ee2)
+            const named = `${KIND_NAMES[path.extname(id).toLowerCase()] ?? 'file'} \`${id}\`, attached to post ${post.id}`;
+            const work = { ...makeCardWork({ baseId: r.jobId.replace(/\.r\d+$/, ''), url: named, runId: r.runId, outcome: result.outcome, result, ask, reused: !ok }),
+              cardRequestId: cardRequestIdFor(urn), file: { urn }, ...(held?.links ? { links: held.links } : {}) };
             held = null;
             pendingCards = [...pendingCards, work];
             saveState();
