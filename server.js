@@ -13135,8 +13135,7 @@ async function handleCreateCard(req, res) {
     // #2596 — read the authors of any post/decision a person-check clearing cites, before the write lock.
     let citedWords = null;
     if (Array.isArray(body.blockers) && body.blockers.length) {
-      const creator = (typeof body.createdBy === 'string' && body.createdBy)
-        || (typeof body.by === 'string' && body.by) || null;
+      const creator = (typeof body.createdBy === 'string' && body.createdBy) || (typeof body.by === 'string' && body.by) || null;
       try { citedWords = await prefetchCitedWords(body.blockers, creator, []); }
       catch (e) {
         if (e.unavailable) {
