@@ -22,7 +22,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,7 +48,7 @@ function nextPort() {
 }
 
 /** Boot mcp-server with a given env, ask tools/list, kill it, return the names. */
-async function toolNamesWithEnv(extraEnv, configContents = undefined, attempt = 0) {
+async function toolNamesWithEnv(extraEnv, configContents = undefined, attempt = 0, opts = {}) {
   const port = nextPort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flag-'));
   // #1785 — the switch is graph state the adapter reads from REST's /api/tending-config, no longer a file. With no
@@ -72,8 +74,11 @@ async function toolNamesWithEnv(extraEnv, configContents = undefined, attempt = 
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let request = 'boot';   // #1463 — which request a failed attempt died on (initialize / notifications/initialized / tools/list)
   try {
     await waitForListening(child);
+    request = 'initialize';
+    if (opts.onListening) await opts.onListening(child, port, attempt);   // test hook: simulate a first-fetch collision
     const base = `http://127.0.0.1:${port}/mcp`;
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
     const init = await fetch(base, {
@@ -85,20 +90,30 @@ async function toolNamesWithEnv(extraEnv, configContents = undefined, attempt = 
       }),
     });
     const sid = init.headers.get('mcp-session-id');
+    request = 'notifications/initialized';
     await fetch(base, { method: 'POST', headers: { ...headers, 'mcp-session-id': sid },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) });
+    request = 'tools/list';
     const res = await fetch(base, { method: 'POST', headers: { ...headers, 'mcp-session-id': sid },
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) });
     const text = await res.text();
     const payload = text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).pop() ?? text;
     return JSON.parse(payload).result.tools.map((t) => t.name);
   } catch (e) {
-    child.kill('SIGKILL');
-    // A port collision presents as an immediate non-zero exit. Retry on a
-    // fresh port rather than reporting it as a feature result.
-    if (attempt < 4 && /server exited early/.test(String(e?.message))) {
-      return toolNamesWithEnv(extraEnv, configContents, attempt + 1);
+    // #1463 — read the child's state BEFORE killing it: an exited child is a different story from a connection
+    // problem on a still-live server. The retry line below is the evidence the next CI failure leaves behind.
+    const exitCode = child.exitCode; const signalCode = child.signalCode;
+    // A port collision can also present as waitForListening succeeding and the FIRST fetch dying
+    // (`TypeError: fetch failed`, ECONNREFUSED, ECONNRESET, socket hang up), not only as an immediate exit.
+    // Retry both shapes on a fresh port rather than reporting either as a feature result.
+    const why = `${e?.message ?? e} ${e?.cause?.code ?? ''} ${e?.cause?.message ?? ''}`;
+    const retry = attempt < 4 && /server exited early|fetch failed|ECONNREFUSED|ECONNRESET|socket hang up/i.test(why);
+    if (retry) {
+      console.error(`#1463 retry ${attempt + 1} on port ${port} during ${request}: ${e?.message ?? e}`
+        + `${e?.cause?.code ? ` (${e.cause.code})` : ''}; child exitCode=${exitCode} signalCode=${signalCode}`);
     }
+    child.kill('SIGKILL');
+    if (retry) return toolNamesWithEnv(extraEnv, configContents, attempt + 1, opts);
     throw e;
   } finally {
     child.kill('SIGKILL');
@@ -139,4 +154,31 @@ test('✅ F3 POSITIVE CONTROL — enabled:true makes the surface present', async
   const names = await toolNamesWithEnv({}, '{"enabled":true}');
   assert.equal(names.includes('whisper_claim'), true);
   assert.equal(names.includes('whisper_pool'), true);
+});
+
+
+test('#1463 F3 — a first-fetch port collision retries on a fresh port, not a feature failure', async () => {
+  let reset = null; let hit = false; const logged = [];
+  const say = console.error;
+  console.error = (...args) => { logged.push(args.join(' ')); };
+  try {
+    const names = await toolNamesWithEnv({}, undefined, 0, {
+      onListening: async (child, port, attempt) => {
+        if (attempt !== 0 || hit) return;
+        hit = true;
+        child.kill('SIGKILL');
+        await once(child, 'exit');
+        reset = net.createServer((socket) => socket.destroy());   // listens, then resets the first fetch
+        await new Promise((resolve, reject) => { reset.once('error', reject); reset.listen(port, '127.0.0.1', resolve); });
+      },
+    });
+    assert.equal(hit, true, 'the collision hook ran on the first attempt');
+    assert.ok(logged.some((l) => /^#1463 retry 1 on port \d+ during initialize:/.test(l)), `a retry line says why: ${JSON.stringify(logged)}`);
+    assert.ok(logged.some((l) => /exitCode=\d+|exitCode=null/.test(l) && /signalCode=/.test(l)), 'the retry line names the child state');
+    assert.equal(names.includes('board_status'), true, 'the retry reached a live server');
+    assert.equal(names.includes('whisper_claim'), false, 'and the no-config answer is still the real feature result');
+  } finally {
+    console.error = say;
+    if (reset) { reset.closeAllConnections?.(); await new Promise((r) => reset.close(r)); }
+  }
 });
