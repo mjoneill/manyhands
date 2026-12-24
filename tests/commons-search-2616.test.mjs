@@ -96,7 +96,8 @@ function worlds() {
     const all = corpus(); const live = all.filter((p) => !p.tomb);
     const off = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1, conversations: live.map(docShape), postSeqEpoch: EPOCH_DOC, nextPostSeq: N + 1 }), env: { SCRUM_ROSTER_FILE: ROSTER_FILE } });
     let base; try { base = await askAll(off.baseUrl); } finally { await off.stop(); }
-    const exec = await startExecutor({ store: tmpStore('srch-store-'), datasetId: DSID, create: true });
+    const store = tmpStore('srch-store-');
+    const exec = await startExecutor({ store, datasetId: DSID, create: true });
     const proxy = await startCountingProxy(exec.baseUrl);
     try {
       const gc = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: DSID });
@@ -119,7 +120,7 @@ function worlds() {
         proxy.reset(); await get(on.baseUrl, ROUTES.pickle); const searchBytes = proxy.bytes;
         return { base, cand, fullBytes, searchBytes };
       } finally { await on.stop(); }
-    } finally { await proxy.stop(); await killExecutor(exec); }
+    } finally { await proxy.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); }
   })();
 }
 const ids = (r) => (Array.isArray(r.body) ? r.body : []).map((c) => c.id);
