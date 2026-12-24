@@ -193,7 +193,8 @@ test('#2533 F7 with the launcher\'s full arguments (confined reads, a read-also,
   assert.equal(r.status, 0, `profile generator: ${r.stderr}`);
   assert.match(r.stdout, /\(deny file-read-data \(subpath "\/"\)\)/, 'the profile confines reads, as the launcher\'s does');
   const prof = path.join(base, 'profile.sb'); fs.writeFileSync(prof, r.stdout);
-  const env = { ...process.env, HOME: tmp, TMPDIR: tmp, GIT_CONFIG_GLOBAL: readAlso };
+  // A fixed PATH of folders the fence can read: a caller whose git is a wrapper elsewhere would fail before the fence is tested.
+  const env = { ...process.env, PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin', HOME: tmp, TMPDIR: tmp, GIT_CONFIG_GLOBAL: readAlso };
   const inBox = (script) => sh('sandbox-exec', ['-f', prof, 'sh', '-c', script], { cwd: wt, env });
 
   const work = inBox(`cd '${wt}' && echo two >> f && git add f && git commit -qm second && git fetch -q '${common}' +refs/heads/trunk:refs/remotes/up/trunk && git tag built`);
