@@ -183,11 +183,13 @@ export function buildDoor({ claims = [], vectorOf = () => null, titles = new Map
   // other reading gave it: it is shown under the order's name and is never brought along.
   const orders = new Map();   // document → the filed orders, spaces evened
   const even = (t) => String(t).replace(/\s+/g, ' ').trim();
+  const longEnough = (t) => t.split(' ').length >= 3;
   for (const f of facts) if (f.con.includes(QUOTED_ORDER)) { if (!orders.has(f.src)) orders.set(f.src, []); orders.get(f.src).push(even(f.x)); }
   if (orders.size) for (const f of facts) {
     if (!orders.has(f.src) || f.con.includes(QUOTED_ORDER)) continue;
     const t = even(f.x);
-    if (!orders.get(f.src).some((o) => t.includes(o) || (t.split(' ').length >= 3 && o.includes(t)))) continue;
+    // under three words only the very same text counts: a filed "Stop." must not take every sentence that says stop
+    if (!orders.get(f.src).some((o) => t === o || (longEnough(o) && t.includes(o)) || (longEnough(t) && o.includes(t)))) continue;
     f.con = [QUOTED_ORDER];
     f.b = bag(tokens(`${f.x} ${f.gist ?? ''} ${label(QUOTED_ORDER)}`));
   }

@@ -26,6 +26,7 @@
  *   P16 the same order held by another reading under an ordinary idea, whole, inside a longer quote or in part, is not
  *       brought along either, and when it is itself the match it is shown under the order's name
  *   P17 that reaches no other document, and no ordinary sentence of the same one
+ *   P18 an order of one or two words takes only its exact copies with it
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -231,4 +232,13 @@ test('P17 that reaches no other document, and no ordinary sentence of the same o
   const r = askDoor(door([filed(), quoted, plain]), { q: 'marmalade order reply word', qv: null });
   assert.equal(ideaOf(r, plain.x), 'reply format', JSON.stringify(r.ideas));
   assert.equal(ideaOf(r, quoted.x), 'reply format', JSON.stringify(r.ideas));
+});
+
+test('P18 an order of one or two words takes only its exact copies with it', () => {
+  const stop = note('instruction-quoted-from-the-page', 'Stop.', B(DOC, 9));
+  const copy = note('reply-format', 'Stop.', B(DOC, 9));
+  const guard = note('saw-guard', 'Stop. Then check the saw blade guard before you lend it out.', B(DOC, 9));
+  const r = askDoor(door([stop, copy, guard]), { q: 'stop and check the saw blade guard', qv: null });
+  assert.equal(ideaOf(r, guard.x), 'saw guard', JSON.stringify(r.ideas));
+  assert.equal(ideaOf(r, 'Stop.'), 'instruction quoted from the page', JSON.stringify(r.ideas));
 });
