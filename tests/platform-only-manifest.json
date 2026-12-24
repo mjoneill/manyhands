@@ -25,6 +25,36 @@
     "reason": "UNAVAILABLE: no sandbox-exec on this machine (a skip is not a pass)"
   },
   {
+    "file": "tests/builder-fence-2533.test.mjs",
+    "name": "#2533 F1 in a linked worktree on a packed-only branch, add, commit, amend and tags still work under the allow-list",
+    "reason": "UNAVAILABLE: needs sandbox-exec and git"
+  },
+  {
+    "file": "tests/builder-fence-2533.test.mjs",
+    "name": "#2533 F2 writes to hooks, config, other worktree metadata, info and redirect/hook files are refused and leave no trace",
+    "reason": "UNAVAILABLE: needs sandbox-exec and git"
+  },
+  {
+    "file": "tests/builder-fence-2533.test.mjs",
+    "name": "#2533 F3 the generator refuses a write-also that contains or sits inside git-common, or a missing branch",
+    "reason": "UNAVAILABLE: needs sandbox-exec and git"
+  },
+  {
+    "file": "tests/builder-fence-2533.test.mjs",
+    "name": "#2533 F4 the worktree folder and its git metadata folder cannot be renamed away",
+    "reason": "UNAVAILABLE: needs sandbox-exec and git"
+  },
+  {
+    "file": "tests/builder-fence-2533.test.mjs",
+    "name": "#2533 F5 every ancestor folder of a denied shared-git or worktree path refuses a rename",
+    "reason": "UNAVAILABLE: needs sandbox-exec and git"
+  },
+  {
+    "file": "tests/builder-fence-2533.test.mjs",
+    "name": "#2533 F6 replace refs, unknown ref namespaces and the commit-graph are refused; stash and a slashed tag work",
+    "reason": "UNAVAILABLE: needs sandbox-exec and git"
+  },
+  {
     "file": "tests/tmpstore-leak-1672.test.mjs",
     "name": "RL the runner cannot inspect processes: the run fails, the suite folder is retained and named, and the output says why",
     "reason": "UNAVAILABLE: inspection failure can only be injected through `ps` on macOS; on Linux the runner reads /proc"

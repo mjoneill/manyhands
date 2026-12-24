@@ -390,7 +390,7 @@ test('#1690 (G5) FAILS CLOSED: a receipt missing its sha or manifest hash, or un
 
 // ------------------------------------------------------------------- the real manifest and the real workflow
 
-test('#1690 (W1) the checked-in manifest lists exactly the 41 platform-only tests (seven before #1634, its 18 APFS clone rows, #1854\'s 2 textutil rows, #2256\'s 5 sandboxed-PDF rows, #2387\'s 6 sandbox-exec rows, #2397\'s near-limit stack row and #2486\'s 2 sandboxed-PDF image rows), each with a reason, in a file that exists and names it', () => {
+test('#1690 (W1) the checked-in manifest lists exactly the 47 platform-only tests (seven before #1634, its 18 APFS clone rows, #1854\'s 2 textutil rows, #2256\'s 5 sandboxed-PDF rows, #2387\'s 6 sandbox-exec rows, #2397\'s near-limit stack row, #2486\'s 2 sandboxed-PDF image rows and #2533\'s 6 build-fence rows), each with a reason, in a file that exists and names it', () => {
   assert.ok(fs.existsSync(REAL_MANIFEST), 'tests/platform-only-manifest.json must exist');
   const m = JSON.parse(fs.readFileSync(REAL_MANIFEST, 'utf8'));
   // The census is EXACT on purpose: a new platform skip must change this row, in review, not slip into CI. #1634 added 18 clone rows that need APFS
@@ -413,10 +413,13 @@ test('#1690 (W1) the checked-in manifest lists exactly the 41 platform-only test
   // #2486: U3 and U8 convert a real PDF inside macOS's sandbox-exec to count its unread images (Linux CI has none). U1, U2, U4-U7
   // and U8b use fakes or the graph only and run in CI, so they must NOT appear here. Names begin "#2486", so known by their second word.
   const PDF_2486 = ['U3', 'U8'];
-  const idOf = (name) => { const [a, b] = name.split(' '); return a === '#2256' || a === '#2397' || a === '#2486' ? b : a; };
-  assert.equal(m.length, BEFORE_1634.length + CLONE_1634.length + TEXTUTIL_1854.length + PDF_2256.length + SANDBOX_2387.length + STACK_2397.length + PDF_2486.length, `41 entries today: I1 to I5, RL, #1764 B3, #1634's 18 clone rows, #1854's D1 and D3, #2256's P1, P5, P7, P8 and R14p, #2387's R0-R2, N0, N1 and N3, #2397's B4b, and #2486's U3 and U8 (got ${m.length})`);
+  // #2533: the build-fence rows run git inside macOS's sandbox-exec (Linux CI has none). Names begin "#2533", so known by
+  // their second word.
+  const FENCE_2533 = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'];
+  const idOf = (name) => { const [a, b] = name.split(' '); return a === '#2256' || a === '#2397' || a === '#2486' || a === '#2533' ? b : a; };
+  assert.equal(m.length, BEFORE_1634.length + CLONE_1634.length + TEXTUTIL_1854.length + PDF_2256.length + SANDBOX_2387.length + STACK_2397.length + PDF_2486.length + FENCE_2533.length, `47 entries today: I1 to I5, RL, #1764 B3, #1634's 18 clone rows, #1854's D1 and D3, #2256's P1, P5, P7, P8 and R14p, #2387's R0-R2, N0, N1 and N3, #2397's B4b, #2486's U3 and U8, and #2533's F1 to F6 (got ${m.length})`);
   const ids = m.map((e) => idOf(e.name)).sort();
-  assert.deepEqual(ids, [...BEFORE_1634, ...CLONE_1634, ...TEXTUTIL_1854, ...PDF_2256, ...SANDBOX_2387, ...STACK_2397, ...PDF_2486].sort());
+  assert.deepEqual(ids, [...BEFORE_1634, ...CLONE_1634, ...TEXTUTIL_1854, ...PDF_2256, ...SANDBOX_2387, ...STACK_2397, ...PDF_2486, ...FENCE_2533].sort());
   for (const e of m.filter((x) => x.file === 'tests/graph-executor-body-limit-2397.test.mjs')) {
     assert.ok(STACK_2397.includes(idOf(e.name)), `${e.name.slice(0, 20)}: a #2397 row in the manifest is the near-limit stack row`);
     assert.match(e.reason, /macOS/, `${e.name.slice(0, 20)}: its reason names the platform it needs`);
