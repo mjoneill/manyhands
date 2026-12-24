@@ -30,16 +30,35 @@ function store({ epoch = '3', inc = INC } = {}) {
   const s = { inc, epoch, head: 1000, ops: [], nodes: new Map(), postSeq: 0, rangeScans: 0, namedReads: 0, named: [], failNext: 0, gate: null, counts: 0, textCommits: new Set() };
   const op = (kind, iri) => { s.head += 1; s.ops.push({ op: `${NS}op/${kind}/${s.head}`, commit: s.head, kind, iri }); return s.head; };
   s.other = (n = 1) => { for (let i = 0; i < n; i++) op('card', null); };   // a non-post write: moves the head only
-  s.post = ({ author = 'a', body = `post ${s.postSeq + 1}`, mentions = [], attachedTo = null } = {}) => {
+  s.post = ({ author = 'a', body = `post ${s.postSeq + 1}`, mentions = [], attachedTo = null, attachments = [] } = {}) => {
     const id = `p-${s.postSeq + 1}`; const iri = `${ENTITY}${id}`;
     s.postSeq += 1;
-    s.nodes.set(iri, { type: `${SCHEMA}Comment`, text: body, author, created: `2026-12-24T00:00:${String(s.postSeq % 60).padStart(2, '0')}Z`, postSeq: s.postSeq, mentions, attachedTo });
+    s.nodes.set(iri, { type: `${SCHEMA}Comment`, text: body, author, created: `2026-12-24T00:00:${String(s.postSeq % 60).padStart(2, '0')}Z`, postSeq: s.postSeq, mentions, attachedTo, attachments });
     op('post', iri);
     return id;
   };
   s.redact = (id) => { const iri = `${ENTITY}${id}`; const n = s.nodes.get(iri); s.nodes.set(iri, { type: REDACTED_TYPE, postSeq: n.postSeq, mentions: [] }); op('redact', iri); };
   s.query = async (q) => {
     if (q.includes('SELECT ?e ?s ?i WHERE')) return { ok: true, rows: [{ e: { value: s.epoch }, s: { value: String(s.head) }, i: { value: s.inc } }] };
+    const boot = /\?c <= (\d+)/.exec(q);
+    if (boot) {
+      const base = Number(boot[1]);
+      const psOf = (o) => Number(s.nodes.get(o.iri).postSeq);
+      const rows = s.ops.filter((o) => (o.kind === 'post' || o.kind === 'redact') && o.commit <= base).sort((a, b) => psOf(a) - psOf(b)).map((o) => {
+        const n = s.nodes.get(o.iri); const ps = { value: String(n.postSeq), datatype: XSD_INT };
+        return o.kind === 'redact' ? { op: { value: o.op }, c: { value: String(o.commit) }, q: { value: o.iri }, qs: ps } : { op: { value: o.op }, c: { value: String(o.commit) }, p: { value: o.iri }, ps };
+      });
+      return { ok: true, rows };
+    }
+    const attQuery = /attachmentOf/.exec(q) && /VALUES \?p \{ ([^}]*) \}/.exec(q);
+    if (attQuery) {
+      const rows = [];
+      for (const iri of attQuery[1].trim().split(/\s+/).map((x) => x.slice(1, -1))) {
+        const n = s.nodes.get(iri); if (!n || !Array.isArray(n.attachments)) continue;
+        n.attachments.forEach((a, i) => rows.push({ p: { value: iri }, ai: { value: String(i) }, aid: { value: a.id }, an: { value: a.name }, am: { value: a.mime }, asz: { value: String(a.size) } }));
+      }
+      return { ok: true, rows };
+    }
     const counted = /COUNT\(DISTINCT \?c\)/.test(q) && /VALUES \?c \{ ([0-9 ]+) \}/.exec(q);
     if (counted) {   // how many of the named commit numbers have a record stored under exactly that number
       s.counts += 1;
@@ -96,7 +115,7 @@ async function oracle(s, commit, { limit = 200, filters = {} } = {}) {
     const id = o.iri.slice(ENTITY.length);
     const shape = red || o.kind === 'redact'
       ? { ...(o.kind === 'redact' ? { op: 'redact' } : {}), id, postSeq: n.postSeq, body: null, redacted: true, commitSeq: o.commit }
-      : { id, body: n.text, author: n.author, createdAt: n.created, postSeq: n.postSeq, commitSeq: o.commit, mentions: n.mentions, ...(n.attachedTo ? { attachedTo: n.attachedTo } : {}) };
+      : { id, body: n.text, author: n.author, createdAt: n.created, postSeq: n.postSeq, commitSeq: o.commit, mentions: n.mentions, ...(n.attachedTo ? { attachedTo: n.attachedTo } : {}), ...(n.attachments?.length ? { attachments: n.attachments } : {}) };
     const ok = o.kind === 'redact' || red
       || ((filters.mentions_me == null || n.mentions.some((m) => m.toLowerCase() === filters.mentions_me.toLowerCase()))
         && (filters.attachedTo == null || (n.attachedTo ?? 'null') === filters.attachedTo));
@@ -243,4 +262,32 @@ test('#1607 L12 the head itself stored in another form is a SHORT COUNT too: the
   const page = await poll(postFeed, s, c0);
   assert.ok(page.conversations.some((p) => p.id === id), 'the post at the head is not lost');
   assert.deepEqual(page, await oracle(s, c0));
+});
+
+test('#2615 the commit feed carries a post\'s attachments and a redacted tombstone carries none', async () => {
+  const s = store({ inc: '0000aaaa-0000-4000-8000-000000002615' }); const c0 = s.head;
+  const files = [
+    { id: 'att-1.md', name: 'notes.md', mime: 'text/markdown', size: 21186 },
+    { id: 'att-2.pdf', name: 'second.pdf', mime: 'application/pdf', size: 2048 },
+    { id: 'att-3.png', name: 'third.png', mime: 'image/png', size: 900 },
+  ];
+  const withFile = s.post({ body: '/extract', attachments: files, mentions: ['reader', 'writer'] });
+  const plain = s.post({ body: 'no file' });
+  const page = await poll(postFeed, s, c0);
+  const got = page.conversations.find((p) => p.id === withFile);
+  assert.deepEqual(got.attachments, files, 'live row: all files in order');
+  assert.deepEqual(got.mentions, ['reader', 'writer'], 'mentions are not duplicated by files');
+  assert.deepEqual(page, await oracle(s, c0));
+  assert.equal(page.conversations.find((p) => p.id === plain).attachments, undefined, 'a post without a file has no attachments field');
+  const boot = await postFeed(s, { after: 'start', limit: 50, filters: {} });
+  const bootGot = boot.conversations.find((p) => p.id === withFile);
+  assert.deepEqual(bootGot.attachments, files, 'bootstrap row: all files in order');
+  assert.deepEqual(bootGot.mentions, ['reader', 'writer'], 'bootstrap mentions are not duplicated');
+  s.redact(withFile);
+  const after = await poll(postFeed, s, c0);
+  const gone = after.conversations.filter((p) => p.id === withFile).at(-1);
+  assert.equal(gone.redacted, true);
+  assert.equal(gone.body, null);
+  assert.equal(gone.attachments, undefined, 'redacted tombstone never carries a file name');
+  assert.doesNotMatch(JSON.stringify(gone), /notes\.md/);
 });

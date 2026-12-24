@@ -27,6 +27,7 @@ import { rowToBoard, refusalsSince } from '../core/model-call-row.mjs';
 import { handBackFromState, defaultWithheldStatePath } from '../core/withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { defaultWithheldLogPath } from '../core/withheld-log.mjs';   // #1952 — bounded local record of every withheld reply
 import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
+import { wakePostOf } from '../core/guest-loop.mjs';   // #2615
 import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
 import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
@@ -448,8 +449,8 @@ if (channelMode && !wakes.length) {
           const m = await get(`/api/conversations/${encodeURIComponent(d.conversation)}`);
           // #1600 — a post redacted before this read answers as a tombstone ({id, postSeq, redacted: true, body: null}). It is
           // handed over as what it is, a redaction marker, never as `undefined: null` and never with anything it said.
-          if (m && m.redacted === true) posts.push({ id: m.id, author: 'redacted', body: 'This post was redacted.', createdAt: null, attachedTo: null, conversation: null });
-          else posts.push({ id: m.id, author: m.author, body: m.body, createdAt: m.createdAt, attachedTo: m.attachedTo || null, conversation: m.conversation || null, ...(typeof m.recall?.failing === 'string' || typeof m.recall?.outOfDate === 'string' || typeof m.recall?.partial === 'string' || typeof m.recall?.index === 'string' ? { recall: { failing: m.recall.failing, outOfDate: m.recall.outOfDate, partial: m.recall.partial, index: m.recall.index } } : {}) });   // #1368 — a card thread's post carries its thread; #1401 — and its talk tag
+          // #2615 — a live post keeps its attachment metadata for the wake note; a redacted tombstone keeps none.
+          posts.push(wakePostOf(m));
         }
         catch (e) { console.error(`[#1346] ${agent.seatKey}: message ${d.conversation} unreadable, delivered as such: ${e.message}`); posts.push({ id: d.conversation, author: '?', body: '(message unreadable)', createdAt: d.offeredAt }); }
       }

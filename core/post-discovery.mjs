@@ -161,6 +161,39 @@ async function nodes(client, iris) {
   return out;
 }
 
+// #2615 — file metadata is read in its OWN query, only for the posts this page actually delivers: joining it into the
+// nodes read multiplies every post fact by the file count (a 3-file post doubled postSeqCount and was refused).
+async function attachmentsFor(client, iris) {
+  if (!iris.length) return new Map();
+  const rows = await read(client, `SELECT ?p ?ai ?aid ?an ?am ?asz WHERE {
+  VALUES ?p { ${iris.map((i) => `<${i}>`).join(' ')} }
+  ?a <${RS}attachmentOf> ?p ; <${RS}attachmentIndex> ?ai ; <${SCHEMA}identifier> ?aid ; <${SCHEMA}name> ?an ; <${SCHEMA}encodingFormat> ?am ; <${SCHEMA}contentSize> ?asz .
+  }`);
+  const map = new Map();
+  for (const b of rows) {
+    if (!b.p || !b.ai || !b.aid || !b.an || !b.am || !b.asz) continue;   // a stub/row of another shape is not an attachment
+    const id = b.p.value.slice(ENTITY.length); const idx = Number(b.ai.value);
+    if (!Number.isFinite(idx)) continue;
+    if (!map.has(id)) map.set(id, new Map());
+    const m = map.get(id);
+    if (!m.has(idx)) m.set(idx, { id: b.aid.value, name: b.an.value, mime: b.am.value, size: Number(b.asz.value) });
+  }
+  const out = new Map();
+  for (const [id, m] of map) {
+    const arr = [...m.entries()].sort((a, b) => a[0] - b[0]).map(([, a]) => a);
+    if (arr.length) out.set(id, arr);
+  }
+  return out;
+}
+
+async function withAttachments(client, posts) {
+  const iris = posts.filter((p) => p && !p.redacted).map((p) => `${ENTITY}${p.id}`);
+  if (!iris.length) return posts;
+  const map = await attachmentsFor(client, iris);
+  for (const p of posts) { const a = map.get(p.id); if (a) p.attachments = a; }
+  return posts;
+}
+
 function matches(post, f) {
   if (f.mentions_me != null && !post.mentions.some((m) => m.toLowerCase() === String(f.mentions_me).toLowerCase())) return false;
   if (f.attachedTo != null && (post.attachedTo ?? 'null') !== f.attachedTo) return false;
@@ -169,7 +202,7 @@ function matches(post, f) {
 }
 // #1574 R4a — a redacted post is served content-free: its slot and nothing it said (never "" and never the old text)
 const redactedShape = (p, commitSeq, op = null) => ({ ...(op ? { op } : {}), id: p.id, postSeq: p.postSeq, body: null, redacted: true, commitSeq });
-const shape = (p, commitSeq) => p.redacted ? redactedShape(p, commitSeq) : ({ id: p.id, body: p.body, author: p.author, createdAt: p.createdAt, postSeq: p.postSeq, commitSeq, mentions: p.mentions, ...(p.attachedTo ? { attachedTo: p.attachedTo } : {}), ...(p.conversation ? { conversation: p.conversation } : {}) });
+const shape = (p, commitSeq) => p.redacted ? redactedShape(p, commitSeq) : ({ id: p.id, body: p.body, author: p.author, createdAt: p.createdAt, postSeq: p.postSeq, commitSeq, mentions: p.mentions, ...(p.attachedTo ? { attachedTo: p.attachedTo } : {}), ...(p.conversation ? { conversation: p.conversation } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) });
 
 /** One batch of eligible operations, each with its post node or null (INCONSISTENT). */
 async function opBatch(client, { prefixes, where, order, limit, commits = null }) {
@@ -235,7 +268,7 @@ export async function postFeed(client, args) {
   const same = async () => { const m2 = await marker(client); return m2.inc === m.inc && m2.epoch === m.epoch; };
   const switched = () => refuse(503, 'GRAPH_DISCOVERY_UNAVAILABLE', 'the store behind the executor changed during this read; nothing was delivered and no cursor moved (retry: a different store answers with a resync)');
   let page;
-  try { page = await pageOf(client, tok, scope, m, args); }
+  try { page = await pageOf(client, tok, scope, m, args); await withAttachments(client, page.conversations); }
   catch (e) { if (e instanceof DiscoveryError && e.body.code === 'GRAPH_DISCOVERY_INCONSISTENT' && !(await same())) switched(); throw e; }
   if (!(await same())) switched();
   return page;

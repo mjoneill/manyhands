@@ -41,6 +41,7 @@ import { readWithheldState, writePending, clearPending, preservePending, handBac
 import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded per-seat local record of every withheld reply
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
+import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -465,6 +466,14 @@ export function replyTalkFor(wake, seatKey) {
   return wake.talkWith && wake.talkWith === seatKey ? wake.conversation : null;
 }
 
+/** #2615 — one delivered conversation as the wake post object.  A redacted tombstone never carries its files. */
+export function wakePostOf(m) {
+  if (m && m.redacted === true) return { id: m.id, author: 'redacted', body: 'This post was redacted.', createdAt: null, attachedTo: null, conversation: null };
+  const files = Array.isArray(m?.attachments) && m.attachments.length
+    ? { attachments: m.attachments.map((a) => ({ id: a.id, name: a.name, mime: a.mime, size: a.size })) } : {};
+  return { id: m.id, author: m.author, body: m.body, createdAt: m.createdAt, attachedTo: m.attachedTo || null, conversation: m.conversation || null, ...files, ...(typeof m.recall?.failing === 'string' || typeof m.recall?.outOfDate === 'string' || typeof m.recall?.partial === 'string' || typeof m.recall?.index === 'string' ? { recall: { failing: m.recall.failing, outOfDate: m.recall.outOfDate, partial: m.recall.partial, index: m.recall.index } } : {}) };
+}
+
 const talkMark = (m, seatKey) => (typeof m?.conversation === 'string' && m.conversation && Object.prototype.hasOwnProperty.call(m, 'talkWith')
   ? ` [in a 1:1 talk with ${m.talkWith === seatKey ? 'YOU' : (m.talkWith || 'another seat')}]` : '');
 
@@ -484,15 +493,19 @@ function wakeIntro(wake, seatKey = null) {
   switch (wake?.kind) {
     case 'channel': {
       const posts = Array.isArray(wake.posts) ? wake.posts : [];
+      const note = (m) => { const n = formatAttachmentNote(m.attachments, { postId: m.id ?? null }); return n ? `\n${n}` : ''; };
       return `${posts.length} post${posts.length === 1 ? '' : 's'} on the commons ${posts.length === 1 ? 'was' : 'were'} delivered to you since your last turn (oldest first). This is ONE turn for all of them: answer what calls for you. If nothing does, your whole reply is exactly NO_REPLY and nothing else — a NO_REPLY at the end of a post is a post.\n`
-        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${talkMark(m, seatKey)}: ${m.body}`).join('\n')
+        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${talkMark(m, seatKey)}: ${m.body}${note(m)}`).join('\n')
         + (posts.some((m) => talkMark(m, seatKey)) ? `\n\n${TALK_CONTRACT}` : '')
         + failingRecallLine(posts);
     }
     case 'assignment': return `A card on the board was assigned to you and nobody holds it:\n#${wake.shortId ?? '?'} ${wake.title ?? ''}${wake.body ? `\n${String(wake.body).slice(0, 600)}` : ''}`;
     case 'schedule': return `Your scheduled wake (${wake.createdAt || 'now'}). Nobody asked you anything; look at your memory and what changed, and say what, if anything, you want to do or note.`;
-    default: return `A message on the commons mentioned you:\n[${wake.createdAt || 'unknown time'}] ${wake.author}${talkMark(wake, seatKey)}: ${wake.body}`
-      + (talkMark(wake, seatKey) ? `\n\n${TALK_CONTRACT}` : '');
+    default: {
+      const n = formatAttachmentNote(wake.attachments, { postId: wake.id ?? null });
+      return `A message on the commons mentioned you:\n[${wake.createdAt || 'unknown time'}] ${wake.author}${talkMark(wake, seatKey)}: ${wake.body}${n ? `\n${n}` : ''}`
+        + (talkMark(wake, seatKey) ? `\n\n${TALK_CONTRACT}` : '');
+    }
   }
 }
 
