@@ -69,7 +69,8 @@ test('#465 the index states the variance spec AND the outcome, so "fine" is chec
     })),
   });
   const server = await startRestServer({ board, staticDir: PROJECT_DIR });
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'export-tol-'));
+  const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'export-tol-'));
+  const outDir = path.join(outRoot, 'out');   // a new folder: exports refuse an existing one (#2531 slice C)
   try {
     execFileSync('node', [EXPORTER, '--out', outDir, '--base', server.baseUrl,
       '--spaces', 'commons', '--max-bytes', '60000', '--tolerance', '5'], { encoding: 'utf8' });
@@ -88,7 +89,7 @@ test('#465 the index states the variance spec AND the outcome, so "fine" is chec
       assert.ok(bytes <= ceiling, `${f} is ${bytes} bytes, past the ${ceiling} ceiling the index claims`);
     }
   } finally {
-    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(outRoot, { recursive: true, force: true });
     await server.stop();
   }
 });
@@ -145,7 +146,8 @@ test('#465 every message reaches the files — including past the API\'s 200-mes
   });
 
   const server = await startRestServer({ board, staticDir: PROJECT_DIR });
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'export-board-'));
+  const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'export-board-'));
+  const outDir = path.join(outRoot, 'out');
   try {
     // The cap is real and this is the proof it would have bitten.
     const capped = await (await fetch(`${server.baseUrl}/api/conversations?limit=100000`)).json();
@@ -178,7 +180,7 @@ test('#465 every message reaches the files — including past the API\'s 200-mes
       'the index must state the full denominator it received');
     assert.match(index, /node export-board\.mjs/, 'the index must carry the command that reproduces it');
   } finally {
-    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(outRoot, { recursive: true, force: true });
     await server.stop();
   }
 });

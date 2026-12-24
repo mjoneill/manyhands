@@ -58,6 +58,7 @@
  * notCovered, ok, error }. Exit 0 exactly when ok · 1 not ok · 2 refusal · 7 skipped (DEST/.records.lock is held: by
  * another run, or by a dead one, which is never reaped and needs an operator).
  */
+import '../core/private-umask.mjs';   // #2531 slice C — first, so files this job creates are owner-only
 import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';

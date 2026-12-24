@@ -1146,15 +1146,15 @@ function logRefused(req, statusCode, data) {
       entity: { kind: kindEntry ? kindEntry[1] : 'request', id: tail || url },
       actor: typeof actor === 'string' ? actor : null,
       state: null,
-      reason: contentFree
+      reason: redactSecrets(contentFree
         ? String((data && data.code) || `HTTP ${statusCode}`)
-        : String((data && (data.error || data.message)) || `HTTP ${statusCode}`),
+        : String((data && (data.error || data.message)) || `HTTP ${statusCode}`)),
       request: contentFree ? ident(request) : redactSecrets(request),
       // #1167 — the refusal's RESPONSE too. A claim 409 names the incumbent
       // holder and an ifVersion 409 names currentVersion only in the body that
       // went back; without it the row says "refused" and not by whom or against
-      // what, which is the audit gap #1167 exists to close.
-      response: contentFree ? ident(data) : (data ?? null),
+      // what, which is the audit gap #1167 exists to close. #2531 slice C — redact secrets in it too.
+      response: contentFree ? ident(data) : redactSecrets(data ?? null),
       status: statusCode,
       route: `${req.method} ${url}`,
     });
@@ -1226,7 +1226,7 @@ async function handleReportRefusal(req, res) {
       entity: { kind: entity.kind, id: entity.id != null && entity.id !== '' ? String(entity.id) : rule },
       actor: typeof actor === 'string' && actor ? actor : null,
       state: null,
-      reason,
+      reason: redactSecrets(reason),
       rule,
       request: redactSecrets(request === undefined ? null : request),
       route: typeof body.route === 'string' ? body.route : null,
@@ -6717,9 +6717,9 @@ const EXPORT_MAX_BYTES_MAX = 20000000;
 const EXPORT_ROOT = process.env.SCRUM_EXPORT_ROOT || os.homedir();
 function exportDefaultOut() {
   const d = new Date();
-  const stamp = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
-  // The UTC date, matching every previous export's folder name. A local-date
-  // namer would produce a different folder for the same run (#1266's own note).
+  const stamp = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}-`
+    + `${String(d.getUTCHours()).padStart(2, '0')}${String(d.getUTCMinutes()).padStart(2, '0')}${String(d.getUTCSeconds()).padStart(2, '0')}`;
+  // UTC date+time so a second export on the same day gets a new folder (#2531 slice C).
   return path.join(EXPORT_ROOT, 'Downloads', `scrum-board-export-${stamp}`);
 }
 function exportArgsFrom(body) {
@@ -6736,13 +6736,17 @@ function exportArgsFrom(body) {
     }
     const root = EXPORT_ROOT;
     const resolved = path.resolve(given.startsWith('~' + '/') ? path.join(root, given.slice(2)) : given);
-    // Containment is checked on the RESOLVED path, so `../` cannot climb out of
-    // it. A prefix test against the raw string is the classic way this check
-    // passes while the write lands somewhere else entirely.
-    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-      return { error: `out must be inside ${root} — got ${resolved}` };
+    // #2531 slice C — resolve the REAL parent folder before containment, so a link inside the root cannot lead out.
+    let realRoot = root; try { realRoot = fs.realpathSync(root); } catch { /* absent root: resolved form below */ }
+    realRoot = path.resolve(realRoot);
+    let parentReal;
+    try { parentReal = fs.realpathSync(path.dirname(resolved)); } catch (e) {
+      return { error: `out must be inside ${root} — its parent folder could not be resolved (${e.code || e.message})` };
     }
-    out = resolved;
+    if (parentReal !== realRoot && !parentReal.startsWith(realRoot + path.sep)) {
+      return { error: `out must be inside ${root} — got ${resolved} (real parent ${parentReal})` };
+    }
+    out = path.join(parentReal, path.basename(resolved));
   }
   settings.out = out;
 
@@ -8936,11 +8940,21 @@ async function handleListDecisions(req, res) {
 // ⭐ And the automatic capture it said was unavailable had already shipped one
 // endpoint over. This makes it durable and queryable instead of stderr-only.
 const MISS_LOG_FILE = path.join(DATA_DIR, `${BOARD_STEM}-misses.jsonl`);   // #1788
+const MISS_LOG_MAX_BYTES = (() => { const n = Number(process.env.SCRUM_MISS_LOG_MAX_BYTES); return Number.isInteger(n) && n > 0 ? n : 262144; })();   // #2531 slice C — cap the file at 256 KiB
+let _missLogCapped = false;   // #2531 slice C — true once a miss was dropped for the cap; /api/misses exposes it
 
 function recordMisses(params, seat, url) {
   const at = new Date().toISOString();
   try {
     const lines = params.map((param) => JSON.stringify({ at, seat, param, url })).join('\n') + '\n';
+    let size = 0; try { size = fs.statSync(MISS_LOG_FILE).size; } catch { /* first write */ }
+    if (size + Buffer.byteLength(lines) > MISS_LOG_MAX_BYTES) {
+      if (!_missLogCapped) {
+        _missLogCapped = true;
+        console.error(`[#2531] miss log cap reached (${MISS_LOG_MAX_BYTES} bytes): new misses are not recorded; the cap is reported at /api/misses`);
+      }
+      return;
+    }
     fs.appendFileSync(MISS_LOG_FILE, lines);
   } catch (e) {
     // ⚠️ NEVER let bookkeeping break the request that produced it. The caller
@@ -9002,6 +9016,8 @@ function handleMisses(req, res) {
     .sort((a, b) => Number(a.answered) - Number(b.answered)
       || b.count - a.count || a.param.localeCompare(b.param));
 
+  const missBytes = (() => { try { return fs.statSync(MISS_LOG_FILE).size; } catch { return 0; } })();
+  const missCapNear = MISS_LOG_MAX_BYTES - Math.min(1024, Math.floor(MISS_LOG_MAX_BYTES / 4));
   sendJSON(res, 200, {
     total: rows.length,
     // The headline is OPEN needs. `total` counts all history, which is the
@@ -9009,6 +9025,9 @@ function handleMisses(req, res) {
     open: byParam.filter((p) => !p.answered).reduce((n, p) => n + p.count, 0),
     answered: byParam.filter((p) => p.answered).reduce((n, p) => n + p.count, 0),
     byParam,
+    capped: _missLogCapped || missBytes >= missCapNear,
+    capBytes: MISS_LOG_MAX_BYTES,
+    bytes: missBytes,
     covers: 'retrieval needs that ARRIVED AT THE DOOR — a seat asked this board for '
       + 'something it could not serve, recorded at the moment of the ask',
     blindTo: 'a seat who wanted something and reached for grep, git, a file read or another '

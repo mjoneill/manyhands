@@ -43,6 +43,7 @@
  * paths; the two run side by side, each with its own destination, until each unit's own
  * cutover says otherwise.
  */
+import '../core/private-umask.mjs';   // #2531 slice C — first, so files this job creates are owner-only
 import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';

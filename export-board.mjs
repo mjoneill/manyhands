@@ -23,7 +23,7 @@
  * counts we received and refuse to finish if they disagree.
  *
  * Usage:
- *   node export-board.mjs                          # everything → ./board-export-<date>/
+ *   node export-board.mjs                          # everything → ./board-export-<date>-<time>/
  *   node export-board.mjs --out ~/Downloads/x      # somewhere specific
  *   node export-board.mjs --spaces commons         # just the room
  *   node export-board.mjs --max-bytes 1500000      # part size target
@@ -282,8 +282,12 @@ async function main() {
   const path = await import('node:path');
 
   const startedAt = new Date();
-  const dateSlug = startedAt.toISOString().slice(0, 10).replace(/-/g, '');
-  const outDir = path.resolve(args.out || `./board-export-${dateSlug}`);
+  // #2531 slice C — the default folder includes the time, so a second export on the same day gets its own folder.
+  const stampSlug = startedAt.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+  const outDir = path.resolve(args.out || `./board-export-${stampSlug}`);
+  if (fs.existsSync(outDir)) {
+    throw new Error(`export refused: ${outDir} already exists. An export writes only into a new folder; choose a new --out name.`);
+  }
 
   console.log(`\n  export-board → ${outDir}`);
   // #671 — `?conversations=1` is REQUIRED. Since #657 the default response omits
@@ -479,7 +483,8 @@ async function main() {
   }
 
   const parts = packRecords(records, args.maxBytes - HEADER_ALLOWANCE);
-  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(path.dirname(outDir), { recursive: true });   // #2531 slice C — parent first, then a NON-recursive mkdir so an existing folder refuses here too
+  fs.mkdirSync(outDir, { mode: 0o700 });
 
   const written = [];
   parts.forEach((part, i) => {
@@ -488,7 +493,7 @@ async function main() {
       + `**Section:** ${part.section}  ·  **Exported:** ${stamp(startedAt.toISOString())}\n`
       + `**Scrub:** ${args.raw ? '⚠️ ' : ''}${scrubNote}\n\n---\n\n`;
     const body = header + part.records.map((r) => r.text).join('\n');
-    fs.writeFileSync(path.join(outDir, name), body);
+    fs.writeFileSync(path.join(outDir, name), body, { flag: 'wx', mode: 0o600 });   // create-only, owner-only
     written.push({ name, section: part.section, bytes: Buffer.byteLength(body, 'utf8'), records: part.records.length, oversized: part.oversized });
   });
 
@@ -646,7 +651,7 @@ async function main() {
     '```',
     '',
   ].join('\n');
-  fs.writeFileSync(path.join(outDir, '00-INDEX.md'), index);
+  fs.writeFileSync(path.join(outDir, '00-INDEX.md'), index, { flag: 'wx', mode: 0o600 });   // create-only, owner-only
 
   console.log(`  ✔ ${parts.length} parts + 00-INDEX.md`);
   for (const w of written) console.log(`      ${w.name}  ${w.section.padEnd(13)} ${(w.bytes / 1e6).toFixed(2)} MB  ${w.records} records`);

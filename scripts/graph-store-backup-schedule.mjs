@@ -58,6 +58,7 @@
  * Exit: 0 tick ok · 1 backup failed / unverified / a refusal · 2 usage · 7 skipped (another
  * tick holds DEST/.tick.lock).
  */
+import '../core/private-umask.mjs';   // #2531 slice C — first, so files this job creates are owner-only
 import { isMain } from '../core/is-main.mjs';
 import fs from 'node:fs';
 import path from 'node:path';

@@ -61,6 +61,7 @@
  *   SCRUM_EXTRACT_TEACHING_AUDIENCE  who concept-first teaching is for, named in the research card, valid-forms reply and
  *                                 result post (default: the board's owner). Never printed in an error.
  */
+import '../core/private-umask.mjs';   // #2531 slice C — first, so files this job creates are owner-only
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor, extractorRegistry, DEFAULT_PROMPT } from '../core/knowledge-extraction.mjs';
