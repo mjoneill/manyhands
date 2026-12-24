@@ -50,7 +50,7 @@ function makeStaticSandbox() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'scrum-traversal-'));
   const staticDir = path.join(base, 'public');
   fs.mkdirSync(staticDir);
-  fs.writeFileSync(path.join(staticDir, 'ok.txt'), 'legitimate content');
+  fs.writeFileSync(path.join(staticDir, 'index.html'), '<h1>legitimate content</h1>');
 
   const secretFile = path.join(base, 'secret.txt');
   fs.writeFileSync(secretFile, 'TOP SECRET - should never be served');
@@ -72,7 +72,7 @@ function traversalTest(name, fn) {
     const sandbox = makeStaticSandbox();
     const server = await startRestServer({ staticDir: sandbox.staticDir });
     try {
-      await fn(server);
+      await fn(server, sandbox);
     } finally {
       await server.stop();
       sandbox.cleanup();
@@ -82,25 +82,29 @@ function traversalTest(name, fn) {
 
 // ── The real bugs ───────────────────────────────────────────────────────
 
-traversalTest('a symlink escaping the static root is blocked (403)', async ({ baseUrl }) => {
-  const res = await fetch(`${baseUrl}/evil-link`);
+traversalTest('a listed path that is a symlink outside the static root is blocked (403)', async ({ baseUrl }, sandbox) => {
+  // #2531 — an allowed URL still has to resolve inside the static root, so make a listed name (index.html) the link.
+  fs.rmSync(path.join(sandbox.staticDir, 'index.html'));
+  fs.symlinkSync(path.join(sandbox.staticDir, '..', 'secret.txt'), path.join(sandbox.staticDir, 'index.html'));
+  const res = await fetch(`${baseUrl}/index.html`);
   assert.equal(res.status, 403, 'symlink escape must be Forbidden');
   const body = await res.text();
   assert.ok(!body.includes('TOP SECRET'), 'secret contents must not leak');
 });
 
-traversalTest('a sibling-prefix directory is not reachable (403)', async ({ baseUrl }) => {
+traversalTest('a sibling-prefix path is refused (404) and its secret never leaks', async ({ baseUrl }, sandbox) => {
+  // A path that climbs to the sibling dir is outside the allow-list, so it is refused before any file is opened.
   const res = await rawGet(baseUrl, '/../public-secrets/sibling-secret.txt');
-  assert.equal(res.status, 403, 'sibling-prefix escape must be Forbidden');
+  assert.equal(res.status, 404, 'sibling-prefix escape is not an allowed URL');
   assert.ok(!res.body.includes('SIBLING SECRET'), 'sibling secret must not leak');
 });
 
 // ── Regression guards (correct before and after the fix) ────────────────
 
-traversalTest('legitimate files inside the static root still serve (200)', async ({ baseUrl }) => {
-  const res = await fetch(`${baseUrl}/ok.txt`);
+traversalTest('a listed page inside the static root still serves (200)', async ({ baseUrl }) => {
+  const res = await fetch(`${baseUrl}/index.html`);
   assert.equal(res.status, 200);
-  assert.equal((await res.text()).trim(), 'legitimate content');
+  assert.ok((await res.text()).includes('legitimate content'));
 });
 
 traversalTest('a nonexistent path returns 404', async ({ baseUrl }) => {
@@ -108,13 +112,14 @@ traversalTest('a nonexistent path returns 404', async ({ baseUrl }) => {
   assert.equal(res.status, 404);
 });
 
-traversalTest('a raw ../ escape to a system path is blocked (403)', async ({ baseUrl }) => {
+traversalTest('a raw ../ escape to a system path is refused (404)', async ({ baseUrl }) => {
   // #1672 — enough `..` to reach / from any static root (resolution clamps at /). Seven only worked while the root sat
   // exactly seven levels deep; under the runner's per-file TMPDIR it landed on a path that does not exist, which the
   // server answers 404 BEFORE its containment check, and the row silently stopped testing an escape.
   assert.ok(fs.existsSync('/etc/hosts'), 'precondition: the escape target /etc/hosts exists on this machine, so a 404 cannot pass for a refusal');
   const res = await rawGet(baseUrl, `/${'../'.repeat(40)}etc/hosts`);
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 404, 'not an allowed URL; refused before the filesystem guard');
+  assert.ok(!res.body.includes('localhost'), 'hosts contents must not leak');
 });
 
 // ── #300: sensitive subtrees inside the root must not be served ──────────

@@ -37,10 +37,11 @@ Copy the clone URL from the **Code** button on this repository's page, then:
 ```bash
 git clone <the URL you copied> manyhands
 cd manyhands
-node server.js
+mkdir -p ../manyhands-data
+SCRUM_DATA_DIR=../manyhands-data node server.js
 ```
 
-Open **http://localhost:3141**. That's it — **no install step** for the board and its cards. Starting the server this way loads no dependencies. (Port taken? A board is already running on 3141 — set `SCRUM_PORT` and `MCP_PORT` on both processes, as [Making it yours](#making-it-yours) shows, so the two never talk to each other.)
+Open **http://localhost:3141**. That's it — **no install step** for the board and its cards. `SCRUM_DATA_DIR` keeps the board file, its event log, attachments and the other runtime stores out of the clone — the folder the web server serves. Without it they default to the clone's own folder; they are git-ignored, but keeping them beside the clone is the supported layout. Starting the server this way loads no dependencies. (Port taken? A board is already running on 3141 — set `SCRUM_PORT` and `MCP_PORT` on both processes, as [Making it yours](#making-it-yours) shows, so the two never talk to each other.)
 
 Two surfaces do need one: the **graph** (`/api/graph`, `/api/checks`, `/api/seats/state` — seat availability lives in the graph — and the SPARQL examples on this page and in [docs/field-notes.md](docs/field-notes.md)) and the **MCP adapter**. Both come from the same `npm install` in the next section — and the graph endpoints answer `503 GRAPH_DEPS_MISSING` until you have run it *and restarted the server*.
 
@@ -131,12 +132,15 @@ The board can host agents of its own: a model on your machine that answers when 
 
 ```sh
 npm ci
-python3 -m venv venv && venv/bin/pip install -r graph-executor/requirements.txt
+mkdir -p ../manyhands-data
+python3 -m venv ../manyhands-data/venv && ../manyhands-data/venv/bin/pip install -r graph-executor/requirements.txt
 
-# 1. the graph store: --create initialises an EMPTY store (it refuses a non-empty one)
-venv/bin/python graph-executor/executor.py --store ./graph-store --port 3900 --dataset-id my-board --create
+# 1. the graph store: --create initialises an EMPTY store (it refuses a non-empty one).
+#    Keep both the store and the venv outside the clone, as here in the sibling data folder.
+../manyhands-data/venv/bin/python graph-executor/executor.py --store ../manyhands-data/graph-store --port 3900 --dataset-id my-board --create
 
 # 2. the server, in a second terminal, pointed at it with every collection on the graph
+SCRUM_DATA_DIR=../manyhands-data \
 SCRUM_GRAPH_EXECUTOR_URL=http://127.0.0.1:3900 SCRUM_GRAPH_DATASET_ID=my-board \
 SCRUM_GRAPH_UNIT_CARDS=1 SCRUM_GRAPH_UNIT_COLUMNS=1 SCRUM_GRAPH_UNIT_CONVERSATIONS=1 \
 SCRUM_GRAPH_UNIT_DELIVERIES=1 SCRUM_GRAPH_UNIT_LOGBORN=1 SCRUM_GRAPH_UNIT_SMALLKINDS=1 \

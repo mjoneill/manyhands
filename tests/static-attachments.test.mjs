@@ -23,16 +23,16 @@ test('#251 the /attachments/ static subtree is refused (forced through the harde
   // An HTML file under attachments/ would, via the static route, be served as
   // text/html with no nosniff — i.e. executable in the board origin.
   fs.writeFileSync(path.join(staticDir, 'attachments', 'evil.html'), '<script>document.title="xss"</script>');
-  fs.writeFileSync(path.join(staticDir, 'hello.txt'), 'hi');
+  fs.writeFileSync(path.join(staticDir, 'tests.js'), 'hi');
 
   const server = await startRestServer({ staticDir });
   try {
     const viaStatic = await fetch(`${server.baseUrl}/attachments/evil.html`);
     assert.equal(viaStatic.status, 404, 'the static attachments subtree is blocked');
 
-    // A normal static file is still served (the block is scoped to attachments/).
-    const normal = await fetch(`${server.baseUrl}/hello.txt`);
-    assert.equal(normal.status, 200, 'non-attachment static files still serve');
+    // A listed file is still served (the static allow-list does not include attachments/).
+    const normal = await fetch(`${server.baseUrl}/tests.js`);
+    assert.equal(normal.status, 200, 'listed static files still serve');
     assert.equal((await normal.text()).trim(), 'hi');
   } finally {
     await server.stop();

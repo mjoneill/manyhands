@@ -365,6 +365,39 @@ const STATIC_DIR = process.env.SCRUM_STATIC_DIR || PROJECT_DIR;
 // compares resolved request paths against this.
 const REAL_STATIC_DIR = fs.realpathSync(STATIC_DIR);
 
+// #2531 — the static allow-list. The server serves exactly these URL paths and
+// nothing else: no directory fallback and no deny-prefix guessing. The file is
+// written by scripts/build-served-files.mjs from the pages' imports, styles and
+// tests.js, and a test fails when it differs from a fresh walk. A missing or
+// unreadable list serves no static files (fail closed), rather than falling
+// back to the old project-wide file server.
+const SERVED_STATIC_FILES = (() => {
+  const failClosed = (why) => {
+    console.error(`[#2531] served-files.json unusable (${why}); serving no static files`);
+    return new Set();
+  };
+  let raw;
+  try {
+    raw = fs.readFileSync(path.join(PROJECT_DIR, 'served-files.json'), 'utf8');
+  } catch (e) {
+    return failClosed(e.message);
+  }
+  try {
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return failClosed('not an array');
+    const set = new Set();
+    for (const p of list) {
+      if (typeof p !== 'string' || !p.startsWith('/') || p.includes('..') || p.includes('\\') || p.includes('\0')) {
+        return failClosed(`bad entry ${JSON.stringify(p)}`);
+      }
+      set.add(p);
+    }
+    return set;
+  } catch (e) {
+    return failClosed(e.message);
+  }
+})();
+
 // ── Roster ──────────────────────────────────────────────────────────────────
 // #1200 — THE ROSTER IS A QUERY, not a boot-time read. Until 2026-09-05 this
 // was `const ROSTER = configureIdentities(loadRoster(...))`, read ONCE at boot
@@ -17696,36 +17729,22 @@ function serveStaticFile(req, res) {
   let urlPath = req.url.split('?')[0]; // strip query string
   if (urlPath === '/') urlPath = '/index.html';
 
-  // #251 — the attachments subtree is read ONLY through the hardened
-  // /api/attachments/:id route (nosniff + forced download for non-images).
-  // Refuse to serve it as a static file, where Content-Type would come from the
-  // extension with no such hardening — keep exactly one read path for untrusted
-  // bytes, regardless of where the attachments dir sits relative to the root.
-  //
-  // #300 — the static root IS the project dir, which also holds sensitive
-  // subtrees that no client needs: .git (full history, incl. reworded/deleted
-  // content — #217), backups/ (states the live board lost), and node_modules/.
-  // They pass the traversal guard (they're genuinely inside the root), so deny
-  // them explicitly by prefix. Matched on the leading path segment so a
-  // legitimate file like /backups-guide.html is unaffected.
-  const DENY_STATIC_PREFIXES = ['/attachments', '/.git', '/backups', '/node_modules'];
-  if (DENY_STATIC_PREFIXES.some((p) => urlPath === p || urlPath.startsWith(p + '/'))) {
-    res.writeHead(404);
-    return res.end('Not Found');
-  }
-
   // #488 — every browser asks for /favicon.ico unprompted, and this project ships
-  // none, so every first page load logged a console 404. Found by the served lane
-  // being made intolerant of page errors: the check's first act was to surface a
-  // real blemish on the surface we call the product.
-  //
-  // 204 rather than an allow-list entry in the test, because removing the error
-  // is stronger than agreeing to tolerate it — and it means the served lane keeps
-  // a zero-exception promise. 204 also tells the browser to stop asking. Shipping
-  // an actual icon is a separate, cosmetic choice; this only kills the error.
-  if (urlPath === '/favicon.ico' && !fs.existsSync(path.join(STATIC_DIR, 'favicon.ico'))) {
+  // none, so every first page load logged a console 404. 204 tells the browser to
+  // stop asking without making the icon a served file.
+  if (urlPath === '/favicon.ico') {
     res.writeHead(204);
     return res.end();
+  }
+
+  // #2531 — exact allow-list only. This one lookup replaces the old deny list:
+  // attachments, .git, backups, node_modules, data files, server-only modules
+  // and every other path are 404 unless the pages actually load them. Matching
+  // the raw request path also means subtle variants (//backups/x, /BACKUPS/x,
+  // /./backups/x, percent-encoding, trailing slash) simply miss the list.
+  if (!SERVED_STATIC_FILES.has(urlPath)) {
+    res.writeHead(404);
+    return res.end('Not Found');
   }
 
   const requestedPath = path.join(STATIC_DIR, urlPath);

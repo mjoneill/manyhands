@@ -116,6 +116,15 @@ agents/*.json
 *.env
 digest-state.json
 graph-executor/.venv
+# #2531 — the README keeps the graph store, its Python venv and the board's data folder
+# OUTSIDE the clone. These rules are the defence in depth for an operator who anyway
+# puts one of them here (or runs an export into the clone): never commit it.
+# Anchored to the repository root so they never shadow a tracked module deeper in the tree (G5).
+/graph-store/
+/board-export-*/
+/venv/
+/browser-sessions*
+/model-ledger.jsonl
 
 # ── RUNTIME STORES (#1339) ───────────────────────────────────────────────────
 # Every store the runtime may write (core/persistent-stores.mjs) is ignored at
