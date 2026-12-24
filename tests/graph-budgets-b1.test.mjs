@@ -121,3 +121,15 @@ test('B2b A BULK READ GETS THE LONG BOUND: with the same 5 s delay the unlimited
     assert.ok(hung.ms < 13000, `and it is refused BEFORE the delayed answer could have arrived (${hung.ms} ms < 13000)`);
   });
 });
+
+// #2616 — a word search is on the targeted path now, but it reads the whole history for its matches, so it keeps the bulk
+// read's long bound even though the box sends a limit: a busy store answers late, not "couldn't search".
+test('B2c A WORD SEARCH WITH A LIMIT GETS THE LONG BOUND: with a 5 s delay `?q=…&limit=50` still answers 200 with the match', { skip: SKIP }, async () => {
+  await withBoardCard(async ({ base, proxy, postId }) => {
+    proxy.queryMs = 5000;
+    const busy = await api(base, 'GET', '/api/conversations?q=b2-marker&limit=50');
+    assert.equal(busy.status, 200, `a busy store is not a failed search: ${busy.status} ${busy.text.slice(0, 200)}`);
+    assert.ok(busy.ms >= 4500, `the 5 s delay really happened inside this request (${busy.ms} ms)`);
+    assert.deepEqual(busy.body.map((c) => c.id), [postId]);
+  });
+});

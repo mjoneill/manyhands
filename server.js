@@ -15010,7 +15010,7 @@ async function handleListConversations(req, res) {
       let t;
       try {
         t = await targetedPosts(data.conversations, {
-          limit: capped, bulk: !hasLimit,   // #1609 — every match requested: the long budget
+          limit: capped, bulk: !hasLimit || needle !== null,   // #1609 — every match requested: the long budget; #2616 — a word search reads the whole history for its matches, so it gets it too
           ...(q.author !== undefined ? { author: [...new Set([q.author, ...seatSpellings(q.author)])] } : {}),   // #2258
           ...(q.attachedTo !== undefined ? { attachedTo: q.attachedTo === 'null' ? null : q.attachedTo } : {}),
           ...(typeof q.since === 'string' ? { since: q.since } : {}),

@@ -668,7 +668,8 @@ export function mountConversationView(opts = {}) {
   // facts and the old empty state conflated them.
   async function runSearch(term) {
     const seq = ++searchSeq;
-    // #2616 — one search at a time: the older request is cancelled, so the server stops working on an answer nobody reads
+    // #2616 — one search at a time: the older request is cancelled, so its late answer is never waited for or shown.
+    // The server does NOT notice the closed request and finishes that query anyway (about 1.3 s on the live board).
     if (searchAbort) searchAbort.abort();
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     searchAbort = ac;
