@@ -62,6 +62,34 @@ export const IMPORT_POST_OPS = Object.freeze([`${NS}op/backfill/`]);
 export const REDACT_POST_OPS = Object.freeze([`${NS}op/redact/`]);
 const REDACTED_TYPE = 'https://scrumboard.local/ns#RedactedPost';
 const BATCH = 200;
+/**
+ * #1607 — a live poll reads the commits it needs BY NAME (`VALUES ?c { … }`), at most this many per read, in place of the
+ * range test `?c > N`, which reads every operation record in the store (2026-12-24: about 2.3 s a poll, a third of all
+ * graph time; the same rows by name took about 3 ms, post 1e83c91d). Safe because every commit number is stored as
+ * a canonical xsd:integer (checked on the live store before building: 428,550 of 428,550, none spelled otherwise), so the
+ * listed terms match exactly the values the range compared.
+ */
+export const LIVE_BLOCK = 1000;
+/** #1607 — a poller further behind its head than this reads with the range query, as before: listing would cost more reads than it saves. */
+export const FAR_BEHIND = 50000;
+const commitList = (lo, hi) => { const a = []; for (let c = lo; c <= hi; c++) a.push(c); return a.join(' '); };
+/**
+ * #1607 — how many of the named commit numbers have a record stored under EXACTLY that number, counted over every record
+ * (card work included, before any post or outcome filter). Every commit writes one record (live store, 12-24: 1 to
+ * 428,799, no gaps), so a block of k numbers must find k. Fewer means a number is stored in another form, or a commit left
+ * no record; either way the named read could miss a post, so the poll falls back to the range query and says so.
+ */
+async function namedCount(client, list) {
+  const rows = await read(client, `SELECT (COUNT(DISTINCT ?c) AS ?n) WHERE { VALUES ?c { ${list} } GRAPH ${BK} { ?r <${COMMIT}> ?c } }`);
+  return rows.length === 1 && rows[0].n ? Number(rows[0].n.value) : -1;
+}
+let shortLoggedAt = 0;
+function logShort(lo, hi, n) {
+  const now = Date.now();
+  if (now - shortLoggedAt < 60_000) return;   // once a minute at most: a lasting gap would otherwise log every poll
+  shortLoggedAt = now;
+  console.error(`[#1607] post feed: only ${n} of the ${hi - lo} commits after ${lo} up to ${hi} have a record under that number; this poll reads with the range query instead`);
+}
 const XSD_INT = 'http://www.w3.org/2001/XMLSchema#integer';
 /** Bootstrap rows after `last`, PLUS every row whose postSeq is not a valid positive integer: an invalid value must reach
  *  the validator (and be refused by name), never be filtered out of sight by the comparison. */
@@ -142,10 +170,11 @@ const redactedShape = (p, commitSeq, op = null) => ({ ...(op ? { op } : {}), id:
 const shape = (p, commitSeq) => p.redacted ? redactedShape(p, commitSeq) : ({ id: p.id, body: p.body, author: p.author, createdAt: p.createdAt, postSeq: p.postSeq, commitSeq, mentions: p.mentions, ...(p.attachedTo ? { attachedTo: p.attachedTo } : {}), ...(p.conversation ? { conversation: p.conversation } : {}) });
 
 /** One batch of eligible operations, each with its post node or null (INCONSISTENT). */
-async function opBatch(client, { prefixes, where, order, limit }) {
+async function opBatch(client, { prefixes, where, order, limit, commits = null }) {
   // a writing op finds its post through recordedBy (a live Comment, or the tombstone it became); a REDACTION op finds the
-  // tombstone it made through redactedBy
-  const raw = await read(client, `SELECT ?op ?c ?p ?ps ?q ?qs WHERE {
+  // tombstone it made through redactedBy. #1607: `commits` names the commit numbers to read, in place of a range in `where`.
+  const raw = await read(client, `SELECT ?op ?c ?p ?ps ?q ?qs WHERE {${commits ? `
+  VALUES ?c { ${commits} }` : ''}
   GRAPH ${BK} { ?op <${COMMIT}> ?c ; <${OUTCOME}> ?out }
   FILTER(STR(?out) = ${JSON.stringify(APPLIED)} && (${prefixFilter(prefixes)}) && ${where})
   OPTIONAL { GRAPH ${BK} { ?p <${RECORDED_BY}> ?op } ?p <${RDF_TYPE}> ?pt . FILTER(?pt = <${SCHEMA}Comment> || ?pt = <${REDACTED_TYPE}>) OPTIONAL { ?p <${RS}postSeq> ?ps } }
@@ -227,18 +256,36 @@ async function pageOf(client, tok, scope, m, { limit, filters = {}, snapshotClie
     if (tok.commit === m.commit) return { conversations: [], phase: 'live', nextAfterCommit: formatLive(m.inc, m.epoch, tok.commit, scope) };
     const out = []; let scanned = tok.commit;
     let exhausted = false;   // #1607 — the scan ran out of eligible operations before the page reached its limit
-    while (out.length < want) {
-      const batch = await opBatch(client, { prefixes: [...LIVE_POST_OPS, ...REDACT_POST_OPS], where: `?c > ${scanned}`, order: '?c', limit: BATCH });
-      if (!batch.length) { exhausted = true; break; }
-      const n = await nodes(client, batch.map((x) => x.iri));
+    const take = (batch, n) => {
       for (const x of batch) {
         scanned = x.commit;   // examined for THIS filter; an excluded row is crossed only by a later delivered one
         const p = n[x.iri];
         // a redaction reaches EVERY consumer, whatever its filter: one that cached the post must be able to drop it, and
         // the fields its filter matched on are gone. It carries nothing the post said.
-        if (p && x.redact) { out.push(redactedShape(p, x.commit, 'redact')); if (out.length >= want) break; }
-        else if (p && (p.redacted || matches(p, filters))) { out.push(shape(p, x.commit)); if (out.length >= want) break; }
+        if (p && x.redact) { out.push(redactedShape(p, x.commit, 'redact')); if (out.length >= want) return; }
+        else if (p && (p.redacted || matches(p, filters))) { out.push(shape(p, x.commit)); if (out.length >= want) return; }
       }
+    };
+    if (tok.commit < m.commit && m.commit - tok.commit <= FAR_BEHIND) {
+      // #1607 — BY NAME, block by block, up to the head this poll read and never past it: a post committed after that head
+      // comes on the next poll. `lo` is the last commit every row of which has been examined.
+      let lo = tok.commit; let short = false;
+      while (out.length < want && lo < m.commit) {
+        const hi = Math.min(lo + LIVE_BLOCK, m.commit);
+        const list = commitList(lo + 1, hi);
+        const found = await namedCount(client, list);
+        if (found !== hi - lo) { logShort(lo, hi, found); short = true; scanned = Math.max(scanned, lo); break; }   // every row up to `lo` is examined
+        const batch = await opBatch(client, { prefixes: [...LIVE_POST_OPS, ...REDACT_POST_OPS], where: 'true', commits: list, order: '?c', limit: BATCH });
+        take(batch, await nodes(client, batch.map((x) => x.iri)));
+        if (out.length >= want) break;   // stopped by the limit: whatever is left is still owed
+        lo = batch.length === BATCH ? scanned : hi;   // a full batch may have more in this block: list the rest of it again
+      }
+      exhausted = !short && want > 0 && out.length < want;
+    }
+    while (!exhausted && out.length < want) {
+      const batch = await opBatch(client, { prefixes: [...LIVE_POST_OPS, ...REDACT_POST_OPS], where: `?c > ${scanned}`, order: '?c', limit: BATCH });
+      if (!batch.length) { exhausted = true; break; }
+      take(batch, await nodes(client, batch.map((x) => x.iri)));
       if (out.length >= want) break;   // stopped by the limit: whatever is left is still owed
       if (batch.length < BATCH) { exhausted = true; break; }
     }

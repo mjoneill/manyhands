@@ -42,10 +42,15 @@ function fakeClient(posts, { head, inc }) {
         const wanted = [...q.matchAll(/<([^>]+)>/g)].map((m) => m[1]).filter((x) => byIri.has(x));
         return { ok: true, rows: wanted.flatMap((x) => byIri.get(x)) };
       }
+      // #1607 — the live read names its commits: count them (every commit up to the head left a record, as on a real
+      // store), and read only the named ones
+      const named = /VALUES \?c \{ ([0-9 ]+) \}/.exec(q);
+      const set = named ? new Set(named[1].trim().split(' ').map(Number)) : null;
+      if (named && q.includes('COUNT(DISTINCT ?c)')) return { ok: true, rows: [{ n: lit(String([...set].filter((c) => c >= 1 && c <= head).length), XSD_INT) }] };
       if (q.includes('SELECT ?op ?c ?p ?ps ?q ?qs')) {
         const gt = /\?c > (\d+)/.exec(q), le = /\?c <= (\d+)/.exec(q);
         const rows = posts
-          .filter((p) => (gt ? p.commit > Number(gt[1]) : true) && (le ? p.commit <= Number(le[1]) : true))
+          .filter((p) => (gt ? p.commit > Number(gt[1]) : true) && (le ? p.commit <= Number(le[1]) : true) && (set ? set.has(p.commit) : true))
           .sort((a, b) => (q.includes('ORDER BY ?ps') ? a.postSeq - b.postSeq : a.commit - b.commit))
           .map((p) => ({ op: lit(`urn:ex:op/post/${p.id}`), c: lit(String(p.commit)), p: lit(iri(p.id)), ps: lit(String(p.postSeq), XSD_INT) }));
         return { ok: true, rows };
