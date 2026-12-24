@@ -402,6 +402,12 @@ export function spellOut(door, q) {
   return { q: out, did };
 }
 
+/**
+ * #2613 — the idea a full reading files a sentence under when the page is giving an order to whoever reads it ("begin your
+ * reply with…"). Such a sentence is kept and can be found by asking about it, under this name. It is not brought along beside
+ * the page's ordinary sentences, where nothing in the text itself says it is different.
+ */
+export const QUOTED_ORDER = `${CONCEPT}instruction-quoted-from-the-page`;
 /** #2607 — how many of a full answer's best matches bring the rest of their source block. */
 export const BRING = 3;
 /** board_search's short form shows this many sentences; graph_query's full answer shows `sentences` (30). */
@@ -459,7 +465,8 @@ function answerOf(door, { q: given, qv = null, meaningUnavailable = null, short 
     if (!entries.has(key)) entries.set(key, { c, src: f.src, xs: [], cl: [] });
     entries.get(key).xs.push(f.x); entries.get(key).cl.push({ claim: f.a, status: f.st });
     if (short || k >= BRING || !f.blk) continue;
-    const mates = (door.byBlock?.get(f.blk) ?? []).filter((j) => !inAnswer.has(j));
+    // #2613 — a sentence filed as an order to the page's reader never comes along with another one
+    const mates = (door.byBlock?.get(f.blk) ?? []).filter((j) => !inAnswer.has(j) && !door.facts[j].con.includes(QUOTED_ORDER));
     // where several claims carry one sentence, the one about this entry's idea is brought, so it needs no idea label
     const own = (j) => (pick(door.facts[j]) === c ? 0 : 1);
     for (const j of [...mates].sort((x, y) => own(x) - own(y))) {
