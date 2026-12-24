@@ -32,6 +32,8 @@
  * a majority vote would report a confident wrong shape, which is worse than
  * saying the shape varies.
  */
+import { IRI, GRAPH_VOCABULARY } from './graph-vocabulary.mjs';   // #2440/#868 — one vocabulary, no engine import at boot
+
 export const SHAPE_QUERY =
   'SELECT ?p (COUNT(?o) AS ?n) (SUM(IF(isIRI(?o),1,0)) AS ?iris) (SUM(IF(isTRIPLE(?o),1,0)) AS ?triples) (SAMPLE(?o) AS ?obj) '
   + 'WHERE { ?s ?p ?o } GROUP BY ?p';
@@ -194,6 +196,86 @@ export function withSnapshotShapes(registry = [], snapshot = null, { includeUnre
 // property paths, and reports only mismatches the profile can prove. A pattern
 // it cannot parse is skipped, never guessed at.
 
+// #2440 — full IRIs are the same vocabulary as prefixed names. Normalize the known namespace IRIs before parsing so
+// `<https://scrumboard.local/ns#status>` is explained exactly as `scrum:status` is. An IRI outside those namespaces
+// stays raw and gets a line naming the namespace the graph does use, never a silent zero.
+const _PREFIX_BASES = Object.entries(IRI).sort((a, b) => b[1].length - a[1].length);
+function _normalizeIriToken(t) {
+  if (typeof t !== 'string' || !t.startsWith('<') || !t.endsWith('>')) return t;
+  const iri = t.slice(1, -1);
+  for (const [prefix, base] of _PREFIX_BASES) {
+    if (iri.startsWith(base)) return `${prefix}:${iri.slice(base.length)}`;
+  }
+  return t;
+}
+const _rawIri = (t) => { const m = /^<([^>]*)>$/.exec(t ?? ''); return m ? m[1] : null; };
+const _POST_HINT = 'a post in the commons is schema:Comment, with schema:text, schema:author and schema:dateCreated';
+const _SHORTID_HINT = "a card's number is schema:identifier; scrum:shortId occurs on activity nodes.";
+const _postTypeHint = (term) => term === 'schema:Post' || term === 'schema:ConversationPost' || term === 'schema:SocialMediaPosting'
+  ? `no node is typed ${term}: ${_POST_HINT}.` : null;
+const _KNOWN_PREFIX_NAMES = new Set(Object.keys(IRI));
+function _localOf(path) { const k = Math.max(path.lastIndexOf('/'), path.lastIndexOf('#')); return path.slice(k + 1); }
+function _realTermFor(local) {
+  if (GRAPH_VOCABULARY.has(`schema:${local}`)) return `schema:${local}`;
+  if (GRAPH_VOCABULARY.has(`scrum:${local}`)) return `scrum:${local}`;
+  return null;
+}
+function _iriWhy(raw) {
+  const iri = _rawIri(raw); if (!iri) return null;
+  // <entity:uuid> wraps a prefixed name in angle brackets; our answers print entity:uuid without them.
+  const wrapped = /^([A-Za-z][\w-]*):([A-Za-z0-9_-]+)$/.exec(iri);
+  if (wrapped && _KNOWN_PREFIX_NAMES.has(wrapped[1])) {
+    return `${raw} wraps a prefixed name in angle brackets; write ${iri} without the brackets.`;
+  }
+  // http://schema.org/... is a wrong scheme; the schema terms live at https://schema.org/.
+  if (/^http:\/\/schema\.org\//i.test(iri)) {
+    const local = _localOf(iri);
+    const real = _realTermFor(local);
+    return `${raw} uses http://schema.org; the graph's schema namespace is https://schema.org/ (prefix schema:).`
+      + (real ? ` Use ${real} instead.` : '');
+  }
+  if (/^https?:\/\/scrumboard\.local(?:\/|$)/i.test(iri)) {
+    const goodScheme = /^https:\/\//i.test(iri);
+    const after = iri.replace(/^https?:\/\/scrumboard\.local\/?/i, '');
+    const local = _localOf(after);
+    const schemeLine = goodScheme ? '' : ` (the graph uses https://scrumboard.local/, not http://)`;
+    if (/^card\//i.test(after)) {
+      const num = after.slice(5).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+      return `${raw} is not a card address${schemeLine}: a card is an entity IRI (https://scrumboard.local/entity/<id>); `
+        + `find a card by its number with { ?c schema:identifier ${JSON.stringify(num || '<number>')} }.`;
+    }
+    const postPath = /^(?:post|posts|comment|comments|conversation-post|conversation-posts)\/(.+)$/i.exec(after);
+    if (postPath) {
+      const uuid = postPath[1].replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
+      return `${raw} is not a post address${schemeLine}: a post is entity:${uuid || '<uuid>'}.`;
+    }
+    if (/^kind\//i.test(after)) {
+      if (/^Post$/i.test(local)) return `${raw} is not a kind the graph uses${schemeLine}: ${_POST_HINT}.`;
+      return null;   // kind/ is a real namespace: an honest zero on another kind is not a wrong address
+    }
+    if (local === 'shortId') {
+      return `${raw} is not a term the graph uses${schemeLine}: ${_SHORTID_HINT}`;
+    }
+    if (/^schema\//i.test(after)) {
+      const real = _realTermFor(local);
+      if (real) return `${raw} is not a term the graph uses${schemeLine}: schema terms live at https://schema.org/ (prefix schema:) — use ${real}.`;
+      return `${raw} is not in a namespace the graph uses${schemeLine}: schema terms live at https://schema.org/ (prefix schema:) and scrum terms at https://scrumboard.local/ns# (prefix scrum:).`;
+    }
+    if (/^predicate\//i.test(after)) {
+      const real = _realTermFor(local);
+      return real ? `${raw} is not a term the graph uses${schemeLine}: use ${real}.` : null;
+    }
+    if (/^ontology#/i.test(after) || /^ontology(?:\/|$)/i.test(after) || /^ns#/i.test(after)) {
+      if (/^ontology#Card$/i.test(after)) return `${raw} is not in a namespace the graph uses${schemeLine}: the scrum namespace is https://scrumboard.local/ns# (prefix scrum:) — a card is scrum:Card (also schema:CreativeWork).`;
+      const real = _realTermFor(local);
+      return real ? `${raw} is not a term the graph uses${schemeLine}: use ${real}.` : null;
+    }
+    // No catch-all here: entity, source, memory, decision, kind, delivery and the other real instance namespaces must
+    // keep their honest zeros (review of 280238a0).
+  }
+  return null;
+}
+
 const _TOK = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|<[^>]*>|[?$][A-Za-z_]\w*|[A-Za-z][\w-]*:[A-Za-z0-9_-]+|[{}.;,()\[\]]|\^\^|[A-Za-z_]\w*|\d+(?:\.\d+)?|[\^*+?/|!]/g;
 // #2577 review — property-path operators are tokens, never silently dropped: dropped, `^p` read as `p` and the subject
 // and object swapped meaning. `^p` and `p+` are folded into one predicate token below; any other operator leaves a
@@ -204,7 +286,7 @@ function _tokens(s) {
   _TOK.lastIndex = 0;
   const out = [];
   let m;
-  while ((m = _TOK.exec(s))) out.push(m[0]);
+  while ((m = _TOK.exec(s))) out.push(_normalizeIriToken(m[0]));
   const merged = [];
   for (let i = 0; i < out.length; i++) {
     let t = out[i];
@@ -544,7 +626,9 @@ function _explainBranch(triples, prof, reified, measuredAt, concepts) {
   const add = (line) => { if (line && !seen.has(line)) { seen.add(line); lines.push(line); } };
 
   for (const t of triples) {
-    if (_isType(t.p)) { add(_conceptTypeLine(t, concepts, measuredAt)); continue; }
+    for (const term of [t.s, t.p, t.o]) { const why = _iriWhy(term); if (why) add(why); }
+    if (t.p === 'scrum:shortId') add(_SHORTID_HINT);
+    if (_isType(t.p)) { add(_conceptTypeLine(t, concepts, measuredAt)); add(_postTypeHint(t.o)); continue; }
     if (_isPrefLabel(t.p)) {
       const line = _prefLabelLine(concepts, measuredAt);
       if (line) { add(line); continue; }

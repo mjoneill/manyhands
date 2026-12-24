@@ -53,7 +53,7 @@ test('Z1 a direct definition question that hits zero names the claims and the qu
 test('Z2 the full-IRI spelling is explained the same way', () => {
   const why = explainZero(`SELECT ?s ?d WHERE { ?s <${SKOS}definition> ?d }`, SNAP);
   assert.match(why, /479 claims held it/);
-  assert.match(why, new RegExp(`PREDICATE\\(\\?t\\) = <${SKOS.replace(/[.#/]/g, '\\$&')}definition>`), 'suggested in the form the caller typed');
+  assert.match(why, /FILTER\(PREDICATE\(\?t\) = skos:definition\)/, 'suggested in the normalized prefixed form');
   assert.doesNotMatch(why, /FILTER\(SUBJECT/, 'a variable subject adds no subject filter');
 });
 
