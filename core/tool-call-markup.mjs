@@ -8,13 +8,16 @@
  * sentence, is left alone. A block with no closing tag runs to the end of the reply. Import-free on purpose.
  */
 const BLOCKS = [
-  { open: /<｜DSML｜\s*calls>/, close: /<\/｜DSML｜\s*calls>/ },   // the shape seen on 12-23 and 12-24
+  { open: /<｜DSML｜\s*(?:tool_)?calls>/, close: /<\/｜DSML｜\s*(?:tool_)?calls>/ },   // 12-23/12-24 `calls`; October and November `tool_calls`
   { open: /<function_calls>/, close: /<\/function_calls>/ },
   { open: /<tool_call>/, close: /<\/tool_call>/ },
 ];
 const NAME = /invoke name="([^"]+)"|"name"\s*:\s*"([^"]+)"/g;
+// A line holding nothing but closing tags, as good replies sometimes END (seven real posts): dropped, the text kept.
+const CLOSING_LINE = /^[ \t]*(?:<\/(?:｜DSML｜\s*)?(?:invoke|parameter|calls|tool_calls|function_calls|tool_call)>[ \t]*)+$/;
 
-/** @returns {{ text: string, calls: string[], removed: boolean }} the reply without tool-call blocks, and the tools they named */
+/** @returns {{ text: string, calls: string[], removed: boolean, trimmed: boolean }} the reply without tool-call blocks or a
+ *  trailing run of closing tags; the tools the blocks named; whether a block went (a call was lost) or only tags */
 export function stripToolCallMarkup(reply) {
   let text = String(reply ?? '');
   const calls = []; let removed = false;
@@ -30,5 +33,8 @@ export function stripToolCallMarkup(reply) {
       text = text.slice(0, from) + text.slice(to); removed = true;
     }
   }
-  return { text: removed ? text.trim() : String(reply ?? ''), calls, removed };
+  const lines = text.replace(/\s+$/, '').split('\n'); let trimmed = false;
+  while (lines.length && CLOSING_LINE.test(lines[lines.length - 1])) { lines.pop(); trimmed = true; }
+  if (trimmed) text = lines.join('\n');
+  return { text: removed || trimmed ? text.trim() : String(reply ?? ''), calls, removed, trimmed };
 }

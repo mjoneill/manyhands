@@ -853,7 +853,8 @@ export function shouldMarkAnswered(result) {
   // #1254 — a DECLINE discharges the wake. Only a drop that was NOT a decline
   // (a real reply that lost its marker) is left owed for another attempt.
   if (result.declined === true) return true;
-  return result.posted === true || result.reason === 'model-failed' || result.reason === 'empty-reply' || result.reason === 'memory-only';
+  return result.posted === true || result.reason === 'model-failed' || result.reason === 'empty-reply' || result.reason === 'memory-only'
+    || result.reason === 'tool-call-not-run';   // #2631 — settled like an empty reply; the hand-back reaches the next wake
 }
 
 function appendLedger(file, row) {
@@ -1255,7 +1256,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   const markup = stripToolCallMarkup(raw);
   const unrunCalls = markup.removed ? (markup.calls.length ? markup.calls : ['an unnamed tool']) : [];
   const unrunReason = unrunCalls.length ? `tool-call-not-run:${unrunCalls.join(',')}` : null;
-  const replyText = markup.removed ? markup.text : raw;
+  const replyText = markup.removed || markup.trimmed ? markup.text : raw;   // trimmed alone: closing tags only, nothing lost
   // #1226 — directives come OUT of the post before it is made.
   const { post: text, remember, claims } = agent.residency === 'resident' ? splitDirectives(replyText) : { post: replyText, remember: [], claims: [] };
   if (!text && !remember.length && unrunCalls.length) {

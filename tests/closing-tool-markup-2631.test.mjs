@@ -9,6 +9,10 @@
  *       with a reason naming the tool
  *   G2  guestOnce, words then a call: the words are posted, the call is not, and the next wake is still told
  *   G3  the next wake's prompt says the call did NOT run and names the tool, and does not give the NO_REPLY instruction
+ *   M4  the older spelling, `tool_calls`, is a block too
+ *   M5  good text that ends in nothing but closing tags (three real endings, made-up text): the tags go, the text stays
+ *   G4  guestOnce posts that text without the tags, and hands nothing back (no call was lost)
+ *   G5  a reply that was only a call SETTLES the mention, so the seat is not woken and paid for again every tick
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { stripToolCallMarkup } from '../core/tool-call-markup.mjs';
-import { buildMessages, guestOnce } from '../core/guest-loop.mjs';
+import { buildMessages, guestOnce, shouldMarkAnswered } from '../core/guest-loop.mjs';
 import { readWithheldState } from '../core/withheld-state.mjs';
 
 const V = '｜';   // the fullwidth bar the real posts carry
@@ -102,4 +106,48 @@ test('#2631 G3 the next wake is told the call did NOT run and which tool, not th
   assert.match(user, /desk_rewrite/);
   assert.ok(user.includes(SHAPE_1224), 'the text of the call is handed back so it can be made again');
   assert.doesNotMatch(user, /WITHOUT the standalone `NO_REPLY` line/, 'not the decline instruction');
+});
+
+test('#2631 M4 the older spelling, <｜DSML｜tool_calls>, is a block too', () => {
+  const old = `<${V}DSML${V}tool_calls>\n<${V}DSML${V}invoke name="desk_rewrite">\n<${V}DSML${V}parameter name="desk" string="true">Made-up desk.</${V}DSML${V}parameter>\n</${V}DSML${V}invoke>\n</${V}DSML${V}tool_calls>`;
+  const r = stripToolCallMarkup(`Made-up reply first.\n${old}`);
+  assert.equal(r.text, 'Made-up reply first.');
+  assert.deepEqual(r.calls, ['desk_rewrite']);
+});
+
+// The three real endings (28db6f95, 559879fe, 48892041), byte for byte from the closing tags on; the text before is made up.
+const ENDINGS = [
+  `\n\n\n\n</invoke>\n</${V}DSML${V}parameter>\n</${V}DSML${V}invoke>\n</${V}DSML${V}tool_calls>`,
+  `\n\n</${V}DSML${V}invoke>`,
+  `\n\n</${V}DSML${V} invoke>\n</${V}DSML${V} calls>`,
+];
+const GOOD = 'Made-up reply: the check passed and the card can close.';
+
+test('#2631 M5 good text ending in nothing but closing tags keeps the text and drops the tags, with no call named', () => {
+  for (const e of ENDINGS) {
+    const r = stripToolCallMarkup(GOOD + e);
+    assert.equal(r.text, GOOD, `the tags are gone: ${JSON.stringify(r.text.slice(-60))}`);
+    assert.deepEqual(r.calls, [], 'no call was in it');
+    assert.equal(r.removed, false, 'nothing to hand back');
+  }
+  assert.equal(stripToolCallMarkup('Text that mentions </invoke> in the middle of a line.').text, 'Text that mentions </invoke> in the middle of a line.', 'a closing tag inside a line stays');
+});
+
+test('#2631 G4 guestOnce posts that text without the trailing tags, and hands nothing back', async () => {
+  const r = rig(GOOD + ENDINGS[2]);
+  try {
+    const out = await r.run();
+    assert.equal(out.posted, true);
+    assert.equal(r.posts[0].body, GOOD);
+    assert.equal(readWithheldState(r.file).pending ?? null, null, 'no hand-back: no call was lost');
+  } finally { fs.rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('#2631 G5 a reply that was only a call settles the mention, so it is not woken again every tick', async () => {
+  const r = rig(SHAPE_1224);
+  try {
+    const out = await r.run();
+    assert.equal(out.reason, 'tool-call-not-run');
+    assert.equal(shouldMarkAnswered(out), true, 'settled, like an empty reply; the hand-back reaches the next wake');
+  } finally { fs.rmSync(r.dir, { recursive: true, force: true }); }
 });
