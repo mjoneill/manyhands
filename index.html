@@ -2559,7 +2559,8 @@ const CARD_PAGE_MAX = 50;
 // server that is failing (503, a timeout): only absence justifies the whole-board /api/load on a poll.
 const PROJECTION_ABSENT = Symbol('projection-absent');
 async function loadCardProjection() {
-  const statusRes = await fetch(API_BASE + '/api/board/status');
+  // #1607 — the poll shape: the four fields read below, without the graph census and post count the full answer runs
+  const statusRes = await fetch(API_BASE + '/api/board/status?shape=poll');
   if (statusRes.status === 404) return PROJECTION_ABSENT;
   if (!statusRes.ok) return null;
   const status = await statusRes.json();

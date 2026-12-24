@@ -12214,7 +12214,25 @@ function handleHostPressure(req, res) {
   }
 }
 
+// #1607 — `?shape=poll`: the four fields the board page's 5-second poll reads, from the board document alone. The full
+// answer runs the kinds census (a read of every typed thing in the graph) and the post count on every call; measured
+// live 2026-12-24 with four tabs open, the census alone was 23% of all graph time, and the page threw it away. The plain
+// call is unchanged, for seats and for tabs loaded before this.
+const BOARD_STATUS_SHAPES = new Set(['poll']);
 async function handleBoardStatus(req, res) {
+  const shape = new URL(req.url, 'http://localhost').searchParams.get('shape');
+  if (shape !== null && !BOARD_STATUS_SHAPES.has(shape)) {
+    return sendJSON(res, 400, { error: `unknown shape ${JSON.stringify(shape)}: the shapes are ${[...BOARD_STATUS_SHAPES].join(', ')}, or none for the full answer` });
+  }
+  if (shape === 'poll') {
+    try {
+      const data = readBoard();
+      return sendJSON(res, 200, { cardsTotal: data.cards.length, columns: data.columns, nextShortId: data.nextShortId, lastUpdated: data.lastUpdated });
+    } catch (e) {
+      console.error('GET /api/board/status?shape=poll:', e.message);
+      return sendJSON(res, 500, { error: 'Failed to derive board status' });
+    }
+  }
   try {
     const data = readBoard();
     let posts;
