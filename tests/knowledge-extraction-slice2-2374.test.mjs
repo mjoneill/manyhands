@@ -38,7 +38,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createIntake, jobIdFor, BOOKS, MAX_CARD_TRIES } from '../core/knowledge-extraction-intake.mjs';
+import { createIntake, jobIdFor, BOOKS, MAX_CARD_TRIES, MAX_FILE_BYTES } from '../core/knowledge-extraction-intake.mjs';
 import { parseExtractCommand, VALID_FORMS, DEFAULT_TEACHING_AUDIENCE, VISUAL_ITEMS, VISUAL_ITEMS_TEXT, validForms } from '../core/extract-command.mjs';
 import { cardRequestIdFor, researchCardPayload } from '../core/extraction-card.mjs';
 import { createAnnouncer, finishBody } from '../core/knowledge-extraction-report.mjs';
@@ -130,7 +130,7 @@ function makeFakeBoard() {
   boardN += 1;
   const baseUrl = `http://fake-board.invalid-${boardN}`;
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-  const conversations = []; const cards = []; let reactions = []; let reactionsEnabled = true; let feedOmitsAttachments = false; let postReadFails = false; let postOmitsAttachments = false;
+  const conversations = []; const cards = []; let reactions = []; let reactionsEnabled = true; let feedOmitsAttachments = false; let postReadFails = false; let postOmitsAttachments = false; const files = new Map(); const fileGets = [];
   let seq = 0; let shortId = 0;
   const seqOf = (s) => { const m = /(\d+)$/.exec(decodeURIComponent(String(s ?? ''))); return m ? Number(m[1]) : 0; };
   const fetchImpl = async (url, init = {}) => {
@@ -152,6 +152,12 @@ function makeFakeBoard() {
       const c = conversations.find((x) => x.id === id);
       // as the live route does: a post always answers its attachments list, [] when it has none
       return c ? json(200, postOmitsAttachments ? (({ attachments, ...rest }) => rest)(c) : { ...c, attachments: c.attachments ?? [] }) : json(404, { error: 'no such post' });
+    }
+    if (u.pathname.startsWith('/api/attachments/') && method === 'GET') {
+      const id = decodeURIComponent(u.pathname.slice('/api/attachments/'.length));
+      fileGets.push(id);
+      if (!files.has(id)) return json(404, { error: 'no such attachment' });
+      return new Response(files.get(id), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
     }
     if (u.pathname === '/api/cards' && method === 'GET') return json(200, { cards: [...cards], cardsTotal: cards.length });
     if (u.pathname === '/api/cards' && method === 'POST') {
@@ -181,7 +187,8 @@ function makeFakeBoard() {
     setReactions: (list, enabled = true) => { reactions = list; reactionsEnabled = enabled; },
     feedOmitsAttachments: (v = true) => { feedOmitsAttachments = v; },
     postReadFails: (v = true) => { postReadFails = v; },
-    postOmitsAttachments: (v = true) => { postOmitsAttachments = v; } };
+    postOmitsAttachments: (v = true) => { postOmitsAttachments = v; },
+    files, fileGets };
   BOARDS.set(baseUrl, board);
   return board;
 }
@@ -215,6 +222,7 @@ function fakeExtractor(outcomeFor = () => 'complete', shared = { states: new Map
       return result;
     },
     async resume({ jobId }) { return states.get(jobId).result; },
+    promptVersion: () => 'v1',
   };
 }
 
@@ -804,7 +812,7 @@ test('N2 /extract with an attached file and no link: the reply says attached fil
   try {
     const { srv, posted } = ctx;
     const NAME = 'secret-plan-<b>.md';
-    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'f1.md', name: NAME, mime: 'text/markdown', size: 21186 }]);
+    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'f1.png', name: NAME, mime: 'image/png', size: 21186 }]);
     const t = await ctx.makeIntake().tick();
     assert.equal(t.notices.length, 1);
     assert.equal(t.notices[0].kind, 'file-not-read');
@@ -834,7 +842,7 @@ test('N4 /extract with a link and a file runs the link AND says the file was not
   try {
     const { srv, posted, board } = ctx;
     board.feedOmitsAttachments();   // as on the live feed: the file is only seen by reading the post
-    await post(srv.baseUrl, 'owner', `/extract --graph ${U}`, [{ id: 'f1.md', name: 'notes.md', mime: 'text/markdown', size: 10 }]);
+    await post(srv.baseUrl, 'owner', `/extract --graph ${U}`, [{ id: 'f1.png', name: 'notes.md', mime: 'image/png', size: 10 }]);
     const t = await ctx.makeIntake().tick();
     assert.equal(t.started.length, 1, 'the link ran');
     assert.equal(t.notices.length, 1, JSON.stringify(t.notices));
@@ -864,7 +872,7 @@ test('N5 the live feed carries no attachments: the post itself is read, and the 
   try {
     const { srv, posted, board } = ctx;
     board.feedOmitsAttachments();
-    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'f1.md', name: 'talk.md', mime: 'text/markdown', size: 21186 }]);
+    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'f1.png', name: 'talk.md', mime: 'image/png', size: 21186 }]);
     const t = await ctx.makeIntake().tick();
     assert.equal(t.notices.length, 1);
     assert.equal(t.notices[0].kind, 'file-not-read', JSON.stringify(t.notices[0]));
@@ -883,7 +891,7 @@ test('N6 the post cannot be read, so whether a file is attached is unknown: the 
     assert.equal(t.notices[0].kind, 'attachment-check-failed');
     assert.ok(!/nothing to read/i.test(posted[0]), posted[0]);
     assert.match(posted[0], /could not check/i, posted[0]);
-    assert.match(posted[0], /not read yet/i, posted[0]);
+    assert.match(posted[0], /none was read/i, posted[0]);
   } finally { await ctx.srv.stop(); }
 });
 
@@ -928,5 +936,158 @@ test('N6c the post answers with no attachments list at all: unknown, never "noth
     const t = await ctx.makeIntake().tick();
     assert.equal(t.notices[0].kind, 'attachment-check-failed');
     assert.ok(!/nothing to read/i.test(posted[0]), posted[0]);
+  } finally { await ctx.srv.stop(); }
+});
+
+// #2296 slice 2 — an attached text, Markdown, PDF or Word file is read by the same file job a named file goes through.
+const leftovers = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('extract-attachment-'));
+const TALK = '# Call notes\n\nThe team agreed to keep the weekly review short.\nA second speaker said the backlog needs ordering before planning.\n';
+const md = (id = 'a1.md', name = 'call notes (private).md', bytes = TALK) => ({ meta: { id, name, mime: 'text/markdown', size: Buffer.byteLength(bytes) }, bytes });
+
+test('F1 /extract with an attached .md and no link: the file is read once, from our own attachment route, and nothing names the file', async () => {
+  const before = leftovers();
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.feedOmitsAttachments();
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1, 'one run');
+    assert.deepEqual(board.fileGets, ['a1.md']);
+    assert.equal(t.files?.length, 1, JSON.stringify(t));
+    assert.equal(t.files[0].outcome, 'complete');
+    const ran = [...ctx.extractor.states.values()][0];
+    assert.match(JSON.stringify(ran.source.blocks), /weekly review short/);
+    assert.equal(t.notices.filter((n) => /not-read|nothing/.test(n.kind)).length, 0, JSON.stringify(t.notices));
+    assert.equal(ctx.fetched.length, 0, 'no web fetch');
+    for (const b of posted) assert.ok(!b.includes('call notes') && !b.includes('private'), `no file name echoed: ${b}`);
+    assert.ok(posted.some((b) => /extraction/i.test(b)), `a start/finish report: ${JSON.stringify(posted)}`);
+    assert.deepEqual(leftovers().filter((n) => !before.includes(n)), [], 'the downloaded copy is removed');
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F2 the same file asked for again is not run again', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, board } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]);
+    await ctx.makeIntake().tick();
+    await post(srv.baseUrl, 'owner', '/extract --graph', [{ ...f.meta, id: 'a2.md' }]);
+    board.files.set('a2.md', Buffer.from(f.bytes));
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1, 'still one run');
+    assert.match(t.files[0].skipped ?? '', /known/);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F3 a teach-mode /extract on a file says it saved what the file says and has not made the card or lesson yet', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1);
+    assert.equal((await allCards(srv.baseUrl)).length, 0, 'no card');
+    assert.ok(t.notices.some((n) => n.kind === 'file-no-card'), JSON.stringify(t.notices));
+    assert.ok(posted.some((b) => /saved what it says/i.test(b) && /haven't made the card or the lesson yet/i.test(b)), JSON.stringify(posted));
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F4 a file over the size cap is never downloaded, and the reply says so', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    await post(srv.baseUrl, 'owner', '/extract --graph', [{ id: 'big.pdf', name: 'big.pdf', mime: 'application/pdf', size: MAX_FILE_BYTES + 1 }]);
+    const t = await ctx.makeIntake().tick();
+    assert.deepEqual(board.fileGets, []);
+    assert.equal(ctx.extractor.shared.runs, 0);
+    assert.ok(t.notices.some((n) => n.kind === 'file-too-big'), JSON.stringify(t.notices));
+    assert.ok(posted.some((b) => /too big/i.test(b)), JSON.stringify(posted));
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F5 a download that fails is reported, and the tick carries on', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted } = ctx;
+    const f = md('gone.md');   // listed, but the board has no bytes for it
+    await post(srv.baseUrl, 'owner', '/extract --graph', [f.meta]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 0);
+    assert.ok(t.failed.some((x) => /attached file/i.test(x.reason)), JSON.stringify(t.failed));
+    assert.ok(posted.some((b) => /could not get the attached file/i.test(b)), JSON.stringify(posted));
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F6 a .txt holding a NUL byte is refused as not text, before any run', async () => {
+  const before = leftovers();
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    board.files.set('bin.txt', Buffer.from('abc\u0000def'));
+    await post(srv.baseUrl, 'owner', '/extract --graph', [{ id: 'bin.txt', name: 'x.txt', mime: 'text/plain', size: 7 }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 0);
+    assert.ok(posted.some((b) => /not text/i.test(b)), JSON.stringify(posted));
+    assert.ok(t.failed.length >= 1);
+    assert.deepEqual(leftovers().filter((n) => !before.includes(n)), [], 'the downloaded copy is removed');
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F7 an attachment id that is not a plain file name is never fetched', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, board } = ctx;
+    await post(srv.baseUrl, 'owner', '/extract --graph', [{ id: '../../etc/x.md', name: 'x.md', mime: 'text/markdown', size: 5 }]);
+    await ctx.makeIntake().tick();
+    assert.deepEqual(board.fileGets, []);
+    assert.equal(ctx.extractor.shared.runs, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F8 a non-sharer\'s /extract with a file stays silent and reads nothing', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    await post(srv.baseUrl, 'visitor', '/extract', [f.meta]);
+    await ctx.makeIntake().tick();
+    assert.deepEqual(board.fileGets, []);
+    assert.equal(posted.length, 0);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F9 a sharer\'s 📚 on an earlier post with an attached file and no link reads the file (the way to ask again for a post already passed)', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, board, posted } = ctx;
+    const f = md(); board.files.set(f.meta.id, Buffer.from(f.bytes));
+    const earlier = await post(srv.baseUrl, 'owner', '/extract', [f.meta]);
+    const st0 = ctx.state(); st0.cursor = `ps1.seed.${earlier.postSeq}`; st0.booksSince = '2026-12-22T03:00:00.000Z'; fs.writeFileSync(ctx.stateFile, JSON.stringify(st0));
+    board.setReactions([{ post: earlier.id, emoji: BOOKS, by: 'owner', at: '2026-12-22T04:00:00.000Z' }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1, JSON.stringify(t));
+    assert.deepEqual(board.fileGets, ['a1.md']);
+    assert.ok(posted.some((b) => /haven't made the card or the lesson yet/i.test(b)), 'a 📚 is teach: the reply says the card is not made yet');
+    const again = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1, 'the same reaction is not acted on twice');
+    assert.equal(again.files, undefined);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('F10 a 📚 on a post with neither a link nor a readable file is still skipped quietly', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, board, posted } = ctx;
+    const earlier = await post(srv.baseUrl, 'seat-x', 'no link here', [{ id: 'p.png', name: 'p.png', mime: 'image/png', size: 9 }]);
+    const st0 = ctx.state(); st0.cursor = `ps1.seed.${earlier.postSeq}`; st0.booksSince = '2026-12-22T03:00:00.000Z'; fs.writeFileSync(ctx.stateFile, JSON.stringify(st0));
+    board.setReactions([{ post: earlier.id, emoji: BOOKS, by: 'owner', at: '2026-12-22T04:00:00.000Z' }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 0);
+    assert.ok(t.skipped.some((x) => /no link/.test(x.reason)), JSON.stringify(t.skipped));
+    assert.equal(posted.length, 0);
   } finally { await ctx.srv.stop(); }
 });

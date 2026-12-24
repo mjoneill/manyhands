@@ -36,7 +36,9 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { extractFile } from './knowledge-extraction-file.mjs';
 import { ingestSource } from './knowledge-extraction.mjs';
 import { hollowReason, HOLLOW_MIN_CHARS } from './knowledge-blocks.mjs';
 import { linkPublished, linkAgain, linkSummary } from './knowledge-linking-supply.mjs';
@@ -46,6 +48,12 @@ import { cardRequestIdFor, researchCardPayload } from './extraction-card.mjs';
 export { parseExtractCommand, VALID_FORMS, cardRequestIdFor };
 
 export const NON_SOURCE_AUTHORS = Object.freeze(['board', 'system']);
+/** #2296 slice 2 — the attached files a sharer's /extract reads, by the attachment id's extension, and the most it downloads. */
+export const FILE_KINDS = Object.freeze(['.md', '.txt', '.pdf', '.docx']);
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;   // a plain file name, as the board issues them: never a path
+/** The attachments a file job can read: a plain id whose extension is one of FILE_KINDS. */
+const readableOf = (atts) => (Array.isArray(atts) ? atts : []).filter((a) => ATTACHMENT_ID_RE.test(String(a?.id ?? '')) && FILE_KINDS.includes(path.extname(String(a.id)).toLowerCase()));
 export const MAX_RESUME_ATTEMPTS = 3;
 /** #2396 — how many given-up jobs the state file remembers under `dropped`, newest last. */
 export const MAX_DROPPED = 50;
@@ -479,7 +487,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     pendingCards = st.pendingCards;
     cardTouched = [];
     lastWritten = { cursor: st.cursor, mode: st.mode, pending: st.pending, resyncs: st.resyncs, lastReadAt: st.lastReadAt };
-    const started = [], skipped = [], failed = [], resumed = [], notices = [];
+    const started = [], skipped = [], failed = [], resumed = [], notices = [], fileRuns = [];
     let pending = [...st.pending];
     const withCards = (o) => ({ ...o, ...(cardTouched.length ? { cards: cardTouched } : {}), ...(pendingCards.length ? { pendingCards: pendingCards.length } : {}) });
 
@@ -557,6 +565,68 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       return withCards(withReports(withLinks({ started, resumed, skipped, failed, notices, pending: pending.length, cursor: r.cursor, mode: r.mode, read: 0, resync: r.record, announced }, linkRetries)));
     }
     const { conversations, next } = got;
+    /**
+     * #2296 slice 2 — a sharer's /extract on attached files: each one goes through the same file job a named file does
+     * (core/knowledge-extraction-file.mjs: the job id from its bytes, so asking again costs nothing; the PDF converted in its
+     * sandbox). It is fetched from our own board's attachment route into a private folder that is removed after the run.
+     * A reply names the attachment by its id, never by the poster's file name. The graph gets what the file says; the card
+     * and the lesson a teach request makes for a link are not made for a file yet, and the reply says so.
+     */
+    async function filesFor(post, readable, mode) {
+      let saved = false;
+      for (const a of readable) {
+        const id = String(a.id);
+        const label = `attachment ${id}`;
+        if (Number(a.size) > MAX_FILE_BYTES) {
+          const reason = `${label} is too big to read: ${Math.ceil(Number(a.size) / 1048576)} MB, and the limit is ${MAX_FILE_BYTES / 1048576} MB.`;
+          await tell({ kind: 'notice', url: null, postId: post.id, reason, forms: FORMS, kindDetail: 'file-too-big' });
+          notices.push({ postId: post.id, reason, kind: 'file-too-big' });
+          continue;
+        }
+        let dir = null;
+        try {
+          let bytes;
+          try {
+            const g = await fetchImpl(`${base}/api/attachments/${encodeURIComponent(id)}`, { headers: headers() });
+            if (!g.ok) throw new Error(`GET → ${g.status}`);
+            bytes = Buffer.from(await g.arrayBuffer());
+          } catch (e) {
+            const reason = `I could not get the attached file (${label}): ${e?.message ?? e}`;
+            failed.push({ url: label, jobId: null, reason });
+            await tell({ kind: 'fail', url: label, reason, retry: false });
+            continue;
+          }
+          if (bytes.length > MAX_FILE_BYTES) {
+            const reason = `${label} is too big to read: the limit is ${MAX_FILE_BYTES / 1048576} MB.`;
+            await tell({ kind: 'notice', url: null, postId: post.id, reason, forms: FORMS, kindDetail: 'file-too-big' });
+            notices.push({ postId: post.id, reason, kind: 'file-too-big' });
+            continue;
+          }
+          dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extract-attachment-'));
+          const file = path.join(dir, id);
+          fs.writeFileSync(file, bytes, { mode: 0o600 });
+          let told = false;
+          const r = await extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn: post.id, link,
+            report: async (e) => { told = true; await tell(e); }, now }).catch(async (e) => {
+            const reason = `${label} could not be read: ${e?.message ?? e}`;
+            failed.push({ url: label, jobId: null, reason });
+            if (!told) await tell({ kind: 'fail', url: label, reason, retry: false });   // a run that started has reported its own failure
+            return null;
+          });
+          if (!r) continue;
+          fileRuns.push({ postId: post.id, attachment: id, jobId: r.jobId, runId: r.runId ?? null, ...(r.outcome ? { outcome: r.outcome } : {}), ...(r.skipped ? { skipped: r.skipped } : {}),
+            ...(r.published ? { published: r.published.length } : {}) });
+          if (r.outcome === 'complete' || r.outcome === 'partial' || r.skipped) saved = true;
+        } finally {
+          if (dir) fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }
+      if (saved && (mode === 'teach' || mode === 'visual')) {
+        const reason = "I read the file and saved what it says. I haven't made the card or the lesson yet: for an attached file that comes next (#2296).";
+        await tell({ kind: 'notice', url: null, postId: post.id, reason, forms: '', kindDetail: 'file-no-card' });
+        notices.push({ postId: post.id, reason, kind: 'file-no-card' });
+      }
+    }
     /** #2374 — the jobs for one post's links, asked for (by its words, or by a 📚 on it): the same path either way. */
     async function jobsFor(post, links, asksRerun, ask) {
       for (const url of links) {
@@ -681,8 +751,12 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           if (!g.ok) { failed.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: GET → ${g.status}` }); continue; }
           const post = await g.json();
           const links = linksOf(post?.body, { allowHttp });
-          if (!links.length) { skipped.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: it has no link` }); continue; }
-          asked += 1;
+          // #2296 slice 2 — a 📚 on a post with attached files reads them as /extract would (teach, so the reply says the card
+          // is not made yet). It is how a sharer asks again for a post the cursor has already passed.
+          const books = readableOf(post?.attachments);
+          if (books.length) { asked += 1; await filesFor({ ...post, id: String(post?.id ?? r.post) }, books, 'teach'); }
+          if (!links.length) { if (!books.length) skipped.push({ url: null, jobId: null, reason: `📚 on post ${r.post}: it has no link` }); continue; }
+          if (!books.length) asked += 1;
           // #2374 slice 2 — a 📚 defaults to teach, carries reaction provenance, and never invents a typed command.
           await jobsFor(post, links, false, { mode: 'teach', visuals: false,
             provenance: { kind: 'reaction', emoji: BOOKS, post: r.post, postId: r.post, by: String(r.by ?? ''), at: r.at ?? null } });
@@ -719,31 +793,35 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         // markdown file was passed over with no word). Intake reads https links only. A file's name is the poster's text,
         // so only the fact of a file is said, never its name. The commit feed carries no attachments (post-discovery.mjs
         // shape), so the post itself is read once here. A read that fails is UNKNOWN, never "no file" (review on #2296).
-        let files = Array.isArray(post.attachments) ? post.attachments.length : null;
-        if (files === null) {
+        let atts = Array.isArray(post.attachments) ? post.attachments : null;
+        if (atts === null) {
           try {
             const g = await fetchImpl(`${base}/api/conversations/${encodeURIComponent(post.id)}`, { headers: headers() });
-            const atts = g.ok ? (await g.json())?.attachments : undefined;
-            files = Array.isArray(atts) ? atts.length : null;   // an answer with no list is unknown too
-          } catch { files = null; }
+            const got = g.ok ? (await g.json())?.attachments : undefined;
+            atts = Array.isArray(got) ? got : null;   // an answer with no list is unknown too
+          } catch { atts = null; }
         }
-        const fileWords = files === 1 ? 'an attached file' : `${files} attached files`;
-        const notReadYet = `${EXTRACT_COMMAND} reads https links only: attached files are not read yet (#2296).`;
+        const files = atts === null ? null : atts.length;
+        const readable = readableOf(atts);
+        const unread = files === null ? 0 : files - readable.length;
+        const fileWords = (n) => (n === 1 ? 'an attached file' : `${n} attached files`);
+        const kinds = `I read ${FILE_KINDS.slice(0, -1).join(', ')} and ${FILE_KINDS.at(-1)}.`;
+        const notReadYet = `Attached files of ${unread === 1 ? 'that kind are' : 'those kinds are'} not read yet (#2296): ${kinds}`;
         let say = null;
-        if (links.length) {
-          if (files === null) say = { kind: 'attachment-check-failed', reason: `I could not check this post for attached files. ${notReadYet} The link is handled on its own, and its result is posted separately.` };
-          else if (files) say = { kind: 'file-skipped', reason: `This post also has ${fileWords}. ${notReadYet} The link is handled on its own, and its result is posted separately.` };
-        } else if (files === null) {
-          say = { kind: 'attachment-check-failed', reason: `This post has no link, and I could not check it for attached files. ${notReadYet} Put the https link after ${EXTRACT_COMMAND}.` };
-        } else if (files) {
-          say = { kind: 'file-not-read', reason: `This post has ${fileWords} and no link. ${notReadYet} Put a link to the page in the post to have it read.` };
-        } else {
+        if (files === null) {
+          say = { kind: 'attachment-check-failed', reason: `I could not check this post for attached files, so none was read. ${kinds} ${links.length ? 'The link is handled on its own, and its result is posted separately.' : `Put the https link after ${EXTRACT_COMMAND}, or ask again.`}` };
+        } else if (unread && (links.length || readable.length)) {
+          say = { kind: 'file-skipped', reason: `This post also has ${fileWords(unread)} I can't read. ${notReadYet} The rest is handled on its own, and its result is posted separately.` };
+        } else if (unread) {
+          say = { kind: 'file-not-read', reason: `This post has ${fileWords(unread)} and no link. ${notReadYet} Put a link to the page in the post to have it read.` };
+        } else if (!links.length && !readable.length) {
           say = { kind: 'nothing-to-read', reason: `This post has no link, so there was nothing to read. Put the https link after ${EXTRACT_COMMAND}.` };
         }
         if (say) {
           await tell({ kind: 'notice', url: links[0] ?? null, postId: post.id, reason: say.reason, forms: FORMS, kindDetail: say.kind });
           notices.push({ postId: post.id, reason: say.reason, kind: say.kind });
         }
+        if (readable.length) await filesFor(post, readable, parsed.mode);
         if (!links.length) continue;
         await jobsFor(post, links, parsed.rerun === true, {
           mode: parsed.mode, visuals: parsed.visuals, command: parsed.command,
@@ -760,7 +838,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
     // turned out to matter. The cursor is its own (an instant); a fresh one starts NOW, so old reactions are never paid for.
     const books = await readBooks();
     writeState({ cursor: next, mode: st.mode, pending, resyncs: st.resyncs, lastReadAt: readAt });   // a successful read, stamped when it happened
-    return withCards(withReports(withLinks({ started, resumed, skipped, failed, notices, pending: pending.length, cursor: next, mode: st.mode, read: conversations.length, announced, books: books.error ? { error: books.error } : books }, linkRetries)));
+    return withCards(withReports(withLinks({ started, resumed, skipped, failed, notices, ...(fileRuns.length ? { files: fileRuns } : {}), pending: pending.length, cursor: next, mode: st.mode, read: conversations.length, announced, books: books.error ? { error: books.error } : books }, linkRetries)));
   }
 
   /**

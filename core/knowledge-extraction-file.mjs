@@ -15,6 +15,8 @@
  *     slice; today it is in the summary, computable from the kept text by anyone.)
  *
  * Slice 1 converts PDF only. Every other format is refused before any model call, naming what is supported.
+ * #2296 slice 2: Markdown and plain text (.md, .txt) are read as UTF-8, with no converter, so an attached file a sharer asks
+ * about goes through this same job.
  *
  * #1854 slice 3: a Word file (.docx) converts on this machine, no network. A .docx has no pages of its own (pagination belongs
  * to whatever renders it), so its text is kept free of form feeds: nothing downstream may count pages in it. One paragraph is
@@ -60,7 +62,7 @@ export function rejoinWrapped(text) {
 }
 
 /** What a format's conversion IS, versioned: a change to it is a new job for the same bytes (the text the model sees changed). */
-export const CONVERSION = Object.freeze({ '.pdf': 'pdftotext+rejoin@2', '.docx': 'docx-xml+headings@1' });   // #1961: was textutil-txt@1
+export const CONVERSION = Object.freeze({ '.pdf': 'pdftotext+rejoin@2', '.docx': 'docx-xml+headings@1', '.md': 'utf8@1', '.txt': 'utf8@1' });   // #1961: was textutil-txt@1
 const LEGACY_CONVERSION = 'pdftotext@1';   // slice 1's raw lines: its jobs keep their original ids
 
 /** #2256: a converter now reads bytes from the network, and a malformed or hostile file can make it spin: every run is bounded and killed. */
@@ -72,7 +74,17 @@ const CONVERTERS = Object.freeze({
     run: (file, exec) => rejoinWrapped(exec('pdftotext', ['-enc', 'UTF-8', file, '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...BOUNDED })) },
   '.docx': { from: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', converter: CONVERSION['.docx'], paged: false, empty: '',
     run: (file, exec) => docxText(readDocxParts(file, exec)) },
+  // #2296 slice 2 — Markdown and plain text are already text: read as UTF-8 here, no converter and no program run. A NUL byte
+  // means it is not text (a binary renamed .txt), and it is refused before anything is sent anywhere.
+  '.md': { from: 'text/markdown', converter: CONVERSION['.md'], paged: false, empty: '', run: (file) => utf8Text(file) },
+  '.txt': { from: 'text/plain', converter: CONVERSION['.txt'], paged: false, empty: '', run: (file) => utf8Text(file) },
 });
+
+function utf8Text(file) {
+  const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (text.includes('\u0000')) throw new Error(`${path.basename(file)} is not text (it holds a NUL byte); nothing was sent anywhere`);
+  return text.replace(/\f/g, ' ');   // not a paged format: no form feed may reach the page counter
+}
 
 /**
  * #1961 — a .docx is a zip; its text is word/document.xml and its heading styles are named in word/styles.xml. Both are read on
