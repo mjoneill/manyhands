@@ -78,6 +78,7 @@
   import { chatView, seatStatus } from './core/seat-chat-view.mjs';
   import { renderTurn, renderGauge, fmtTime } from './core/seat-chat-render.mjs';
   import { renderChatMarkdown } from './core/render.mjs';
+  import { visibleInterval } from './core/visible-interval.mjs';
   // The room's own renderer: it escapes everything first, then adds bold, italics, lists and card links (core/render.mjs).
   const bodyInto = (node, text) => { node.classList.add('sc-md'); node.innerHTML = renderChatMarkdown(String(text ?? '')); };
   import { identityOf } from './core/identity.mjs';
@@ -215,8 +216,8 @@
     } catch (e) { showError(e); render({ keepBottom: false }); }
     tick();
     statusTick();
-    setInterval(tick, POLL_MS);
-    setInterval(statusTick, STATUS_MS);
+    visibleInterval(tick, POLL_MS);
+    visibleInterval(statusTick, STATUS_MS);
   }
 
   $('older').addEventListener('click', async () => {
