@@ -24,7 +24,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { startRestServer, makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
 
-const EXPORT_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'scrum-export-1375-'));
+// #2647 — the REAL path: since #2531 slice C the server answers with the real parent folder (a link inside the root
+// cannot lead out), and on macOS the temp folder sits behind /var → /private/var. A test that compares a path the code made
+// with one it joined itself must resolve its own side the same way (#2144).
+const EXPORT_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'scrum-export-1375-')));
 const rootEnv = { SCRUM_EXPORT_ROOT: EXPORT_ROOT };
 const api = async (base, method, p, body) => {
   const r = await fetch(`${base}${p}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
