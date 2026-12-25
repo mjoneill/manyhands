@@ -43,7 +43,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals } from './guest-chat.mjs';   // #2653
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, newsRows } from './guest-chat.mjs';   // #2653
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -598,10 +598,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
   // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
-  const wakeIds = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
-  const changes = chat && Array.isArray(changesIn)
-    ? (() => { const kept = changesIn.filter((c) => !(c?.kind === 'conversation' && (wakeIds.has(c.id) || c.by === agent.seatKey))); return keepTotals(changesIn, kept, { excluded: (Number.isInteger(changesIn.excluded) ? changesIn.excluded : 0) + (changesIn.length - kept.length) }); })()
-    : changesIn;
+  const changes = chat ? newsRows(changesIn, wake, agent.seatKey) : changesIn;
   const lines = [];
   lines.push(`You are ${agent.name || agent.seatKey}, a ${agent.residency === 'resident' ? 'resident' : 'guest'} seat on the manyhands board. Your seat key is "${agent.seatKey}".`);
   // #1199 — DISCLOSURE, mechanical rather than validated: a guest is told it
@@ -819,6 +816,8 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
     ctx.push('What changed on the board recently: the recent changes could not be read this wake. '
       + 'This is not evidence that nothing changed; do not tell anyone nothing changed, and do not act as if nothing did.');
   }
+  // #2653 audit — a list trimmed to nothing still says how much it left out
+  if (chat && policy !== 'artifact-only' && !changes.length && changesCutLine(changes, [])) ctx.push(`What changed on the board recently: ${changesCutLine(changes, [])}`);
   if (policy !== 'artifact-only' && changes.length) {
     ctx.push('What changed on the board recently (bounded, newest last):\n' + changes.slice(-20).map((c) =>
       `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`).join('\n')
@@ -1112,10 +1111,11 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // which does not depend on how busy the hour was: only the conversation growing can move the cut.
     const allowance = Math.floor(chatSet.budgetTokens / 4);
     const newsOf = (page) => page.slice(1).reduce((n, m) => n + estimateTokens(m.content), 0);
-    let shownRows = Array.isArray(rows) ? keepTotals(rows, rows.slice(-20)) : rows;
+    const news = newsRows(rows, wake, agent.seatKey);   // filtered BEFORE the trim, so what it takes out is never counted as left out
+    let shownRows = Array.isArray(news) ? keepTotals(news, news.slice(-20)) : news;
     let bare = buildMessages({ ...pageArgs, changes: shownRows, chat: { messages: [] } });
     while (Array.isArray(shownRows) && shownRows.length && newsOf(bare) > allowance) {
-      shownRows = keepTotals(rows, shownRows.slice(1));
+      shownRows = keepTotals(news, shownRows.slice(1));
       bare = buildMessages({ ...pageArgs, changes: shownRows, chat: { messages: [] } });
     }
     pageArgs.changes = shownRows;

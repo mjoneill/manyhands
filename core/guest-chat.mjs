@@ -128,12 +128,13 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
     if (units.length === 1 && units[0].tokens > budget) { next = units[0].key; units = []; dropped += 1; }
   }
   const lastHidden = next?.at ?? null;
-  const hiddenExists = Boolean(next) || (freshFrom ? all.some((r) => String(r.at) <= freshFrom) : false);
+  // A fresh start is said from the setting, not inferred from the rows: the runner reads only rows after it (review).
+  const hiddenExists = Boolean(next) || Boolean(freshFrom);
   const messages = units.flatMap((u) => u.messages.map((m) => ({ ...m })));
   if (hiddenExists) {
     const why = next
-      ? `Earlier turns of this conversation are not shown here, to keep it inside its size. They are not gone: they are on the board's record, up to and including your reply at ${lastHidden}.`
-      : `Earlier turns of this conversation are not shown here: your conversation was started fresh at ${freshFrom}. They are not gone: they are on the board's record.`;
+      ? `Earlier turns of this conversation are not shown here, to keep it inside its size. They are not gone: they are on the board's record, up to and including your reply at ${lastHidden} (call ${String(next.id ?? '').split('/').pop() || 'unknown'}).`
+      : `This conversation was started fresh at ${freshFrom}: anything before that is not shown here. It is not gone: it is on the board's record.`;
     // Said even when no turn is shown: a cut that leaves nothing must still be said somewhere.
     if (messages.length) messages[0] = { ...messages[0], content: `(${why})\n\n${messages[0].content}` };
     else messages.push({ role: 'user', content: `(${why})` });
@@ -159,6 +160,24 @@ export function changesCutLine(rows, shown = rows) {
   if (leftPosts) parts.push(`${leftPosts} of ${totalPosts} posts`);
   if (leftCards) parts.push(`${leftCards} of ${totalCards} card changes`);
   return parts.length ? `(Left out of this list to keep it short: ${parts.join(' and ')}. They are on the board; look one up if you need it.)` : '';
+}
+
+/** #2653 audit — chatReadAt moves only past a read that worked; a failed read leaves it, so what it missed is shown next wake. */
+export function nextReadAt(prev, readAt, readFailed) {
+  const keep = typeof prev === 'string' && prev ? prev : null;
+  if (readFailed || typeof readAt !== 'string' || !readAt) return keep;
+  return readAt;
+}
+
+/**
+ * The change rows a conversation's "what is new" may show: not the message that woke the seat (it comes last, once) and
+ * not the seat's own posts (they are its turns). What is taken out is counted as `excluded`, so it is never "left out".
+ */
+export function newsRows(changesIn, wake, seatKey) {
+  if (!Array.isArray(changesIn)) return changesIn;
+  const wakeIds = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
+  const kept = changesIn.filter((c) => !(c?.kind === 'conversation' && (wakeIds.has(c.id) || c.by === seatKey)));
+  return keepTotals(changesIn, kept, { excluded: (Number.isInteger(changesIn.excluded) ? changesIn.excluded : 0) + (changesIn.length - kept.length) });
 }
 
 /** A list of changes, sliced, keeping what the board said about the whole window. */

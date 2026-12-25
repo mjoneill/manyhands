@@ -91,6 +91,7 @@ test('C4 THE CUT IS AN EVENT: a jump to half the budget, whole wakes, recorded, 
   assert.equal(w.messages.length % 2, 0, 'whole wakes only: every question kept with its answer');
   assert.match(w.messages[0].content, /^\(Earlier turns of this conversation are not shown here/, 'said once, at the top of the first turn shown');
   assert.match(w.messages[0].content, new RegExp(rows[6].at.replace(/[.]/g, '\\.')), 'it names when');
+  assert.match(w.messages[0].content, /\(call call-7\)/, 'and which call: the last dropped wake\'s id');
   assert.equal(w.messages.map((m) => m.content).join('').split('Earlier turns').length - 1, 1);
   // the next wake, with that cut recorded and one more wake on the record: the cut does not move, the page only grows
   const more = [...rows, row(11, { reply: long })];
@@ -172,6 +173,9 @@ test('C10 FRESH START: nothing at or before chatFreshFrom is shown, and the page
   assert.equal(w.shown, 1);
   assert.match(w.messages[0].content, /started fresh at 2026-12-25T10:02:00\.000Z/);
   assert.equal(w.cut, null, 'a fresh start is not a cut');
+  // review: the runner reads only rows AFTER the fresh start, so the line must not depend on seeing older ones
+  const filtered = chatWindow({ rows: [row(3)], posts: postsFor(3), freshFrom: '2026-12-25T10:02:00.000Z', budgetTokens: 10_000 });
+  assert.match(filtered.messages[0].content, /started fresh at 2026-12-25T10:02:00\.000Z/, 'said with only the rows the runner fetches');
 });
 
 async function api(base, method, p, body) {
@@ -316,4 +320,28 @@ test('A3/A4 WHAT IS NEW starts where the last wake READ the board, for a mention
   assert.equal(newsSince({ on: false, state, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T10:59:00.000Z', 'off: today\'s hour');
   assert.equal(newsSince({ on: true, state: { chatReadAt: '2026-12-20T00:00:00.000Z' }, wakeCreatedAt: null, now }), '2026-12-24T12:00:00.000Z', 'at most a day back');
   assert.equal(newsSince({ on: true, state, wakeCreatedAt: null, now }), '2026-12-25T11:48:57.000Z', 'a channel wake (no single message) uses the same rule');
+});
+
+// Audit of 131fccb2: two small gaps.
+test('A5 THE LEFT-OUT LINE IS SAID EVEN WHEN A LONG MESSAGE LEAVES ROOM FOR NO ROWS', async () => {
+  const sent = [];
+  const callModel = async (_a, messages) => { sent.push(messages); return { text: 'ok', stopReason: 'stop', usage: null }; };
+  const busy = Array.from({ length: 20 }, (_, i) => ({ kind: 'conversation', op: 'post', id: `q${i}`, title: 'P'.repeat(118), by: 'ada', at: `2026-12-25T10:${String(i).padStart(2, '0')}:30.000Z` }));
+  busy.push({ kind: 'conversation', op: 'post', id: WAKE.id, title: 'the waking message', by: 'ada', at: WAKE.createdAt });   // the board counts it among the 50
+  Object.defineProperties(busy, { totals: { value: { posts: 50, cards: 0 } }, truncated: { value: { posts: true, cards: false } } });
+  const agent = { ...AGENT, toolGrants: [], chatBudgetTokens: 8000, model: { model: 'm', protocol: 'openai-completions' } };
+  const longWake = { ...WAKE, body: `@pip ${'L'.repeat(9000)}` };
+  await guestOnce({ agent, wake: longWake, callModel, changes: () => busy, post: async () => ({ id: 'r' }), ledgerFile: path.join(os.tmpdir(), `a5-${process.pid}.jsonl`), memories: async () => [], chat: async () => ({ rows: [], posts: {} }) });
+  const text = sent.at(-1).map((m) => m.content).join('\n');
+  assert.ok(!/PPPP/.test(text), 'no rows fit');
+  assert.match(text, /Left out of this list to keep it short: 49 of 49 posts/, 'and the page still says how many were left out, not counting the message shown last');
+  fs.rmSync(path.join(os.tmpdir(), `a5-${process.pid}.jsonl`), { force: true });
+});
+
+test('A6 A FAILED READ DOES NOT MOVE chatReadAt: what it missed is shown next wake', async () => {
+  const { nextReadAt } = await import('../core/guest-chat.mjs');
+  assert.equal(nextReadAt('2026-12-25T10:00:00.000Z', '2026-12-25T11:00:00.000Z', false), '2026-12-25T11:00:00.000Z');
+  assert.equal(nextReadAt('2026-12-25T10:00:00.000Z', '2026-12-25T11:00:00.000Z', true), '2026-12-25T10:00:00.000Z', 'read failed: stays');
+  assert.equal(nextReadAt(undefined, '2026-12-25T11:00:00.000Z', true), null, 'read failed, none before: none');
+  assert.equal(nextReadAt('2026-12-25T10:00:00.000Z', null, false), '2026-12-25T10:00:00.000Z', 'no read this wake: stays');
 });

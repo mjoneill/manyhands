@@ -34,7 +34,7 @@ import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings, newsSince } from '../core/guest-chat.mjs';   // #2653
+import { chatSettings, newsSince, nextReadAt } from '../core/guest-chat.mjs';   // #2653
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -753,7 +753,7 @@ if (!dry && shouldMarkAnswered(r)) {
   if (wake.kind === 'schedule') next.lastScheduledAt = wake.createdAt;
   if (wake.kind === 'channel') next.lastChannelDrainAt = new Date().toISOString();   // #1346
   if (r.ledger?.chat?.cut) next.chatCut = r.ledger.chat.cut;
-  if (r.ledger?.chat && contextReadAt) next.chatReadAt = contextReadAt;   // #2653 audit — where the next wake's news starts   // #2653 — the cut is recorded where it happened, and moves only in a jump
+  if (r.ledger?.chat) { const at = nextReadAt(state.chatReadAt, contextReadAt, Boolean(changesError)); if (at) next.chatReadAt = at; }   // #2653 audit — where the next wake's news starts; a failed read leaves it   // #2653 — the cut is recorded where it happened, and moves only in a jump
   Object.assign(next, advanceReactionsCursor(next, handedReactions));   // #2029 — only past what was handed, only on a settled wake
   writeStateAtomic(stateFile, wake.kind === 'mention' ? { ...settlePending(next, wake.id, { at: wake.createdAt ?? null }), outbox: null } : next);   // #1631 — settled leaves pending; a confirmed or settled publication clears the outbox
 }
