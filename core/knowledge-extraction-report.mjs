@@ -163,12 +163,45 @@ export function readLine(chars, claims) {
   return Number.isInteger(chars) && chars >= 0 ? `read ${plural(chars, 'character').replace(/^\d+/, (n) => Number(n).toLocaleString('en-US'))}, ${k}` : `${k} (characters read: not recorded)`;
 }
 
-export function finishBody({ url, result, links = null, chars = null, card = null, cardFailure = null, mode = null, command = null, provenance = null, visuals = false, reused = false, teachingAudience = DEFAULT_TEACHING_AUDIENCE }) {
+/**
+ * #2646 — "extraction finished" reads as "you can ask about this now", and after the quick reading alone it isn't: on
+ * 2026-12-25, 13 documents and 208 questions, what `/extract` saves showed a full answer's sentences for 91, against 151
+ * once a full reading was added (68280984 on #2580). `fullReading` is what the check found: false (only the quick
+ * reading), true (a full reading exists; no line), null (it couldn't tell, said so). Absent means nobody asked: no line.
+ */
+export const QUICK_READING_LINE = 'This was the quick reading only: plain questions about it will still miss parts of the document. (#2646)';
+export const READING_UNKNOWN_LINE = "I couldn't check whether this document has had a full reading, so plain questions may still miss parts of it. (#2646)";
+
+const RS_NS = 'https://scrumboard.local/ns#';
+/**
+ * #2646 — has the document this run read had a full reading? Its source (the run's prov:used under /source/), a
+ * concept-consolidation run that used the same source, and a sentence (skos:note) of that run that still reifies: a
+ * withdrawn one moves to scrum:withdrawnReifies, so an undone full reading does not count. Bound by the run, so it is a
+ * few-row lookup, not a scan.
+ */
+export function fullReadingQuery(runId) {
+  if (typeof runId !== 'string' || !/^https?:\/\/[^\s<>"{}|\\^`]+$/.test(runId)) throw new Error(`fullReadingQuery needs a run IRI, got ${JSON.stringify(runId)}`);
+  return `ASK { <${runId}> <http://www.w3.org/ns/prov#used> ?src . FILTER(STRSTARTS(STR(?src), "https://scrumboard.local/source/")) `
+    + `?c <http://www.w3.org/ns/prov#used> ?src ; <${RS_NS}op> "concept-consolidation" . `
+    + `?a <${RS_NS}ofRun> ?c ; <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> ?t . `
+    + 'FILTER(PREDICATE(?t) = <http://www.w3.org/2004/02/skos/core#note>) }';
+}
+/** #2646 — the check, over a graph client's ask ({ ok, boolean }): true, false, or null when the graph didn't answer. */
+export function fullReadingCheck(graphClient) {
+  return async (runId) => {
+    const r = await graphClient.ask(fullReadingQuery(runId));
+    return r?.ok === true && typeof r.boolean === 'boolean' ? r.boolean : null;
+  };
+}
+
+export function finishBody({ url, result, links = null, chars = null, card = null, cardFailure = null, mode = null, command = null, provenance = null, visuals = false, reused = false, teachingAudience = DEFAULT_TEACHING_AUDIENCE, fullReading = undefined }) {
   const published = Array.isArray(result?.published) ? result.published : [];
   const rejected = Array.isArray(result?.rejected) ? result.rejected : [];
   const outcome = result?.outcome ?? 'unknown';
   const lines = [];
   lines.push(`${published.length ? '✅' : '⚠️'} extraction finished (${outcome}): ${url}`);
+  if (published.length && fullReading === false) lines.push(QUICK_READING_LINE);   // #2646
+  else if (published.length && fullReading === null) lines.push(READING_UNKNOWN_LINE);
   lines.push(readLine(chars, published.length));
   const unread = unreadLine(result?.unreadImages);   // #2486
   if (unread) lines.push(unread);
@@ -261,11 +294,22 @@ export function noteBody({ reason = '' }) {
 const BODIES = { start: startBody, finish: finishBody, fail: failBody, links: linksBody, 'links-gave-up': linksGaveUpBody, notice: noticeBody, note: noteBody };
 
 /** Wrap a `post(body)` so that reporting never fails a job: every outcome is RETURNED, nothing is thrown. */
-export function createAnnouncer({ post }) {
+export function createAnnouncer({ post, fullReading = null, fullReadingTimeoutMs = 5000 }) {
   if (typeof post !== 'function') throw new Error('createAnnouncer needs post(body)');
+  // #2646 — a finish post asks whether its document has had a full reading. Whatever the check does (throws, hangs, answers
+  // junk, or the run has no id), the post still goes out, saying it couldn't tell: the check never holds a report back.
+  const askFull = async (runId) => {
+    if (typeof runId !== 'string' || !runId) return null;
+    let timer;
+    try {
+      const r = await Promise.race([fullReading(runId), new Promise((res) => { timer = setTimeout(() => res(null), fullReadingTimeoutMs); })]);
+      return typeof r === 'boolean' ? r : null;
+    } catch { return null; } finally { clearTimeout(timer); }
+  };
   return async function announce(event) {
     const make = BODIES[event?.kind];
     if (!make) return { ok: false, error: `unknown report kind ${JSON.stringify(event?.kind)}` };
+    if (event.kind === 'finish' && typeof fullReading === 'function') event = { ...event, fullReading: await askFull(event.result?.runId) };
     let body;
     try { body = make(event); } catch (e) { return { ok: false, error: `format: ${e?.message ?? e}` }; }
     try { const r = await post(body); return { ok: true, id: r?.id ?? null }; } catch (e) { return { ok: false, error: String(e?.message ?? e) }; }

@@ -27,7 +27,7 @@ import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor, extractorRegistry } from '../core/knowledge-extraction.mjs';
 import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord } from '../core/knowledge-extraction-adapters.mjs';
 import { extractFile, convertFile } from '../core/knowledge-extraction-file.mjs';
-import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
+import { createAnnouncer, fullReadingCheck } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
 
 const ACTOR = 'extractor';
@@ -85,7 +85,7 @@ async function main() {
   const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, record: entry, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR, windowConcurrency: extractWindowConcurrency(), reasoning: extractReasoning() });   // #2273, #2276
   // #1862: the run reports itself in the room, as a link's run does. A refused post never fails the run.
-  const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ post: async (body) => {
+  const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ fullReading: fullReadingCheck(graphClient), post: async (body) => {   // #2646: the finish post says when only the quick reading is done
     const r = await fetch(`${BOARD}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ author: ACTOR, body }), signal: AbortSignal.timeout(30_000) });
     if (r.status !== 201) throw new Error(`POST /api/conversations → ${r.status}`);

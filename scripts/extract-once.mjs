@@ -69,7 +69,7 @@ import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindow
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
 import { DEFAULT_TEACHING_AUDIENCE, teachingAudienceText } from '../core/extract-command.mjs';
 import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
-import { createAnnouncer } from '../core/knowledge-extraction-report.mjs';
+import { createAnnouncer, fullReadingCheck } from '../core/knowledge-extraction-report.mjs';
 import { createRunLinker } from '../core/knowledge-linking-supply.mjs';
 
 const ACTOR = 'extractor';
@@ -134,7 +134,7 @@ async function main() {
   // #1862 — each run reports itself in the room: one post when it starts, one when it ends or fails. Never a stream, and
   // a refused post never fails a job (createAnnouncer returns the error; the tick counts it in reportErrors).
   // SCRUM_EXTRACT_REPORTS=0 turns the posts off.
-  const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ post: async (body) => {
+  const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ fullReading: fullReadingCheck(graphClient), post: async (body) => {   // #2646: the finish post says when only the quick reading is done
     const r = await fetch(`${BOARD}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ author: ACTOR, body }), signal: AbortSignal.timeout(30_000) });
     if (r.status !== 201) throw new Error(`POST /api/conversations → ${r.status}`);
