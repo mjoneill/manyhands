@@ -246,7 +246,10 @@ export function failBody({ url, reason, retry = false, retryHow = null }) {
 }
 
 /** #2374 slice 2 — one reply for a refused command or `--open`: the reason and the valid forms, nothing fetched or run. */
-export function noticeBody({ url = null, reason = 'not run', forms = VALID_FORMS }) {
+export function noticeBody({ url = null, reason = 'not run', forms = VALID_FORMS, kindDetail = null }) {
+  // #2644 — a file that can't be read, beside a link that IS being tried, is not a refusal: heading it "not started"
+  // told the sharer the link had failed too (12-25). Say what is still happening, and leave out the forms.
+  if (kindDetail === 'file-skipped') return [`⚠️ attached file not read${url ? `, still trying the link: ${url}` : ''}`, reason, '(#2296)'].join('\n');
   return [`⚠️ extraction not started${url ? `: ${url}` : ''}`, reason, forms, '(#2374)'].join('\n');
 }
 

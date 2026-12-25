@@ -73,8 +73,8 @@ test('#2256 P2 caps by kind: a PDF over the text cap but under the PDF cap is re
   const mid = twoPagePdf({ pad: 4000 });
   assert.ok(mid.length > 1000 && mid.length < 20_000);
   assert.equal((await f(serve('/mid.pdf', 'application/pdf', mid))).text, 'converted', 'a PDF over the text cap is read');
-  await assert.rejects(f(serve('/mid.txt', 'text/plain', 'x'.repeat(mid.length))), /over the 1000-byte cap/, 'text that size is still refused');
-  await assert.rejects(f(serve('/big.pdf', 'application/pdf', twoPagePdf({ pad: 30_000 }))), /over the 20000-byte cap/, 'a PDF over the PDF cap is refused, naming that cap');
+  await assert.rejects(f(serve('/mid.txt', 'text/plain', 'x'.repeat(mid.length))), /bigger than the 1,000 bytes I can read/, 'text that size is still refused');
+  await assert.rejects(f(serve('/big.pdf', 'application/pdf', twoPagePdf({ pad: 30_000 }))), /bigger than the 20,000 bytes I can read/, 'a PDF over the PDF cap is refused, naming that cap');
 });
 
 test('#2256 P3 CONTROL: with no PDF converter configured, a PDF is refused as it was', async () => {

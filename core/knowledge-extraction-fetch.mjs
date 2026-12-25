@@ -19,7 +19,15 @@ import http from 'node:http';
 import https from 'node:https';
 
 export const MAX_HOPS = 5;
+/**
+ * #2644 — the TEXT limit: the most text a fetched page hands on, which is what bounds paid calls. Before #2644 the page
+ * cap bounded the text by accident (text is never longer than its page); now the two are separate numbers.
+ */
 export const DEFAULT_MAX_BYTES = 3_000_000;
+/** #2644 — the PAGE limit: the raw download. A 3.6 MB report was refused at 3 MB, most of it script and layout. */
+export const DEFAULT_PAGE_MAX_BYTES = 10_000_000;
+/** How a limit or a size is said to a person: megabytes for anything a page could be, bytes for the tiny caps tests use. */
+export const sizeWords = (n) => (n >= 1e6 ? `${Number((n / 1e6).toFixed(1))} MB` : `${n.toLocaleString('en-US')} bytes`);
 const TEXT_TYPES = /^(text\/|application\/(xhtml\+xml|xml|json|ld\+json|rss\+xml|atom\+xml))/i;
 /** #2256: a PDF is read when a converter is configured, under its own cap: the two PDFs in the log were refused, one at 7.8 MB. */
 const PDF_TYPE = /^application\/(x-)?pdf\b/i;
@@ -247,7 +255,7 @@ const defaultResolve = (host) => dns.lookup(host, { all: true, verbatim: true })
  * else, with TLS still verifying the url's hostname (servername is the hostname, not the address). Bytes are bounded
  * while streaming. Returns { status, headers: { get }, text }.
  */
-export function pinnedRequest({ url, address, family, headers = {}, timeoutMs = 30_000, maxBytes = DEFAULT_MAX_BYTES }) {
+export function pinnedRequest({ url, address, family, headers = {}, timeoutMs = 30_000, maxBytes = DEFAULT_PAGE_MAX_BYTES }) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const mod = u.protocol === 'https:' ? https : http;
@@ -259,11 +267,13 @@ export function pinnedRequest({ url, address, family, headers = {}, timeoutMs = 
       servername: u.hostname, timeout: timeoutMs,
     }, (res) => {
       // #2256: the cap may depend on the kind of body (a PDF gets its own); `maxBytes` is a number or a function of the content type
-      const cap = typeof maxBytes === 'function' ? maxBytes(String(res.headers['content-type'] ?? '')) : maxBytes;
+      const type = String(res.headers['content-type'] ?? '');
+      const cap = typeof maxBytes === 'function' ? maxBytes(type) : maxBytes;
+      const what = PDF_TYPE.test(type) ? 'PDF' : 'page';
       const declared = Number(res.headers['content-length']);
-      if (Number.isFinite(declared) && declared > cap) { res.destroy(); return reject(new Error(`fetch: body is ${declared} bytes, over the ${cap}-byte cap`)); }
+      if (Number.isFinite(declared) && declared > cap) { res.destroy(); return reject(new Error(`fetch: this ${what} is ${sizeWords(declared)}, bigger than the ${sizeWords(cap)} I can read`)); }
       const chunks = []; let size = 0;
-      res.on('data', (c) => { size += c.length; if (size > cap) { res.destroy(); reject(new Error(`fetch: body exceeds the ${cap}-byte cap`)); return; } chunks.push(c); });
+      res.on('data', (c) => { size += c.length; if (size > cap) { res.destroy(); reject(new Error(`fetch: this ${what} is bigger than the ${sizeWords(cap)} I can read`)); return; } chunks.push(c); });
       // the raw bytes travel too: a PDF decoded as UTF-8 on the way is a different, broken file (#2256)
       res.on('end', () => { const bytes = Buffer.concat(chunks); resolve({ status: res.statusCode, headers: { get: (k) => res.headers[String(k).toLowerCase()] ?? null }, text: bytes.toString('utf8'), bytes }); });
       res.on('error', reject);
@@ -274,7 +284,7 @@ export function pinnedRequest({ url, address, family, headers = {}, timeoutMs = 
   });
 }
 
-export function createFetcher({ allowHttp = false, allowPrivate = false, maxBytes = DEFAULT_MAX_BYTES, maxHops = MAX_HOPS, resolve = defaultResolve, request = pinnedRequest, timeoutMs = 30_000, userAgent = 'manyhands-extractor/1810', convertPdf = null, pdfMaxBytes = DEFAULT_PDF_MAX_BYTES } = {}) {
+export function createFetcher({ allowHttp = false, allowPrivate = false, maxBytes = DEFAULT_PAGE_MAX_BYTES, textMaxBytes = DEFAULT_MAX_BYTES, maxHops = MAX_HOPS, resolve = defaultResolve, request = pinnedRequest, timeoutMs = 30_000, userAgent = 'manyhands-extractor/1810', convertPdf = null, pdfMaxBytes = DEFAULT_PDF_MAX_BYTES } = {}) {
   // #2256: with a converter, a PDF is read under its own cap; without one, it is refused as before
   const capFor = (type) => (convertPdf && PDF_TYPE.test(type) ? pdfMaxBytes : maxBytes);
   const accept = `text/html, text/plain;q=0.9, ${convertPdf ? 'application/pdf;q=0.8, ' : ''}*/*;q=0.1`;
@@ -315,7 +325,7 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
       const type = (res.headers.get('content-type') || '').trim();
       if (convertPdf && PDF_TYPE.test(type)) {
         const bytes = Buffer.isBuffer(res.bytes) ? res.bytes : Buffer.from(String(res.text ?? ''), 'latin1');
-        if (bytes.length > pdfMaxBytes) throw new Error(`fetch: body exceeds the ${pdfMaxBytes}-byte cap`);
+        if (bytes.length > pdfMaxBytes) throw new Error(`fetch: this PDF is bigger than the ${sizeWords(pdfMaxBytes)} I can read`);
         // a login page or an error page served as application/pdf is not a PDF: refuse it before converting anything
         if (!bytes.subarray(0, 1024).toString('latin1').includes('%PDF-')) throw new Error('fetch: served as application/pdf but is not a PDF (no %PDF- header)');
         // #2486: a converter may also count the images it could not read; one that returns only text is read as before
@@ -325,13 +335,19 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
       }
       if (type && !TEXT_TYPES.test(type)) throw new Error(`fetch: unsupported content type ${type.split(';')[0]} (text only)`);
       const body = String(res.text ?? '');
-      if (Buffer.byteLength(body, 'utf8') > maxBytes) throw new Error(`fetch: body exceeds the ${maxBytes}-byte cap`);
+      if (Buffer.byteLength(body, 'utf8') > maxBytes) throw new Error(`fetch: this page is bigger than the ${sizeWords(maxBytes)} I can read`);
       const html = /html/i.test(type) || /^\s*<(!doctype|html)/i.test(body);
       // #2266: an HTML page also returns its raw body: a reader that needs what the text drops (a course's index lives in
       // an attribute) takes it from here; everything else reads `text`, which is unchanged
       // #2486: the article's images are part of the work, and the text cannot carry them: counted, so the run can say so
       const unreadImages = html ? unreadOrNothing({ count: htmlContentImages(body) }) : undefined;
-      return { text: html ? articleText(body) : body, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href, ...(html ? { raw: body } : {}), ...(unreadImages ? { unreadImages } : {}) };
+      // #2644 — the text handed on keeps its own limit, whatever the page limit is
+      const text = html ? articleText(body) : body;
+      const textBytes = Buffer.byteLength(text, 'utf8');
+      if (Number.isFinite(textMaxBytes) && textBytes > textMaxBytes) {
+        throw new Error(`fetch: this page's text is ${sizeWords(textBytes)}, more than the ${sizeWords(textMaxBytes)} I can read; nothing was sent anywhere`);
+      }
+      return { text, encodingFormat: html ? 'text/html' : 'text/plain', finalUrl: u.href, ...(html ? { raw: body } : {}), ...(unreadImages ? { unreadImages } : {}) };
     }
     throw new Error(`fetch: more than ${maxHops} redirects (hops)`);
   };

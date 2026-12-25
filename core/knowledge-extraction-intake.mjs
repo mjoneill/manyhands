@@ -859,7 +859,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
         if (files === null) {
           say = { kind: 'attachment-check-failed', reason: `I could not check this post for attached files, so none was read. ${kinds} ${links.length ? 'The link is handled on its own, and its result is posted separately.' : `Put the https link after ${EXTRACT_COMMAND}, or ask again.`}` };
         } else if (unread && (links.length || readable.length)) {
-          say = { kind: 'file-skipped', reason: `This post also has ${fileWords(unread)} I can't read. ${notReadYet} The rest is handled on its own, and its result is posted separately.` };
+          say = { kind: 'file-skipped', reason: `This post also has ${fileWords(unread)} I can't read. ${notReadYet} ${links.length ? "I'm still trying the link, and its result is posted separately." : 'The files I can read are handled on their own, and their result is posted separately.'}` };
         } else if (unread) {
           say = { kind: 'file-not-read', reason: `This post has ${fileWords(unread)} and no link. ${notReadYet} Put a link to the page in the post to have it read.` };
         } else if (!links.length && !readable.length) {
