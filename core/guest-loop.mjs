@@ -784,7 +784,9 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
       + '\nTo publish it, answer this wake AGAIN WITHOUT the standalone `NO_REPLY` line — post the rest of that text as your reply (the text above is the recoverable body). '
       + 'If nothing about it has changed, you can quote the body verbatim and omit the sentinel line; the loop will not auto-replay it, you must answer again.');
   }
-  ctx.push(wakeIntro(wake, agent?.seatKey ?? null));
+  const intro = wakeIntro(wake, agent?.seatKey ?? null);
+  ctx.push(intro);
+  const introAt = ctx.length;
   // #2029 — reactions given since this seat's last settled wake ride along; a reaction never wakes a guest on its own.
   const rxText = renderReactions(reactions, agent?.seatKey ?? null);
   if (rxText) ctx.push(rxText);
@@ -809,6 +811,14 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
   if (policy !== 'artifact-only' && changes.length) {
     ctx.push('What changed on the board recently (bounded, newest last):\n' + changes.slice(-20).map((c) =>
       `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`).join('\n'));
+  }
+  // #2641 — THE MESSAGE TO ANSWER COMES LAST. The change rows above show the start of every new post, later requests
+  // to this same seat included, and a small model answered whichever it read last (three slips on 2026-12-25). For a
+  // mention wake, end with the waking message again in wakeIntro's own words. A channel wake already hands its posts
+  // as the thing to answer, and assignment/schedule wakes have no message, so only a mention gets this.
+  const isMention = !['channel', 'assignment', 'schedule'].includes(wake?.kind);
+  if (isMention && ctx.length > introAt) {
+    ctx.push('This is the message to answer (repeated from above; everything else above is background):\n' + intro);
   }
   return [{ role: 'system', content: system }, { role: 'user', content: ctx.join('\n\n') }];
 }
