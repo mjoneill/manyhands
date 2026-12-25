@@ -1,0 +1,252 @@
+/**
+ * #2653 — A GUEST SEAT'S WAKE CARRIES ON ONE CONVERSATION.
+ *
+ *   C1  OWN TURNS: an earlier wake comes back as the post that woke it (user) and what the seat posted (assistant), exactly.
+ *   C2  LAST AND ONCE: the message that woke it is the final turn, and its text appears in no other turn.
+ *   C3  ONLY GROWS AT THE END: the next wake's page starts with this wake's earlier turns, byte for byte, until a cut.
+ *   C4  THE CUT IS AN EVENT: over budget, whole old wakes drop down to half the budget in one jump, the cut is recorded
+ *       (last dropped wake's id and time) and said once; with that cut recorded, the next wake does not move it.
+ *   C5  A LOOKUP AND ITS RESULT LINE ARE ONE UNIT: tool calls and their tool turns travel together, and no result text is invented.
+ *   C6  A CUT "WHAT IS NEW" SAYS HOW MANY IT LEFT OUT.
+ *   C7  OFF IS TODAY: with the setting off (and with a conversation offered to a seat that has it off), the page is identical.
+ *   C8  THE SETTING: chatBudgetTokens / chatFreshFrom are set by PATCH, read back, refused when malformed, in the graph.
+ *   C9  SEAM: the real runner, run twice, hands the second wake the first wake's reply as the seat's own turn, and records
+ *       (the row keeps what it posted, which is what the next wake reads).
+ *   C10 FRESH START: nothing at or before chatFreshFrom is shown, and the page says it started fresh.
+ *   C11 UNREADABLE IS SAID: a record that cannot be read gives a turn saying so, never a conversation with no past.
+ *
+ * Synthetic seats only (ada is human, pip is a resident agent).
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { chatWindow, chatSettings, changesCutLine, wakeUnit } from '../core/guest-chat.mjs';
+import { buildMessages, guestOnce } from '../core/guest-loop.mjs';
+import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
+
+const AGENT = { seatKey: 'pip', name: 'pip', residency: 'resident', toolGrants: ['card_get'], deskCard: 9, chatBudgetTokens: 4000 };
+const post = (id, body, at, author = 'ada') => ({ id, author, body, createdAt: at });
+const row = (n, { reply = `reply ${n}`, hops = [], ok = true } = {}) => ({
+  id: `https://scrumboard.local/model-call/call-${n}`, agent: 'pip', ok, at: `2026-12-25T10:${String(n).padStart(2, '0')}:00.000Z`,
+  wake: { kind: 'mention', messageId: `p${n}` }, producedPost: ok ? `r${n}` : null, postedText: ok ? reply : null, toolHops: hops,
+});
+const postsFor = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`p${i + 1}`, post(`p${i + 1}`, `@pip question ${i + 1}`, `2026-12-25T10:${String(i + 1).padStart(2, '0')}:00.000Z`)]));
+const WAKE = { kind: 'mention', id: 'pNEW', author: 'ada', body: '@pip THE-NEW-QUESTION', createdAt: '2026-12-25T11:00:00.000Z' };
+
+test('C1 OWN TURNS: an earlier wake is its question as user and the seat\'s own reply as assistant, exactly', () => {
+  const w = chatWindow({ rows: [row(2), row(1)], posts: postsFor(2), budgetTokens: 10_000 });
+  assert.deepEqual(w.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant'], 'oldest first, alternating');
+  assert.equal(w.messages[1].content, 'reply 1', 'the reply exactly as it was posted');
+  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1', 'the question with its time, author and id');
+  const failed = chatWindow({ rows: [row(1), row(2, { ok: false })], posts: postsFor(2), budgetTokens: 10_000 });
+  assert.equal(failed.shown, 1, 'a wake that posted nothing is not handed back as an unanswered question');
+});
+
+test('C2 LAST AND ONCE: the waking message is the final turn and appears nowhere else', () => {
+  const chat = chatWindow({ rows: [row(1)], posts: postsFor(1), budgetTokens: 10_000 });
+  const changes = [{ kind: 'conversation', op: 'post', id: 'pNEW', title: '@pip THE-NEW-QUESTION', by: 'ada', at: WAKE.createdAt }];
+  const m = buildMessages({ agent: AGENT, wake: WAKE, changes, chat });
+  assert.equal(m.at(-1).role, 'user');
+  assert.match(m.at(-1).content, /THE-NEW-QUESTION/);
+  const full = m.map((x) => x.content).join('\n');
+  assert.equal(full.split('A message on the commons mentioned you').length - 1, 1, 'the message is introduced once, not repeated');
+  assert.ok(!/repeated from above/.test(full), 'no "repeated from above" copy in a conversation');
+  assert.equal(m[0].role, 'system');
+  assert.equal(m.filter((x) => x.role === 'system').length, 1);
+  assert.equal(full.split('THE-NEW-QUESTION').length - 1, 1, 'not even its first words in the change list');
+  const own = buildMessages({ agent: AGENT, wake: WAKE, changes: [{ kind: 'conversation', op: 'post', id: 'r1', title: 'MY-OWN-POST', by: 'pip', at: 't' }, { kind: 'card', op: 'update', id: 'c', shortId: 3, title: 'KEPT', at: 't' }], chat });
+  assert.ok(!/MY-OWN-POST/.test(own.map((x) => x.content).join('\n')), 'the seat\'s own posts are its turns, not news');
+  assert.match(own.map((x) => x.content).join('\n'), /KEPT/);
+});
+
+test('C3 ONLY GROWS AT THE END: the next page starts with this page, byte for byte', () => {
+  const posts = postsFor(3);
+  const a = buildMessages({ agent: AGENT, wake: WAKE, chat: chatWindow({ rows: [row(1), row(2)], posts, budgetTokens: 10_000 }) });
+  const b = buildMessages({ agent: AGENT, wake: { ...WAKE, id: 'pNEW2', body: '@pip another' }, chat: chatWindow({ rows: [row(3), row(1), row(2)], posts, budgetTokens: 10_000 }) });
+  const prefix = a.slice(0, -2);   // system + earlier turns (the last two are "what is new" and the message, which are this wake's own)
+  const histA = a.filter((x) => x.role !== 'system').slice(0, 4);
+  assert.equal(JSON.stringify(b[0]), JSON.stringify(a[0]), 'the system message is unchanged');
+  assert.equal(JSON.stringify(b.slice(1, 5)), JSON.stringify(histA), 'the earlier turns are unchanged, in place');
+  assert.equal(b[5].content, '[2026-12-25T10:03:00.000Z] ada (post p3): @pip question 3', 'the new turn is appended after them');
+  assert.ok(prefix.length >= 5);
+  const again = buildMessages({ agent: AGENT, wake: WAKE, chat: chatWindow({ rows: [row(2), row(1)], posts, budgetTokens: 10_000 }) });
+  assert.equal(JSON.stringify(again), JSON.stringify(a), 'the same record renders to the same bytes');
+});
+
+test('C4 THE CUT IS AN EVENT: a jump to half the budget, whole wakes, recorded, said once, then held', () => {
+  const long = 'x'.repeat(400);   // ~100 tokens a reply
+  const rows = Array.from({ length: 10 }, (_, i) => row(i + 1, { reply: long }));
+  const posts = postsFor(10);
+  const per = wakeUnit(rows[0], posts).tokens;
+  const budget = per * 6;   // ten wakes do not fit; half the budget holds three
+  const w = chatWindow({ rows, posts, budgetTokens: budget });
+  assert.ok(w.tokens <= Math.floor(budget / 2), `after the jump it fits half the budget (${w.tokens} ≤ ${Math.floor(budget / 2)})`);
+  assert.equal(w.shown, 3); assert.equal(w.dropped, 7);
+  assert.equal(w.cutMoved, true);
+  assert.deepEqual(w.cut, { id: rows[6].id, at: rows[6].at }, 'the cut names the last dropped wake');
+  assert.equal(w.messages.length % 2, 0, 'whole wakes only: every question kept with its answer');
+  assert.match(w.messages[0].content, /^\(Earlier turns of this conversation are not shown here/, 'said once, at the top of the first turn shown');
+  assert.match(w.messages[0].content, new RegExp(rows[6].at.replace(/[.]/g, '\\.')), 'it names when');
+  assert.equal(w.messages.map((m) => m.content).join('').split('Earlier turns').length - 1, 1);
+  // the next wake, with that cut recorded and one more wake on the record: the cut does not move, the page only grows
+  const more = [...rows, row(11, { reply: long })];
+  const n = chatWindow({ rows: more, posts: postsFor(11), cut: w.cut, budgetTokens: budget });
+  assert.equal(n.cutMoved, false, 'no jump while it fits');
+  assert.equal(JSON.stringify(n.messages.slice(0, w.messages.length)), JSON.stringify(w.messages), 'the page after the cut starts the same');
+  assert.equal(n.shown, 4);
+});
+
+test('C4b ONE LONG WAKE does not empty the conversation, and a wake bigger than the whole budget is not shown', () => {
+  const rows = [row(1), row(2, { reply: 'y'.repeat(4000) })];
+  const per = wakeUnit(rows[1], postsFor(2)).tokens;
+  const w = chatWindow({ rows, posts: postsFor(2), budgetTokens: per + 10 });
+  assert.equal(w.shown, 1, 'the newest wake stays: it fits the budget, though not half of it');
+  assert.equal(w.messages.at(-1).content, 'y'.repeat(4000));
+  const tiny = chatWindow({ rows, posts: postsFor(2), budgetTokens: 50 });
+  assert.equal(tiny.shown, 0); assert.equal(tiny.messages.length, 0);
+  assert.deepEqual(tiny.cut, { id: rows[1].id, at: rows[1].at });
+});
+
+test('C1b A CHANNEL WAKE is all the posts it answered, oldest first, in one turn', () => {
+  const r = { ...row(1), wake: { kind: 'channel', messageId: 'channel:p2', messageIds: ['p1', 'p2'] } };
+  const w = chatWindow({ rows: [r], posts: postsFor(2), budgetTokens: 10_000 });
+  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n[2026-12-25T10:02:00.000Z] ada (post p2): @pip question 2');
+});
+
+test('C5 A LOOKUP AND ITS RESULT LINE ARE ONE UNIT, and no result text is invented', () => {
+  const hops = [{ id: 'h1', name: 'card_get', arguments: { id: 2652 }, ok: true, rowCount: 1 }, { id: null, name: 'board_search', arguments: { query: 'x' }, ok: false, rowCount: 0 }];
+  const w = chatWindow({ rows: [row(1, { hops })], posts: postsFor(1), budgetTokens: 10_000 });
+  assert.deepEqual(w.messages.map((m) => m.role), ['user', 'assistant', 'tool', 'tool', 'assistant']);
+  const call = w.messages[1];
+  assert.deepEqual(call.tool_calls.map((c) => c.name), ['card_get', 'board_search']);
+  assert.deepEqual(call.tool_calls[0].arguments, { id: 2652 });
+  assert.deepEqual(w.messages.slice(2, 4).map((m) => m.tool_call_id), call.tool_calls.map((c) => c.id), 'each result answers its own call');
+  assert.match(w.messages[2].content, /not kept on the record.*worked.*1 row\./);
+  assert.match(w.messages[3].content, /failed.*0 rows\./);
+});
+
+test('C6 A CUT "WHAT IS NEW" SAYS HOW MANY IT LEFT OUT', () => {
+  const rows = [{ kind: 'conversation', op: 'post', id: 'a', title: 'one', at: 't1' }, { kind: 'card', op: 'update', id: 'c', shortId: 5, title: 'card', at: 't2' }];
+  Object.defineProperties(rows, { totals: { value: { posts: 38, cards: 19 } }, truncated: { value: { posts: true, cards: true } } });
+  assert.match(changesCutLine(rows), /37 of 38 posts and 18 of 19 card changes/);
+  const m = buildMessages({ agent: AGENT, wake: WAKE, changes: rows, chat: { messages: [] } });
+  assert.match(m.map((x) => x.content).join('\n'), /Left out of this list to keep it short: 37 of 38 posts/);
+  assert.equal(changesCutLine([]), '', 'an uncut list says nothing');
+});
+
+test('C7 OFF IS TODAY: no setting, no conversation, the page is byte-identical to the fresh page', () => {
+  const off = { ...AGENT }; delete off.chatBudgetTokens;
+  assert.deepEqual(chatSettings(off), { on: false, budgetTokens: null, freshFrom: null });
+  assert.equal(chatSettings({ chatBudgetTokens: 0 }).on, false); assert.equal(chatSettings({ chatBudgetTokens: '8000' }).on, false);
+  const changes = [{ kind: "card", op: "update", id: "c1", shortId: 7, title: "a card", by: "ada", at: WAKE.createdAt }];
+  const today = buildMessages({ agent: off, wake: WAKE, changes });
+  assert.equal(today.length, 2, 'the fresh page is one system and one user message');
+  assert.match(today[1].content, /repeated from above/, 'and it still ends with the repeated message (#2641)');
+  assert.equal(JSON.stringify(buildMessages({ agent: AGENT, wake: WAKE, changes })), JSON.stringify(today), 'the setting alone changes nothing without a record');
+});
+
+test('C11 UNREADABLE IS SAID, and C7 a seat with the setting off is never handed a conversation', async () => {
+  const sent = [];
+  const callModel = async (_a, messages) => { sent.push(messages); return { text: 'ok', stopReason: 'stop', usage: null }; };
+  const base = { wake: WAKE, callModel, post: async () => ({ id: 'r' }), ledgerFile: path.join(os.tmpdir(), `c11-${process.pid}.jsonl`), memories: async () => [] };
+  const model = { model: 'm', protocol: 'openai-completions' };
+  const r = await guestOnce({ ...base, agent: { ...AGENT, toolGrants: [], model }, chat: async () => { throw new Error('board down'); } });
+  const last = sent.at(-1);
+  assert.match(last.map((m) => m.content).join('\n'), /earlier turns could not be read this wake\. Do not conclude there were none/);
+  assert.equal(r.ledger.chat.state, 'unreadable');
+  let asked = false;
+  await guestOnce({ ...base, agent: { ...AGENT, chatBudgetTokens: undefined, toolGrants: [], model }, chat: async () => { asked = true; return { rows: [row(1)], posts: postsFor(1) }; } });
+  assert.equal(asked, false, 'the record is not even read when the setting is off');
+  assert.equal(sent.at(-1).length, 2, 'the fresh page');
+  fs.rmSync(base.ledgerFile, { force: true });
+});
+
+test('C10 FRESH START: nothing at or before chatFreshFrom is shown, and the page says it started fresh', () => {
+  const w = chatWindow({ rows: [row(1), row(2), row(3)], posts: postsFor(3), freshFrom: '2026-12-25T10:02:00.000Z', budgetTokens: 10_000 });
+  assert.equal(w.shown, 1);
+  assert.match(w.messages[0].content, /started fresh at 2026-12-25T10:02:00\.000Z/);
+  assert.equal(w.cut, null, 'a fresh start is not a cut');
+});
+
+async function api(base, method, p, body) {
+  const r = await fetch(base + p, { method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  let j = null; try { j = await r.json(); } catch { /* none */ }
+  return { status: r.status, body: j };
+}
+
+test('C8 THE SETTING: set by PATCH, read back, refused when malformed, in the graph', { timeout: 30000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: 'http://127.0.0.1:9' };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model, residency: 'resident', by: 'ada' })).status, 201);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { chatBudgetTokens: 0, by: 'ada' })).status, 400);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { chatBudgetTokens: '8000', by: 'ada' })).status, 400);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { chatFreshFrom: 'yesterday-ish', by: 'ada' })).status, 400);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { chatBudgetTokens: 8000, chatFreshFrom: '2026-12-25T12:00:00Z', by: 'ada' })).status, 200);
+    const pip = (await api(srv.baseUrl, 'GET', '/api/agents')).body.find((a) => a.seatKey === 'pip');
+    assert.equal(pip.chatBudgetTokens, 8000);
+    assert.equal(pip.chatFreshFrom, '2026-12-25T12:00:00.000Z');
+    const g = await api(srv.baseUrl, 'POST', '/api/graph', { by: 'ada', query: 'SELECT ?b WHERE { ?a scrum:seatKey "pip" ; scrum:chatBudgetTokens ?b }' });
+    assert.equal(g.status, 200, JSON.stringify(g.body));
+    assert.equal(String(g.body.rows?.[0]?.b ?? '').replace(/\D/g, ''), '8000', JSON.stringify(g.body));
+    // the record a channel wake leaves names every post it answered (the conversation reads them back)
+    const mc = await api(srv.baseUrl, 'POST', '/api/model-calls', { by: 'pip', agent: 'pip', model: 'fake', ok: true, at: '2026-12-25T12:00:00.000Z', wake: { kind: 'channel', messageId: 'channel:b', messageIds: ['a', 'b'] } });
+    assert.ok(mc.status === 200 || mc.status === 201, JSON.stringify(mc.body));
+    const back = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=pip')).body.calls[0];
+    assert.deepEqual(back.wake, { kind: 'channel', messageId: 'channel:b', messageIds: ['a', 'b'] });
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { chatBudgetTokens: null, by: 'ada' })).status, 200);
+    assert.equal((await api(srv.baseUrl, 'GET', '/api/agents')).body.find((a) => a.seatKey === 'pip').chatBudgetTokens, null, 'null turns it off');
+  } finally { await srv.stop(); }
+});
+
+function vendor() {
+  const calls = [];
+  let n = 0;
+  const srv = http.createServer((req, res) => {
+    let raw = ''; req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      calls.push(JSON.parse(raw)); n += 1;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: `PIP-REPLY-${n}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
+    });
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ calls, baseUrl: `http://127.0.0.1:${srv.address().port}`, stop: () => new Promise((r) => srv.close(r)) })));
+}
+function runOnce(env, seat) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', seat], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    p.stdout.on('data', (c) => { out += c; }); p.stderr.on('data', (c) => { err += c; });
+    p.on('close', (code) => resolve({ code, out, err }));
+  });
+}
+
+test('C9 SEAM: the real runner, twice: the second wake carries the first reply as the seat\'s own turn', { timeout: 60000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const v = await vendor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-2653-'));
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model, residency: 'resident', contextPolicy: 'artifact-only', by: 'ada' })).status, 201);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { chatBudgetTokens: 6000, by: 'ada' })).status, 200);
+    const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    const first = await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip FIRST-QUESTION' });
+    let r = await runOnce(env, 'pip'); assert.equal(r.code, 0, r.err + r.out);
+    await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip SECOND-QUESTION' });
+    r = await runOnce(env, 'pip'); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(v.calls.length, 2, 'two wakes, two calls');
+    const m = v.calls[1].messages;
+    const own = m.findIndex((x) => x.role === 'assistant' && x.content === 'PIP-REPLY-1');
+    assert.ok(own > 0, `the first reply is the seat's own assistant turn: ${JSON.stringify(m.map((x) => [x.role, String(x.content).slice(0, 60)]))}`);
+    assert.match(m[own - 1].content, new RegExp(`\\(post ${first.body.id}\\): @pip FIRST-QUESTION`), 'after the question that asked for it');
+    assert.equal(m.at(-1).role, 'user'); assert.match(m.at(-1).content, /SECOND-QUESTION/, 'the new message is last');
+    assert.equal(m.filter((x) => /SECOND-QUESTION/.test(String(x.content))).length, 1, 'and appears once');
+    assert.equal(v.calls[0].messages.length, 3, 'the first wake: system, what is new, the message (no earlier turns yet)');
+    const rows = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=pip')).body.calls;
+    assert.ok(rows.every((x) => x.postedText), 'each row kept what it posted');
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

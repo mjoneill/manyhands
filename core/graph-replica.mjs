@@ -1213,6 +1213,9 @@ function projectAgent(store, e) {
   if (e['scrum:memoryBudgetBytes'] != null && Number.isFinite(Number(e['scrum:memoryBudgetBytes']))) add(nn(S + 'memoryBudgetBytes'), oxigraph.literal(String(e['scrum:memoryBudgetBytes']), nn('http://www.w3.org/2001/XMLSchema#integer')));
   // #2502 — which card is this seat's desk, so the room can ask the graph where a resident keeps her notes.
   if (e['scrum:deskCard'] != null && Number.isFinite(Number(e['scrum:deskCard']))) add(nn(S + 'deskCard'), oxigraph.literal(String(e['scrum:deskCard']), nn('http://www.w3.org/2001/XMLSchema#integer')));
+  // #2653 — whether a seat wakes into a conversation, and how big, so the room can ask the graph which seats have one.
+  if (e['scrum:chatBudgetTokens'] != null && Number.isFinite(Number(e['scrum:chatBudgetTokens']))) add(nn(S + 'chatBudgetTokens'), oxigraph.literal(String(e['scrum:chatBudgetTokens']), nn('http://www.w3.org/2001/XMLSchema#integer')));
+  if (typeof e['scrum:chatFreshFrom'] === 'string') add(nn(S + 'chatFreshFrom'), oxigraph.literal(e['scrum:chatFreshFrom'], nn('http://www.w3.org/2001/XMLSchema#dateTime')));
   if (e['scrum:budgetPerDay'] != null && Number.isFinite(Number(e['scrum:budgetPerDay']))) add(nn(S + 'budgetPerDay'), oxigraph.literal(String(e['scrum:budgetPerDay']), nn('http://www.w3.org/2001/XMLSchema#decimal')));
   // #1271 — a BOOLEAN, so `!= null` rather than truthiness: `false` is a
   // stored decision (the ruled default) and must be queryable as one.

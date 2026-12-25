@@ -74,6 +74,7 @@ const DECLARED_SINCE_GOLDEN = [
   'scrum:headers',   // #2385 — static model request headers (User-Agent only; validated, no secrets)
   'scrum:builtBy', 'scrum:doneWithoutDemonstration', 'scrum:doneWithoutRecordedBy', 'scrum:doneWithoutRecordedAt',   // #2382 — append-only claim history and the recorded escape
   'scrum:deskCard',   // #2502 — which card is a resident's desk
+  'scrum:chatBudgetTokens', 'scrum:chatFreshFrom',   // #2653 — whether a seat wakes into a conversation, how big, and its fresh start
   'scrum:regressionFile', 'scrum:regressionRow', 'scrum:regressionRed', 'scrum:regressionGreen', 'scrum:regressionNone',
   'scrum:regressionRecordedBy', 'scrum:regressionRecordedAt',   // #2443 — a bug's regression proof and its recorded escape
   'scrum:recursAfter',   // #2444 — the recurrence counter's edge (returning bug → earlier fix)

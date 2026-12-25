@@ -5935,6 +5935,8 @@ function agentToWire(data, e) {
     wakeOn: Array.isArray(e['scrum:wakeOn']) ? e['scrum:wakeOn'] : ['mention'], everyMinutes: e['scrum:everyMinutes'] ?? null,
     memoryBudgetBytes: e['scrum:memoryBudgetBytes'] ?? null,   // #1473 — unset ⇒ the legacy newest-ten wake
     deskCard: e['scrum:deskCard'] ?? null,   // #2502 — the card read first on every wake; unset ⇒ no desk
+    chatBudgetTokens: e['scrum:chatBudgetTokens'] ?? null,   // #2653 — a conversation of this size; unset ⇒ today's fresh page
+    chatFreshFrom: e['scrum:chatFreshFrom'] ?? null,   // #2653 — the seat's own fresh start; nothing before it is shown
     deliveryMode: AGENT_DELIVERY_MODES.has(e['scrum:deliveryMode']) ? e['scrum:deliveryMode'] : DELIVERY_MODE_DEFAULT,   // #1346
     // #1196 — whether this ROLE reasons before answering. Three states, not two:
     // unset sends no flag at all, because a model with no such flag must not be
@@ -6098,7 +6100,7 @@ async function handleAgentPromptVersion(req, res, seat) {
 // nobody happened to read the value back.
 const AGENT_PATCH_FIELDS = new Set(['by', 'state', 'contextPolicy', 'toolGrants', 'budgetPerDay', 'model', 'modelKey',
   'name', 'emoji', 'color', 'residency', 'wakeOn', 'everyMinutes', 'thinking', 'maxHops', 'prompt', 'sampling',
-  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard']);   // #1346, #1473, #2258, #2502
+  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom']);   // #1346, #1473, #2258, #2502, #2653
 // #1258 — sampling is BEHAVIOUR and lives on the agent: two seats can share one
 // registered model and run different temperatures. Until this field existed the
 // only ways to write it replaced the whole model spec (`model`, which also
@@ -6271,6 +6273,22 @@ async function handlePatchAgent(req, res, seat) {
         }
         updated['scrum:deskCard'] = d;
       }
+      // #2653 — the conversation: a token budget turns it on (null turns it off: the fresh page, exactly as before), and a
+      // fresh start is a time, before which nothing is shown. Nothing is deleted by either.
+      if (body.chatBudgetTokens !== undefined) {
+        const b = body.chatBudgetTokens;
+        if (b !== null && !(Number.isInteger(b) && b > 0)) {
+          return { status: 400, wire: { error: `chatBudgetTokens must be a positive whole number of tokens, or null to turn the conversation off (got ${JSON.stringify(b)})` } };
+        }
+        updated['scrum:chatBudgetTokens'] = b;
+      }
+      if (body.chatFreshFrom !== undefined) {
+        const t = body.chatFreshFrom;
+        if (t !== null && !(typeof t === 'string' && !Number.isNaN(Date.parse(t)))) {
+          return { status: 400, wire: { error: `chatFreshFrom must be a time (ISO 8601), or null for no fresh start (got ${JSON.stringify(t)})` } };
+        }
+        updated['scrum:chatFreshFrom'] = t === null ? null : new Date(t).toISOString();
+      }
       if (body.deliveryMode !== undefined) { if (!AGENT_DELIVERY_MODES.has(body.deliveryMode)) return { status: 400, wire: { error: `unknown deliveryMode ${JSON.stringify(body.deliveryMode)} — wake or channel (#1346)` } }; updated['scrum:deliveryMode'] = body.deliveryMode; }
       if (body.thinking !== undefined) updated['scrum:thinking'] = body.thinking === null ? null : !!body.thinking;
       if (body.participationClause !== undefined) updated['scrum:participationClause'] = body.participationClause === null ? null : !!body.participationClause;
@@ -6322,7 +6340,7 @@ const modelCallToWire = (e) => ({
   anomalies: e['scrum:anomaly'] ?? [],   // #1352
   at: e['scrum:calledAt'], error: e.text || null,
   requestId: e['scrum:requestId'] ?? null,   // #2287
-  sampling: e['scrum:sampling'] ?? null, samplingUnrecognized: e['scrum:samplingUnrecognized'] ?? [], wake: { kind: e['scrum:wakeKind'] ?? null, messageId: e['scrum:wakeMessage'] ?? null },
+  sampling: e['scrum:sampling'] ?? null, samplingUnrecognized: e['scrum:samplingUnrecognized'] ?? [], wake: { kind: e['scrum:wakeKind'] ?? null, messageId: e['scrum:wakeMessage'] ?? null, ...(Array.isArray(e['scrum:wakeMessages']) ? { messageIds: e['scrum:wakeMessages'] } : {}) },   // #2653 — a channel wake's posts
   memory: {
     handed: e['scrum:memoryHanded'] ?? null, state: e['scrum:memoryState'] ?? null,
     refusalsHanded: e['scrum:memoryRefusalsHanded'] ?? null,
@@ -6478,6 +6496,8 @@ function modelCallEntityFrom(body) {
     'scrum:samplingUnrecognized': samplingUnrecognized,
     'scrum:wakeKind': typeof body.wake?.kind === 'string' ? body.wake.kind : null,
     'scrum:wakeMessage': typeof body.wake?.messageId === 'string' ? body.wake.messageId : null,
+    // #2653 — the posts a channel wake answered, so a conversation can show them as the turn they were. Bounded; ids only.
+    ...(Array.isArray(body.wake?.messageIds) ? { 'scrum:wakeMessages': body.wake.messageIds.filter((x) => typeof x === 'string' && x.length <= 200).slice(0, 100) } : {}),
     'scrum:memoryHanded': n(body.memory?.handed), 'scrum:memoryState': typeof body.memory?.state === 'string' ? body.memory.state : null,
 // #1441 — how many refused REMEMBER lines this call was handed back (absent = none).
     'scrum:memoryRefusalsHanded': n(body.memory?.refusalsHanded),

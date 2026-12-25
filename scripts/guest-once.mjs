@@ -34,6 +34,7 @@ import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
+import { chatSettings } from '../core/guest-chat.mjs';   // #2653
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -96,6 +97,9 @@ if (seatArg) {
     ...(a.memoryBudgetBytes ? { memoryBudgetBytes: a.memoryBudgetBytes } : {}),
     // #2502 — the desk card. Same seam as the budget: a runner that drops it wakes her with no desk whatever the board says.
     ...(Number.isInteger(a.deskCard) ? { deskCard: a.deskCard } : {}),
+    // #2653 — the conversation setting. Same seam: a runner that drops it wakes the seat on a fresh page whatever the board says.
+    ...(Number.isInteger(a.chatBudgetTokens) ? { chatBudgetTokens: a.chatBudgetTokens } : {}),
+    ...(typeof a.chatFreshFrom === 'string' ? { chatFreshFrom: a.chatFreshFrom } : {}),
     // #1196 — the seat's own hop ceiling. Carried from the board or left off
     // entirely: `undefined` lets the loop keep its default, where a `null` would
     // read as "a ceiling of nothing" one layer down.
@@ -538,7 +542,9 @@ if ((typeof wake.conversation === 'string' && wake.conversation) || (Array.isArr
     annotateTalks(wake, []);
   }
 }
-const sinceIso = new Date(Date.parse(wake.createdAt || Date.now()) - 60 * 60 * 1000).toISOString();
+// #2653 — in a conversation, "what is new" runs from the seat's last settled turn (at most a day back), not a fixed hour.
+const sinceIso = (chatSettings(agent).on && typeof state.at === 'string' && Date.parse(state.at) > Date.now() - 24 * 3600_000)
+  ? state.at : new Date(Date.parse(wake.createdAt || Date.now()) - 60 * 60 * 1000).toISOString();
 // #1561 — an unreadable list is rethrown through changes() so the wake says "could not be read", never shows it empty
 const ctx = earlyContext ?? await readContext(sinceIso);
 if (!earlyContext) holdOrGo(ctx);   // #2288 — a channel wake already decided before its claim
@@ -634,6 +640,20 @@ const r = await guestOnce({
     } catch { handedReactions = { ok: false, reactions: [] }; }
     return handedReactions;
   },
+  // #2653 — the record a conversation is built from: this seat's call records after its recorded cut (or fresh start),
+  // and the posts they answered. Pure reads; a failure throws, and guestOnce says the record could not be read.
+  chat: chatSettings(agent).on ? async (seat) => {
+    const set = chatSettings(agent);
+    const cut = state.chatCut && typeof state.chatCut.at === 'string' ? state.chatCut : null;
+    const after = [cut?.at, set.freshFrom].filter(Boolean).sort().at(-1) ?? null;
+    const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);
+    const calls = Array.isArray(j?.calls) ? j.calls : [];
+    const posts = {};
+    for (const id of new Set(calls.flatMap((c) => (Array.isArray(c?.wake?.messageIds) ? c.wake.messageIds : [c?.wake?.messageId])).filter((x) => typeof x === 'string' && x))) {
+      try { posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* shown as unreadable, by id */ }
+    }
+    return { rows: calls, posts, cut };
+  } : null,
   // #2448 — the open `/goal` goals, the same filter and line every wake uses. A failed read throws, and guestOnce
   // wakes without the line and logs it.
   openGoals: async () => {
@@ -730,6 +750,7 @@ if (!dry && shouldMarkAnswered(r)) {
   if (wake.kind === 'assignment') next.assignmentsSeen = [...new Set([...(state.assignmentsSeen || []), wake.cardId])].slice(-200);
   if (wake.kind === 'schedule') next.lastScheduledAt = wake.createdAt;
   if (wake.kind === 'channel') next.lastChannelDrainAt = new Date().toISOString();   // #1346
+  if (r.ledger?.chat?.cut) next.chatCut = r.ledger.chat.cut;   // #2653 — the cut is recorded where it happened, and moves only in a jump
   Object.assign(next, advanceReactionsCursor(next, handedReactions));   // #2029 — only past what was handed, only on a settled wake
   writeStateAtomic(stateFile, wake.kind === 'mention' ? { ...settlePending(next, wake.id, { at: wake.createdAt ?? null }), outbox: null } : next);   // #1631 — settled leaves pending; a confirmed or settled publication clears the outbox
 }

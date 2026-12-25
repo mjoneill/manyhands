@@ -43,6 +43,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
+import { changesCutLine, chatSettings, chatWindow, estimateTokens } from './guest-chat.mjs';   // #2653
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -593,8 +594,14 @@ function renderReactions(read, seatKey) {
     + (read.truncated ? '\n(the board also cut reactions on some older posts)' : '');
 }
 
-export function buildMessages({ agent, wake, changes = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null }) {
+export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null }) {
   const policy = agent.contextPolicy || 'thread';
+  // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
+  // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
+  const wakeIds = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
+  const changes = chat && Array.isArray(changesIn)
+    ? Object.defineProperties(changesIn.filter((c) => !(c?.kind === 'conversation' && (wakeIds.has(c.id) || c.by === agent.seatKey))), { totals: { value: changesIn.totals }, truncated: { value: changesIn.truncated } })
+    : changesIn;
   const lines = [];
   lines.push(`You are ${agent.name || agent.seatKey}, a ${agent.residency === 'resident' ? 'resident' : 'guest'} seat on the manyhands board. Your seat key is "${agent.seatKey}".`);
   // #1199 — DISCLOSURE, mechanical rather than validated: a guest is told it
@@ -698,6 +705,7 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
   }
   const system = lines.join('\n\n');
   const ctx = [];
+  const deskFrom = ctx.length;   // #2653 — in a conversation the desk rides in the system message
   // #2502 - THE DESK LEADS. Read whole and outside the memory budget, so nothing in the store can crowd it out. Its size is
   // printed beside it so the seat keeps it at a glance. Unreadable is said to be unreadable, never empty.
   if (agent.residency === 'resident' && Number.isInteger(agent.deskCard) && desk) {
@@ -714,6 +722,7 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
         + String(desk.body));
     }
   }
+  const deskParts = new Set(ctx.slice(deskFrom).map((_, i) => deskFrom + i));
   if (agent.residency === 'resident') {
     // #1240 — HOW THE STORE IS INTRODUCED IS PART OF THE DEFECT. Handed as a
     // list of lines, a seat reads its own past guesses as established fact and
@@ -794,7 +803,9 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
   // rows, so a settled fact about the seat's own standing does not depend on
   // still being among the last twenty changes. Decisions are the room's most
   // binding artifact (#1322): stated as rules, with what would reopen them.
+  let rulingsAt = -1;
   if (Array.isArray(rulings) && rulings.length) {
+    rulingsAt = ctx.length;
     ctx.push('Rulings that bind this seat (live decisions on the board — these are settled; do not re-open them from memory):\n'
       + rulings.map((d) => `- [${String(d.decidedAt || '').slice(0, 16)} · ${d.decidedBy || '?'} · ${String(d.id || '').slice(0, 8)}] ${d.statement}${d.reopensIf ? ` (reopens if: ${String(d.reopensIf).slice(0, 160)})` : ''}`).join('\n'));
   }
@@ -810,12 +821,23 @@ export function buildMessages({ agent, wake, changes = [], changesUnreadable = f
   }
   if (policy !== 'artifact-only' && changes.length) {
     ctx.push('What changed on the board recently (bounded, newest last):\n' + changes.slice(-20).map((c) =>
-      `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`).join('\n'));
+      `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`).join('\n')
+      + (chat ? (changesCutLine(changes) ? `\n${changesCutLine(changes)}` : '') : ''));   // #2653 — a cut list says how much it left out
   }
   // #2641 — THE MESSAGE TO ANSWER COMES LAST. The change rows above show the start of every new post, later requests
   // to this same seat included, and a small model answered whichever it read last (three slips on 2026-12-25). For a
   // mention wake, end with the waking message again in wakeIntro's own words. A channel wake already hands its posts
   // as the thing to answer, and assignment/schedule wakes have no message, so only a mention gets this.
+  // #2653 — A CONVERSATION, when the seat has one: the system message carries who it is, its rules, its desk and the
+  // rulings that bind it (they change only when one of those does); then its earlier turns, its own replies as its own;
+  // then ONE turn for what is new since; then, last and once, the message that woke it.
+  if (chat) {
+    const sys = [system, ...[...deskParts].map((i) => ctx[i]), rulingsAt >= 0 ? ctx[rulingsAt] : null].filter(Boolean).join('\n\n');
+    const news = ctx.filter((_, i) => !deskParts.has(i) && i !== rulingsAt && i !== introAt - 1);
+    return [{ role: 'system', content: sys }, ...(Array.isArray(chat.messages) ? chat.messages : []),
+      ...(news.length ? [{ role: 'user', content: 'What is new since your last turn (background: the message to answer comes next, on its own):\n\n' + news.join('\n\n') }] : []),
+      { role: 'user', content: intro }];
+  }
   const isMention = !['channel', 'assignment', 'schedule'].includes(wake?.kind);
   if (isMention && ctx.length > introAt) {
     ctx.push('This is the message to answer (repeated from above; everything else above is background):\n' + intro);
@@ -846,7 +868,10 @@ export async function fetchBoundedChanges(get, since, { limit = 20 } = {}) {
     r = await ask(r.body.oldest_retained);
   }
   if (r.status !== 200) throw new Error(`changes ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
-  return Array.isArray(r.body?.changes) ? r.body.changes : [];
+  const rows = Array.isArray(r.body?.changes) ? r.body.changes : [];
+  // #2653 — how much the board left out, carried on the list so a conversation's "what is new" can say so
+  if (r.body?.totals && r.body?.truncated) Object.defineProperties(rows, { totals: { value: r.body.totals }, truncated: { value: r.body.truncated } });
+  return rows;
 }
 
 /**
@@ -1003,7 +1028,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #1202 — the budget gate, BEFORE any context is fetched or any call is made.
@@ -1075,7 +1100,26 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let goals = [];
   if (typeof openGoals === 'function') { try { goals = (await openGoals(agent.seatKey)) || []; } catch (e) { onError(`[#2448] open goals unreadable for ${agent.seatKey}; waking without them: ${e?.message ?? e}`); } }
   else if (Array.isArray(openGoals)) goals = openGoals;
-  const messages = buildMessages({ agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead });
+  const pageArgs = { agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead };
+  // #2653 — THE CONVERSATION, when the seat's setting turns it on. Its budget covers the whole page, so what the page
+  // needs without any history (system, tools, what is new, the message) is set aside first and the earlier turns get the
+  // rest. The record is the runner's to read; an unreadable record is SAID, never shown as a conversation with no past.
+  const chatSet = chatSettings(agent);
+  let chatOut = null;
+  if (chatSet.on && typeof chat === 'function') {
+    const bare = buildMessages({ ...pageArgs, chat: { messages: [] } });
+    const reserve = estimateTokens(bare.map((m) => m.content).join('\n')) + estimateTokens(toolsFor(agent));
+    try {
+      const rec = (await chat(agent.seatKey)) || {};
+      const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve });
+      chatOut = { state: 'read', ...w };
+    } catch (e) {
+      onError(`[#2653] conversation record unreadable for ${agent.seatKey}; waking without its earlier turns: ${e?.message ?? e}`);
+      chatOut = { state: 'unreadable', cut: null, cutMoved: false, shown: 0, dropped: 0, tokens: 0,
+        messages: [{ role: 'user', content: '(Your earlier turns could not be read this wake. Do not conclude there were none; they are on the board\'s record and will be shown next wake.)' }] };
+    }
+  }
+  const messages = buildMessages({ ...pageArgs, ...(chatOut ? { chat: chatOut } : {}) });
   const started = Date.now();
   const base = {
     ledger: 'pre-P6', agent: agent.seatKey, model: agent.model.model, protocol: agent.model.protocol,
@@ -1106,6 +1150,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // empty answer from a seat with no grants and one from a seat that looked
     // and found nothing are different facts.
     toolsGranted: toolsFor(agent).map((t) => t.function.name),
+    // #2653 — what conversation this wake carried: how many earlier wakes, how many dropped by a cut, and where the cut is.
+    ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut } } : {}),
     at: now(),
   };
   // #1196 slice C — THE COLLEAGUE LOOKS THINGS UP. A grant is real: `toolsFor`

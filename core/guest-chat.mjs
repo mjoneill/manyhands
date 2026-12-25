@@ -1,0 +1,146 @@
+/**
+ * #2653 — A GUEST SEAT'S WAKE CARRIES ON ONE CONVERSATION.
+ *
+ * Until this, every wake was a new page: one system message and one user message built from scratch, so a seat never
+ * saw its own earlier replies as its own. This module turns what the board already holds — the seat's call records
+ * and the posts that woke it — into the turns of one conversation:
+ *
+ *   user       the post (or posts) that woke the seat on an earlier wake, with time, author and id
+ *   assistant  the lookups it made, as tool calls          ┐ a lookup and its result line are one unit
+ *   tool       one line per lookup: worked or not, rows    ┘ and are never split
+ *   assistant  what it posted, exactly as it was posted
+ *
+ * Nothing new is stored. No thinking text and no tool-result text exist on the record, so none are shown (#2501 waits
+ * on the owner's decision about who may read them); a lookup shows as its name, its arguments and how many rows came back.
+ *
+ * TWO RULES, both pinned by tests/guest-chat-2653.test.mjs:
+ *   1. IT ONLY GROWS AT THE END. The same record renders to byte-identical turns every time: nothing here reads the
+ *      clock, and the order is the record's own. A model that has already read the start of the page can keep it.
+ *   2. THE CUT IS AN EVENT, NOT A RECOMPUTATION. When the turns no longer fit the budget, whole old wakes are dropped
+ *      until what is left fits HALF of it, in one jump, and the cut is recorded (the last dropped wake's call id and
+ *      time). The newest wake stays if it fits the whole budget by itself. Until the next jump the cut does not move, so the start of the page stays the same. A cut is said, once,
+ *      at the top of the first turn shown.
+ *
+ * At the wake boundary the record gains exactly the turns of that wake, and nothing earlier changes.
+ */
+
+/** The seat's setting, read from its agent record. Unset (or not a positive whole number) is OFF: today's page. */
+export function chatSettings(agent = {}) {
+  const b = agent?.chatBudgetTokens;
+  const on = Number.isInteger(b) && b > 0;
+  const fresh = typeof agent?.chatFreshFrom === 'string' && !Number.isNaN(Date.parse(agent.chatFreshFrom)) ? agent.chatFreshFrom : null;
+  return { on, budgetTokens: on ? b : null, freshFrom: fresh };
+}
+
+/**
+ * A rough count, on purpose: four characters a token. It is used only to decide WHEN to cut, and a cut is a recorded
+ * jump to half the budget, so an estimate that is off by a fifth moves the cut a little earlier or later and changes
+ * nothing else. It is never shown to the seat as a fact.
+ */
+export function estimateTokens(x) {
+  const s = typeof x === 'string' ? x : JSON.stringify(x ?? '');
+  return Math.ceil(s.length / 4);
+}
+
+function postLine(p) {
+  if (!p) return '(this message could not be read)';
+  if (p.redacted === true) return `[${p.createdAt || 'unknown time'}] (post ${p.id}): This post was redacted.`;
+  return `[${p.createdAt || 'unknown time'}] ${p.author || '?'} (post ${p.id}): ${p.body ?? ''}`;
+}
+
+function hopLine(h) {
+  const n = Number.isInteger(h?.rowCount) ? h.rowCount : 0;
+  return `(The result text is not kept on the record. This lookup ${h?.ok ? 'worked' : 'failed'} and returned ${n} row${n === 1 ? '' : 's'}.)`;
+}
+
+/** The ids of the posts a call record answered: a channel wake answers several, a mention one. */
+export function wakeMessageIds(row) {
+  const w = row?.wake || {};
+  if (Array.isArray(w.messageIds) && w.messageIds.length) return w.messageIds.filter((x) => typeof x === 'string' && x);
+  return typeof w.messageId === 'string' && w.messageId ? [w.messageId] : [];
+}
+
+/**
+ * Which call records become turns: the ones that answered a post and posted a reply. A wake that failed, or posted
+ * nothing, left nothing the seat said, and putting the question back without its answer would hand the seat an
+ * unanswered message to answer again.
+ */
+function isTurn(row) {
+  return row && row.ok === true && typeof row.producedPost === 'string' && row.producedPost
+    && typeof row.postedText === 'string' && row.postedText.trim() && wakeMessageIds(row).length > 0;
+}
+
+/**
+ * One earlier wake as its turns. `posts` maps a post id to the post. Pure: the same row and posts give the same turns.
+ * @returns {{ key: {id, at}, messages: object[], tokens: number }}
+ */
+export function wakeUnit(row, posts) {
+  const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
+  const asked = wakeMessageIds(row).map((id) => get(id) ?? { id, body: '(this message could not be read)' });
+  const messages = [{ role: 'user', content: asked.map(postLine).join('\n') }];
+  const hops = Array.isArray(row.toolHops) ? row.toolHops : [];
+  if (hops.length) {
+    const short = String(row.id ?? '').split('/').pop().slice(0, 8) || 'call';
+    const ids = hops.map((h, i) => (typeof h?.id === 'string' && h.id ? h.id : `hop-${short}-${i}`));
+    messages.push({ role: 'assistant', content: '', tool_calls: hops.map((h, i) => ({ id: ids[i], name: h?.name ?? 'unknown', arguments: h?.arguments ?? {} })) });
+    hops.forEach((h, i) => messages.push({ role: 'tool', name: h?.name ?? 'unknown', tool_call_id: ids[i], content: hopLine(h) }));
+  }
+  messages.push({ role: 'assistant', content: row.postedText });
+  return { key: { id: row.id ?? null, at: row.at ?? null }, messages, tokens: messages.reduce((n, m) => n + estimateTokens(m.content) + (m.tool_calls ? estimateTokens(m.tool_calls) : 0), 0) };
+}
+
+/** The call records that become turns, oldest first, after the cut and the fresh start. */
+export function turnRows(rows = [], { cut = null, freshFrom = null } = {}) {
+  const after = [cut?.at, freshFrom].filter((t) => typeof t === 'string' && t).sort().at(-1) ?? null;
+  return (Array.isArray(rows) ? rows : []).filter(isTurn)
+    .filter((r) => (after ? String(r.at) > after : true))
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
+}
+
+/**
+ * The conversation so far, inside `budgetTokens`.
+ *
+ * @param {object} o
+ * @param {object[]} o.rows       the seat's call records (any order)
+ * @param {Map|object} o.posts    post id → post, for every post those records answered
+ * @param {{id, at}|null} o.cut   the recorded cut: the last dropped wake. null: nothing dropped yet
+ * @param {string|null} o.freshFrom  the seat's own fresh start: nothing at or before it is shown
+ * @param {number} o.budgetTokens what the conversation may take
+ * @returns {{ messages: object[], cut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
+ */
+export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0 }) {
+  const all = (Array.isArray(rows) ? rows : []).filter(isTurn);
+  let units = turnRows(all, { cut, freshFrom }).map((r) => wakeUnit(r, posts));
+  let next = cut ?? null; let dropped = 0;
+  const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
+  const budget = Math.max(0, Number(budgetTokens) || 0);
+  if (total(units) > budget) {
+    // THE JUMP: down to half, in whole wakes, oldest first. Recorded, so it holds until the next one.
+    const half = Math.floor(budget / 2);
+    // The newest wake is kept if it fits the whole budget on its own: one long reply must not empty the conversation.
+    while (units.length > 1 && total(units) > half) { next = units[0].key; units = units.slice(1); dropped += 1; }
+    if (units.length === 1 && units[0].tokens > budget) { next = units[0].key; units = []; dropped += 1; }
+  }
+  const lastHidden = next?.at ?? null;
+  const hiddenExists = Boolean(next) || (freshFrom ? all.some((r) => String(r.at) <= freshFrom) : false);
+  const messages = units.flatMap((u) => u.messages.map((m) => ({ ...m })));
+  if (hiddenExists && messages.length) {
+    const why = next
+      ? `Earlier turns of this conversation are not shown here, to keep it inside its size. They are not gone: they are on the board's record, up to and including your reply at ${lastHidden}.`
+      : `Earlier turns of this conversation are not shown here: your conversation was started fresh at ${freshFrom}. They are not gone: they are on the board's record.`;
+    messages[0] = { ...messages[0], content: `(${why})\n\n${messages[0].content}` };
+  }
+  return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units) };
+}
+
+/** What was cut from the board's recent changes, said in one line so a short list is never read as "nothing else". */
+export function changesCutLine(rows) {
+  const t = rows?.totals; const tr = rows?.truncated;
+  if (!t || !tr || (!tr.posts && !tr.cards)) return '';
+  const shownPosts = (Array.isArray(rows) ? rows : []).filter((c) => c?.kind === 'conversation').length;
+  const shownCards = (Array.isArray(rows) ? rows : []).length - shownPosts;
+  const parts = [];
+  if (tr.posts && Number.isInteger(t.posts)) parts.push(`${Math.max(0, t.posts - shownPosts)} of ${t.posts} posts`);
+  if (tr.cards && Number.isInteger(t.cards)) parts.push(`${Math.max(0, t.cards - shownCards)} of ${t.cards} card changes`);
+  return parts.length ? `(Left out of this list to keep it short: ${parts.join(' and ')}. They are on the board; look one up if you need it.)` : '';
+}
