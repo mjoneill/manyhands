@@ -5,8 +5,9 @@
  *   node scripts/deps-link.mjs [<checkout>]          link the copy for this lockfile (refuses if none exists yet)
  *   node scripts/deps-link.mjs --make [<checkout>]   make that copy first if it's missing (npm ci beside every other
  *                                                    copy, install scripts off), then link it
- *   node scripts/deps-link.mjs --list                every copy, which worktrees of this repo link it, and the ones
- *                                                    nothing links (listed for a person to trash; nothing is removed)
+ *   node scripts/deps-link.mjs --list [<checkout>]   every copy, which worktrees of this repo link it, and the ones no
+ *                                                    worktree of this repo links (for a person to trash; nothing is
+ *                                                    removed). Another clone's links are not seen. Refuses outside a repo.
  *   node scripts/deps-link.mjs --status [<checkout>] one line: does a copy for this lockfile exist?
  *
  * Whoever lands a lockfile change runs `--make` on main's lockfile as part of that landing, so the next fresh worktree
@@ -40,9 +41,9 @@ function npmCi(dir) {
   if (r.status !== 0) throw new Error(`npm ci exited ${r.status}`);
 }
 
-function worktrees() {
+function worktrees() {   // null when git can't list them: list() refuses rather than call every copy unused
   const r = spawnSync('git', ['-C', checkout, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
-  if (r.status !== 0) return [];
+  if (r.status !== 0) return null;
   return r.stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length));
 }
 
@@ -51,8 +52,8 @@ try {
   if (doList) {
     const rows = list({ store, worktrees: worktrees() });
     if (!rows.length) console.log(`no copies in ${store}`);
-    for (const r of rows) console.log(`${r.hash}  made ${r.made ?? 'unknown'}  ${r.linkedBy.length ? `linked by ${r.linkedBy.length}: ${r.linkedBy.join(', ')}` : 'linked by nothing (can be trashed)'}`);
-    for (const u of unfinished({ store })) console.log(`${u.name}  an install that never finished (can be trashed): ${u.dir}`);
+    for (const r of rows) console.log(`${r.hash}  made ${r.made ?? 'unknown'}  ${r.linkedBy.length ? `linked by ${r.linkedBy.length}: ${r.linkedBy.join(', ')}` : 'no worktree of this repo links it (can be trashed)'}`);
+    for (const u of unfinished({ store })) console.log(u.inProgress ? `${u.name}  an install still in progress: ${u.dir}` : `${u.name}  an install that never finished (can be trashed): ${u.dir}`);
     process.exit(0);
   }
   if (doMake) {

@@ -125,3 +125,34 @@ test('S7 an interrupted make leaves a .making-* folder: it is listed as unfinish
   assert.ok(fs.existsSync(left[0].dir), 'listed, not removed');
   assert.deepEqual(D.unfinished({ store: path.join(r, 'no-store') }), []);
 });
+
+test('S8 audit of 9dc2c8b1: when the worktrees could not be listed, list refuses rather than calling every copy unused', async () => {
+  const r = tmp(); const store = path.join(r, 'store'); const a = worktree(r, 'a', { p: '1.0.0' });
+  await D.make({ store, worktree: a, npmCi: fakeCi() });
+  assert.throws(() => D.list({ store, worktrees: null }), /could not list this repo's worktrees.*run it from inside the repo/s);
+  // the CLI, run from a folder that is not a repo: exit 1, and no "can be trashed" line
+  const { spawnSync } = await import('node:child_process');
+  const cli = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'scripts', 'deps-link.mjs');
+  const out = spawnSync(process.execPath, [cli, '--list'], { cwd: r, encoding: 'utf8', env: { ...process.env, MANYHANDS_DEPS_STORE: store } });
+  assert.equal(out.status, 1, out.stdout + out.stderr);
+  assert.doesNotMatch(out.stdout + out.stderr, /can be trashed/);
+});
+
+test('S9 audit of 9dc2c8b1: a .making-* folder whose process is alive is in progress, not "never finished"; an unused copy is "no worktree of this repo links it"', async () => {
+  const r = tmp(); const store = path.join(r, 'store'); fs.mkdirSync(store);
+  fs.mkdirSync(path.join(store, `.making-0123456789abcdef-${process.pid}-1`));
+  fs.mkdirSync(path.join(store, '.making-0123456789abcdef-2147483646-1'));   // no such process
+  const byName = Object.fromEntries(D.unfinished({ store }).map((u) => [u.name, u]));
+  assert.equal(byName[`.making-0123456789abcdef-${process.pid}-1`].inProgress, true);
+  assert.equal(byName['.making-0123456789abcdef-2147483646-1'].inProgress, false);
+  const { spawnSync } = await import('node:child_process');
+  const cli = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'scripts', 'deps-link.mjs');
+  const a = worktree(r, 'a', { p: '1.0.0' });
+  await D.make({ store, worktree: a, npmCi: fakeCi() });
+  const repo = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+  const out = spawnSync(process.execPath, [cli, '--list', repo], { encoding: 'utf8', env: { ...process.env, MANYHANDS_DEPS_STORE: store } });
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  assert.match(out.stdout, /no worktree of this repo links it \(can be trashed\)/);
+  assert.match(out.stdout, new RegExp(`\\.making-0123456789abcdef-${process.pid}-1  an install still in progress`));
+  assert.match(out.stdout, /\.making-0123456789abcdef-2147483646-1  an install that never finished \(can be trashed\)/);
+});

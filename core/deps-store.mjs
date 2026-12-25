@@ -91,8 +91,13 @@ export function link({ store = defaultStore(), worktree }) {
   return { linked: true, dir, was };
 }
 
-/** Every finished copy, with the worktrees (of those given) whose node_modules resolves into it. Removes nothing. */
-export function list({ store = defaultStore(), worktrees = [] }) {
+/**
+ * Every finished copy, with the worktrees (of those given) whose node_modules resolves into it. Removes nothing.
+ * `worktrees` null means they could not be listed: that is REFUSED, because every copy would read as unused, and a person
+ * who trusts "can be trashed" would delete the packages under live checkouts (audit of 9dc2c8b1).
+ */
+export function list({ store = defaultStore(), worktrees }) {
+  if (!Array.isArray(worktrees)) throw new Error("could not list this repo's worktrees, so which copies are in use is unknown; run it from inside the repo");
   let names = [];
   try { names = fs.readdirSync(store).filter((n) => /^[0-9a-f]{16}$/.test(n)); } catch { return []; }
   const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
@@ -113,7 +118,12 @@ export function list({ store = defaultStore(), worktrees = [] }) {
 export function unfinished({ store = defaultStore() } = {}) {
   let names = [];
   try { names = fs.readdirSync(store).filter((n) => n.startsWith('.making-')); } catch { return []; }
-  return names.sort().map((name) => ({ name, dir: path.join(store, name) }));
+  // the maker's pid is in the name (.making-<hash>-<pid>-<ms>): a live one is still installing (audit of 9dc2c8b1)
+  const alive = (pid) => { if (!Number.isSafeInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  return names.sort().map((name) => {
+    const m = /^\.making-[0-9a-f]{16}-(\d+)-\d+$/.exec(name);
+    return { name, dir: path.join(store, name), inProgress: m ? alive(Number(m[1])) : false };
+  });
 }
 
 /** The line the runner's refusal prints: what would fix this tree. */
