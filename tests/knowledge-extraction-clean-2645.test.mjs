@@ -13,7 +13,11 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CLEAN_TIMEOUT_MS, articleText, createFetcher } from '../core/knowledge-extraction-fetch.mjs';
+import { fork } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { CLEAN_CHILD_FORK_OPTIONS, CLEAN_TIMEOUT_MS, articleText, createFetcher } from '../core/knowledge-extraction-fetch.mjs';
 import { htmlContentImages } from '../core/knowledge-unread-images.mjs';
 import { failBody } from '../core/knowledge-extraction-report.mjs';
 
@@ -86,4 +90,30 @@ test('#2645 T3 — a normal page\'s text and image count are what the synchronou
 
 test('#2645 T4 — the cleanup limit is 10 seconds by default', () => {
   assert.equal(CLEAN_TIMEOUT_MS, 10_000);
+});
+
+test('#2645 T5 — the cleanup child gets an empty environment and no inherited node flags', async () => {
+  assert.deepEqual(CLEAN_CHILD_FORK_OPTIONS.env, {});
+  assert.deepEqual(CLEAN_CHILD_FORK_OPTIONS.execArgv, []);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clean-2645-'));
+  const probe = path.join(dir, 'probe.mjs');
+  const out = path.join(dir, 'out.json');
+  fs.writeFileSync(probe, "import fs from 'node:fs'; fs.writeFileSync(process.argv[2], JSON.stringify({ env: process.env, argv: process.execArgv })); process.exit(0);\n");
+  const before = process.env.SCRUM_TEST_SECRET;
+  process.env.SCRUM_TEST_SECRET = 'sk-test-do-not-copy';
+  try {
+    await new Promise((resolve, reject) => {
+      const child = fork(probe, [out], CLEAN_CHILD_FORK_OPTIONS);
+      child.once('error', reject);
+      child.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`probe exited ${code}`))));
+    });
+    const got = JSON.parse(fs.readFileSync(out, 'utf8'));
+    assert.equal(got.env.SCRUM_TEST_SECRET, undefined, 'the model key in the parent environment is not copied');
+    assert.equal(got.env.PATH, undefined, 'no inherited PATH');
+    assert.equal(got.env.HOME, undefined, 'no inherited HOME');
+    assert.deepEqual(got.argv, [], 'no inherited node flags');
+  } finally {
+    if (before === undefined) delete process.env.SCRUM_TEST_SECRET; else process.env.SCRUM_TEST_SECRET = before;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

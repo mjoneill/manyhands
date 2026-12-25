@@ -6,8 +6,9 @@
  * for minutes. JavaScript cannot interrupt a synchronous regex loop in the same process, so the parent forks this file,
  * sends the HTML, waits a bounded time, and kills this process if it has not answered.
  *
- * It computes both the text and the image count in one pass of mainContentHtml (htmlContentImages calls it too), and
- * returns exactly what the synchronous functions return.
+ * It computes both the text and the image count with the same articleText and htmlContentImages functions (each calls
+ * mainContentHtml), and returns exactly what the synchronous functions return. The parent forks it with an empty
+ * environment and no node flags, so no model key from the extractor is ever copied into this process.
  */
 import { articleText } from './knowledge-extraction-fetch.mjs';
 import { htmlContentImages } from './knowledge-unread-images.mjs';

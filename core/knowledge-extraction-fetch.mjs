@@ -258,6 +258,16 @@ export const articleText = (html) => htmlToText(mainContentHtml(html));
 
 const CLEAN_WORKER = fileURLToPath(new URL('./knowledge-extraction-clean-worker.mjs', import.meta.url));
 const timeoutWords = (ms) => (ms % 1000 === 0 ? `${ms / 1000} second${ms === 1000 ? '' : 's'}` : `${ms} ms`);
+/**
+ * #2645 review — the child only cleans a stranger's page: it gets an EMPTY environment (the extractor's environment
+ * carries the model key), no inherited node flags, and a quiet IPC channel. The parent talks to it only by messages.
+ */
+export const CLEAN_CHILD_FORK_OPTIONS = Object.freeze({
+  stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  serialization: 'advanced',
+  env: {},
+  execArgv: [],
+});
 
 /**
  * #2645 — run page cleanup in its own process and return { text, images }. On timeout the child is killed, so the
@@ -267,7 +277,7 @@ export function cleanHtmlInOwnProcess(html, timeoutMs = CLEAN_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = fork(CLEAN_WORKER, [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced' });
+      child = fork(CLEAN_WORKER, [], CLEAN_CHILD_FORK_OPTIONS);
     } catch (e) { reject(e); return; }
     let settled = false;
     let timedOut = false;
