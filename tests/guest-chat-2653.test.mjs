@@ -107,7 +107,9 @@ test('C4b ONE LONG WAKE does not empty the conversation, and a wake bigger than 
   assert.equal(w.shown, 1, 'the newest wake stays: it fits the budget, though not half of it');
   assert.equal(w.messages.at(-1).content, 'y'.repeat(4000));
   const tiny = chatWindow({ rows, posts: postsFor(2), budgetTokens: 50 });
-  assert.equal(tiny.shown, 0); assert.equal(tiny.messages.length, 0);
+  assert.equal(tiny.shown, 0);
+  assert.deepEqual(tiny.messages.map((m) => m.role), ['user'], 'only the marker');
+  assert.match(tiny.messages[0].content, /not shown here/);
   assert.deepEqual(tiny.cut, { id: rows[1].id, at: rows[1].at });
 });
 
@@ -248,5 +250,70 @@ test('C9 SEAM: the real runner, twice: the second wake carries the first reply a
     assert.equal(v.calls[0].messages.length, 3, 'the first wake: system, what is new, the message (no earlier turns yet)');
     const rows = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=pip')).body.calls;
     assert.ok(rows.every((x) => x.postedText), 'each row kept what it posted');
+    const st = JSON.parse(fs.readFileSync(env.SCRUM_GUEST_STATE_FILE, 'utf8'));
+    assert.ok(typeof st.chatReadAt === 'string' && st.chatReadAt < rows[0].at, `the state keeps when the last wake READ the board, before its call finished: ${st.chatReadAt} vs ${rows[0].at}`);
   } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Audit of 01871f53 (the PO's, on the card): four defects, each pinned here before its fix.
+
+test('A1 A BUSY WAKE DOES NOT MOVE THE CUT: the news has its own allowance, trimmed oldest first, with the count', async () => {
+  const sent = [];
+  const callModel = async (_a, messages) => { sent.push(messages); return { text: 'ok', stopReason: 'stop', usage: null }; };
+  const rows6 = Array.from({ length: 6 }, (_, i) => row(i + 1, { reply: 'r'.repeat(200) }));
+  const busy = Array.from({ length: 40 }, (_, i) => ({ kind: 'card', op: 'update', id: `c${i}`, shortId: 100 + i, title: 'T'.repeat(118), by: 'ada', at: `2026-12-25T10:${String(i).padStart(2, '0')}:30.000Z` }));
+  Object.defineProperties(busy, { totals: { value: { posts: 0, cards: 40 } }, truncated: { value: { posts: false, cards: false } } });
+  const agent = { ...AGENT, toolGrants: [], chatBudgetTokens: 3000, model: { model: 'm', protocol: 'openai-completions' } };
+  const base = { agent, wake: WAKE, callModel, post: async () => ({ id: 'r' }), ledgerFile: path.join(os.tmpdir(), `a1-${process.pid}.jsonl`), memories: async () => [] };
+  const rec = { rows: rows6, posts: postsFor(6), cut: null };
+  const quiet = await guestOnce({ ...base, chat: async () => rec });
+  const loud = await guestOnce({ ...base, changes: () => busy, chat: async () => rec });
+  assert.equal(quiet.ledger.chat.shown, 6, 'a quiet wake shows the conversation');
+  assert.equal(loud.ledger.chat.shown, quiet.ledger.chat.shown, 'a busy hour does not take its room');
+  assert.equal(loud.ledger.chat.cut, null, 'and records no cut');
+  assert.equal(loud.ledger.chat.historyBudget, quiet.ledger.chat.historyBudget, 'the room for the conversation does not depend on the news');
+  assert.ok(quiet.ledger.chat.historyBudget > 0);
+  const news = sent.at(-1).at(-2).content;
+  const newsTokens = Math.ceil((news.length + sent.at(-1).at(-1).content.length) / 4);
+  assert.ok(newsTokens <= 750, `the news and the message keep to their quarter of the budget (${newsTokens} ≤ 750)`);
+  assert.ok(!news.includes('#120:'), 'trimmed past what the 20-row list would show anyway');
+  assert.match(news, /Left out of this list to keep it short: \d+ of 40 card changes/, 'the trimmed news says how much it left out');
+  assert.ok(!news.includes('#100:'), 'the oldest rows are the ones trimmed');
+  assert.ok(news.includes('#139:'), 'the newest stay');
+  fs.rmSync(base.ledgerFile, { force: true });
+});
+
+test('A1b THE MARKER IS SAID EVEN WHEN NO TURNS ARE SHOWN, and no room for history moves no cut', () => {
+  const cut = { id: 'x', at: '2026-12-25T10:05:00.000Z' };
+  const none = chatWindow({ rows: [row(1)], posts: postsFor(1), cut, budgetTokens: 1000 });
+  assert.equal(none.shown, 0);
+  assert.match(none.messages.map((m) => m.content).join(''), /Earlier turns of this conversation are not shown here/);
+  const noRoom = chatWindow({ rows: [row(1), row(2)], posts: postsFor(2), budgetTokens: 0 });
+  assert.equal(noRoom.cutMoved, false, 'with no room at all the cut stays where it was');
+  assert.equal(noRoom.cut, null);
+  assert.match(noRoom.messages.map((m) => m.content).join(''), /not shown here/, 'and the seat is told its turns are not shown');
+});
+
+test('A2 THE LEFT-OUT COUNT counts what the page shows, not what it was handed', () => {
+  const rows = [
+    ...Array.from({ length: 20 }, (_, i) => ({ kind: 'conversation', op: 'post', id: `p${i}`, title: 'x', at: `t${i}` })),
+    ...Array.from({ length: 20 }, (_, i) => ({ kind: 'card', op: 'update', id: `c${i}`, shortId: i + 1, title: 'y', at: `u${i}` })),
+  ];
+  Object.defineProperties(rows, { totals: { value: { posts: 50, cards: 30 } }, truncated: { value: { posts: true, cards: true } } });
+  const m = buildMessages({ agent: AGENT, wake: WAKE, changes: rows, chat: { messages: [] } });
+  const text = m.map((x) => x.content).join('\n');
+  // the page shows the newest 20 of the 40 it was handed: 20 card rows and no posts, so 60 of 80 are left out
+  assert.match(text, /50 of 50 posts and 10 of 30 card changes/, text.slice(-400));
+});
+
+test('A3/A4 WHAT IS NEW starts where the last wake READ the board, for a mention and a channel wake alike', async () => {
+  const { newsSince } = await import('../core/guest-chat.mjs');
+  const now = Date.parse('2026-12-25T12:00:00.000Z');
+  const state = { at: '2026-12-25T11:50:00.000Z', chatReadAt: '2026-12-25T11:48:57.000Z' };
+  assert.equal(newsSince({ on: true, state, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T11:48:57.000Z', 'when the last wake read, not when it finished');
+  assert.equal(newsSince({ on: true, state: { at: state.at }, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T10:59:00.000Z', 'no read recorded yet: the hour before the message, as today');
+  assert.equal(newsSince({ on: false, state, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T10:59:00.000Z', 'off: today\'s hour');
+  assert.equal(newsSince({ on: true, state: { chatReadAt: '2026-12-20T00:00:00.000Z' }, wakeCreatedAt: null, now }), '2026-12-24T12:00:00.000Z', 'at most a day back');
+  assert.equal(newsSince({ on: true, state, wakeCreatedAt: null, now }), '2026-12-25T11:48:57.000Z', 'a channel wake (no single message) uses the same rule');
 });

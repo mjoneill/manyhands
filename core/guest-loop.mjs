@@ -43,7 +43,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens } from './guest-chat.mjs';   // #2653
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals } from './guest-chat.mjs';   // #2653
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -600,7 +600,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
   const wakeIds = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
   const changes = chat && Array.isArray(changesIn)
-    ? Object.defineProperties(changesIn.filter((c) => !(c?.kind === 'conversation' && (wakeIds.has(c.id) || c.by === agent.seatKey))), { totals: { value: changesIn.totals }, truncated: { value: changesIn.truncated } })
+    ? (() => { const kept = changesIn.filter((c) => !(c?.kind === 'conversation' && (wakeIds.has(c.id) || c.by === agent.seatKey))); return keepTotals(changesIn, kept, { excluded: (Number.isInteger(changesIn.excluded) ? changesIn.excluded : 0) + (changesIn.length - kept.length) }); })()
     : changesIn;
   const lines = [];
   lines.push(`You are ${agent.name || agent.seatKey}, a ${agent.residency === 'resident' ? 'resident' : 'guest'} seat on the manyhands board. Your seat key is "${agent.seatKey}".`);
@@ -822,7 +822,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   if (policy !== 'artifact-only' && changes.length) {
     ctx.push('What changed on the board recently (bounded, newest last):\n' + changes.slice(-20).map((c) =>
       `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`).join('\n')
-      + (chat ? (changesCutLine(changes) ? `\n${changesCutLine(changes)}` : '') : ''));   // #2653 — a cut list says how much it left out
+      + (chat ? (changesCutLine(changes, changes.slice(-20)) ? `\n${changesCutLine(changes, changes.slice(-20))}` : '') : ''));   // #2653 — a cut list says how much it left out
   }
   // #2641 — THE MESSAGE TO ANSWER COMES LAST. The change rows above show the start of every new post, later requests
   // to this same seat included, and a small model answered whichever it read last (three slips on 2026-12-25). For a
@@ -1107,12 +1107,23 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   const chatSet = chatSettings(agent);
   let chatOut = null;
   if (chatSet.on && typeof chat === 'function') {
-    const bare = buildMessages({ ...pageArgs, chat: { messages: [] } });
-    const reserve = estimateTokens(bare.map((m) => m.content).join('\n')) + estimateTokens(toolsFor(agent));
+    // #2653 audit — THE NEWS HAS ITS OWN ALLOWANCE (a quarter of the budget, the message included), trimmed oldest row
+    // first, with the count. The conversation gets what is left after the system message, the tools and that allowance,
+    // which does not depend on how busy the hour was: only the conversation growing can move the cut.
+    const allowance = Math.floor(chatSet.budgetTokens / 4);
+    const newsOf = (page) => page.slice(1).reduce((n, m) => n + estimateTokens(m.content), 0);
+    let shownRows = Array.isArray(rows) ? keepTotals(rows, rows.slice(-20)) : rows;
+    let bare = buildMessages({ ...pageArgs, changes: shownRows, chat: { messages: [] } });
+    while (Array.isArray(shownRows) && shownRows.length && newsOf(bare) > allowance) {
+      shownRows = keepTotals(rows, shownRows.slice(1));
+      bare = buildMessages({ ...pageArgs, changes: shownRows, chat: { messages: [] } });
+    }
+    pageArgs.changes = shownRows;
+    const reserve = estimateTokens(bare[0].content) + estimateTokens(toolsFor(agent)) + allowance;
     try {
       const rec = (await chat(agent.seatKey)) || {};
       const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve });
-      chatOut = { state: 'read', ...w };
+      chatOut = { state: 'read', ...w, historyBudget: chatSet.budgetTokens - reserve };
     } catch (e) {
       onError(`[#2653] conversation record unreadable for ${agent.seatKey}; waking without its earlier turns: ${e?.message ?? e}`);
       chatOut = { state: 'unreadable', cut: null, cutMoved: false, shown: 0, dropped: 0, tokens: 0,
@@ -1151,7 +1162,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // and found nothing are different facts.
     toolsGranted: toolsFor(agent).map((t) => t.function.name),
     // #2653 — what conversation this wake carried: how many earlier wakes, how many dropped by a cut, and where the cut is.
-    ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut } } : {}),
+    ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut, historyBudget: chatOut.historyBudget ?? null } } : {}),
     at: now(),
   };
   // #1196 slice C — THE COLLEAGUE LOOKS THINGS UP. A grant is real: `toolsFor`

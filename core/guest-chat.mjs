@@ -114,6 +114,12 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   let next = cut ?? null; let dropped = 0;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
   const budget = Math.max(0, Number(budgetTokens) || 0);
+  // No room at all (the fixed parts of the page took the budget): nothing is shown and NOTHING IS CUT, because a cut is
+  // recorded and would outlive the wake that caused it. The seat is told its turns are not shown.
+  if (budget <= 0) {
+    return { messages: units.length || cut ? [{ role: 'user', content: '(Earlier turns of this conversation are not shown here: this page had no room for them. They are not gone: they are on the board\'s record.)' }] : [],
+      cut: cut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0 };
+  }
   if (total(units) > budget) {
     // THE JUMP: down to half, in whole wakes, oldest first. Recorded, so it holds until the next one.
     const half = Math.floor(budget / 2);
@@ -124,23 +130,54 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   const lastHidden = next?.at ?? null;
   const hiddenExists = Boolean(next) || (freshFrom ? all.some((r) => String(r.at) <= freshFrom) : false);
   const messages = units.flatMap((u) => u.messages.map((m) => ({ ...m })));
-  if (hiddenExists && messages.length) {
+  if (hiddenExists) {
     const why = next
       ? `Earlier turns of this conversation are not shown here, to keep it inside its size. They are not gone: they are on the board's record, up to and including your reply at ${lastHidden}.`
       : `Earlier turns of this conversation are not shown here: your conversation was started fresh at ${freshFrom}. They are not gone: they are on the board's record.`;
-    messages[0] = { ...messages[0], content: `(${why})\n\n${messages[0].content}` };
+    // Said even when no turn is shown: a cut that leaves nothing must still be said somewhere.
+    if (messages.length) messages[0] = { ...messages[0], content: `(${why})\n\n${messages[0].content}` };
+    else messages.push({ role: 'user', content: `(${why})` });
   }
   return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units) };
 }
 
-/** What was cut from the board's recent changes, said in one line so a short list is never read as "nothing else". */
-export function changesCutLine(rows) {
-  const t = rows?.totals; const tr = rows?.truncated;
-  if (!t || !tr || (!tr.posts && !tr.cards)) return '';
-  const shownPosts = (Array.isArray(rows) ? rows : []).filter((c) => c?.kind === 'conversation').length;
-  const shownCards = (Array.isArray(rows) ? rows : []).length - shownPosts;
+/**
+ * What was cut from the board's recent changes, said in one line so a short list is never read as "nothing else".
+ * Counted from what the page SHOWS (`shown`), against the board's totals for the window when it gave them (else what
+ * the page was handed). `rows.excluded` counts posts left out on purpose (the waking message, the seat's own posts),
+ * which are shown elsewhere and are not "left out".
+ */
+export function changesCutLine(rows, shown = rows) {
+  const list = Array.isArray(rows) ? rows : []; const vis = Array.isArray(shown) ? shown : [];
+  const t = rows?.totals || {};
+  const n = (xs, post) => xs.filter((c) => (c?.kind === 'conversation') === post).length;
+  const excluded = Number.isInteger(rows?.excluded) ? rows.excluded : 0;
+  const totalPosts = Number.isInteger(t.posts) ? Math.max(0, t.posts - excluded) : n(list, true);
+  const totalCards = Number.isInteger(t.cards) ? t.cards : n(list, false);
+  const leftPosts = Math.max(0, totalPosts - n(vis, true)); const leftCards = Math.max(0, totalCards - n(vis, false));
   const parts = [];
-  if (tr.posts && Number.isInteger(t.posts)) parts.push(`${Math.max(0, t.posts - shownPosts)} of ${t.posts} posts`);
-  if (tr.cards && Number.isInteger(t.cards)) parts.push(`${Math.max(0, t.cards - shownCards)} of ${t.cards} card changes`);
+  if (leftPosts) parts.push(`${leftPosts} of ${totalPosts} posts`);
+  if (leftCards) parts.push(`${leftCards} of ${totalCards} card changes`);
   return parts.length ? `(Left out of this list to keep it short: ${parts.join(' and ')}. They are on the board; look one up if you need it.)` : '';
+}
+
+/** A list of changes, sliced, keeping what the board said about the whole window. */
+export function keepTotals(rows, sliced, extra = {}) {
+  const props = {};
+  for (const k of ['totals', 'truncated', 'excluded']) if (rows?.[k] !== undefined || extra[k] !== undefined) props[k] = { value: extra[k] ?? rows[k] };
+  return Object.defineProperties(sliced, props);
+}
+
+/**
+ * #2653 audit — WHERE "WHAT IS NEW" STARTS. In a conversation: where the seat's last wake READ the board (not where it
+ * finished, which is after its model call: a post in between would be in neither page), at most a day back. With no read
+ * recorded, or the conversation off: the hour before the message, as before.
+ */
+export function newsSince({ on, state = {}, wakeCreatedAt = null, now = Date.now() }) {
+  const hour = new Date(Date.parse(wakeCreatedAt || new Date(now).toISOString()) - 3600_000).toISOString();
+  if (!on) return hour;
+  const read = typeof state?.chatReadAt === 'string' && !Number.isNaN(Date.parse(state.chatReadAt)) ? state.chatReadAt : null;
+  if (!read) return hour;
+  const dayBack = new Date(now - 24 * 3600_000).toISOString();
+  return read < dayBack ? dayBack : read;
 }

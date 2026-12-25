@@ -34,7 +34,7 @@ import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings } from '../core/guest-chat.mjs';   // #2653
+import { chatSettings, newsSince } from '../core/guest-chat.mjs';   // #2653
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -442,6 +442,7 @@ function holdOrGo(ctx) {
   if (prior !== d.holds) { state = { ...state, contextHolds: d.holds }; if (!dry) writeStateAtomic(stateFile, state); }
 }
 let earlyContext = null;
+let contextReadAt = null;   // #2653
 const channelMode = agent.deliveryMode === 'channel' && !opt('--once-id');
 let claimed = [];
 if (channelMode && !wakes.length) {
@@ -489,7 +490,8 @@ if (channelMode && !wakes.length) {
       console.log(`[#1346] ${agent.seatKey}: ${openList.length} deliver${openList.length === 1 ? 'y' : 'ies'} open, left unclaimed — ${budget.reason}${budget.spent != null ? ` (spent ${budget.spent} of ${budget.budget})` : ''}`);
       process.exit(0);
     }
-    earlyContext = await readContext(new Date(Date.now() - 60 * 60 * 1000).toISOString());   // #2288 — before the claim
+    contextReadAt = new Date().toISOString();   // #2653 — when this wake read the board: the next wake's news starts here
+    earlyContext = await readContext(newsSince({ on: chatSettings(agent).on, state, wakeCreatedAt: null }));   // #2288 — before the claim; #2653 — a channel seat's news starts at its last read too
     holdOrGo(earlyContext);
     const claims = await deliverySteps(openList.map((d) => ({ id: d.id, state: 'runner-claimed' })));
     for (const [i, d] of openList.entries()) {
@@ -542,9 +544,9 @@ if ((typeof wake.conversation === 'string' && wake.conversation) || (Array.isArr
     annotateTalks(wake, []);
   }
 }
-// #2653 — in a conversation, "what is new" runs from the seat's last settled turn (at most a day back), not a fixed hour.
-const sinceIso = (chatSettings(agent).on && typeof state.at === 'string' && Date.parse(state.at) > Date.now() - 24 * 3600_000)
-  ? state.at : new Date(Date.parse(wake.createdAt || Date.now()) - 60 * 60 * 1000).toISOString();
+// #2653 — in a conversation, "what is new" runs from where the seat's last wake READ the board (at most a day back).
+const sinceIso = newsSince({ on: chatSettings(agent).on, state, wakeCreatedAt: wake.createdAt || null });
+if (!earlyContext) contextReadAt = new Date().toISOString();
 // #1561 — an unreadable list is rethrown through changes() so the wake says "could not be read", never shows it empty
 const ctx = earlyContext ?? await readContext(sinceIso);
 if (!earlyContext) holdOrGo(ctx);   // #2288 — a channel wake already decided before its claim
@@ -750,7 +752,8 @@ if (!dry && shouldMarkAnswered(r)) {
   if (wake.kind === 'assignment') next.assignmentsSeen = [...new Set([...(state.assignmentsSeen || []), wake.cardId])].slice(-200);
   if (wake.kind === 'schedule') next.lastScheduledAt = wake.createdAt;
   if (wake.kind === 'channel') next.lastChannelDrainAt = new Date().toISOString();   // #1346
-  if (r.ledger?.chat?.cut) next.chatCut = r.ledger.chat.cut;   // #2653 — the cut is recorded where it happened, and moves only in a jump
+  if (r.ledger?.chat?.cut) next.chatCut = r.ledger.chat.cut;
+  if (r.ledger?.chat && contextReadAt) next.chatReadAt = contextReadAt;   // #2653 audit — where the next wake's news starts   // #2653 — the cut is recorded where it happened, and moves only in a jump
   Object.assign(next, advanceReactionsCursor(next, handedReactions));   // #2029 — only past what was handed, only on a settled wake
   writeStateAtomic(stateFile, wake.kind === 'mention' ? { ...settlePending(next, wake.id, { at: wake.createdAt ?? null }), outbox: null } : next);   // #1631 — settled leaves pending; a confirmed or settled publication clears the outbox
 }
