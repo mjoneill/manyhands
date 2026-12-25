@@ -114,7 +114,25 @@
     await fetchPosts(list);
     let added = 0;
     for (const r of list) { if (!rows.has(r.id)) added++; rows.set(r.id, r); }
-    if (before && list.length < PAGE) noMoreOlder = true;
+    if (before && !since && list.length < PAGE) noMoreOlder = true;
+    return { added, list };
+  }
+
+  // #2656 review — CATCH UP, never skip. A page is the NEWEST rows since the last one seen, so more than a page of new
+  // wakes (a hidden tab, a busy hour) leaves a gap below it. Page back through the gap until a short page says it is
+  // closed; a gap still open after a few pages is resumed on the next tick, from where it stopped.
+  let gap = null;   // { since, before }: the window still to read
+  async function catchUp(newest) {
+    let since = gap ? gap.since : newest; let before = gap ? gap.before : null; let added = 0;
+    for (let i = 0; i < 10; i++) {
+      const { added: n, list } = await loadPage({ since, before });
+      added += n;
+      if (list.length < PAGE) { gap = null; return added; }
+      const oldest = list.map((r) => r.at).sort()[0];
+      if (!since || oldest <= since) { gap = null; return added; }
+      before = oldest;
+    }
+    gap = { since, before };
     return added;
   }
 
@@ -165,7 +183,7 @@
     if (document.visibilityState === 'hidden') return;
     try {
       const newest = [...rows.values()].map((r) => r.at).sort().at(-1) ?? null;
-      const added = await loadPage(newest ? { since: newest } : {});
+      const added = newest ? await catchUp(newest) : (await loadPage()).added;
       lastError = null; $('err').textContent = '';
       if (added) { render({ keepBottom: true }); statusTick(); }
     } catch (e) { showError(e); }

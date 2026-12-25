@@ -243,3 +243,24 @@ test('S10 THE PAGE: hostile text is inert, a new turn appears without a refresh,
     assert.ok(!/There are no wakes on the record/.test(await fresh.$eval('#turns', (n) => n.textContent)), 'never "no wakes" when it could not read');
   }, { launch: { headless: 'new' } });
 });
+
+// S12 — CATCH UP, NEVER SKIP (review of 27067223): more than a page of new wakes between two ticks (a hidden tab, a busy
+// hour) all appear, oldest to newest, with none missing from the middle.
+test('S12 CATCH UP: 45 wakes landing between two ticks all appear, none skipped from the middle', { timeout: 120000 }, async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const base = server.baseUrl;
+    assert.equal((await api(base, 'POST', '/api/agents', { by: 'ada', seatKey: 'pip', prompt: 'You are pip.', name: 'Pip', model: { model: 'm', protocol: 'openai-completions' }, residency: 'guest' })).status, 201);
+    const t0 = Date.now() - 3_600_000;
+    const iso = (k) => new Date(t0 + k * 1000).toISOString();
+    assert.equal((await seed(base, 0, { at: iso(0), postedText: 'TURN-000' })).status, 201);
+    const page = await browser.newPage();
+    await page.goto(`${base}/seat-chat.html?seat=pip`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.sc-turn');
+    // 45 new wakes, more than two pages of 20, all at once
+    for (let k = 1; k <= 45; k++) assert.equal((await seed(base, k, { at: iso(k), postedText: `TURN-${String(k).padStart(3, '0')}` })).status, 201);
+    await page.waitForFunction(() => document.querySelectorAll('.sc-turn').length === 46, { timeout: 30000 }).catch(() => {});
+    const shown = await page.$$eval('.sc-turn .sc-reply .sc-body', (ns) => ns.map((n) => n.textContent.trim()));
+    const want = Array.from({ length: 46 }, (_, k) => `TURN-${String(k).padStart(3, '0')}`);
+    assert.deepEqual(shown, want, 'every wake, in order, none missing from the middle');
+  }, { launch: { headless: 'new' } });
+});
