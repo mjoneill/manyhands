@@ -122,8 +122,11 @@
   // wakes (a hidden tab, a busy hour) leaves a gap below it. Page back through the gap until a short page says it is
   // closed; a gap still open after a few pages is resumed on the next tick, from where it stopped.
   let gap = null;   // { since, before }: the window still to read
+  // The open window is saved after EVERY page that loads, before the next is asked for: a read that fails part-way
+  // (a short 503) leaves the gap recorded, so the next tick resumes it rather than starting from rows above it.
   async function catchUp(newest) {
-    let since = gap ? gap.since : newest; let before = gap ? gap.before : null; let added = 0;
+    const since = gap ? gap.since : newest; let before = gap ? gap.before : null; let added = 0;
+    gap = { since, before };
     for (let i = 0; i < 10; i++) {
       const { added: n, list } = await loadPage({ since, before });
       added += n;
@@ -131,8 +134,8 @@
       const oldest = list.map((r) => r.at).sort()[0];
       if (!since || oldest <= since) { gap = null; return added; }
       before = oldest;
+      gap = { since, before };
     }
-    gap = { since, before };
     return added;
   }
 
@@ -179,14 +182,17 @@
     $('err').textContent = `${seat}'s record could not be read: ${e?.message || e}. What is shown below (if anything) may be out of date.`;
   }
 
+  let ticking = false;   // one tick at a time: a long catch-up is never raced by the next one
   async function tick() {
-    if (document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden' || ticking) return;
+    ticking = true;
     try {
       const newest = [...rows.values()].map((r) => r.at).sort().at(-1) ?? null;
       const added = newest ? await catchUp(newest) : (await loadPage()).added;
       lastError = null; $('err').textContent = '';
       if (added) { render({ keepBottom: true }); statusTick(); }
-    } catch (e) { showError(e); }
+    } catch (e) { showError(e); if ([...rows.values()].length) render({ keepBottom: true }); }
+    finally { ticking = false; }
   }
 
   async function statusTick() {

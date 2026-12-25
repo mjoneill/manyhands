@@ -264,3 +264,31 @@ test('S12 CATCH UP: 45 wakes landing between two ticks all appear, none skipped 
     assert.deepEqual(shown, want, 'every wake, in order, none missing from the middle');
   }, { launch: { headless: 'new' } });
 });
+
+// S13 — A FAILED PAGE KEEPS ITS PLACE (audit of 85bdef3b): the catch-up's second page answers 503 once; the gap is
+// still recorded, and the next tick fills it. All 46 appear.
+test('S13 A FAILED PAGE KEEPS ITS PLACE: the second catch-up page fails once, and every wake still appears', { timeout: 120000 }, async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const base = server.baseUrl;
+    assert.equal((await api(base, 'POST', '/api/agents', { by: 'ada', seatKey: 'pip', prompt: 'You are pip.', name: 'Pip', model: { model: 'm', protocol: 'openai-completions' }, residency: 'guest' })).status, 201);
+    const t0 = Date.now() - 3_600_000;
+    const iso = (k) => new Date(t0 + k * 1000).toISOString();
+    assert.equal((await seed(base, 0, { at: iso(0), postedText: 'TURN-000' })).status, 201);
+    const page = await browser.newPage();
+    await page.goto(`${base}/seat-chat.html?seat=pip`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.sc-turn');
+    let failed = 0;
+    await page.setRequestInterception(true);
+    page.on('request', (r) => {
+      const u = r.url();
+      // the first catch-up page that pages back through the gap (it carries both since and before) fails once
+      if (u.includes('/api/model-calls') && u.includes('since=') && u.includes('before=') && failed === 0) { failed++; return r.respond({ status: 503, contentType: 'application/json', body: '{"error":"briefly away"}' }); }
+      return r.continue();
+    });
+    for (let k = 1; k <= 45; k++) assert.equal((await seed(base, k, { at: iso(k), postedText: `TURN-${String(k).padStart(3, '0')}` })).status, 201);
+    await page.waitForFunction(() => document.querySelectorAll('.sc-turn').length === 46, { timeout: 30000 }).catch(() => {});
+    assert.equal(failed, 1, 'CONTROL: the failure really happened, on a page inside the gap');
+    const shown = await page.$$eval('.sc-turn .sc-reply .sc-body', (ns) => ns.map((n) => n.textContent.trim()));
+    assert.deepEqual(shown, Array.from({ length: 46 }, (_, k) => `TURN-${String(k).padStart(3, '0')}`), 'every wake, in order, after the next tick');
+  }, { launch: { headless: 'new' } });
+});
