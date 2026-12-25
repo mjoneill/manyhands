@@ -133,7 +133,9 @@ test('S8 audit of 9dc2c8b1: when the worktrees could not be listed, list refuses
   // the CLI, run from a folder that is not a repo: exit 1, and no "can be trashed" line
   const { spawnSync } = await import('node:child_process');
   const cli = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'scripts', 'deps-link.mjs');
-  const out = spawnSync(process.execPath, [cli, '--list'], { cwd: r, encoding: 'utf8', env: { ...process.env, MANYHANDS_DEPS_STORE: store } });
+  // GIT_CEILING_DIRECTORIES: git must not walk up from the temp folder into a repo that happens to hold it (a TMPDIR
+  // inside a checkout made this row find a parent repo; review of f879ecf7)
+  const out = spawnSync(process.execPath, [cli, '--list'], { cwd: r, encoding: 'utf8', env: { ...process.env, MANYHANDS_DEPS_STORE: store, GIT_CEILING_DIRECTORIES: path.dirname(r) } });
   assert.equal(out.status, 1, out.stdout + out.stderr);
   assert.doesNotMatch(out.stdout + out.stderr, /can be trashed/);
 });
