@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { helperEnv } from './helper-env.mjs';
 import { ingestSource } from './knowledge-extraction.mjs';
 import { pageOfBlock, sectionOfBlock, addressOf } from './knowledge-blocks.mjs';
 import { linkPublished, linkSummary } from './knowledge-linking-supply.mjs';
@@ -71,7 +72,8 @@ const BOUNDED = Object.freeze({ timeout: CONVERT_TIMEOUT_MS, killSignal: 'SIGKIL
 
 const CONVERTERS = Object.freeze({
   '.pdf': { from: 'application/pdf', converter: CONVERSION['.pdf'], paged: true, empty: ' (a scanned PDF needs OCR, which this machine does not have yet)',
-    run: (file, exec) => rejoinWrapped(exec('pdftotext', ['-enc', 'UTF-8', file, '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...BOUNDED })) },
+    // #2648 — pdftotext gets only PATH, HOME and a temp folder; the extractor's model key is never passed on.
+    run: (file, exec) => rejoinWrapped(exec('pdftotext', ['-enc', 'UTF-8', file, '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...BOUNDED, env: helperEnv() })) },
   '.docx': { from: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', converter: CONVERSION['.docx'], paged: false, empty: '',
     run: (file, exec) => docxText(readDocxParts(file, exec)) },
   // #2296 slice 2 — Markdown and plain text are already text: read as UTF-8 here, no converter and no program run. A NUL byte
@@ -91,7 +93,8 @@ function utf8Text(file) {
  * this machine with `unzip -p` (nothing is sent anywhere). textutil could not be used: its .docx reader drops heading styles.
  */
 function readDocxParts(file, exec) {
-  const part = (name) => String(exec('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...BOUNDED }));
+  // #2648 — unzip only needs PATH, HOME and a temp folder; the extractor's model key is never passed on.
+  const part = (name) => String(exec('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...BOUNDED, env: helperEnv() }));
   let stylesXml = '';
   try { stylesXml = part('word/styles.xml'); } catch { /* a .docx may carry no styles part: then nothing is a heading */ }
   return { documentXml: part('word/document.xml'), stylesXml };
@@ -225,7 +228,8 @@ function inPdfSandbox(bytes, { exec = execFileSync, tmpRoot = os.tmpdir(), sandb
     fs.writeFileSync(file, bytes);
     const sandboxed = (cmd, args, o) => {
       const bin = resolveBin(cmd) ?? cmd;
-      return exec(sandboxBin, ['-p', pdfSandboxProfile({ inputDir: dir, binaries: [bin] }), bin, ...args], o);
+      // #2648 — both PDF tools (pdftotext and pdfimages) get only PATH, HOME and a temp folder in their environment.
+      return exec(sandboxBin, ['-p', pdfSandboxProfile({ inputDir: dir, binaries: [bin] }), bin, ...args], { ...o, env: helperEnv() });
     };
     return work(file, sandboxed);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

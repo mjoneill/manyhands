@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { helperEnv } from './helper-env.mjs';
 import { RERUN_HOW } from './extract-command.mjs';
 
 const VIDEO_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com']);
@@ -70,9 +71,10 @@ export function vttToTranscript(vtt, { maxBlockChars = 400 } = {}) {
 }
 
 /** Run yt-dlp with these args: no shell, a time limit, output bounded. Resolves { code, stdout, stderr }; never rejects. */
-function defaultRun({ bin = 'yt-dlp', timeoutMs = 120_000 } = {}) {
+export function defaultRun({ bin = 'yt-dlp', timeoutMs = 120_000 } = {}) {
   return (args) => new Promise((resolve) => {
-    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+    // #2648 — only what yt-dlp needs to run: PATH, HOME and a temp folder. The model key stays in the parent.
+    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: helperEnv() }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') + (err && typeof err.code !== 'number' ? ` ${err.message}` : '') });
     });
   });
