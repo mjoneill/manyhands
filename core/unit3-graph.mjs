@@ -242,10 +242,13 @@ export const SINCE_RE = /^[0-9][0-9A-Za-z:.+-]{0,39}$/;
  * a call recorded after one never stores it). One row per call. `iri` reads one call; `agent` and `since` filter, and are
  * only ever passed already checked against SEAT_RE and SINCE_RE.
  */
-export function modelCallsQuery({ iri, agent, since } = {}) {
+export function modelCallsQuery({ iri, agent, since, before, limit } = {}) {
+  // #2656 — a page of one seat's chat: newest first, before a time, a few at a time, without reading every row (one seat's
+  // full list was 281 MB on 12-25). `before` is checked against SINCE_RE by the caller, `limit` is a whole number here.
+  const lim = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 500) : null;
   // #2287: ?r is the row's own requestId triple (#1582), which a row written before the field rode entityJson has only there
   return `SELECT ?c ?j ?t ?r WHERE { ${iri ? `VALUES ?c { <${iri}> } ` : ''}?c <${RDF_TYPE}> ${t('ModelCall')} ; ${t('calledAt')} ?at ; ${t('agent')} ?ag . GRAPH ${BK} { ?c ${t('entityJson')} ?j } `
-    + `OPTIONAL { ?c ${t('postedText')} ?t } OPTIONAL { ?c ${t('requestId')} ?r }${agent ? ` FILTER(?ag = ${lit(agent)})` : ''}${since ? ` FILTER(?at >= ${lit(since)})` : ''} }`;
+    + `OPTIONAL { ?c ${t('postedText')} ?t } OPTIONAL { ?c ${t('requestId')} ?r }${agent ? ` FILTER(?ag = ${lit(agent)})` : ''}${since ? ` FILTER(?at >= ${lit(since)})` : ''}${before ? ` FILTER(?at < ${lit(before)})` : ''} }${lim ? ` ORDER BY DESC(?at) LIMIT ${lim}` : ''}`;
 }
 
 /** One row → the document-shaped entity the existing wire builder reads (modelCallToWire). Null for a row that does not parse. */

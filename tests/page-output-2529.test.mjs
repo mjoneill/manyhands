@@ -243,7 +243,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { PROJECT_DIR } from './helpers/harness.mjs';
 
-const PAGES = ['/', '/commons.html', '/insights.html', '/reading.html', '/retreat.html', '/settings.html', '/wiki.html'];
+const PAGES = ['/', '/commons.html', '/insights.html', '/reading.html', '/retreat.html', '/settings.html', '/wiki.html', '/seat-chat.html'];   // #2656 joins
 const plainBoard = () => ({
   cards: [card(1, 'Anchor')],
   columns: [{ id: 'backlog', name: 'Backlog', order: 0 }, { id: 'done', name: 'Done', order: 1 }],

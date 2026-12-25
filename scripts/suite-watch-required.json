@@ -229,6 +229,7 @@
   "tests/roster-graph-1764.test.mjs",
   "tests/seat-refused-1568.test.mjs",
   "tests/seat-self-1569.test.mjs",
+  "tests/seat-chat-2656.test.mjs",
   "tests/since-before-y1.test.mjs",
   "tests/since-exact-x1.test.mjs",
   "tests/suite-watch-timeout-1778.test.mjs",

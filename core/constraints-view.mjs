@@ -149,7 +149,18 @@ export function openConstraintsPopover(anchor, seat, { baseUrl = '' } = {}) {
   document.addEventListener('keydown', onKey);
   setTimeout(() => document.addEventListener('click', onClick), 0);
   openPopover = { pop, onKey, onClick };
-  return loadConstraints(body, seat, { baseUrl });
+  // #2656 — a seat the board runs (it has an agent record) has a chat to open; the link comes first, under the name.
+  return loadConstraints(body, seat, { baseUrl }).then((payload) => {
+    if (payload && !payload.error && pop.isConnected) head.after(chatLink(seat, { baseUrl }));
+    return payload;
+  });
+}
+
+/** #2656 — the door from a seat's name to its chat. */
+export function chatLink(seat, { baseUrl = '' } = {}) {
+  const a = el('a', 'constraints-chat-link', `open ${seat}'s chat →`);
+  a.href = `${baseUrl}/seat-chat.html?seat=${encodeURIComponent(seat)}`;
+  return a;
 }
 
 export function closeConstraintsPopover() {

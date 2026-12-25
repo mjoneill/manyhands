@@ -1162,7 +1162,10 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // and found nothing are different facts.
     toolsGranted: toolsFor(agent).map((t) => t.function.name),
     // #2653 — what conversation this wake carried: how many earlier wakes, how many dropped by a cut, and where the cut is.
-    ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut, historyBudget: chatOut.historyBudget ?? null } } : {}),
+    // #2656 — and how big the first page was (estimated, like the budget it is held to). A wake's tokensIn is summed over
+    // every call in its tool loop, so it is not the page's size once a seat looks something up.
+    ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut, historyBudget: chatOut.historyBudget ?? null,
+      pageTokens: messages.reduce((n, m) => n + estimateTokens(m.content), 0) + estimateTokens(toolsFor(agent)) } } : {}),
     at: now(),
   };
   // #1196 slice C — THE COLLEAGUE LOOKS THINGS UP. A grant is real: `toolsFor`

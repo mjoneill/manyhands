@@ -65,7 +65,7 @@ export function wakeMessageIds(row) {
  * nothing, left nothing the seat said, and putting the question back without its answer would hand the seat an
  * unanswered message to answer again.
  */
-function isTurn(row) {
+export function isTurn(row) {
   return row && row.ok === true && typeof row.producedPost === 'string' && row.producedPost
     && typeof row.postedText === 'string' && row.postedText.trim() && wakeMessageIds(row).length > 0;
 }

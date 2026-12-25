@@ -6379,6 +6379,7 @@ const modelCallToWire = (e) => ({
   // that ever leaves the runner's private surface — never the recoverable
   // body, never a filesystem path.
   withheldStateOutcome: typeof e['scrum:withheldStateOutcome'] === 'string' ? e['scrum:withheldStateOutcome'] : null,
+  chat: e['scrum:chatWindow'] ?? null,   // #2656
 });
 const MODEL_CALL_FIELDS = new Set(['by', 'agent', 'model', 'provider', 'protocol', 'promptVersion', 'tokensIn', 'tokensOut', 'reasoningTokens', 'cachedPromptTokens', 'cost', 'latencyMs', 'stopReason', 'ok', 'contextHandedTo', 'producedPost', 'at', 'error', 'sampling', 'wake', 'memory', 'memoryWritten', 'claims',
   // #1196 — what the colleague FETCHED, beside what it said. A claim whose rows
@@ -6391,6 +6392,8 @@ const MODEL_CALL_FIELDS = new Set(['by', 'agent', 'model', 'provider', 'protocol
   'narrationRetry',
   // #1444 — the hop ceiling's closing call outcome (a fixed vocabulary, below).
   'finalTurn',
+  // #2656 — what conversation the wake carried (#2653): counts, the cut, the room. Bounded below; never text.
+  'chat',
   // #1441 — REMEMBER lines #1240 refused, with why: the seat's only surface is the board.
   'memoryRefused',
   // #1352 — what the adapter noticed about the response and did NOT refuse on
@@ -6583,6 +6586,13 @@ function modelCallEntityFrom(body) {
     // here would be a body field smuggled under another name; the vocabulary
     // check rejects it the same way unknown fields are rejected.
     'scrum:withheldStateOutcome': typeof body.withheldStateOutcome === 'string' ? body.withheldStateOutcome : null,
+    // #2656 — the conversation's window on this wake, bounded to its fields: counts, the cut (a call id and a time), the room.
+    'scrum:chatWindow': (() => {
+      const c = body.chat;
+      if (!c || typeof c !== 'object') return null;
+      const cut = c.cut && typeof c.cut === 'object' && typeof c.cut.at === 'string' ? { id: typeof c.cut.id === 'string' ? c.cut.id.slice(0, 200) : null, at: c.cut.at.slice(0, 40) } : null;
+      return { state: c.state === 'read' || c.state === 'unreadable' ? c.state : null, shown: n(c.shown), dropped: n(c.dropped), tokens: n(c.tokens), historyBudget: n(c.historyBudget), pageTokens: n(c.pageTokens), cut };
+    })(),
     text: typeof body.error === 'string' ? body.error.slice(0, 2000) : '',
   };
   return { entity, by };
@@ -7148,22 +7158,29 @@ async function handleListModelCalls(req, res) {
 }
 async function handleListModelCallsInner(req, res) {
   const q = parseQuery(req.url);
+  const paged = q.page === '1' && typeof q.agent === 'string' && q.agent !== '';
   let rows;
   if (DELIVERIES_UNIT) {
     if (q.agent && !U3.SEAT_RE.test(q.agent)) return sendJSON(res, 200, { calls: [], count: 0, spent: 0 });
     if (q.since && !U3.SINCE_RE.test(q.since)) return sendJSON(res, 400, { error: `since must be an ISO-8601 timestamp (got ${JSON.stringify(q.since)})` });
-    const g = await graphModelCalls({ agent: q.agent, since: q.since });
+    if (q.before && !U3.SINCE_RE.test(q.before)) return sendJSON(res, 400, { error: `before must be an ISO-8601 timestamp (got ${JSON.stringify(q.before)})` });
+    const lim = Number.parseInt(q.limit, 10);
+    // #2656 — `page=1` asks for ONE PAGE of a seat's rows: the limit goes into the query, so a seat with a long ledger is
+    // not read whole (one seat's was 281 MB on 12-25). Its `spent` is then not the seat's spend, so it answers null.
+    const g = await graphModelCalls({ agent: q.agent, since: q.since, before: q.before, ...(paged && Number.isInteger(lim) && lim > 0 ? { limit: lim } : {}) });
     if (g.unavailable) { const d = modelCallGraphDown(g.unavailable); return sendJSON(res, d.status, d.wire); }
     rows = g.calls;
   } else rows = modelCallsOf(readBoard());
   let out = rows.map(modelCallToWire).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   if (q.agent) out = out.filter((c) => c.agent === q.agent);
   if (q.since) out = out.filter((c) => typeof c.at === 'string' && c.at >= q.since);
+  // #2656 — older pages for the seat's chat: strictly before a time (the oldest row already shown)
+  if (q.before) { if (!U3.SINCE_RE.test(q.before)) return sendJSON(res, 400, { error: `before must be an ISO-8601 timestamp (got ${JSON.stringify(q.before)})` }); out = out.filter((c) => typeof c.at === 'string' && c.at < q.before); }
   const spent = out.reduce((n, c) => n + (Number(c.cost) || 0), 0);
   const limit = Number.parseInt(q.limit, 10);
   if (Number.isInteger(limit) && limit > 0) out = out.slice(0, limit);
-  // The SUM rides the response so a budget check is one GET, not a client-side fold over pages.
-  sendJSON(res, 200, { calls: out, count: out.length, spent });
+  // The SUM rides the response so a budget check is one GET, not a client-side fold over pages. A page is not a budget read.
+  sendJSON(res, 200, paged ? { calls: out, count: out.length, spent: null, paged: true } : { calls: out, count: out.length, spent });
 }
 
 async function handleCreateWake(req, res) {

@@ -91,6 +91,9 @@ export function rowToBoard(row, agent = {}) {
   // MAY carry it: it is a stable token, never the recoverable body and
   // never a filesystem path — a token-only outcome, by construction.
   withheldStateOutcome: row.withheldStateOutcome ?? null,
+  // #2656 — what conversation the wake carried (counts, the cut's id and time, the room it had): what the seat could see
+  // back to, readable from the board. Counts and ids only, never text.
+  chat: row.chat ?? null,
   };
 }
 

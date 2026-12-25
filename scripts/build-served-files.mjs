@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../core/is-main.mjs';
 
-export const PAGES = ['index.html', 'commons.html', 'insights.html', 'reading.html', 'retreat.html', 'settings.html', 'wiki.html'];
+export const PAGES = ['index.html', 'commons.html', 'insights.html', 'reading.html', 'retreat.html', 'settings.html', 'wiki.html', 'seat-chat.html'];   // #2656 seat-chat joins
 export const EXTRA = ['tests.js', 'robots.txt'];
 
 function scanImports(text) {
