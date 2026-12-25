@@ -106,6 +106,16 @@ export function list({ store = defaultStore(), worktrees = [] }) {
   });
 }
 
+/**
+ * Installs that never finished: a `.making-*` folder is left when a make is killed mid-install. Never a copy, never
+ * linked, and never removed here; listed so a person can trash it (review of 31674c23).
+ */
+export function unfinished({ store = defaultStore() } = {}) {
+  let names = [];
+  try { names = fs.readdirSync(store).filter((n) => n.startsWith('.making-')); } catch { return []; }
+  return names.sort().map((name) => ({ name, dir: path.join(store, name) }));
+}
+
 /** The line the runner's refusal prints: what would fix this tree. */
 export function statusLine({ store = defaultStore(), worktree }) {
   let dir;

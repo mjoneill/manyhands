@@ -140,7 +140,7 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
   res.pushed = true;
   // #2543 — whoever lands a lockfile change makes its package copy (scripts/deps-link.mjs --make), so the next worktree
   // only links. Said here, on the receipt of the push that carried the change; this tool installs nothing itself.
-  res.lockfileChanged = !tryGit(git, 'diff', '--quiet', up, res.target, '--', 'package-lock.json').ok;
+  res.lockfileChanged = lockfileChanged(repo, up, res.target);
   // The gate's own verdict, so a witness reads it directly. The first push with this tool (0e8745e7) swallowed it,
   // which left "the gate accepted" as an inference from the push succeeding.
   const said = `${push.stderr || ''}`.split('\n').map((l) => l.trim()).filter((l) => /gate/i.test(l));
@@ -169,11 +169,20 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
   return { ...res, code: 0 };
 }
 
+/**
+ * #2543 — did package-lock.json change between two commits? `git diff --quiet` exits 0 (same) or 1 (differs); anything
+ * else means git couldn't compare (an unknown commit, say), and that is null, never "changed" (review of 31674c23).
+ */
+export function lockfileChanged(repo, from, to) {
+  const r = spawnSync('git', ['-C', repo, 'diff', '--quiet', from, to, '--', 'package-lock.json'], { stdio: 'ignore' });
+  return r.status === 1 ? true : r.status === 0 ? false : null;
+}
+
 export function humanLine(r) {
   if (r.code !== 0) return `push-main refused (${r.code}): ${r.why}`;
   if (!r.pushed) return r.why;
   const as = r.onMain.startsWith?.('as:') ? ` as ${short(r.onMain.slice(3))}` : '';
-  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}${r.inventory ? `\n  inventory: ${r.inventory.summary}` : ''}${r.leaks ? `\n  leaks: ${r.leaks.summary}` : ''}${r.lockfileChanged ? '\n  package-lock.json changed: make its package copy now: node scripts/deps-link.mjs --make (#2543), in a checkout of the new main' : ''}`;
+  return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}${r.inventory ? `\n  inventory: ${r.inventory.summary}` : ''}${r.leaks ? `\n  leaks: ${r.leaks.summary}` : ''}${r.lockfileChanged === true ? '\n  package-lock.json changed: make its package copy now: node scripts/deps-link.mjs --make (#2543), in a checkout of the new main' : r.lockfileChanged === null ? '\n  package-lock.json: could not tell whether this push changed it; if it did, run node scripts/deps-link.mjs --make (#2543)' : ''}`;
 }
 
 function parseArgs(argv) {

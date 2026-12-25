@@ -114,3 +114,14 @@ test('S6 status says which copy would fix this tree, or that none exists yet', a
   await D.make({ store, worktree: a, npmCi: fakeCi() });
   assert.match(D.statusLine({ store, worktree: a }), /a copy for this lockfile exists.*deps-link\.mjs/);
 });
+
+test('S7 an interrupted make leaves a .making-* folder: it is listed as unfinished, never as a copy, and never removed', async () => {
+  const r = tmp(); const store = path.join(r, 'store'); const a = worktree(r, 'a', { p: '1.0.0' });
+  fs.mkdirSync(path.join(store, `.making-${path.basename(D.copyDir(store, a))}-123-456`), { recursive: true });
+  assert.deepEqual(D.list({ store, worktrees: [a] }), [], 'not a copy');
+  const left = D.unfinished({ store });
+  assert.equal(left.length, 1);
+  assert.match(left[0].name, /^\.making-[0-9a-f]{16}-123-456$/);
+  assert.ok(fs.existsSync(left[0].dir), 'listed, not removed');
+  assert.deepEqual(D.unfinished({ store: path.join(r, 'no-store') }), []);
+});

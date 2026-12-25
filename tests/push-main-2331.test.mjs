@@ -18,7 +18,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { humanLine } from '../scripts/push-main.mjs';
+import { humanLine, lockfileChanged } from '../scripts/push-main.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'push-main.mjs');
 const roots = [];
@@ -190,4 +190,13 @@ test('#2543 a push that changes package-lock.json names the command that makes i
   assert.equal(r.json.lockfileChanged, true);
   assert.match(humanLine(r.json), /package-lock\.json changed: make its package copy now: node scripts\/deps-link\.mjs --make \(#2543\)/);
   assert.equal(quiet.stdout.includes('package-lock'), false);
+});
+
+test('#2543 review: "the lockfile changed" is true only when git says it differs; a compare git could not make is null, and the receipt says so', () => {
+  const f = fixture();
+  assert.equal(lockfileChanged(f.local, f.base, f.second), false);
+  assert.equal(lockfileChanged(f.local, f.base, 'deadbeef'.repeat(5)), null, 'an unknown commit: could not compare, not "changed"');
+  const line = humanLine({ code: 0, pushed: true, count: 1, range: [f.second], target: f.second, newMain: f.second, onMain: 'yes', gate: 'g', lockfileChanged: null });
+  assert.match(line, /package-lock\.json: could not tell whether this push changed it/);
+  assert.doesNotMatch(line, /make its package copy now/);
 });

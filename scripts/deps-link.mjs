@@ -23,7 +23,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { defaultStore, make, link, list, statusLine } from '../core/deps-store.mjs';
+import { defaultStore, make, link, list, statusLine, unfinished } from '../core/deps-store.mjs';
 
 const args = process.argv.slice(2);
 const flag = (f) => { const i = args.indexOf(f); if (i === -1) return false; args.splice(i, 1); return true; };
@@ -52,6 +52,7 @@ try {
     const rows = list({ store, worktrees: worktrees() });
     if (!rows.length) console.log(`no copies in ${store}`);
     for (const r of rows) console.log(`${r.hash}  made ${r.made ?? 'unknown'}  ${r.linkedBy.length ? `linked by ${r.linkedBy.length}: ${r.linkedBy.join(', ')}` : 'linked by nothing (can be trashed)'}`);
+    for (const u of unfinished({ store })) console.log(`${u.name}  an install that never finished (can be trashed): ${u.dir}`);
     process.exit(0);
   }
   if (doMake) {
