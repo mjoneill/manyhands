@@ -414,27 +414,91 @@ export { effectiveWakeOn };
 
 /** How a wake introduces itself to the model, by kind. */
 /**
- * #1436 — the live DECISIONS that bind this seat. A ruling that names the seat
- * (or the role it holds, or the seat's display name) is a fact about the
- * seat's own standing; carried only by the change window it scrolls out
- * within the hour, and on 2026-09-21 a resident re-lost her own settled role
- * four times, each correction a paid call. Text match on `statement` and
- * `constrains`, case-insensitive, newest first, capped — crude on purpose:
- * a ruling that names the seat in prose is the common case, and a miss here
- * costs one re-correction, not a wrong action.
+ * #1436 — the live DECISIONS that bind this seat. A ruling that is ABOUT the seat (its subject or actor),
+ * or that constrains a role the seat holds, is a fact about the seat's own standing; carried only by the
+ * change window it scrolls out within the hour, and on 2026-09-21 a resident re-lost her own settled role
+ * four times, each correction a paid call.
+ *
+ * #2652 — a name in passing is not a rule for a seat, and a rename alias must not drag in rulings about a
+ * different thing. So a match is only binding when:
+ *   - a `constrains` tag is the seat's key/name/alias, or the key/name of the role it holds (whole tag, not a substring); or
+ *   - the statement names the seat as the grammatical subject/actor ("Pips switches the build now", "Pips' seat
+ *     gets...", "the resident seat (oldie)"), never when it is only listed, quoted, or noted as not responding.
+ * Newest first, capped.
  */
-export function bindingRulings(decisions, { seatKey, roleKey = null, displayName = null, aliases = [], cap = 5 } = {}) {
-  if (!Array.isArray(decisions) || !seatKey) return [];
-  // #2258 — a ruling written to a key the seat was renamed from still binds it
-  const needles = [seatKey, roleKey, displayName, ...(Array.isArray(aliases) ? aliases : [])].filter(Boolean).map((n) => String(n).toLowerCase());
-  const hit = (d) => {
-    if (!d || d.live === false) return false;
-    const hay = [d.statement || '', ...(Array.isArray(d.constrains) ? d.constrains : [])].join(' ').toLowerCase();
-    return needles.some((n) => hay.includes(n));
-  };
-  return decisions.filter(hit)
+const RULING_ABSENCE = /^(?:(?:did|does|has|have|had|is|are|was|were)\s+(?:not\s+)?(?:respond|responded|answer|answered|reply|replied|absent|out|silent|offline|quiet|unavailable)\b|never\s+(?:responded|answered|replied)\b|(?:didn['’]t|doesn['’]t|hasn['’]t|haven['’]t|hadn['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:respond|responded|answer|answered|reply|replied)\b)/i;
+// An alias (`guest`, old rename keys) is only accepted when the sentence gives it a predicate; a name may also be the
+// subject of any verb (the sentence position is enough). The absence phrases above are never a binding rule.
+const RULING_PREDICATE = /^(?:is|are|was|were|am|be|been|being|has|have|had|can|cannot|can['’]t|may|might|must|should|shall|will|would|does|do|did|don['’]t|doesn['’]t|didn['’]t|never|always|not|gets?|holds?|keeps?|stays?|remains?|switches?|opens?|reviews?|lands?|owns?|takes?|goes|go|leads?|assigned|serves?|deploys?|writes?|runs?|approves?|decides?|sets?|uses?|requires?|needs?|allows?|lets?|bans?|makes?|gives?)\b/i;
+const normalizeRulingToken = (s) => String(s ?? '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+const escapeRulingRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function statementSubjectMentions(statement, needle, { alias = false } = {}) {
+  const text = String(statement ?? '').replace(/"[^"]*"|“[^”]*”/g, ' ').toLowerCase().replace(/[-_]+/g, ' ');
+  const n = normalizeRulingToken(needle);
+  if (!n) return false;
+  const re = new RegExp(`(?<![a-z0-9])@?${escapeRulingRe(n).replace(/ /g, '\\s+')}(?![a-z0-9])`, 'gi');
+  for (const m of text.matchAll(re)) {
+    const after = text.slice(m.index + m[0].length);
+    const before = text.slice(0, m.index);
+    // inside parentheses is a list/gloss, not a subject — except "the resident seat (otto)"
+    const open = before.lastIndexOf('('); const close = before.lastIndexOf(')');
+    if (open > close) {
+      if (/(?:seat|key|agent|resident|guest)\s*\(\s*$/.test(before) && /^\s*\)/.test(after)) return true;
+      continue;
+    }
+    const a = after.replace(/^\s+/, '');
+    if (RULING_ABSENCE.test(a)) continue;                          // "Pips did not respond", "Pips was absent"
+    if (!alias) {
+      // Own name: binds wherever it stands, except as an item in a list that does not lead to a predicate:
+      //   "Pips, Mira and Sizzle discussed the rota" (out), "Mira and Pips cannot deploy" (in).
+      if (/^['’]s\b/.test(a)) return true;                          // Pips' seat...
+      const btrim = before.replace(/\s+$/, '');
+      const afterParen = a.replace(/^\([^)]*\)\s*/, '');
+      const inList = /^(?:,|\band\b|\bor\b|\))/i.test(a) || /^(?:,|\band\b|\bor\b|\))/i.test(afterParen)
+        || /(?:,|\b(?:and|or))$/i.test(btrim);
+      if (inList) {
+        // A list binds when it leads to a predicate; skip the list's other names and then look for one.
+        const rest = afterParen.replace(/^(?:(?:and|or|,|nor)\s+@?[a-z0-9][a-z0-9 ]{0,30}?\s+)*/i, '');
+        if (!RULING_PREDICATE.test(rest.replace(/^of\s+record\s+/i, ''))) continue;
+      }
+      return true;
+    }
+    // Alias stays strict: only at a clause start/coordinated subject with a predicate, never a noun modifier.
+    const punct = [...before.matchAll(/[.;:\n,–—]/g)].at(-1);
+    const conj = [...before.matchAll(/\b(?:and|or|but)\s+/g)].at(-1);
+    const boundary = Math.max(punct?.index ?? -1, conj ? conj.index + conj[0].length - 1 : -1);
+    const prefix = before.slice(boundary + 1).replace(/^[\s>*•-]+/, '');
+    if (prefix !== '') continue;
+    // A display name or role phrase can carry "of record" between subject and verb ("the Scrum Master of record is...").
+    const pred = a.replace(/^of\s+record\s+/i, '').replace(/^(?:(?:guest|resident|seat)\s+)+/i, '');
+    const rest = pred.replace(/^(?:(?:and|or|,)\s+@?[a-z0-9][a-z0-9 ]{0,30}?\s+)*/i, '');
+    if (RULING_PREDICATE.test(rest)) return true;
+  }
+  return false;
+}
+
+function rulingBindsSeat(decision, { seatKey, roleKey = null, displayName = null, aliases = [] }) {
+  if (!decision || decision.live === false) return false;
+  const tags = Array.isArray(decision.constrains) ? decision.constrains.map((t) => String(t ?? '').trim().toLowerCase()) : [];
+  const tagsNorm = tags.map(normalizeRulingToken);
+  const needles = [seatKey, roleKey, displayName, ...(Array.isArray(aliases) ? aliases : [])].filter(Boolean);
+  const aliasSet = new Set((Array.isArray(aliases) ? aliases : []).map((x) => String(x).toLowerCase()));
+  for (const raw of needles) {
+    const n = normalizeRulingToken(raw);
+    if (!n) continue;
+    if (tags.includes(String(raw).trim().toLowerCase())) return true;   // a tag is exactly the seat key/name or held role key
+    if (displayName && raw === displayName && tagsNorm.includes(n)) return true;   // display name "Scrum Master" ↔ tag "scrum-master"
+    if (statementSubjectMentions(decision.statement, n, { alias: aliasSet.has(String(raw).toLowerCase()) })) return true;
+  }
+  return false;
+}
+
+export function bindingRulings(decisions, opts = {}) {
+  if (!Array.isArray(decisions) || !opts.seatKey) return [];
+  return decisions.filter((d) => rulingBindsSeat(d, opts))
     .sort((a, b) => String(b.decidedAt || '').localeCompare(String(a.decidedAt || '')))
-    .slice(0, cap);
+    .slice(0, opts.cap ?? 5);
 }
 
 /**
