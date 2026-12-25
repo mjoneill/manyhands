@@ -12,11 +12,13 @@
  * and a `lookup` that returns that address, so there is no second resolution and a resolver that answers differently
  * moments later cannot swap the destination. A `request` seam is injected in tests; the default is the pinned one.
  */
-import { htmlContentImages, unreadOrNothing } from './knowledge-unread-images.mjs';
+import { unreadOrNothing } from './knowledge-unread-images.mjs';
+import { fork } from 'node:child_process';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
+import { fileURLToPath } from 'node:url';
 
 export const MAX_HOPS = 5;
 /**
@@ -32,6 +34,12 @@ const TEXT_TYPES = /^(text\/|application\/(xhtml\+xml|xml|json|ld\+json|rss\+xml
 /** #2256: a PDF is read when a converter is configured, under its own cap: the two PDFs in the log were refused, one at 7.8 MB. */
 const PDF_TYPE = /^application\/(x-)?pdf\b/i;
 export const DEFAULT_PDF_MAX_BYTES = 25_000_000;
+/**
+ * #2645 — how long `/extract` lets page cleanup run before stopping it. A page with thousands of unclosed opening tags
+ * makes htmlToText/mainContentHtml run for minutes; a synchronous regex loop cannot be interrupted by a timer in the
+ * same process, so cleanup runs in a forked process and this parent kills it at the limit.
+ */
+export const CLEAN_TIMEOUT_MS = 10_000;
 
 export class RefusedDestination extends Error {
   constructor(url, why) { super(`refused destination ${url}: ${why}`); this.name = 'RefusedDestination'; this.url = url; this.why = why; }
@@ -248,6 +256,48 @@ export function mainContentHtml(html) {
 /** What the extractor and the scorer read from an HTML page: its article, as text (#2290). */
 export const articleText = (html) => htmlToText(mainContentHtml(html));
 
+const CLEAN_WORKER = fileURLToPath(new URL('./knowledge-extraction-clean-worker.mjs', import.meta.url));
+const timeoutWords = (ms) => (ms % 1000 === 0 ? `${ms / 1000} second${ms === 1000 ? '' : 's'}` : `${ms} ms`);
+
+/**
+ * #2645 — run page cleanup in its own process and return { text, images }. On timeout the child is killed, so the
+ * synchronous cleaning cannot keep `/extract` (or the next share) waiting. Its message is what the sharer is told.
+ */
+export function cleanHtmlInOwnProcess(html, timeoutMs = CLEAN_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = fork(CLEAN_WORKER, [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced' });
+    } catch (e) { reject(e); return; }
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (err) reject(err); else resolve(value);
+    };
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      finish(new Error(`cleaning this page took longer than ${timeoutWords(timeoutMs)}; I stopped and read nothing from it`));
+    }, timeoutMs);
+    child.once('message', (m) => {
+      if (timedOut) return;
+      if (m?.ok) finish(null, { text: String(m.text ?? ''), images: m.images });
+      else finish(new Error(String(m?.error ?? 'page cleanup failed')));
+    });
+    child.once('error', (e) => finish(e));
+    child.once('exit', (code, signal) => {
+      if (timedOut) return;
+      finish(new Error(`page cleanup stopped before answering (exit ${code ?? signal ?? 'unknown'})`));
+    });
+    try { child.send({ html }); }
+    catch (e) { try { child.kill('SIGKILL'); } catch { /* already gone */ } finish(e); }
+  });
+}
+
 const defaultResolve = (host) => dns.lookup(host, { all: true, verbatim: true });
 
 /**
@@ -284,7 +334,7 @@ export function pinnedRequest({ url, address, family, headers = {}, timeoutMs = 
   });
 }
 
-export function createFetcher({ allowHttp = false, allowPrivate = false, maxBytes = DEFAULT_PAGE_MAX_BYTES, textMaxBytes = DEFAULT_MAX_BYTES, maxHops = MAX_HOPS, resolve = defaultResolve, request = pinnedRequest, timeoutMs = 30_000, userAgent = 'manyhands-extractor/1810', convertPdf = null, pdfMaxBytes = DEFAULT_PDF_MAX_BYTES } = {}) {
+export function createFetcher({ allowHttp = false, allowPrivate = false, maxBytes = DEFAULT_PAGE_MAX_BYTES, textMaxBytes = DEFAULT_MAX_BYTES, maxHops = MAX_HOPS, resolve = defaultResolve, request = pinnedRequest, timeoutMs = 30_000, userAgent = 'manyhands-extractor/1810', convertPdf = null, pdfMaxBytes = DEFAULT_PDF_MAX_BYTES, cleanTimeoutMs = CLEAN_TIMEOUT_MS, cleanHtml = cleanHtmlInOwnProcess } = {}) {
   // #2256: with a converter, a PDF is read under its own cap; without one, it is refused as before
   const capFor = (type) => (convertPdf && PDF_TYPE.test(type) ? pdfMaxBytes : maxBytes);
   const accept = `text/html, text/plain;q=0.9, ${convertPdf ? 'application/pdf;q=0.8, ' : ''}*/*;q=0.1`;
@@ -337,12 +387,20 @@ export function createFetcher({ allowHttp = false, allowPrivate = false, maxByte
       const body = String(res.text ?? '');
       if (Buffer.byteLength(body, 'utf8') > maxBytes) throw new Error(`fetch: this page is bigger than the ${sizeWords(maxBytes)} I can read`);
       const html = /html/i.test(type) || /^\s*<(!doctype|html)/i.test(body);
-      // #2266: an HTML page also returns its raw body: a reader that needs what the text drops (a course's index lives in
-      // an attribute) takes it from here; everything else reads `text`, which is unchanged
-      // #2486: the article's images are part of the work, and the text cannot carry them: counted, so the run can say so
-      const unreadImages = html ? unreadOrNothing({ count: htmlContentImages(body) }) : undefined;
+      // #2645 — clean the HTML in its own process: a broken page can make the cleanup regex run for minutes, and a
+      // timer in this process could not stop it. The orphaned child is killed at the limit and the fetch fails with
+      // the reason the sharer reads, leaving the next share free to run.
+      let text = body;
+      let unreadImages;
+      if (html) {
+        const cleaned = await cleanHtml(body, cleanTimeoutMs);
+        text = String(cleaned?.text ?? '');
+        // #2266: an HTML page also returns its raw body: a reader that needs what the text drops (a course's index lives
+        // in an attribute) takes it from here; everything else reads `text`, which is unchanged
+        // #2486: the article's images are part of the work, and the text cannot carry them: counted, so the run can say so
+        unreadImages = unreadOrNothing({ count: cleaned?.images });
+      }
       // #2644 — the text handed on keeps its own limit, whatever the page limit is
-      const text = html ? articleText(body) : body;
       const textBytes = Buffer.byteLength(text, 'utf8');
       if (Number.isFinite(textMaxBytes) && textBytes > textMaxBytes) {
         throw new Error(`fetch: this page's text is ${sizeWords(textBytes)}, more than the ${sizeWords(textMaxBytes)} I can read; nothing was sent anywhere`);
