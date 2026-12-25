@@ -14093,6 +14093,16 @@ const fencesInGraph = () => !!(COLLECTIONS && COLLECTIONS.keys.includes('moveFen
 // only if empty, write) runs inside withWriteLock so the two halves cannot
 // interleave — the mutex (#47) already serializes writes; this endpoint is the
 // conditional that makes it first-write-wins. NOT patchable via PATCH by design.
+// #2499 — a claim states intent and the column states where the work is (decision 0d77c764), so a claim never moves
+// the card. On a card not yet started, the answer says so and names the move, so the claimant sees it at claim time.
+// A hint only: nothing here writes.
+const CLAIM_HINT_COLUMNS = new Set(['backlog', 'planned']);
+function claimColumnHint(card) {
+  const column = card && card.column;
+  if (!CLAIM_HINT_COLUMNS.has(column)) return {};
+  return { columnHint: `this card is still in ${column}; move it to in-progress when the work starts` };
+}
+
 async function handleClaimCard(req, res, idOrShortId) {
   try {
     const raw = await readBody(req);
@@ -14126,7 +14136,7 @@ async function handleClaimCard(req, res, idOrShortId) {
         if (pub) {
           writeBoard(data, [cardEvent('update', card, by), ...pub.events]);
           raisePostSeqMark(pub.nextMark);
-          return { status: 200, payload: { claimed: true, holder: by, claimedAt: now }, publish: [pub.entry], card: { id: card.id, shortId: card.shortId } };
+          return { status: 200, payload: { claimed: true, holder: by, claimedAt: now, ...claimColumnHint(card) }, publish: [pub.entry], card: { id: card.id, shortId: card.shortId } };
         }
         // #578 — the announcement rides the SAME write as the claim. Appending
         // it here rather than in a second write keeps the two atomic: there is
@@ -14139,7 +14149,7 @@ async function handleClaimCard(req, res, idOrShortId) {
           ...(announced ? [convEvent(announced, by)] : [])]);
         return {
           status: 200,
-          payload: { claimed: true, holder: by, claimedAt: now },
+          payload: { claimed: true, holder: by, claimedAt: now, ...claimColumnHint(card) },
           announced,
           card: { id: card.id, shortId: card.shortId },
         };

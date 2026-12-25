@@ -217,7 +217,8 @@ test('C3 a card with no links: the claim\'s answer is exactly what it was', T, a
   const card = await newCard();
   const r = await claim('seat-a', card);
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual(Object.keys(r.json), ['claimed', 'holder', 'claimedAt'], 'no roomHasRead key at all, not an empty one');
+  // #2499 — a card made here starts in Backlog, so its claim also carries `columnHint`; this row is about #1852's field only
+  assert.deepEqual(Object.keys(r.json).filter((k) => k !== 'columnHint'), ['claimed', 'holder', 'claimedAt'], 'no roomHasRead key at all, not an empty one');
 });
 
 test('C4 a refused claim carries no field and records nothing', T, async () => {
