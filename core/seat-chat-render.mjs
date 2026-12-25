@@ -27,7 +27,11 @@ function argsText(asked) {
   return Object.entries(asked).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ');
 }
 
-export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nameOf = (k) => k } = {}) {
+// `bodyInto(node, text)` fills a post's or a reply's body. The default is textContent; the page hands in the room's own
+// escape-first renderer (core/render.mjs renderChatMarkdown), so bold and lists read as they do in the room.
+const plainBody = (node, text) => { node.textContent = String(text ?? ''); };
+export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nameOf = (k) => k, bodyInto = plainBody } = {}) {
+  const body = (text) => { const b = el(doc, 'div', 'sc-body'); bodyInto(b, text); return b; };
   const li = el(doc, 'li', 'sc-turn');
   li.dataset.turn = turn.id ?? '';
   if (seeStart) li.append(el(doc, 'div', 'sc-seestart', `${name}'s view on the newest wake begins here. Turns above are on the record, but ${name} didn't see them.`));
@@ -35,7 +39,7 @@ export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nam
     const box = el(doc, 'div', `sc-asked${p.redacted ? ' sc-redacted' : ''}${p.unreadable ? ' sc-unreadable' : ''}`);
     const head = el(doc, 'div', 'sc-head');
     head.append(el(doc, 'span', 'sc-who', p.author ? nameOf(p.author) : (p.redacted ? 'redacted' : '?')), el(doc, 'span', 'sc-when', fmtTime(p.at)));
-    box.append(head, el(doc, 'div', 'sc-body', p.text));
+    box.append(head, p.redacted || p.unreadable ? el(doc, 'div', 'sc-body', p.text) : body(p.text));
     li.append(box);
   }
   if (!turn.asked.length) li.append(el(doc, 'div', 'sc-asked sc-unreadable', turn.kind ? `woken by: ${turn.kind}` : 'what woke this wake is not on the record'));
@@ -53,7 +57,7 @@ export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nam
   const reply = el(doc, 'div', `sc-reply${turn.reply ? '' : ' sc-noreply'}`);
   const rh = el(doc, 'div', 'sc-head');
   rh.append(el(doc, 'span', 'sc-who', name), el(doc, 'span', 'sc-when', fmtTime(turn.at)));
-  reply.append(rh, el(doc, 'div', 'sc-body', turn.reply ? turn.reply.text : turn.none));
+  reply.append(rh, turn.reply ? body(turn.reply.text) : el(doc, 'div', 'sc-body', turn.none));
   const det = el(doc, 'details', 'sc-meta');
   det.append(el(doc, 'summary', null, 'details'));
   const m = turn.meta;

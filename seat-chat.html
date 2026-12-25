@@ -18,6 +18,13 @@
   .status { font-family:var(--mono); font-size:.8rem; color:var(--muted); }
   .status[data-state="working"], .status[data-state="starting"] { color:var(--ember); }
   .status[data-state="waiting"] { color:var(--link); }
+  /* The top stays in view: the name, what the seat is doing and the bar are what the page is for. */
+  .sc-top { position:sticky; top:env(safe-area-inset-top, 0px); z-index:5; background:var(--bg); padding:8px 0 4px; border-bottom:1px solid var(--line); margin-bottom:12px; }
+  .sc-top h1 { margin:4px 0 0; }
+  .sc-top .sc-gauge { margin:8px 0 4px; }
+  @media (max-width: 520px) { .sc-top h1 { font-size:1.25rem; } .sc-top .sub { margin:0; font-size:.8rem; } .sc-top .sc-gauge { padding:8px 10px; } .sc-seeback { font-size:.82rem; } }
+  .sc-body.sc-md { white-space:normal; }
+  .sc-body.sc-md ul, .sc-body.sc-md ol { margin:4px 0; padding-left:1.3em; }
   .sc-gauge { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:12px 14px; margin:12px 0 16px; }
   .sc-bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; }
   .sc-bar > i { display:block; height:100%; background:var(--violet); }
@@ -54,9 +61,11 @@
 <div data-page-shell>
  <div class="shell-head"><a href="/" data-product-mark title="manyhands — the board"><span class="mark-glyph">◆</span>manyhands</a><div id="app-nav"></div></div>
 <div class="wrap">
+  <div class="sc-top" id="top">
   <h1 id="title">Chat</h1>
   <p class="sub"><span id="mode"></span> · <span class="status" id="status" data-state="idle">reading…</span></p>
   <div id="gauge"></div>
+  </div>
   <p id="err"></p>
   <button id="older" type="button" hidden>show older turns</button>
   <ol class="sc-turns" id="turns"></ol>
@@ -67,13 +76,18 @@
 <script type="module">
   import { mountTopNav } from './core/header.mjs';
   import { chatView, seatStatus } from './core/seat-chat-view.mjs';
-  import { renderTurn, renderGauge } from './core/seat-chat-render.mjs';
+  import { renderTurn, renderGauge, fmtTime } from './core/seat-chat-render.mjs';
+  import { renderChatMarkdown } from './core/render.mjs';
+  // The room's own renderer: it escapes everything first, then adds bold, italics, lists and card links (core/render.mjs).
+  const bodyInto = (node, text) => { node.classList.add('sc-md'); node.innerHTML = renderChatMarkdown(String(text ?? '')); };
   import { identityOf } from './core/identity.mjs';
   const nameOf = (k) => { const w = identityOf(k); return (w.glyph ? w.glyph + ' ' : '') + (w.name || k); };
   mountTopNav(document, 'seat-chat');
 
   const seat = new URLSearchParams(location.search).get('seat') || '';
-  const PAGE = 20, POLL_MS = 5000;
+  // New turns are a quick read every 5 s; what the seat is doing now is two small reads every 30 s.
+  const PAGE = 20, POLL_MS = 5000, STATUS_MS = 30000;
+  const nodes = new Map();   // turn id → { node, key }: a turn already drawn is kept, so an open "details" stays open
   const $ = (id) => document.getElementById(id);
   const rows = new Map();     // call id → row
   const posts = new Map();    // post id → post (or a tombstone)
@@ -106,11 +120,11 @@
 
   async function status(newestAt) {
     try {
-      const d = await getJSON(`/api/deliveries?to=${encodeURIComponent(seat)}&open=1`);
-      const recent = newestAt ? await getJSON(`/api/conversations?since=${encodeURIComponent(newestAt)}&limit=50`) : [];
+      // only the deliveries in a turn (a few bytes), and only the posts that mention this seat
+      const d = await getJSON(`/api/deliveries?to=${encodeURIComponent(seat)}&inTurn=1`);
+      const recent = newestAt ? await getJSON(`/api/conversations?since=${encodeURIComponent(newestAt)}&mentions_me=${encodeURIComponent(seat)}&limit=20`) : [];
       const list = Array.isArray(recent) ? recent : (recent?.conversations ?? []);
-      const re = new RegExp(`(^|[^A-Za-z0-9_])@${seat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_])`, 'i');
-      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat && re.test(String(m.body || ''))), newestAt });
+      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat), newestAt, fmt: fmtTime });
     } catch (e) { return { state: 'unknown', text: `what ${seat} is doing now could not be read` }; }
   }
 
@@ -121,7 +135,18 @@
     $('gauge').replaceChildren(renderGauge(document, view, { name }));
     const ol = $('turns');
     const atBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 40;
-    ol.replaceChildren(...view.turns.map((t) => renderTurn(document, t, { name, nameOf, seeStart: view.view && t.id === view.view.fromTurnId })));
+    const drawn = view.turns.map((t) => {
+      const seeStart = Boolean(view.view && t.id === view.view.fromTurnId);
+      const key = JSON.stringify([t, seeStart]);
+      const had = nodes.get(t.id);
+      if (had && had.key === key) return had.node;
+      const node = renderTurn(document, t, { name, nameOf, bodyInto, seeStart });
+      if (had) for (const [i, d] of had.node.querySelectorAll('details').entries()) { const n = node.querySelectorAll('details')[i]; if (n) n.open = d.open; }
+      nodes.set(t.id, { node, key });
+      return node;
+    });
+    // the same nodes, moved into order: nothing already drawn is rebuilt
+    ol.replaceChildren(...drawn);
     if (!view.turns.length && !lastError) ol.replaceChildren(Object.assign(document.createElement('li'), { className: 'sub', textContent: `There are no wakes on the record for ${name} yet.` }));
     $('older').hidden = noMoreOlder || !view.turns.length;
     $('foot').textContent = view.turns.length ? `${view.turns.length} wake${view.turns.length === 1 ? '' : 's'} loaded, oldest at the top. New turns appear here without a refresh.` : '';
@@ -142,10 +167,14 @@
       const newest = [...rows.values()].map((r) => r.at).sort().at(-1) ?? null;
       const added = await loadPage(newest ? { since: newest } : {});
       lastError = null; $('err').textContent = '';
-      if (added) render({ keepBottom: true });
-      const s = await status([...rows.values()].map((r) => r.at).sort().at(-1) ?? null);
-      $('status').textContent = s.text; $('status').dataset.state = s.state;
+      if (added) { render({ keepBottom: true }); statusTick(); }
     } catch (e) { showError(e); }
+  }
+
+  async function statusTick() {
+    if (document.visibilityState === 'hidden') return;
+    const s = await status([...rows.values()].map((r) => r.at).sort().at(-1) ?? null);
+    $('status').textContent = s.text; $('status').dataset.state = s.state;
   }
 
   async function start() {
@@ -161,7 +190,9 @@
       window.scrollTo(0, document.body.scrollHeight);   // opens on the newest turn
     } catch (e) { showError(e); render({ keepBottom: false }); }
     tick();
+    statusTick();
     setInterval(tick, POLL_MS);
+    setInterval(statusTick, STATUS_MS);
   }
 
   $('older').addEventListener('click', async () => {

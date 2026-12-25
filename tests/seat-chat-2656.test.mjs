@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { chatView, viewLine, chatTurn } from '../core/seat-chat-view.mjs';
+import { chatView, viewLine, chatTurn, seatStatus } from '../core/seat-chat-view.mjs';
 import { renderTurn, renderGauge } from '../core/seat-chat-render.mjs';
 import { modelCallsQuery } from '../core/unit3-graph.mjs';
 import { guestOnce } from '../core/guest-loop.mjs';
@@ -94,6 +94,13 @@ test('S5 UNREADABLE IS SAID: a post that could not be read, and a wake whose ear
   assert.match(textOf(renderTurn(fakeDoc(), t)), /could not be read/);
   const v = chatView({ rows: [row(1, { chat: { state: 'unreadable', shown: 0, dropped: 0, tokens: 0, cut: null } })], posts: posts([1]), agent: AGENT });
   assert.match(viewLine('pip', v.view, v.mode), /earlier turns could not be read, so pip saw none of them/);
+});
+
+test('S11 WAITING: a message waiting for the seat says when, in the page’s own time format, and a turn in progress says so', () => {
+  const t = seatStatus({ mentions: [{ createdAt: '2026-12-25T10:05:00.000Z' }], newestAt: at(1), fmt: (x) => `<${x}>` });
+  assert.deepEqual([t.state, t.text], ['waiting', '1 message waiting since <2026-12-25T10:05:00.000Z>']);
+  assert.equal(seatStatus({ deliveries: [{ state: 'turn-started' }], mentions: [] }).state, 'working');
+  assert.equal(seatStatus({ mentions: [{ createdAt: at(0) }], newestAt: at(1) }).state, 'idle', 'a mention older than the newest wake was answered');
 });
 
 test('S6 OFF: the page works for a seat with the conversation off and says each wake starts blank', () => {
@@ -192,7 +199,7 @@ test('S10 THE PAGE: hostile text is inert, a new turn appears without a refresh,
   await withBrowserServer(async ({ server, browser }) => {
     const base = server.baseUrl;
     assert.equal((await api(base, 'POST', '/api/agents', { by: 'ada', seatKey: 'pip', prompt: 'You are pip.', name: 'Pip', model: { model: 'm', protocol: 'openai-completions' }, residency: 'guest' })).status, 201);
-    const q1 = await api(base, 'POST', '/api/conversations', { author: 'ada', body: `@pip ${PWN}` });
+    const q1 = await api(base, 'POST', '/api/conversations', { author: 'ada', body: `@pip **BOLDWORD** ${PWN}` });
     assert.equal(q1.status, 201, q1.text.slice(0, 200));
     const r1 = await api(base, 'POST', '/api/conversations', { author: 'pip', body: `first reply ${PWN}` });
     assert.equal((await seed(base, 1, { at: new Date(Date.now() - 60000).toISOString(), wake: { kind: 'mention', messageId: q1.body.id }, producedPost: r1.body.id, postedText: `first reply ${PWN}`,
@@ -206,12 +213,21 @@ test('S10 THE PAGE: hostile text is inert, a new turn appears without a refresh,
     assert.equal(await page.$$eval('[data-pwn]', (n) => n.length), 0, 'no injected element exists');
     const body = await page.$eval('#turns', (n) => n.textContent);
     assert.ok(body.includes(PWN), 'the hostile text is shown, as text');
+    assert.equal(await page.$eval('#turns strong', (n) => n.textContent), 'BOLDWORD', 'bold reads as it does in the room (the room\'s escape-first renderer)');
+    await page.$eval('.sc-turn details', (d) => { d.open = true; d.closest('.sc-turn').__sameNode = true; });
+    await page.setViewport({ width: 400, height: 500 });
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    const top = await page.$eval('#top', (n) => { const r = n.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, title: n.textContent }; });
+    assert.ok(top.top >= 0 && top.top < 5 && top.bottom > 0, `the top stays in view at the bottom of the page (${JSON.stringify(top)})`);
+    assert.match(top.title, /Pip/);
     // a new mention answered while the page is open
     const q2 = await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip SECOND-QUESTION' });
     const r2 = await api(base, 'POST', '/api/conversations', { author: 'pip', body: 'SECOND-REPLY' });
     assert.equal((await seed(base, 2, { at: new Date().toISOString(), wake: { kind: 'mention', messageId: q2.body.id }, producedPost: r2.body.id, postedText: 'SECOND-REPLY' })).status, 201);
     await page.waitForFunction(() => document.querySelectorAll('.sc-turn').length === 2 && document.getElementById('turns').textContent.includes('SECOND-REPLY'), { timeout: 20000 });
     assert.ok((await page.$eval('#turns', (n) => n.textContent)).includes('SECOND-QUESTION'), 'the question that woke it, too');
+    assert.equal(await page.$eval('.sc-turn details', (d) => d.open), true, 'the details a reader opened are still open');
+    assert.equal(await page.$eval('.sc-turn', (n) => n.__sameNode === true), true, 'and it is the same element: a new turn redraws nothing already drawn');
     assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation').length), 1, 'no reload happened');
     assert.deepEqual(errors, []);
     // unreadable: the record answers an error; the page says so and keeps what it had, never an empty chat

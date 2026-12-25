@@ -119,11 +119,11 @@ export function viewLine(name, view, mode, { fmt = (t) => t } = {}) {
 }
 
 /** What the seat is doing now, from what the board holds: an open delivery, or a mention newer than its newest record. */
-export function seatStatus({ deliveries = [], mentions = [], newestAt = null } = {}) {
+export function seatStatus({ deliveries = [], mentions = [], newestAt = null, fmt = (t) => t } = {}) {
   const open = (Array.isArray(deliveries) ? deliveries : []).filter((d) => ['claimed', 'turn-started'].includes(d?.state));
   if (open.some((d) => d.state === 'turn-started')) return { state: 'working', text: 'working: its model is answering' };
   if (open.length) return { state: 'starting', text: 'starting a turn' };
   const waiting = (Array.isArray(mentions) ? mentions : []).filter((m) => typeof m?.createdAt === 'string' && (!newestAt || m.createdAt > newestAt));
-  if (waiting.length) return { state: 'waiting', text: `${waiting.length} message${waiting.length === 1 ? '' : 's'} waiting since ${waiting.map((m) => m.createdAt).sort()[0]}` };
+  if (waiting.length) return { state: 'waiting', text: `${waiting.length} message${waiting.length === 1 ? '' : 's'} waiting since ${fmt(waiting.map((m) => m.createdAt).sort()[0])}` };
   return { state: 'idle', text: 'idle' };
 }
