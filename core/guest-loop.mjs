@@ -1147,6 +1147,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       const loop = await runToolLoop({
         agent: agent.model, messages, tools, execute, callModel,
         ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
+        desk: (agent.toolGrants || []).includes('desk_rewrite'),
         opts: { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt },
       });
       // #1294 — CARRY THE LOOP'S USAGE. This line said `usage: null`, so even
@@ -1217,6 +1218,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
             { role: 'assistant', content: String(result?.text ?? '') },
             { role: 'user', content: performOrDeclineNudge(announced.phrase) }],
           ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
+          desk: (agent.toolGrants || []).includes('desk_rewrite'),
           opts: { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt },
         });
         modelCalls += again.modelCalls;

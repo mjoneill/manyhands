@@ -51,10 +51,25 @@ function rowsIn(result) {
  * @param {number}   maxHops    ceiling on tool rounds
  * @returns {{text, hops, modelCalls, stoppedBecause, messages}}
  */
-export async function runToolLoop({ agent, messages, tools = [], execute, callModel, maxHops = DEFAULT_MAX_HOPS, opts = {} }) {
+export async function runToolLoop({ agent, messages, tools = [], execute, callModel, maxHops = DEFAULT_MAX_HOPS, opts = {}, desk = false }) {
   const granted = new Set((tools || []).map(nameOf).filter(Boolean));
   const convo = [...messages];
   const hops = [];
+  // #2639 — SAY THE BUDGET OUT LOUD. A guest found the lookup ceiling only by
+  // hitting it, sometimes with its desk save as the call that was lost. The
+  // number comes from this same maxHops the loop enforces, never a copy. No
+  // tools, no notice: nothing to budget.
+  if (granted.size) {
+    const line = `You have ${maxHops} lookups this wake. Every tool call uses one`
+      + (desk ? ', and saving your desk counts.' : '.')
+      + ` Your reply doesn't use one.`;
+    const sys = convo.findIndex((m) => m.role === 'system');
+    if (sys >= 0) {
+      convo[sys] = { ...convo[sys], content: `${convo[sys].content ?? ''}\n\n${line}`.trim() };
+    } else {
+      convo.unshift({ role: 'system', content: line });
+    }
+  }
   // #1294 — USAGE IS SUMMED ACROSS HOPS, and the sum is the point.
   //
   // This loop returned {text, hops, modelCalls, stoppedBecause, messages} and
@@ -167,6 +182,14 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
       }
 
       hops.push(hop);
+      // #2639 — warn with the lookup result, no extra call, when two are left.
+      const remaining = maxHops - hops.length;
+      if (granted.size && remaining === 2) {
+        content += `\n\n(${remaining} of your ${maxHops} lookups remain this wake. Every tool call uses one`
+          + (desk ? ', saving the desk included;' : ';')
+          + ' your reply doesn\'t.'
+          + (desk ? ' If you have a desk, save it now with desk_rewrite.' : '') + ')';
+      }
       convo.push({ role: 'tool', name: call.name ?? 'unknown', tool_call_id: call.id ?? null, content });
     }
     if (stoppedBecause === 'max-hops') break;
