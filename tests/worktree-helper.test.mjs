@@ -549,3 +549,33 @@ test('#2431 a link into a SIBLING whose name merely starts the same (1-landed-x)
     assert.match(dry.out, /would remove 2 of 7/);
   } finally { f.board.close(); }
 });
+
+test('#2543 new links the package copy for the new tree\'s OWN lockfile when one exists, and says what it did when none does', () => {
+  const { base, dir, git } = makeRepo();
+  fs.mkdirSync(path.join(dir, 'core'));
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'deps-link.mjs'), path.join(dir, 'scripts', 'deps-link.mjs'));
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'deploy-deps-check.mjs'), path.join(dir, 'scripts', 'deploy-deps-check.mjs'));
+  fs.copyFileSync(path.join(ROOT, 'core', 'deps-store.mjs'), path.join(dir, 'core', 'deps-store.mjs'));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"fx"}');
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/p': { version: '1.0.0' } } }));
+  fs.mkdirSync(path.join(dir, 'node_modules'));   // the primary's own tree: the old fallback
+  git(['add', 'core', 'scripts', 'package.json', 'package-lock.json']); git(['commit', '-q', '-m', 'deps store']);
+  const store = path.join(base, 'store');
+  const runS = (args) => {
+    const r = spawnSync('sh', [path.join(dir, 'scripts', 'worktree.sh'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, SCRUM_BOARD_URL: 'http://127.0.0.1:9', MANYHANDS_DEPS_STORE: store } });
+    return { status: r.status, out: r.stdout + r.stderr };
+  };
+  // no copy yet: said, and the old link is made so the tree still resolves
+  const first = runS(['new', '51', 'no-copy']);
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /no copy for this lockfile yet/);
+  assert.equal(fs.readlinkSync(path.join(base, 'repo.worktrees', '51-no-copy', 'node_modules')), path.join(dir, 'node_modules'));
+  // a copy exists: the new tree links it
+  const hash = execFileSync(process.execPath, ['--input-type=module', '-e', `import { lockHash } from ${JSON.stringify(path.join(dir, 'core', 'deps-store.mjs'))}; console.log(lockHash(${JSON.stringify(dir)}))`]).toString().trim();
+  fs.mkdirSync(path.join(store, hash, 'node_modules', 'p'), { recursive: true });
+  fs.copyFileSync(path.join(dir, 'package-lock.json'), path.join(store, hash, 'package-lock.json'));
+  const second = runS(['new', '52', 'with-copy']);
+  assert.equal(second.status, 0, second.out);
+  assert.equal(fs.realpathSync(path.join(base, 'repo.worktrees', '52-with-copy', 'node_modules')), fs.realpathSync(path.join(store, hash, 'node_modules')));
+  assert.match(second.out, /node_modules: linked .*#2543/);
+});

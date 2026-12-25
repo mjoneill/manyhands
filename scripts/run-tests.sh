@@ -185,8 +185,14 @@ if [ -f package-lock.json ] && [ -f scripts/deploy-deps-check.mjs ]; then
     # linked tree gets its own install, and only a tree that is this checkout's own gets rebuilt in place.
     if [ -L node_modules ]; then
       echo "── node_modules here is a LINK to a shared tree. Do NOT rebuild the shared tree for one branch."
-      echo "── fix: give this checkout its own tree: rm node_modules (removes the link only) && npm ci"
-      echo "── (if the SHARED tree itself is behind main's lockfile, rebuild it beside and swap, and announce first) ──"
+      # #2543: one package copy per lockfile. The link is pointed at the copy for THIS checkout's lockfile; nothing
+      # shared is ever rebuilt, so a review pinned to an older lockfile keeps its own copy.
+      if [ -f scripts/deps-link.mjs ] && [ -f core/deps-store.mjs ]; then
+        echo "── fix: $(node scripts/deps-link.mjs --status 2>&1) (#2543) ──"
+      else
+        echo "── fix: give this checkout its own tree: rm node_modules (removes the link only) && npm ci"
+        echo "── (if the SHARED tree itself is behind main's lockfile, rebuild it beside and swap, and announce first) ──"
+      fi
     else
       echo "── fix: npm ci in $(pwd -P) (this checkout's own tree) ──"
     fi

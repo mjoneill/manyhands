@@ -141,6 +141,23 @@ test('the refusal names the SAFE fix: a linked (shared) tree gets its own instal
   assert.match(own.out, /fix: npm ci in .*shared-src \(this checkout's own tree\)/);
 });
 
+test('#2543 with the package store in the checkout, a linked tree\'s refusal names the deps-link command and whether a copy exists', async () => {
+  const shared = fixture('shared-src-2543', { installed: { prodpkg: '1.0.0', devpkg: '1.9.0' } });
+  const { dir: linked, marker } = fixture('linked-2543', { installed: {} });
+  for (const f of ['scripts/deps-link.mjs', 'core/deps-store.mjs']) fs.copyFileSync(path.join(ROOT, f), path.join(linked, f));
+  fs.writeFileSync(path.join(linked, 'package.json'), '{"name":"fx"}');
+  fs.symlinkSync(path.join(shared.dir, 'node_modules'), path.join(linked, 'node_modules'));
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'deps-store-2543-'));
+  const env = { ...cleanEnv(), MANYHANDS_DEPS_STORE: store };
+  let r;
+  try { const { stdout } = await run('sh', [path.join(linked, 'scripts', 'run-tests.sh')], { env }); r = { code: 0, out: stdout }; } catch (e) { r = { code: e.code, out: String(e.stdout) + String(e.stderr) }; }
+  assert.equal(r.code, 2);
+  assert.match(r.out, /fix: no copy for this lockfile yet \([0-9a-f]{16}\); make and link it with: node scripts\/deps-link\.mjs --make \(#2543\)/);
+  assert.doesNotMatch(r.out, /rebuild it beside and swap/, 'the old hand rebuild is no longer the advice');
+  assert.equal(fs.existsSync(marker), false);
+  fs.rmSync(store, { recursive: true, force: true });
+});
+
 test('fail-closed: a checker that exits 0 WITHOUT its verdict line is refused, not read as an all-clear', async () => {
   // The header's claim is "an unchecked tree must not read as an all-clear". A checker that crashed quietly, or a
   // future one that returns early, can exit 0 having printed nothing. Without the verdict-line clause that would run.

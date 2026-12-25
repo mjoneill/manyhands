@@ -18,6 +18,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { humanLine } from '../scripts/push-main.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'push-main.mjs');
 const roots = [];
@@ -174,4 +175,19 @@ test('#2331 P6 without --json it prints one human receipt naming the range and t
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, new RegExp(`pushed 2 commits?.*${f.second.slice(0, 8)}`));
   assert.match(r.stdout, /on main/);
+});
+
+test('#2543 a push that changes package-lock.json names the command that makes its package copy; one that doesn\'t, doesn\'t', () => {
+  const f = fixture();
+  const quiet = spawnSync(process.execPath, [CLI, f.second, '--repo', f.local], { env: ENV, encoding: 'utf8' });
+  assert.equal(quiet.status, 0, quiet.stdout + quiet.stderr);
+  assert.doesNotMatch(quiet.stdout, /deps-link/, 'CONTROL: no lockfile in the range, no line');
+  git(f.local, 'checkout', '-q', 'feat');
+  const lock = commit(f.local, 'package-lock.json', '{"lockfileVersion":3,"packages":{}}\n', 'deps: a lockfile change');
+  git(f.local, 'checkout', '-q', 'main');
+  const r = run(f, [lock]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.lockfileChanged, true);
+  assert.match(humanLine(r.json), /package-lock\.json changed: make its package copy now: node scripts\/deps-link\.mjs --make \(#2543\)/);
+  assert.equal(quiet.stdout.includes('package-lock'), false);
 });

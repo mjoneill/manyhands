@@ -55,6 +55,19 @@ link_executor() {
   say "  graph executor: linked graph-executor/.venv -> $root  (from $from)"
 }
 
+# #2543 — link <tree>/node_modules to the package copy for the tree's OWN lockfile (scripts/deps-link.mjs). When there is
+# no copy yet, or the tree predates the store, it says so and falls back to the primary checkout's node_modules, as
+# before, so the tree still resolves; the runner then names the fix if that tree doesn't match.
+link_deps() {
+  tree=$1
+  if [ -f "$tree/package-lock.json" ] && [ -f "$tree/scripts/deps-link.mjs" ] && [ -f "$tree/core/deps-store.mjs" ]; then
+    if out=$(node "$tree/scripts/deps-link.mjs" "$tree" 2>&1); then say "  node_modules: $out (#2543)"; return 0; fi
+    say "  ⚠️ $out"
+    say "  for now linking the primary checkout's node_modules, which may not match this lockfile"
+  fi
+  if [ -d "$REPO/node_modules" ]; then ln -s "$REPO/node_modules" "$tree/node_modules"; fi
+}
+
 card_line() {   # <shortId> → "title · column · holder" from the board; says so when it cannot
   json=$(curl -fsS --max-time 3 "$BOARD/api/cards/$1" 2>/dev/null) || { echo "(board unreachable)"; return 0; }
   printf '%s' "$json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const c=JSON.parse(s);console.log(`${(c.title||"").slice(0,60)} · ${c.column||"?"} · ${c.claimedBy?("held by "+c.claimedBy):"UNCLAIMED"}`)}catch{console.log("(no such card)")}})'
@@ -120,7 +133,7 @@ case "${1:-}" in
       if git -C "$REPO" fetch -q origin main 2>/dev/null; then base=origin/main; else say "⚠️ could not fetch origin — cutting from LOCAL main, which may be stale"; fi
       git -C "$REPO" worktree add -b "$branch" "$dest" "$base"
     fi
-    [ -d "$REPO/node_modules" ] && ln -s "$REPO/node_modules" "$dest/node_modules"
+    link_deps "$dest"
     say "✓ $dest  on $branch  (from ${base:-$branch} @ $(git -C "$dest" rev-parse --short HEAD))"
     link_executor "$dest"
     say "  card: $(card_line "$card")"
@@ -193,7 +206,7 @@ case "${1:-}" in
     # Drop it before the move and re-link absolute after.
     [ -L "$src/node_modules" ] && rm -f "$src/node_modules"
     git -C "$REPO" worktree move "$src" "$dest"
-    [ -d "$REPO/node_modules" ] && ln -s "$REPO/node_modules" "$dest/node_modules"
+    link_deps "$dest"
     say "✓ moved $src → $dest  [$(git -C "$dest" branch --show-current)]"
     say "  node_modules → $(readlink "$dest/node_modules")" ;;
   list)
