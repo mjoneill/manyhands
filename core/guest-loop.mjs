@@ -563,6 +563,10 @@ function failingRecallLine(posts) {
 
 // #2670 — in a conversation the waking messages are not in "what changed" (newsRows), so their ids are given here, in the
 // same shape as an earlier turn's line (postLine). With the conversation off they are in that list, and nothing changes.
+/** #2688 — a backlog over the batch: the posts the turn was not shown are counted, dated, and said to be settled. */
+const summarizedLine = (s) => (Number.isInteger(s?.count) && s.count > 0
+  ? `\n\n${s.count} other room post${s.count === 1 ? '' : 's'} from ${s.from ?? 'an unknown time'} to ${s.to ?? 'an unknown time'} ${s.count === 1 ? 'is' : 'are'} not shown here: ${s.count === 1 ? 'it' : 'they'} asked you nothing, and ${s.count === 1 ? 'it is' : 'they are'} settled with this turn. Look one up if you need it.`
+  : '');
 const idMark = (m, ids) => (ids && typeof m?.id === 'string' && m.id ? ` (post ${m.id})` : '');
 function wakeIntro(wake, seatKey = null, { ids = false } = {}) {
   switch (wake?.kind) {
@@ -572,6 +576,7 @@ function wakeIntro(wake, seatKey = null, { ids = false } = {}) {
       return `${posts.length} post${posts.length === 1 ? '' : 's'} on the commons ${posts.length === 1 ? 'was' : 'were'} delivered to you since your last turn (oldest first). This is ONE turn for all of them: answer what calls for you. If nothing does, your whole reply is exactly NO_REPLY and nothing else — a NO_REPLY at the end of a post is a post.\n`
         + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${idMark(m, ids)}${talkMark(m, seatKey)}: ${m.body}${note(m)}`).join('\n')
         + (posts.some((m) => talkMark(m, seatKey)) ? `\n\n${TALK_CONTRACT}` : '')
+        + summarizedLine(wake.summarized)
         + failingRecallLine(posts);
     }
     case 'chat': {

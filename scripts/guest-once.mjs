@@ -20,6 +20,7 @@
  */
 import fs from 'node:fs';
 import { planHoldActive } from '../core/plan-hold.mjs';   // #2688
+import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { callModel } from '../core/model-adapter.mjs';
@@ -490,6 +491,7 @@ let earlyContext = null;
 let contextReadAt = null;   // #2653
 const channelMode = agent.deliveryMode === 'channel' && !opt('--once-id');
 let claimed = [];
+let settledIds = new Set(); let summarized = null; const prefetched = new Map();   // #2688
 if (channelMode && !wakes.length) {
   let openList = [];
   try {
@@ -538,6 +540,23 @@ if (channelMode && !wakes.length) {
     contextReadAt = new Date().toISOString();   // #2653 — when this wake read the board: the next wake's news starts here
     earlyContext = await readContext(newsSince({ on: chatSettings(agent).on, state, wakeCreatedAt: null }));   // #2288 — before the claim; #2653 — a channel seat's news starts at its last read too
     holdOrGo(earlyContext);
+    // #2688 — over the batch, the asks go first and the rest is settled with a count (core/channel-backlog.mjs). The posts
+    // are read BEFORE the claim, so an ask beyond the batch is never claimed: it stays open for the next turn.
+    const batch = channelBatchSize();
+    if (openList.length > batch) {
+      const items = [];
+      for (const d of openList) {
+        let post = null;
+        try { post = await get(`/api/conversations/${encodeURIComponent(d.conversation)}`); } catch { /* read again below, delivered as unreadable */ }
+        items.push({ delivery: d, post: post ?? { id: d.conversation, createdAt: d.offeredAt } });
+        if (post) prefetched.set(d.conversation, post);
+      }
+      const plan = planBacklog(items, agent.seatKey, batch);
+      settledIds = new Set(plan.settled.map((x) => x.delivery.id));
+      summarized = plan.settled.length ? { count: plan.settled.length, from: plan.settled[0].post.createdAt ?? null, to: plan.settled.at(-1).post.createdAt ?? null } : null;
+      console.log(`[#2688] ${agent.seatKey}: ${openList.length} open, over the batch of ${batch}: ${plan.shown.length} shown, ${plan.waiting.length} asks left open, ${plan.settled.length} settled with a count`);
+      openList = [...plan.shown, ...plan.settled].map((x) => x.delivery);
+    }
     const claims = await deliverySteps(openList.map((d) => ({ id: d.id, state: 'runner-claimed' })));
     for (const [i, d] of openList.entries()) {
       const r = claims[i] || { status: 0 };
@@ -547,8 +566,9 @@ if (channelMode && !wakes.length) {
     if (claimed.length) {
       const posts = [];
       for (const d of claimed) {
+        if (settledIds.has(d.id)) continue;   // #2688 — counted, not shown
         try {
-          const m = await get(`/api/conversations/${encodeURIComponent(d.conversation)}`);
+          const m = prefetched.get(d.conversation) ?? await get(`/api/conversations/${encodeURIComponent(d.conversation)}`);
           // #1600 — a post redacted before this read answers as a tombstone ({id, postSeq, redacted: true, body: null}). It is
           // handed over as what it is, a redaction marker, never as `undefined: null` and never with anything it said.
           // #2615 — a live post keeps its attachment metadata for the wake note; a redacted tombstone keeps none.
@@ -568,7 +588,7 @@ if (channelMode && !wakes.length) {
       // tag is answered into that talk; mixed or untagged answers untagged.
       const talks = new Set(posts.map((m) => m.conversation || null));
       const conversation = talks.size === 1 ? [...talks][0] : null;
-      wakes = [{ kind: 'channel', id: `channel:${newest?.id ?? new Date().toISOString()}`, createdAt: newest?.createdAt ?? new Date().toISOString(), author: null, body: '', posts, messageIds: posts.map((m) => m.id), deliveries: claimed.map((d) => d.id), attachedTo, conversation }];
+      wakes = [{ kind: 'channel', id: `channel:${newest?.id ?? new Date().toISOString()}`, createdAt: newest?.createdAt ?? new Date().toISOString(), author: null, body: '', posts, messageIds: posts.map((m) => m.id), deliveries: claimed.filter((d) => !settledIds.has(d.id)).map((d) => d.id), settledDeliveries: claimed.filter((d) => settledIds.has(d.id)).map((d) => d.id), ...(summarized ? { summarized } : {}), attachedTo, conversation }];
       await deliverySteps(claimed.map((d) => ({ id: d.id, state: 'turn-started' })));
     }
   }
@@ -791,7 +811,8 @@ const r = await guestOnce({
 // silently left as a claim that never resolves.
 if (wake.kind === 'channel' && !dry) {
   const outcome = deliveryOutcome(r, wake.deliveries);   // #1372 — batch-ambiguous + modelCall
-  const recorded = await deliverySteps(wake.deliveries.map((id) => ({ id, ...outcome })));
+  const settled = settledOutcome(outcome);   // #2688 — the posts counted, not shown
+  const recorded = await deliverySteps([...wake.deliveries.map((id) => ({ id, ...outcome })), ...(wake.settledDeliveries ?? []).map((id) => ({ id, ...settled }))]);
   for (const x of recorded) {
     if (!(x.status >= 200 && x.status < 300)) console.error(`[#1346] ${agent.seatKey}: delivery ${x.id} outcome ${outcome.state} NOT recorded → ${x.status}${x.body?.error ? ` (${x.body.error})` : ''}`);
   }
