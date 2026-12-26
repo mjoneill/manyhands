@@ -913,9 +913,23 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   // #2653 audit — a list trimmed to nothing still says how much it left out
   if (chat && policy !== 'artifact-only' && !changes.length && changesCutLine(changes, [])) ctx.push(`What changed on the board recently: ${changesCutLine(changes, [])}`);
   if (policy !== 'artifact-only' && changes.length) {
-    ctx.push('What changed on the board recently (bounded, newest last):\n' + changes.slice(-20).map((c) =>
-      `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`).join('\n')
-      + (chat ? (changesCutLine(changes, changes.slice(-20)) ? `\n${changesCutLine(changes, changes.slice(-20))}` : '') : ''));   // #2653 — a cut list says how much it left out
+    const line = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`;
+    const shownRows = changes.slice(-20);
+    const cutLine = chat ? changesCutLine(changes, shownRows) : '';
+    // #2676 — AFTER A GAP, for a seat that holds the lookup: what the room said and settled first (posts by people and seats,
+    // and decisions), then the board's own notices, then card moves, each part newest last; and the cut line names the call
+    // that looks back, filled in. No cut, or no lookup: the page is today's, byte for byte (done-when 7).
+    if (cutLine && granted.includes('missed_list')) {
+      const part = (c) => (c?.kind === 'conversation' ? (c.by === 'board' ? 1 : 0) : c?.kind === 'decision' ? 0 : 2);
+      const ordered = [0, 1, 2].flatMap((g) => shownRows.filter((c) => part(c) === g));
+      const oldestPost = shownRows.filter((c) => c?.kind === 'conversation' && c.at).map((c) => c.at).sort()[0] ?? null;
+      const call = `To look back, call missed_list: ${oldestPost ? `{"before": "${oldestPost}"} for the posts before these, ` : ''}{"kind": "decisions"} or {"kind": "cards"} for the card side, {"kind": "asks"} for what was asked of you.`;
+      ctx.push('What changed on the board while you were away (cut: what people and seats said and decided first, then the board\'s own notices, then card moves; each part newest last):\n'
+        + ordered.map(line).join('\n') + `\n${cutLine}\n${call}`);
+    } else {
+      ctx.push('What changed on the board recently (bounded, newest last):\n' + shownRows.map(line).join('\n')
+        + (cutLine ? `\n${cutLine}` : ''));   // #2653 — a cut list says how much it left out
+    }
   }
   // #2641 — THE MESSAGE TO ANSWER COMES LAST. The change rows above show the start of every new post, later requests
   // to this same seat included, and a small model answered whichever it read last (three slips on 2026-12-25). For a
