@@ -66,7 +66,8 @@ export function chatTurn(row, posts, agent = {}) {
   // #2660 — a chat wake says it in the chat's words: a decline is "read, no reply" (never the token), a failure says only that this wake didn't answer (a model that is down uses no try)
   const chat = row.wake?.kind === 'chat';
   const none = reply ? null : chat && row.ok === false ? `not answered this time: ${row.error || 'the call failed'}`
-    : chat && row.withheldReason === 'standalone-no-reply' ? 'read, no reply'
+    // #2661 — the seat's own NO_REPLY reads the same in the room and in its chat, and as the seat's history says it
+    : row.withheldReason === 'standalone-no-reply' ? 'read, no reply'
     // #2660 review — a wake that worked and posted nothing, whose lines the board settled as a silence (a note saved)
     : chat && row.ok === true && wakeIdsOf(row).length && wakeIdsOf(row).every((id) => (posts instanceof Map ? posts.get(id) : posts?.[id])?.state === 'silent') ? 'read, no reply'
     : (row.ok === false ? `no reply: ${row.error || 'the call failed'}`

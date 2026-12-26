@@ -44,7 +44,7 @@ test('B1 THE WORDS: waiting, tries, read with no reply, closed, declined, taken 
   const failed = chatTurn({ id: 'c2', at: 't', ok: false, error: 'empty reply', wake: { kind: 'chat', messageIds: ['m1'] } }, {});
   assert.match(failed.none, /not answered this time: empty reply/);
   const room = chatTurn({ id: 'c3', at: 't', ok: true, withheldReason: 'standalone-no-reply', wake: { kind: 'mention', messageId: 'p1' } }, {});
-  assert.equal(room.none, 'no reply: standalone-no-reply', 'a room wake keeps its own wording (#2661 owns that)');
+  assert.equal(room.none, 'read, no reply', 'a room NO_REPLY reads the same (#2661)');
   assert.equal(chatPost('m2', { m2: { id: 'm2', redacted: true, chat: true, body: null } }).text, 'This message was taken out.');
 });
 

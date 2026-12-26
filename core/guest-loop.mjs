@@ -403,6 +403,9 @@ export function deliveryOutcome(r, deliveries) {
   const modelCall = r?.ledger?.ledgerId ? { modelCall: r.ledger.ledgerId } : {};
   if (r?.posted) return { state: 'published', ...(deliveries.length > 1 ? { reason: 'batch-ambiguous' } : {}), ...modelCall };
   if (r?.declined) return { state: 'declined', reason: 'explicit', ...modelCall };
+  // #2661 review — a note saved with nothing said is the seat's choice, settled as it is by mention (shouldMarkAnswered):
+  // handing it over again would tell the seat "you chose not to reply" about a message it is asked to answer.
+  if (r?.reason === 'memory-only') return { state: 'declined', reason: 'memory-only', ...modelCall };
   // #2169 — a refusal the provider will repeat is not retried: `fail-fast` makes the failure final (isOpenDelivery).
   if (r?.failFast) return { state: 'failed', reason: 'fail-fast', note: r?.reason ?? 'model-failed', ...modelCall };
   return { state: 'failed', note: r?.reason ?? 'halted', ...modelCall };
@@ -1225,7 +1228,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     const reserve = estimateTokens(bare[0].content) + estimateTokens(toolsFor(agent)) + allowance;
     try {
       const rec = (await chat(agent.seatKey)) || {};
-      const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve });
+      const holding = [...(Array.isArray(wake.messageIds) ? wake.messageIds : []), wake.id].filter((x) => typeof x === 'string' && x);   // #2661 review
+      const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve, holding });
       chatOut = { state: 'read', ...w, historyBudget: chatSet.budgetTokens - reserve };
     } catch (e) {
       onError(`[#2653] conversation record unreadable for ${agent.seatKey}; waking without its earlier turns: ${e?.message ?? e}`);

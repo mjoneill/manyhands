@@ -86,7 +86,12 @@ export function isTurn(row) {
  */
 export function settledLine(outcome, { tries = null } = {}) {
   if (outcome === 'silent') return '(The board: you chose not to reply to this. It\'s closed.)';
+  // #2661 review (d2c64b4f) — a note saved with nothing said is what happened, not a choice of silence
+  if (outcome === 'noted') return '(The board: you wrote a note and didn\'t post a reply. It\'s closed.)';
   if (outcome === 'closed') return `(The board: this couldn't be answered after ${Number.isInteger(tries) && tries > 0 ? tries : 'several'} tries. It's closed.)`;
+  // #2661 — a room wake that failed and was settled (not tried again): said as a failure, never as a choice
+  // It promises nothing: a seat fed by deliveries may be handed the same message again (review, 0b402660).
+  if (outcome === 'failed') return '(The board: your answer to this didn\'t go through, and nothing was posted. If it\'s still open, you\'ll be handed it again.)';
   throw new Error(`settledLine: unknown outcome ${JSON.stringify(outcome)}`);
 }
 
@@ -100,6 +105,11 @@ export function chatOutcomeOf(r) {
   if (r.declined || r.reason === 'memory-only') return 'silent';
   if (r.reason === 'model-failed' && r.modelDown) return null;
   return 'failed';
+}
+
+/** #2661 review — which silence a settled wake with no reply was: the seat's own NO_REPLY, or a note saved with nothing said. */
+export function silenceOf(row) {
+  return row?.withheldReason === 'standalone-no-reply' ? 'silent' : 'noted';
 }
 
 /** #2660 — a chat wake the seat chose silence on: a settled turn with no reply of its own. */
@@ -120,6 +130,46 @@ export function isSilentChatTurn(row, posts = null) {
 export function closedChatTurns(rows, posts) {
   return lastFailedFor(rows, (id) => (posts instanceof Map ? posts.get(id) : posts?.[id])?.chatState === 'closed');
 }
+/**
+ * #2661 — HOW A ROOM WAKE THAT POSTED NOTHING WAS SETTLED, from its own row: 'silent' (the seat's NO_REPLY), 'noted' (a
+ * note saved with nothing said), 'failed' (a model error or an empty answer, settled by the runner and not tried again), or
+ * null when there is nothing to say: a reply was posted, or the wake is tried again (a dropped reply, a failed post), or
+ * it hands its own text back to the next wake (a tool call that did not run). Mirrors shouldMarkAnswered (guest-loop).
+ */
+export function settledRoomOutcome(row) {
+  if (!row || row.wake?.kind === 'chat' || wakeMessageIds(row).length === 0 || isTurn(row)) return null;
+  if (row.ok === true) {
+    if (row.withheldReason === 'standalone-no-reply') return 'silent';
+    if (row.withheldReason || row.producedPost) return null;
+    if (typeof row.stopReason === 'string' && row.stopReason.startsWith('dropped:')) return null;
+    return 'noted';
+  }
+  if (row.ok === false) {
+    if (row.withheldReason === 'tool-call-not-run' || /^post failed:/.test(String(row.error ?? ''))) return null;
+    return 'failed';
+  }
+  return null;
+}
+/**
+ * #2661 — the room wakes settled without a reply, said once per MESSAGE: a message is told by the newest wake that
+ * holds it, and only when that wake settled it without a reply (a later answer is said as its own turn instead).
+ * Each returned row carries `closes`, the messages it settled, and `settled: {outcome}`.
+ */
+export function settledRoomTurns(rows) {
+  const ordered = (Array.isArray(rows) ? rows : []).filter((r) => r && r.wake?.kind !== 'chat' && wakeMessageIds(r).length > 0)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.id).localeCompare(String(a.id)));
+  const seen = new Set(); const out = [];
+  for (const r of ordered) {
+    const outcome = settledRoomOutcome(r);
+    const counts = outcome || isTurn(r);   // a wake that is tried again does not decide what became of its messages
+    if (!counts) continue;
+    const closes = outcome ? wakeMessageIds(r).filter((id) => !seen.has(id)) : [];
+    for (const id of wakeMessageIds(r)) seen.add(id);
+    if (closes.length) out.push({ ...r, closes, settled: { outcome } });
+  }
+  return out;
+}
+
 /** #2660 review — the same per-message rule for a silence the board recorded on a wake that posted nothing. */
 export function silentChatTurns(rows, posts) {
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
@@ -155,7 +205,7 @@ export function wakeUnit(row, posts) {
   const ids = row.settled && Array.isArray(row.closes) ? row.closes : wakeMessageIds(row);
   const asked = ids.map((id) => get(id) ?? { id, body: '(this message could not be read)' });
   // #2660 — settled without a reply: the message, then the board's line, both in the user role; the seat said nothing
-  const settled = row.settled ?? (isSilentChatTurn(row, posts) ? { outcome: 'silent' } : null);
+  const settled = row.settled ?? (isSilentChatTurn(row, posts) ? { outcome: silenceOf(row) } : null);
   const isChat = row?.wake?.kind === 'chat';
   const lines = isChat ? `${asked.map(chatLine).join('\n')}\n\n${CHAT_PRIVATE_NOTE}` : asked.map(postLine).join('\n');
   if (settled) {
@@ -193,12 +243,16 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
  * @param {number} o.budgetTokens what the conversation may take
  * @returns {{ messages: object[], cut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
-export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0 }) {
+export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [] }) {
   // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
-  const silent = silentChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'silent' } }));
-  const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent];
+  const silent = silentChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: silenceOf(r) } }));
+  // #2661 — room wakes settled without a reply. A message THIS wake holds is left out: a seat fed by deliveries is handed
+  // a failed try again (up to three), and it must not also read as settled in the history (review, 0b402660).
+  const held = new Set((Array.isArray(holding) ? holding : []).filter((x) => typeof x === 'string' && x));
+  const room = settledRoomTurns(rows).map((r) => ({ ...r, closes: r.closes.filter((id) => !held.has(id)) })).filter((r) => r.closes.length);
+  const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent, ...room];
   let units = turnRows(all, { cut, freshFrom, keep: () => true }).map((r) => wakeUnit(r, posts));
   let next = cut ?? null; let dropped = 0;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);

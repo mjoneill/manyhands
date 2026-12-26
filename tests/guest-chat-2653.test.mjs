@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { chatWindow, chatSettings, changesCutLine, wakeUnit } from '../core/guest-chat.mjs';
+import { chatWindow, chatSettings, changesCutLine, wakeUnit, settledLine } from '../core/guest-chat.mjs';
 import { buildMessages, guestOnce } from '../core/guest-loop.mjs';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 
@@ -42,8 +42,13 @@ test('C1 OWN TURNS: an earlier wake is its question as user and the seat\'s own 
   assert.deepEqual(w.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant'], 'oldest first, alternating');
   assert.equal(w.messages[1].content, 'reply 1', 'the reply exactly as it was posted');
   assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1', 'the question with its time, author and id');
+  // #2661 — a wake that failed and was settled is no longer dropped (the seat lost sight of the message). It is shown, but
+  // never as an unanswered question: the board's line closes it, so it is not handed back to be answered again.
   const failed = chatWindow({ rows: [row(1), row(2, { ok: false })], posts: postsFor(2), budgetTokens: 10_000 });
-  assert.equal(failed.shown, 1, 'a wake that posted nothing is not handed back as an unanswered question');
+  assert.equal(failed.shown, 2);
+  const last = failed.messages.at(-1);
+  assert.equal(last.role, 'user'); assert.match(last.content, /question 2/);
+  assert.ok(last.content.endsWith(settledLine('failed')), 'a wake that posted nothing is not handed back as an unanswered question: the board closes it');
 });
 
 test('C2 LAST AND ONCE: the waking message is the final turn and appears nowhere else', () => {

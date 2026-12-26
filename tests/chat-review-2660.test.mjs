@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isModelDown } from '../core/guest-loop.mjs';
-import { chatOutcomeOf, wakeUnit, closedChatTurns, isSilentChatTurn } from '../core/guest-chat.mjs';
+import { chatOutcomeOf, wakeUnit, closedChatTurns, isSilentChatTurn, settledLine, chatWindow } from '../core/guest-chat.mjs';
 import { chatView } from '../core/seat-chat-view.mjs';
 
 const fetchFailed = (code, message = code) => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(message), { code }) });
@@ -92,7 +92,13 @@ test('R9 a line settled by a saved note reads as read, no reply, in the history 
   const row = { id: 'c1', at: 't1', ok: true, wake: { kind: 'chat', messageIds: ['m1'] }, producedPost: null, postedText: null };
   // the history, which reads the board's chatState
   const u = wakeUnit(row, { m1: { ...asked, chatState: 'silent' } });
-  assert.match(u.messages.map((m) => m.content).join('\n'), /you chose not to reply/);
+  // #2661 review — a saved note says what happened; "you chose not to reply" is only for the seat's own NO_REPLY
+  assert.ok(u.messages.map((m) => m.content).join('\n').includes(settledLine('noted')));
+  assert.ok(!/you chose/.test(u.messages.map((m) => m.content).join('\n')));
+  const declinedRow = { ...row, withheldReason: 'standalone-no-reply' };
+  assert.ok(wakeUnit(declinedRow, { m1: { ...asked, chatState: 'silent' } }).messages[0].content.includes(settledLine('silent')), 'CONTROL: a NO_REPLY is a choice');
+  const w = chatWindow({ rows: [row], posts: { m1: { ...asked, chatState: 'silent' } }, budgetTokens: 10000 });
+  assert.ok(w.messages.map((m) => m.content).join('\n').includes(settledLine('noted')), 'the window says the same');
   assert.equal(u.messages.every((m) => m.role === 'user'), true, 'said in the board\'s voice');
   assert.ok(isSilentChatTurn(row, { m1: { ...asked, chatState: 'silent' } }), 'kept as a turn');
   assert.equal(isSilentChatTurn(row, { m1: { ...asked, chatState: 'waiting' } }), false, 'a dropped answer the board counted as a try is not a choice');

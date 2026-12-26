@@ -89,7 +89,7 @@ function runOnce(env, seat) {
 }
 const handedText = (call) => (call.messages || []).map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
 
-async function withBoard(body, { conversation = false } = {}) {
+async function withBoard(body, { conversation = false, channel = false } = {}) {
   const dsid = `g2660-${process.pid}-${Date.now()}`;
   const store = tmpStore('g2660-store-');
   let exec = null, srv = null, v = null, px = null, dir = null;
@@ -102,7 +102,7 @@ async function withBoard(body, { conversation = false } = {}) {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g2660-'));
     const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.base };
     assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model, residency: 'resident', by: 'ada' })).status, 201);   // #2660 review: the live seats are resident, which has code of its own
-    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { by: 'ada', chatBox: true, ...(conversation ? { chatBudgetTokens: 4000 } : {}) })).status, 200);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { by: 'ada', chatBox: true, ...(conversation ? { chatBudgetTokens: 4000 } : {}), ...(channel ? { deliveryMode: 'channel' } : {}) })).status, 200);
     const stateFile = path.join(dir, 'pip.state.json');
     const env = { SCRUM_BOARD_URL: px.base, SCRUM_GUEST_STATE_FILE: stateFile };
     const line = async (text) => { const r = await api(srv.baseUrl, 'POST', '/api/seats/pip/chat', { by: 'ada', body: text }); assert.equal(r.status, 201, r.text); return r.body.id; };
@@ -302,3 +302,53 @@ test('G12 AFTER A CHAT WAKE THAT USED NO TRY, THE ROOM GOES FIRST on the next ru
   assert.match(handedText(v.calls.at(-1)), /a chat question/, 'and then the chat again');
   assert.equal((await state(id)).state, 'replied');
 }));
+
+// #2661 — the same settled line for ROOM wakes, end to end on the real runner: a room message the seat chose silence on
+// stays in its conversation, said in the board's voice, on the next wake.
+test('G13 (#2661) A ROOM MESSAGE THE SEAT CHOSE SILENCE ON IS STILL IN ITS CONVERSATION on the next wake, in the board\'s voice', { skip: SKIP, timeout: 240000 }, () => withBoard(async ({ base, v, run }) => {
+  assert.equal((await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip a room question, heron-8' })).status, 201);
+  v.ctl.say = 'NO_REPLY';
+  await run();
+  assert.match(handedText(v.calls.at(-1)), /heron-8/, 'CONTROL: the first wake was handed the message');
+  assert.equal(await roomHas(base, 'NO_REPLY'), false, 'nothing was posted');
+  assert.equal((await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip a second question' })).status, 201);
+  v.ctl.say = 'REPLY: an answer';
+  await run();
+  const second = v.calls.at(-1);
+  const all = handedText(second);
+  assert.match(all, /a second question/, 'this is the second wake');
+  assert.match(all, /heron-8/, 'the first message is still in sight');
+  assert.ok(all.includes("you chose not to reply to this. It's closed."), 'said by the board');
+  assert.ok(!(second.messages || []).some((m) => m.role === 'assistant' && /NO_REPLY/.test(String(m.content))), 'the seat\'s own NO_REPLY is never in its history');
+}, { conversation: true }));
+
+// #2661 review — a seat fed by deliveries: a failed try is handed over again, and the history must not call it closed.
+test('G14 (#2661) A CHANNEL SEAT\'S FAILED TRY IS HANDED AGAIN, never shown as closed in its own history', { skip: SKIP, timeout: 240000 }, () => withBoard(async ({ base, v, run }) => {
+  const msg = (await api(base, 'POST', '/api/conversations', { author: 'ada', body: 'a delivered question, robin-7' })).body;
+  assert.equal((await api(base, 'POST', '/api/deliveries', { to: 'pip', conversation: msg.id, source: 'fanout', by: 'board' })).status, 201);
+  v.ctl.status = 500;
+  await run();
+  assert.match(handedText(v.calls.at(-1)), /robin-7/, 'CONTROL: the first try was handed the message');
+  const d1 = (await api(base, 'GET', `/api/deliveries?conversation=${encodeURIComponent(msg.id)}`)).body.deliveries[0];
+  assert.equal(d1.state, 'failed', 'CONTROL: the try failed and the delivery is open again');
+  v.ctl.status = 200; v.ctl.say = 'REPLY: answered';
+  await run();
+  const second = handedText(v.calls.at(-1));
+  assert.equal((second.match(/robin-7/g) || []).length, 1, 'handed once, as the message to answer');
+  assert.ok(!second.includes("didn't go through"), 'not also in the history as a failure');
+  assert.ok(!/It's closed/.test(second));
+}, { conversation: true, channel: true }));
+
+test('G15 (#2661) A NOTE SAVED WITH NOTHING SAID SETTLES A DELIVERY: it is not handed over again', { skip: SKIP, timeout: 240000 }, () => withBoard(async ({ base, v, run }) => {
+  const msg = (await api(base, 'POST', '/api/conversations', { author: 'ada', body: 'a delivered note, finch-3' })).body;
+  assert.equal((await api(base, 'POST', '/api/deliveries', { to: 'pip', conversation: msg.id, source: 'fanout', by: 'board' })).status, 201);
+  v.ctl.say = 'REMEMBER: finch-3 noted';
+  await run();
+  const n = v.calls.length;
+  assert.match(handedText(v.calls.at(-1)), /finch-3/, 'CONTROL: the wake was handed the message');
+  const d = (await api(base, 'GET', `/api/deliveries?conversation=${encodeURIComponent(msg.id)}`)).body.deliveries[0];
+  assert.notEqual(d.state, 'failed', `settled, not failed: ${JSON.stringify(d.state)}`);
+  assert.equal((await api(base, 'GET', '/api/deliveries?to=pip&open=1')).body.deliveries.length, 0, 'nothing open');
+  await run();
+  assert.equal(v.calls.length, n, 'not handed over again');
+}, { channel: true }));
