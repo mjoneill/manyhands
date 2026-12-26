@@ -56,9 +56,10 @@ test('L1 round trip, document: asksListed reads back exactly; a call without it 
 
 test('L2 round trip, graph (live mode): the same on the paged read the lookup uses', { skip: SKIP }, async () => {
   const dsid = 'al2676-test';
-  const exec = await startExecutor({ store: tmpStore('al2676-store-'), datasetId: dsid, create: true });
+  const store = tmpStore('al2676-store-');
+  const exec = await startExecutor({ store, datasetId: dsid, create: true });
   const rest = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1' } });
-  try { await roundTrip(rest.baseUrl); } finally { await rest.stop(); await killExecutor(exec); }
+  try { await roundTrip(rest.baseUrl); } finally { await rest.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); }
 });
 
 test('L3 malformed ids are dropped, never stored', async () => {
