@@ -10,6 +10,11 @@
     { "file": "tests/l1-step-1693.test.mjs", "rows": ["#1693 (F3)", "#1693 (F4b)"] },
     { "file": "tests/maintenance-isolation-2176.test.mjs", "rows": ["I3 POPULATION:"] },
     { "file": "tests/persistent-store-registry.test.mjs", "rows": ["#1152 ⭐ THE GATE", "#1152 ⛔ POSITIVE CONTROL", "#1152 ⛔ NEGATIVE CONTROL"] },
-    { "file": "tests/boot-has-no-npm-dependencies.test.mjs", "rows": ["#868 server.js boots with no npm dependencies — nothing in its static import graph is a bare specifier", "#868 the test can actually see a bare specifier — control"] }
+    { "file": "tests/boot-has-no-npm-dependencies.test.mjs", "rows": ["#868 server.js boots with no npm dependencies — nothing in its static import graph is a bare specifier", "#868 the test can actually see a bare specifier — control"] },
+    { "file": "tests/visible-interval-2321.test.mjs", "rows": ["#2321 I1"] },
+    { "file": "tests/page-output-2529.test.mjs", "rows": ["#2529 P1"] },
+    { "file": "tests/served-files-2531.test.mjs", "rows": ["#2531 S1", "#2531 S2"] },
+    { "file": "tests/served-text-assets-have-no-nul.test.mjs", "rows": ["#485 no served text asset anywhere"] },
+    { "file": "tests/robots.test.mjs", "rows": ["every HTML page carries"] }
   ]
 }
