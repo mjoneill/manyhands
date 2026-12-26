@@ -6383,7 +6383,7 @@ const modelCallToWire = (e) => ({
   anomalies: e['scrum:anomaly'] ?? [],   // #1352
   at: e['scrum:calledAt'], error: e.text || null,
   requestId: e['scrum:requestId'] ?? null,   // #2287
-  sampling: e['scrum:sampling'] ?? null, samplingUnrecognized: e['scrum:samplingUnrecognized'] ?? [], wake: { kind: e['scrum:wakeKind'] ?? null, messageId: e['scrum:wakeMessage'] ?? null, ...(Array.isArray(e['scrum:wakeMessages']) ? { messageIds: e['scrum:wakeMessages'] } : {}) },   // #2653 — a channel wake's posts
+  sampling: e['scrum:sampling'] ?? null, samplingUnrecognized: e['scrum:samplingUnrecognized'] ?? [], wake: { kind: e['scrum:wakeKind'] ?? null, messageId: e['scrum:wakeMessage'] ?? null, ...(Array.isArray(e['scrum:wakeMessages']) ? { messageIds: e['scrum:wakeMessages'] } : {}), ...(Array.isArray(e['scrum:wakeAsksListed']) ? { asksListed: e['scrum:wakeAsksListed'] } : {}) },   // #2653 — a channel wake's posts
   memory: {
     handed: e['scrum:memoryHanded'] ?? null, state: e['scrum:memoryState'] ?? null,
     refusalsHanded: e['scrum:memoryRefusalsHanded'] ?? null,
@@ -6544,6 +6544,8 @@ function modelCallEntityFrom(body) {
     'scrum:wakeMessage': typeof body.wake?.messageId === 'string' ? body.wake.messageId : null,
     // #2653 — the posts a channel wake answered, so a conversation can show them as the turn they were. Bounded; ids only.
     ...(Array.isArray(body.wake?.messageIds) ? { 'scrum:wakeMessages': body.wake.messageIds.filter((x) => typeof x === 'string' && x.length <= 200).slice(0, 100) } : {}),
+    // #2676 — the asks this turn LISTED on its page: a later page leaves them off (an ask that got its line is done)
+    ...(Array.isArray(body.wake?.asksListed) ? { 'scrum:wakeAsksListed': body.wake.asksListed.filter((x) => typeof x === 'string' && x.length <= 200).slice(0, 200) } : {}),
     'scrum:memoryHanded': n(body.memory?.handed), 'scrum:memoryState': typeof body.memory?.state === 'string' ? body.memory.state : null,
 // #1441 — how many refused REMEMBER lines this call was handed back (absent = none).
     'scrum:memoryRefusalsHanded': n(body.memory?.refusalsHanded),

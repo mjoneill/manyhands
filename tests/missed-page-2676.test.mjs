@@ -131,3 +131,43 @@ test('P6 the page leaves off what the guest already had: an ask shown on an earl
   assert.match(block, /2 unanswered/, 'the count is what the page calls unanswered');
   assert.match(block, /1 shown to you on an earlier turn/); assert.match(block, /1 from before your last turn/);
 });
+
+// ── the turn: guestOnce reads the asks only after a gap, puts them on the page, and records which it listed ──
+import { guestOnce } from '../core/guest-loop.mjs';
+import fsT from 'node:fs'; import osT from 'node:os'; import pathT from 'node:path';
+const MODEL = { model: 'm', protocol: 'openai-completions', baseUrl: 'http://provider.test' };
+async function turn({ agent, changes, asks }) {
+  let prompt = ''; const rows = []; let asked = 0;
+  const ldir = fsT.mkdtempSync(pathT.join(osT.tmpdir(), 'mp2676-'));
+  try {
+    await guestOnce({
+      agent: { ...agent, systemPrompt: 'answer', model: MODEL }, wake: WAKE, changes: () => changes,
+      ...(asks === undefined ? {} : { asks: async (seat) => { asked += 1; assert.equal(seat, 'pip'); if (asks instanceof Error) throw asks; return asks; } }),
+      callModel: async (_m, messages) => { prompt = messages.map((x) => x.content).join('\n'); return { text: 'ok', stopReason: 'stop', usage: null }; },
+      post: async () => ({ id: 'x' }), ledgerSink: async (row) => { rows.push(row); return { id: 'row' }; }, ledgerFile: pathT.join(ldir, 'l.jsonl'),
+    });
+  } finally { fsT.rmSync(ldir, { recursive: true, force: true }); }
+  return { prompt, row: rows.at(-1), asked };
+}
+const ASKS = { window: { since: '2026-12-19T16:00:00.000Z' }, items: [{ id: 'a1', at: '2026-12-26T10:00:00.000Z', author: 'ada', why: 'from a person', tier: 'addressed', about: 'can you look?', status: 'waiting' }], named: { count: 0 } };
+
+test('G1 after a gap, a seat holding the lookup: the asks are read, put on the page, and the turn records the ids it listed', async () => {
+  const { prompt, row, asked } = await turn({ agent: WITH, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), asks: ASKS });
+  assert.equal(asked, 1);
+  assert.match(prompt, /Asked of you while you were away[^\n]*: 1 unanswered/); assert.match(prompt, /a1: can you look\?/);
+  assert.deepEqual(row.wake.asksListed, ['a1'], 'the record names what got a line');
+});
+
+test('G2 no gap, or no lookup: the asks are never read and the record lists none', async () => {
+  for (const [agent, changes] of [[WITH, ROWS.slice()], [AGENT, cut(ROWS.slice(), { posts: 120, cards: 60 })]]) {
+    const { prompt, row, asked } = await turn({ agent, changes, asks: ASKS });
+    assert.equal(asked, 0, 'not read: most wakes have no gap and should not pay for it');
+    assert.doesNotMatch(prompt, /Asked of you/); assert.ok(!('asksListed' in row.wake));
+  }
+});
+
+test('G3 an unreadable asks read is said on the page, never shown as none, and records nothing listed', async () => {
+  const { prompt, row } = await turn({ agent: WITH, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), asks: new Error('board down') });
+  assert.match(prompt, /your asks could not be read this wake\. This is not evidence that nobody asked you anything/);
+  assert.ok(!('asksListed' in row.wake));
+});

@@ -688,6 +688,46 @@ function renderReactions(read, seatKey) {
 const NOTES_HEADING = 'Notes you saved for yourself on earlier wakes (kept apart from your conversation)';
 // With the conversation on, "you have written nothing" would sit under the seat's own replies: it is about notes only.
 const NO_NOTES = 'You have saved no notes for yourself.';
+// #2676 — the asks block (comment above its use in buildMessages); returns its text and the ids it gave a line, which
+// the turn records (wake.asksListed) so a later page leaves them off.
+export function asksBlock(asks, { wake = null, agent = {} } = {}) {
+  if (asks?.unreadable) return { text: `Asked of you while you were away: your asks could not be read this wake. This is not evidence that nobody asked you anything; call missed_list with {"kind": "asks"} to look.`, listed: [] };
+  if (!asks || typeof asks !== 'object' || !Array.isArray(asks.items)) return null;
+  const inFull = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
+  // #2676 review — what the guest already had is left to the lookup: an ask shown on an earlier turn (only COUNTED
+  // there is not shown, so it stays), and a post never sent to it as a delivery from before its last finished turn
+  // (nothing settles those, so they would come back on every gap for a week)
+  const lastTurn = typeof asks.lastTurnAt === 'string' ? asks.lastTurnAt : null;
+  const all = asks.items.filter((x) => x && !inFull.has(x.id));
+  const wasShown = all.filter((x) => x.status === 'shown on an earlier turn' || x.status === 'listed on an earlier turn');
+  const beforeTurn = all.filter((x) => lastTurn && x.status === 'not sent to you as a delivery' && String(x.at ?? '') < lastTurn);
+  const items = all.filter((x) => !wasShown.includes(x) && !beforeTurn.includes(x));
+  const rank = (x) => (x.why === 'open blocker' ? 0 : x.why === 'mentions you' ? 1 : x.tier === 'spoken' ? 3 : 2);
+  const spoken = items.filter((x) => x.tier === 'spoken');
+  const spokenShown = new Set(spoken.slice(-10));
+  const candidates = items.filter((x) => x.tier !== 'spoken' || spokenShown.has(x));
+  const since = asks.window?.since ?? null;
+  const askLine = (x) => `- ${x.at || ''} ${x.author ? `${x.author} ` : ''}${x.id}: ${x.about || ''} (${[x.why, x.status, x.afterIt, x.open].filter(Boolean).join('; ')})`;
+  // a quarter of the page at most: blockers and mentions first, then the rest, each part in time order
+  const allowance = Math.floor(chatSettings(agent).budgetTokens / 4);
+  const ordered = [0, 1, 2, 3].flatMap((g) => candidates.filter((x) => rank(x) === g));
+  const lines = []; const listed = []; let used = 0;
+  for (const x of ordered) { const l = askLine(x); const n = estimateTokens(l); if (used + n > allowance - 120) break; lines.push(l); listed.push(x.id); used += n; }
+  const notListed = items.length - lines.length;
+  const named = Number(asks.named?.count) || 0;
+  const tail = [
+    notListed > 0 ? `${notListed} more ${notListed === 1 ? 'is' : 'are'} not listed here${spoken.length > spokenShown.size ? ` (${spoken.length - spokenShown.size} of them spoke to you by name, older than these)` : ''}.` : '',
+    wasShown.length ? `${wasShown.length} shown to you on an earlier turn ${wasShown.length === 1 ? 'is' : 'are'} left off.` : '',
+    beforeTurn.length ? `${beforeTurn.length} from before your last turn ${beforeTurn.length === 1 ? 'is' : 'are'} left off.` : '',
+    asks.more ? 'There are more asks than were read for this page.' : '',
+    named ? `${named} posts only named you; they are not asks.` : '',
+    `For all of them, oldest first, call missed_list with {"kind": "asks"}${since ? `; for asks before ${since}, add "before": "${since}"` : ''}.`,
+  ].filter(Boolean).join(' ');
+  return { listed, text: `Asked of you while you were away${since ? ` (since ${since})` : ''}: `
+    + (items.length ? `${items.length} unanswered.\n${lines.join('\n')}` : 'none.')
+    + `\n${tail}` };
+}
+
 export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null }) {
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
@@ -914,41 +954,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   // and only to a seat that holds the lookup. Every addressed ask (a person, an @, a talk, a blocker) is one line; of
   // those spoken to by name, the newest ten that this page does not already show in full, and the rest counted; posts
   // that only named the seat are counted and never called asks. It says what dates it covered, and the call for more.
-  if (asks && typeof asks === 'object' && Array.isArray(asks.items) && policy !== 'artifact-only') {
-    const inFull = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
-    // #2676 review — what the guest already had is left to the lookup: an ask shown on an earlier turn (only COUNTED
-    // there is not shown, so it stays), and a post never sent to it as a delivery from before its last finished turn
-    // (nothing settles those, so they would come back on every gap for a week)
-    const lastTurn = typeof asks.lastTurnAt === 'string' ? asks.lastTurnAt : null;
-    const all = asks.items.filter((x) => x && !inFull.has(x.id));
-    const wasShown = all.filter((x) => x.status === 'shown on an earlier turn');
-    const beforeTurn = all.filter((x) => lastTurn && x.status === 'not sent to you as a delivery' && String(x.at ?? '') < lastTurn);
-    const items = all.filter((x) => !wasShown.includes(x) && !beforeTurn.includes(x));
-    const rank = (x) => (x.why === 'open blocker' ? 0 : x.why === 'mentions you' ? 1 : x.tier === 'spoken' ? 3 : 2);
-    const spoken = items.filter((x) => x.tier === 'spoken');
-    const spokenShown = new Set(spoken.slice(-10));
-    const candidates = items.filter((x) => x.tier !== 'spoken' || spokenShown.has(x));
-    const since = asks.window?.since ?? null;
-    const askLine = (x) => `- ${x.at || ''} ${x.author ? `${x.author} ` : ''}${x.id}: ${x.about || ''} (${[x.why, x.status, x.afterIt, x.open].filter(Boolean).join('; ')})`;
-    // a quarter of the page at most: blockers and mentions first, then the rest, each part in time order
-    const allowance = Math.floor(chatSettings(agent).budgetTokens / 4);
-    const ordered = [0, 1, 2, 3].flatMap((g) => candidates.filter((x) => rank(x) === g));
-    const lines = []; let used = 0;
-    for (const x of ordered) { const l = askLine(x); const n = estimateTokens(l); if (used + n > allowance - 120) break; lines.push(l); used += n; }
-    const notListed = items.length - lines.length;
-    const named = Number(asks.named?.count) || 0;
-    const tail = [
-      notListed > 0 ? `${notListed} more ${notListed === 1 ? 'is' : 'are'} not listed here${spoken.length > spokenShown.size ? ` (${spoken.length - spokenShown.size} of them spoke to you by name, older than these)` : ''}.` : '',
-      wasShown.length ? `${wasShown.length} shown to you on an earlier turn ${wasShown.length === 1 ? 'is' : 'are'} left off.` : '',
-      beforeTurn.length ? `${beforeTurn.length} from before your last turn ${beforeTurn.length === 1 ? 'is' : 'are'} left off.` : '',
-      asks.more ? 'There are more asks than were read for this page.' : '',
-      named ? `${named} posts only named you; they are not asks.` : '',
-      `For all of them, oldest first, call missed_list with {"kind": "asks"}${since ? `; for asks before ${since}, add "before": "${since}"` : ''}.`,
-    ].filter(Boolean).join(' ');
-    ctx.push(`Asked of you while you were away${since ? ` (since ${since})` : ''}: `
-      + (items.length ? `${items.length} unanswered.\n${lines.join('\n')}` : 'none.')
-      + `\n${tail}`);
-  }
+  { const b = policy !== 'artifact-only' ? asksBlock(asks, { wake, agent }) : null; if (b) ctx.push(b.text); }
   // #2653 audit — a list trimmed to nothing still says how much it left out
   if (chat && policy !== 'artifact-only' && !changes.length && changesCutLine(changes, [])) ctx.push(`What changed on the board recently: ${changesCutLine(changes, [])}`);
   if (policy !== 'artifact-only' && changes.length) {
@@ -1212,7 +1218,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
@@ -1289,7 +1295,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let goals = [];
   if (typeof openGoals === 'function') { try { goals = (await openGoals(agent.seatKey)) || []; } catch (e) { onError(`[#2448] open goals unreadable for ${agent.seatKey}; waking without them: ${e?.message ?? e}`); } }
   else if (Array.isArray(openGoals)) goals = openGoals;
-  const pageArgs = { agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead };
+  // #2676 — WHAT WAS ASKED OF IT WHILE IT WAS AWAY: read only when "what changed" was cut (most wakes have no gap and do
+  // not pay ~2-5 s for it) and only for a seat that holds the lookup. An unreadable read is said, never shown as none.
+  let asksRead = null;
+  if (typeof asks === 'function' && toolsFor(agent).some((t) => t.function.name === 'missed_list') && Array.isArray(rows) && changesCutLine(rows, rows.slice(-20))) {
+    try { asksRead = (await asks(agent.seatKey)) ?? null; } catch (e) { asksRead = { unreadable: true }; onError(`[#2676] asks unreadable for ${agent.seatKey}: ${e?.message ?? e}`); }
+  }
+  const pageArgs = { agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead, asks: asksRead };
   // #2653 — THE CONVERSATION, when the seat's setting turns it on. Its budget covers the whole page, so what the page
   // needs without any history (system, tools, what is new, the message) is set aside first and the earlier turns get the
   // rest. The record is the runner's to read; an unreadable record is SAID, never shown as a conversation with no past.
@@ -1328,7 +1340,9 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     provider: agent.model.baseUrl || null, promptVersion: agent.promptVersion ?? null,
     wake: { kind: wake.kind || 'mention', messageId: wake.id ?? null, author: wake.author ?? null,
       // #1346 — a channel digest answers MANY messages; the ledger names them all.
-      ...(Array.isArray(wake.messageIds) ? { messageIds: wake.messageIds } : {}) },
+      ...(Array.isArray(wake.messageIds) ? { messageIds: wake.messageIds } : {}),
+      // #2676 — the asks this page gave a line: a later page leaves them off, once this turn has finished (ok)
+      ...(() => { const b = asksRead && !asksRead.unreadable ? asksBlock(asksRead, { wake, agent }) : null; return b && b.listed.length ? { asksListed: b.listed } : {}; })() },
     memory: {
       handed: mem && mem.assembled ? mem.included.length : mem.length, state: memState,
       // #1473 — what she was handed, so "what did she wake with" is answerable after the fact.

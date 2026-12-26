@@ -413,7 +413,7 @@ export async function readOpenBlockers({ post, by }) {
  * #2676 — THE ASKS, one read for the lookup and the page alike: what is ADDRESSED to the seat (askTier), oldest first.
  * `limit` asks per call (the lookup pages by 20; the page takes them all), `after` / `before` as the lookup's arguments.
  */
-export async function readMissedAsks({ get, post, by, missed }, { after: afterArg = null, before: beforeArg = null, limit = 20 } = {}) {
+export async function readMissedAsks({ get, post, by, missed, callsPage = 200 }, { after: afterArg = null, before: beforeArg = null, limit = 20 } = {}) {
   const args = { after: afterArg, before: beforeArg };
   // an open blocker is an ask that is not a change: the change feed never shows one nobody has touched for days, so it
   // is read where it lives. Waiting on this seat, or naming it as the one to clear it; cards not done; no age cut.
@@ -473,6 +473,34 @@ export async function readMissedAsks({ get, post, by, missed }, { after: afterAr
       .sort((x, y) => String(x.at ?? '').localeCompare(String(y.at ?? '')));
     const PAGE_ASKS = limit;
     const greeting = new RegExp(`^(?:(?:@?${by.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|hi|hey|hello|ok|okay)\\b[\\s,:!.\\-—]*)+`, 'i');
+    // #2676 — WHAT A FINISHED TURN ALREADY GAVE THE GUEST, from the turn records (the board keeps them for every kind of
+    // guest): handed in full (wake.messageId / messageIds) or given a line on its page (wake.asksListed). Only a turn that
+    // finished (ok) counts. Read newest first, a page at a time, back to the window's start; if a read stops early, what
+    // it could not reach is SAID ("couldn't check"), never taken as "not shown".
+    const shownIds = new Set(); const listedIds = new Set(); let turnsComplete = true;
+    if (candidates.some((c) => !c.blocker)) {
+      let before = end; const MAX_PAGES = 40;
+      for (let pg = 0; ; pg++) {
+        if (pg >= MAX_PAGES) { turnsComplete = false; break; }
+        let rows;
+        try {
+          const q = new URLSearchParams({ agent: by, since: from, page: '1', limit: String(callsPage), ...(before ? { before } : {}) });
+          const r = await get(`/api/model-calls?${q}`);
+          rows = Array.isArray(r?.calls) ? r.calls : null;
+        } catch { rows = null; }
+        if (!rows) { turnsComplete = false; break; }
+        for (const c of rows) {
+          if (c?.ok !== true) continue;
+          const w = c.wake ?? {};
+          for (const id of [w.messageId, ...(Array.isArray(w.messageIds) ? w.messageIds : [])]) if (typeof id === 'string') shownIds.add(id);
+          for (const id of (Array.isArray(w.asksListed) ? w.asksListed : [])) if (typeof id === 'string') listedIds.add(id);
+        }
+        if (rows.length < callsPage) break;
+        const oldest = rows.map((c) => c?.at).filter((x) => typeof x === 'string').sort()[0];
+        if (!oldest || oldest === before) { turnsComplete = false; break; }
+        before = oldest;
+      }
+    }
     const items = [];
     const threads = new Map();   // card → the thread read once for this page
     let i = 0;
@@ -483,11 +511,14 @@ export async function readMissedAsks({ get, post, by, missed }, { after: afterAr
       const d = await get(`/api/deliveries?to=${encodeURIComponent(by)}&conversation=${encodeURIComponent(r.id)}`);
       const mine = (Array.isArray(d?.deliveries) ? d.deliveries : []).filter((x) => x?.to === by && x?.conversation === r.id);
       if (mine.some((x) => x.state === 'published')) continue;   // answered by this seat: not an ask left open
-      const status = !mine.length ? 'not sent to you as a delivery' : mine.some(isOpenDelivery) ? 'waiting'
+      const fromDelivery = !mine.length ? 'not sent to you as a delivery' : mine.some(isOpenDelivery) ? 'waiting'
         : mine.some((x) => x.state === 'failed') ? 'never reached you'
         // #2676 review — settled as "summarized" means the turn only COUNTED it; anything else settled means it was shown
         : mine.every((x) => (Array.isArray(x.events) ? x.events : []).some((e) => e?.reason === 'summarized') || x.reason === 'summarized')
           ? 'counted on an earlier turn, not shown' : 'shown on an earlier turn';
+      // a finished turn's own record wins over the delivery's (a guest that wakes on mentions has deliveries nobody updates)
+      const status = shownIds.has(r.id) ? 'shown on an earlier turn' : listedIds.has(r.id) ? 'listed on an earlier turn'
+        : turnsComplete || fromDelivery === 'shown on an earlier turn' ? fromDelivery : `${fromDelivery}; couldn't check whether you were shown this`;
       const text = r.redacted === true ? '(taken out)' : String(r.body ?? '').replace(/\s+/g, ' ').trim().replace(greeting, '');
       // whether it was answered, the board cannot see (it records no replies). What it can see: on a card, who posted on
       // that card after the ask (not the seat, not the asker). Information for the guest to judge, never a change of state.
@@ -523,7 +554,7 @@ export async function readMissedAsks({ get, post, by, missed }, { after: afterAr
 const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers', 'asks'];
 const SEAT_KEY_PLAIN = /^[A-Za-z0-9_-]+$/;
 
-export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null, missed = null }) {
+export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null, missed = null, callsPage = 200 }) {
   return async function execute(name, args = {}) {
     switch (name) {
       // #1383 - the seat's OWN state. The path is built from `by`, the seat the
@@ -717,7 +748,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         const author = kind === 'board' ? 'board' : (typeof args?.author === 'string' && args.author.trim() ? args.author.trim() : null);
         const before = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : (typeof missed.before === 'string' ? missed.before : null);
         const PAGE = 20;
-        if (kind === 'asks') return readMissedAsks({ get, post, by, missed }, { after: args?.after ?? null, before: args?.before ?? null });
+        if (kind === 'asks') return readMissedAsks({ get, post, by, missed, callsPage }, { after: args?.after ?? null, before: args?.before ?? null });
         if (kind === 'blockers') return { items: await readBlockers(), more: false, next: null };
         if (kind === 'decisions' || kind === 'cards') {
           // decisions and card changes are on the card side of the board's change feed, paged by the feed's own cursor. The

@@ -272,6 +272,7 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
     const u = new URL(p, 'http://x');
     if (u.pathname === '/api/roster') return { seats: { ada: { kind: 'human' }, bo: {}, pip: {} } };
     if (u.pathname === '/api/talks') return { talks: [{ id: talkIds['talk-pip'], with: 'pip' }, { id: talkIds['talk-bo'], with: 'bo' }] };
+    if (u.pathname === '/api/model-calls') return { calls: [] };   // no finished turn has listed or shown any of these
     if (u.pathname === '/api/deliveries') return { deliveries: deliveries[u.searchParams.get('conversation')] ?? [], count: 0 };
     if (u.pathname === '/api/conversations') {
       if (u.searchParams.get('mentions_me') === 'pip') return [posts.mention, posts.own, posts.talkOthers];
@@ -452,4 +453,53 @@ test('S2 a private chat, the seat\'s own or another seat\'s, is never listed and
       assert.deepEqual(out, { id: m.body.id, found: false }, `a chat message is not opened: ${JSON.stringify(out)}`);
     }
   } finally { await srv.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); try { fs.unlinkSync(rosterFile); } catch { /* gone */ } }
+});
+
+// #2676 — what a finished turn already gave the guest: the board keeps it on the turn's record (wake.messageId(s) =
+// handed in full; wake.asksListed = given a line). The lookup reads the guest's finished turns back to the window's start.
+test('M11 an ask a finished turn listed or showed in full comes off, even when that turn is on page 2 of the records (and under `before`)', async () => {
+  const ASKS = '2026-12-19T00:00:00.000Z';
+  const posts = ['q1', 'q2', 'q3', 'q4'].map((id, i) => ({ id, createdAt: new Date(Date.parse('2026-12-20T00:00:00.000Z') + i * 3600_000).toISOString(), author: 'ada', body: `ask ${id}` }));
+  const t = (h) => new Date(Date.parse('2026-12-21T00:00:00.000Z') + h * 3600_000).toISOString();
+  // newest first, as the route answers; page 1 is the newest two
+  const calls = [
+    { at: t(5), ok: true, wake: { kind: 'channel', messageId: 'channel:x', messageIds: ['q2'] } },   // handed in full, page 1
+    { at: t(4), ok: true, wake: { kind: 'mention', messageId: 'zz' } },
+    { at: t(3), ok: false, wake: { kind: 'mention', messageId: 'q3', asksListed: ['q4'] } },   // died: settles nothing
+    { at: t(2), ok: true, wake: { kind: 'mention', messageId: 'w', asksListed: ['q1'] } },          // given a line, on page 2
+  ];
+  const reads = [];
+  const answer = (broken) => (p) => {
+    const u = new URL(p, 'http://x');
+    if (u.pathname === '/api/roster') return { seats: { ada: { kind: 'human' } } };
+    if (u.pathname === '/api/talks') return { talks: [] };
+    if (u.pathname === '/api/deliveries') return { deliveries: [] };
+    if (u.pathname === '/api/conversations') return u.searchParams.get('author') === 'ada' ? posts.slice().reverse() : [];
+    if (u.pathname === '/api/model-calls') {
+      reads.push(u.searchParams);
+      if (broken && u.searchParams.get('before')) throw new Error(`GET ${p} → 503`);
+      const b = u.searchParams.get('before'); const lim = Number(u.searchParams.get('limit'));
+      return { calls: calls.filter((c) => (!b || c.at < b) && c.at >= u.searchParams.get('since')).slice(0, lim) };
+    }
+    throw new Error(`GET ${p} → 404`);
+  };
+  const run = async (broken, args = { kind: 'asks' }) => {
+    reads.length = 0;
+    const s = spy(answer(broken)); s.post = async () => ({ rows: [] });
+    return makeExecutor({ get: s.get, post: s.post, by: 'pip', missed: { since: WINDOW.since, asksSince: ASKS }, callsPage: 2 })('missed_list', args);
+  };
+  const out = await run(false);
+  const by = Object.fromEntries(out.items.map((x) => [x.id, x]));
+  assert.equal(by.q1.status, 'listed on an earlier turn', 'given a line by a finished turn on page 2');
+  assert.equal(by.q2.status, 'shown on an earlier turn', 'handed in full by a finished turn');
+  assert.equal(by.q3.status, 'not sent to you as a delivery', 'a turn that did not finish settles nothing');
+  assert.equal(by.q4.status, 'not sent to you as a delivery');
+  assert.ok(reads.every((r) => r.get('agent') === 'pip' && r.get('page') === '1' && r.get('since') === ASKS), 'the guest\'s own records, paged, from the window\'s start');
+  assert.ok(reads.length >= 2 && reads.at(-1).get('before'), 'it read on to page 2');
+  const older = await run(false, { kind: 'asks', before: '2026-12-26T00:00:00.000Z' });
+  assert.equal(Object.fromEntries(older.items.map((x) => [x.id, x])).q1.status, 'listed on an earlier turn', 'the same under `before`');
+  const cutShort = await run(true);
+  const byCut = Object.fromEntries(cutShort.items.map((x) => [x.id, x]));
+  assert.equal(byCut.q2.status, 'shown on an earlier turn', 'what page 1 showed is still known');
+  assert.match(byCut.q1.status, /couldn't check whether you were shown this/, 'the read stopped before page 2: said, never "not shown"');
 });
