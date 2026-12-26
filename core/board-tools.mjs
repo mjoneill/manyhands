@@ -84,12 +84,12 @@ export const BOARD_TOOLS = Object.freeze([
       // seat goes back for the ones that matter. One tool both lists and opens, and it reads only the room: never a private
       // talk, never a private chat (a chat message is not a room post, so its id is simply not found here).
       name: 'missed_list',
-      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It never shows a private talk or a private chat, yours or anyone else\'s.',
+      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices, "decisions" for decisions recorded, "cards" for cards changed or moved) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It never shows a private talk or a private chat, yours or anyone else\'s.',
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'a message id from the list (or the page), to read that one in full' },
-          kind: { type: 'string', enum: ['all', 'posts', 'board'], description: 'all (the default), posts, or board' },
+          kind: { type: 'string', enum: ['all', 'posts', 'board', 'decisions', 'cards'], description: 'all (the default: every room post), posts, board, decisions, or cards (card changes and moves)' },
           author: { type: 'string', description: 'only what this author wrote: a seat or person key, e.g. "ada"' },
           before: { type: 'string', description: 'the `next.before` the previous page gave you, to see the next older page' },
         },
@@ -388,6 +388,9 @@ export function toolsFor(agent = {}) {
  * contract is testable without a server, and so this module never decides how
  * the board is reached.
  */
+// #2676 — what missed_list can be narrowed to: the room's posts (all, posts, board) or the card side (decisions, cards)
+const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards'];
+
 export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null, missed = null }) {
   return async function execute(name, args = {}) {
     switch (name) {
@@ -557,10 +560,32 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           return p;
         }
         const kind = args?.kind ?? 'all';
-        if (!['all', 'posts', 'board'].includes(kind)) throw new Error(`missed_list: kind must be "all", "posts" or "board", not ${JSON.stringify(String(kind).slice(0, 40))}`);
+        if (!MISSED_KINDS.includes(kind)) throw new Error(`missed_list: kind must be one of ${MISSED_KINDS.map((k) => `"${k}"`).join(', ')}, not ${JSON.stringify(String(kind).slice(0, 40))}`);
         const author = kind === 'board' ? 'board' : (typeof args?.author === 'string' && args.author.trim() ? args.author.trim() : null);
         const before = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : (typeof missed.before === 'string' ? missed.before : null);
         const PAGE = 20;
+        if (kind === 'decisions' || kind === 'cards') {
+          // decisions and card changes are on the card side of the board's change feed, paged by the feed's own cursor. The
+          // feed also carries posts (read above, where a talk can be left out), memories and refusals: none of those is listed.
+          const fq = new URLSearchParams({ since: missed.since, order: 'desc', limitCards: String(PAGE), limitPosts: '1' });
+          if (args?.before) fq.set('before', before);
+          const f = await get(`/api/changes?${fq}`);
+          const want = kind === 'decisions' ? 'decision' : 'card';
+          const rows = (Array.isArray(f?.changes) ? f.changes : [])
+            .filter((c) => c?.kind === want && c?.op !== 'refused' && (!author || c?.by === author))
+            .sort((x, y) => String(y.at ?? '').localeCompare(String(x.at ?? '')));
+          const more = f?.truncated?.cards === true && typeof f?.nextBefore === 'string';
+          return {
+            window: { since: missed.since },
+            items: rows.map((c) => ({
+              id: want === 'card' && c.shortId != null ? `#${c.shortId}` : c.id,
+              at: c.at ?? null, author: c.by ?? null, onCard: want === 'card',
+              about: want === 'card' ? `${c.op ?? 'changed'}: ${String(c.title ?? '').slice(0, 120)}${c.column ? ` (now in ${c.column})` : ''}` : String(c.title ?? '').slice(0, 160),
+            })),
+            more,
+            next: more ? { before: f.nextBefore } : null,
+          };
+        }
         const q = new URLSearchParams({ since: missed.since, limit: String(PAGE + 1) });
         if (before) q.set('before', before);
         if (author) q.set('author', author);

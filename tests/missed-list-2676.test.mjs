@@ -19,7 +19,10 @@
  *   S1  ON A REAL BOARD: a room post, a post in a talk with another seat and the seat's own post: the list shows only the
  *       first; opening the talk post is refused; opening an id that is nobody's answers `found: false`.
  *
- * NOT COVERED, by name: decisions and card moves as kinds (the next slice), the "asks nobody has answered" filter, the runner
+ *   M7  DECISIONS AND CARD MOVES: from the board's change feed, newest first, a page at a time with the feed's own cursor; posts,
+ *       memories and refusals in the feed are not listed.
+ *
+ * NOT COVERED, by name: the "asks nobody has answered" filter, the runner
  * wiring the window in, the page naming the lookup (done-when 4), a private chat message on a board with the chat unit on.
  */
 import { test } from 'node:test';
@@ -156,14 +159,48 @@ test('M5 open one by id: in full when it is a room post; refused for a talk, bef
   assert.deepEqual(writes(s), []);
 });
 
-test('M6 it only reads, whatever it is asked', async () => {
-  const s = spy(() => [row('a', 1)]);
-  const execute = makeExecutor({ get: s.get, post: s.post, put: s.put, del: s.del, patch: s.patch, by: 'pip', missed: WINDOW });
-  for (const a of [{}, { kind: 'board' }, { kind: 'posts' }, { author: 'ada' }, { before: at(3) }]) await execute('missed_list', a);
+test('M7 decisions and card moves come from the board\'s change feed, newest first, a page at a time; nothing else in the feed is listed', async () => {
+  // the feed answers a page oldest-first, with posts, memories and refusals mixed in; its own cursor says where the next page starts
+  const feed = {
+    changes: [
+      { kind: 'card', op: 'update', id: 'u1', shortId: 41, title: 'tidy the docs', column: 'planned', by: 'ada', at: at(9) },
+      { kind: 'memory', op: 'create', id: 'm1', shortId: null, title: '', column: null, by: 'ada', at: at(8) },
+      { kind: 'decision', op: 'create', id: 'https://x/decision/d1', shortId: null, title: 'we ship on Fridays', column: null, by: 'bo', at: at(7) },
+      { kind: 'card', op: 'refused', id: 'u2', shortId: 42, title: 'nope', column: null, by: 'ada', at: at(6) },
+      { kind: 'conversation', op: 'post', id: 'c1', shortId: null, title: 'a post', column: null, by: 'ada', at: at(5) },
+      { kind: 'card', op: 'create', id: 'u3', shortId: 43, title: 'a new card', column: 'backlog', by: 'bo', at: at(4) },
+    ],
+    truncated: { cards: true, posts: true }, nextBefore: 'cursor-2',
+  };
+  const s = spy(() => feed);
+  const execute = makeExecutor({ get: s.get, by: 'pip', missed: WINDOW });
+  const cards = await execute('missed_list', { kind: 'cards' });
+  const u = new URL(s.calls.at(-1)[1], 'http://x');
+  assert.equal(u.pathname, '/api/changes');
+  assert.equal(u.searchParams.get('since'), WINDOW.since);
+  assert.equal(u.searchParams.get('order'), 'desc', 'the newest part of the window first');
+  assert.equal(u.searchParams.get('limitCards'), '20');
+  assert.deepEqual(cards.items.map((x) => x.id), ['#43', '#41'], 'card changes only, newest first; a refusal is not a change');
+  assert.match(cards.items[0].about, /a new card/); assert.match(cards.items[0].about, /backlog/);
+  assert.equal(cards.more, true); assert.deepEqual(cards.next, { before: 'cursor-2' }, 'the feed\'s own cursor');
+  const dec = await execute('missed_list', { kind: 'decisions' });
+  assert.deepEqual(dec.items.map((x) => x.about), ['we ship on Fridays']);
+  assert.equal(dec.items[0].author, 'bo');
+  await execute('missed_list', { kind: 'cards', before: 'cursor-2' });
+  assert.equal(new URL(s.calls.at(-1)[1], 'http://x').searchParams.get('before'), 'cursor-2');
+  const last = await makeExecutor({ get: async () => ({ ...feed, truncated: { cards: false, posts: true } }), by: 'pip', missed: WINDOW })('missed_list', { kind: 'cards' });
+  assert.equal(last.more, false); assert.equal(last.next, null, 'the posts side being cut does not make a card page "more"');
   assert.deepEqual(writes(s), []);
 });
 
-test('S1 on a real board: only the room post is listed; the talk post is refused when opened; an id nobody has is found:false', async () => {
+test('M6 it only reads, whatever it is asked', async () => {
+  const s = spy((p) => (p.startsWith('/api/changes') ? { changes: [], truncated: {} } : [row('a', 1)]));
+  const execute = makeExecutor({ get: s.get, post: s.post, put: s.put, del: s.del, patch: s.patch, by: 'pip', missed: WINDOW });
+  for (const a of [{}, { kind: 'board' }, { kind: 'posts' }, { kind: 'cards' }, { kind: 'decisions' }, { author: 'ada' }, { before: at(3) }]) await execute('missed_list', a);
+  assert.deepEqual(writes(s), []);
+});
+
+test('S1 on a real board: only the room post is listed; the talk post is refused when opened; an id nobody has is found:false; a card made and moved is listed under cards', async () => {
   const rosterFile = path.join(os.tmpdir(), `ml2676-roster-${process.pid}.json`);
   fs.writeFileSync(rosterFile, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, pip: { name: 'Pip', glyph: 'p', color: '#c4a07c' }, bo: { name: 'Bo', glyph: 'b', color: '#a07cc4' } } }));
   const srv = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: rosterFile } });
@@ -189,5 +226,15 @@ test('S1 on a real board: only the room post is listed; the talk post is refused
     assert.match(opened.refused, /private/i); assert.ok(!('body' in opened));
     assert.equal((await execute('missed_list', { id: roomPost.body.id })).body, 'for the whole room');
     assert.deepEqual(await execute('missed_list', { id: 'no-such-post' }), { id: 'no-such-post', found: false });
+    // the card side, through the real change feed: a card made and moved is listed, newest change first
+    const card = await call('POST', '/api/cards', { title: 'a card made while pip was away', by: 'ada' });
+    assert.equal(card.status, 201, JSON.stringify(card.body));
+    const moved = await call('PATCH', `/api/cards/${card.body.shortId}`, { column: 'planned', by: 'ada' });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    const cards = await execute('missed_list', { kind: 'cards' });
+    assert.ok(cards.items.length >= 1, JSON.stringify(cards));
+    assert.equal(cards.items[0].id, `#${card.body.shortId}`);
+    assert.match(cards.items[0].about, /planned/, 'the newest change, the move, comes first');
+    assert.ok(cards.items.every((x) => x.id.startsWith('#')), 'nothing but card changes');
   } finally { await srv.stop(); try { fs.unlinkSync(rosterFile); } catch { /* gone */ } }
 });
