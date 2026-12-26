@@ -1,5 +1,5 @@
 import { isOpenDelivery } from './delivery.mjs';
-import { askTier } from './channel-backlog.mjs';   // #2676 — one definition of an ask, for the page and the lookup alike   // #2676 — "never reached you" is the delivery code's own test
+import { askTier, spokenParagraph } from './channel-backlog.mjs';   // #2676 — one definition of an ask, for the page and the lookup alike   // #2676 — "never reached you" is the delivery code's own test
 import { isPlainWords, ROWS_READ_FIRST, RESULTS_ARE_QUOTED } from './graph-door.mjs';   // #2586
 import { claimIriOf } from './knowledge-linking.mjs';   // #1905 — one rule for what a claim address is, shared with the route
 import { DATE_ADVICE } from './typed-date-retry.mjs';   // #2609
@@ -46,6 +46,9 @@ export const DESK_SOFT_BYTES = 2048;
 export const DESK_HARD_BYTES = 8000;
 const fmtBytes = (n) => n.toLocaleString('en-US');
 
+// #2676 — what missed_list can be narrowed to: ONE list, read by the catalog's enum and by the executor's check
+const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers', 'asks'];
+
 export const BOARD_TOOLS = Object.freeze([
   {
     type: 'function',
@@ -86,12 +89,12 @@ export const BOARD_TOOLS = Object.freeze([
       // seat goes back for the ones that matter. One tool both lists and opens, and it reads only the room: never a private
       // talk, never a private chat (a chat message is not a room post, so its id is simply not found here).
       name: 'missed_list',
-      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices, "decisions" for decisions recorded, "cards" for cards changed or moved, "blockers" for open blockers waiting on you, however old) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It shows a talk only when the talk is with you, and never a private chat, yours or anyone else\'s.',
+      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices, "decisions" for decisions recorded, "cards" for cards changed or moved, "blockers" for open blockers waiting on you, however old, "asks" for what was asked of you while you were away and is still open, oldest first) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It shows a talk only when the talk is with you, and never a private chat, yours or anyone else\'s.',
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'a message id from the list (or the page), to read that one in full' },
-          kind: { type: 'string', enum: ['all', 'posts', 'board', 'decisions', 'cards', 'blockers'], description: 'all (the default: every room post), posts, board, decisions, cards (card changes and moves), or blockers (open blockers waiting on you, however old)' },
+          kind: { type: 'string', enum: [...MISSED_KINDS], description: 'all (the default: every room post), posts, board, decisions, cards (card changes and moves), blockers (open blockers waiting on you, however old), or asks (what was asked of you while you were away and is still open, oldest first; page with after)' },
           author: { type: 'string', description: 'only what this author wrote: a seat or person key, e.g. "ada"' },
           before: { type: 'string', description: 'the `next.before` the previous page gave you, to see the next older page' },
           after: { type: 'string', description: 'for kind "asks": the `next.after` the previous page gave you, to see the next page (asks go oldest first)' },
@@ -525,7 +528,9 @@ export async function readMissedAsks({ get, post, by, missed, callsPage = 200 },
       // a finished turn's own record wins over the delivery's (a guest that wakes on mentions has deliveries nobody updates)
       const status = shownIds.has(r.id) ? 'shown on an earlier turn' : listedIds.has(r.id) ? 'listed on an earlier turn'
         : turnsComplete || fromDelivery === 'shown on an earlier turn' ? fromDelivery : `${fromDelivery}; couldn't check whether you were shown this`;
-      const text = r.redacted === true ? '(taken out)' : String(r.body ?? '').replace(/\s+/g, ' ').trim().replace(greeting, '');
+      // spoken to by name: the paragraph that speaks to the seat, which is often not the post's first one
+      const said = tier === 'spoken' ? (spokenParagraph(String(r.body ?? ''), by, tierWho) ?? r.body) : r.body;
+      const text = r.redacted === true ? '(taken out)' : String(said ?? '').replace(/\s+/g, ' ').trim().replace(/^\*\*/, '').replace(greeting, '');
       // whether anyone replied to it, the board cannot see (it records no replies). What it can see: on a card, who posted on
       // that card after the ask (not the seat, not the asker). Information for the guest to judge, never a change of state.
       let afterIt = 'can\'t tell';
@@ -557,7 +562,6 @@ export async function readMissedAsks({ get, post, by, missed, callsPage = 200 },
 }
 
 // #2676 — what missed_list can be narrowed to: the room's posts (all, posts, board) or the card side (decisions, cards)
-const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers', 'asks'];
 const SEAT_KEY_PLAIN = /^[A-Za-z0-9_-]+$/;
 
 export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null, missed = null, callsPage = 200 }) {

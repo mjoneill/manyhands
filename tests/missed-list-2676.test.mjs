@@ -311,7 +311,9 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
   const by = Object.fromEntries(out.items.map((x) => [x.id, x]));
   assert.equal(by.s1.tier, 'spoken'); assert.equal(by.h1.tier, 'addressed'); assert.equal(by['#41'].tier, 'addressed');
   assert.deepEqual(out.named, { count: 2 }, 'only named (n1) and a label (l1): counted, never listed as asks');
-  assert.equal(by.h1.why, 'from a person'); assert.equal(by.m1.why, 'mentions you'); assert.equal(by.s1.why, 'spoke to you by name'); assert.equal(by.t1.why, 'in a talk with you'); assert.equal(by['#41'].why, 'open blocker');
+  assert.equal(by.h1.why, 'from a person'); assert.equal(by.m1.why, 'mentions you'); assert.equal(by.s1.why, 'spoke to you by name');
+  assert.match(by.s1.about, /if that is enough for you/, 'the paragraph that speaks to the seat, not the post\'s first line');
+  assert.doesNotMatch(by.s1.about, /A note first/); assert.equal(by.t1.why, 'in a talk with you'); assert.equal(by['#41'].why, 'open blocker');
   assert.equal(by.h1.status, 'never reached you', 'failed with no tries left: the delivery code\'s own test');
   assert.equal(by.m1.status, 'waiting'); assert.equal(by.t1.status, 'not sent to you as a delivery');
   assert.equal(by.s1.status, 'counted on an earlier turn, not shown', 'settled as summarized: a turn only counted it');

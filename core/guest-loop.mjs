@@ -1299,9 +1299,10 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   if (typeof openGoals === 'function') { try { goals = (await openGoals(agent.seatKey)) || []; } catch (e) { onError(`[#2448] open goals unreadable for ${agent.seatKey}; waking without them: ${e?.message ?? e}`); } }
   else if (Array.isArray(openGoals)) goals = openGoals;
   // #2676 — WHAT WAS ASKED OF IT WHILE IT WAS AWAY: read only when "what changed" was cut (most wakes have no gap and do
-  // not pay ~2-5 s for it) and only for a seat that holds the lookup. An unreadable read is said, never shown as none.
+  // not pay ~2-5 s for it), only for a seat that holds the lookup, and never for one handed no board feed (artifact-only:
+  // its page shows no asks, so its turn must not record any as listed). An unreadable read is said, never shown as none.
   let asksRead = null;
-  if (typeof asks === 'function' && toolsFor(agent).some((t) => t.function.name === 'missed_list') && Array.isArray(rows) && changesCutLine(rows, rows.slice(-20))) {
+  if (typeof asks === 'function' && usesBoardContext(agent) && toolsFor(agent).some((t) => t.function.name === 'missed_list') && Array.isArray(rows) && changesCutLine(rows, rows.slice(-20))) {
     try { asksRead = (await asks(agent.seatKey)) ?? null; } catch (e) { asksRead = { unreadable: true }; onError(`[#2676] asks unreadable for ${agent.seatKey}: ${e?.message ?? e}`); }
   }
   const pageArgs = { agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead, asks: asksRead };

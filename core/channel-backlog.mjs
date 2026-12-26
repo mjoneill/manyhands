@@ -56,10 +56,22 @@ export function askTier(post, seatKey, who = {}) {
   const names = [seatKey, ...(Array.isArray(who.names) ? who.names : [])].filter((x) => typeof x === 'string' && x.trim()).map((x) => esc(x.trim()));
   if (!names.length) return null;
   const alt = names.join('|');
-  if (new RegExp(`(^|\\n)[ \\t]*(?:\\*\\*)?@?(?:${alt})(?:\\*\\*)?[ \\t]*,`, 'i').test(post.body)) return 'spoken';
+  if (spokenOpening(alt).test(post.body)) return 'spoken';
   if (new RegExp(`(^|[^A-Za-z0-9_])@?(?:${alt})(?![A-Za-z0-9_])`, 'i').test(post.body)) return 'named';
   return null;
 }
+// the seat's name opening a paragraph, followed by a comma, bold or not, @ or not ("Pip," "**Pip,**" "@pip ,")
+const spokenOpening = (alt) => new RegExp(`(^|\\n)[ \\t]*(?:\\*\\*)?@?(?:${alt})(?:\\*\\*)?[ \\t]*,`, 'i');
+
+/** #2676 review — the paragraph of a post that speaks to the seat by name (askTier's own test), or null. */
+export function spokenParagraph(body, seatKey, who = {}) {
+  if (typeof body !== 'string' || !body) return null;
+  const names = [seatKey, ...(Array.isArray(who.names) ? who.names : [])].filter((x) => typeof x === 'string' && x.trim()).map((x) => esc(x.trim()));
+  if (!names.length) return null;
+  const re = spokenOpening(names.join('|'));
+  return body.split(/\n[ \t]*\n/).find((para) => re.test(para)) ?? null;
+}
+
 export const isAsk = (post, seatKey, who) => { const t = askTier(post, seatKey, who); return t === 'addressed' || t === 'spoken'; };
 
 const oldestFirst = (a, b) => String(a.post?.createdAt ?? '').localeCompare(String(b.post?.createdAt ?? ''));

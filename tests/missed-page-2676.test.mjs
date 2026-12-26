@@ -180,3 +180,31 @@ test('P7 a guest with the conversation off still gets its asks listed (the quart
   assert.match(whole, /a1: can you look\?/, 'listed, not only counted');
   assert.doesNotMatch(whole, /1 more is not listed/);
 });
+
+// #2676 review — every call the page tells a guest to make must pass the tool's own published schema: a model that
+// keeps to the allowed values would otherwise never make it ("asks" was missing from the catalog's enum)
+import { BOARD_TOOLS } from '../core/board-tools.mjs';
+test('P8 every missed_list call the page writes out passes the tool\'s own schema', () => {
+  const schema = BOARD_TOOLS.find((t) => (t.function?.name ?? t.name) === 'missed_list');
+  const params = (schema.function ?? schema).parameters;
+  const asks = { window: { since: '2026-12-19T16:00:00.000Z' }, items: [{ id: 'a1', at: '2026-12-26T10:00:00.000Z', author: 'ada', why: 'from a person', tier: 'addressed', about: 'x', status: 'waiting' }], named: { count: 3 } };
+  const page = buildMessages({ agent: WITH, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] }, asks }).map((m) => String(m.content)).join('\n');
+  const calls = [...page.matchAll(/\{"[a-z]+": "[^"]*"(?:, "[a-z]+": "[^"]*")*\}/g)].map((m) => JSON.parse(m[0]));
+  assert.ok(calls.length >= 4, `the page names its calls (${calls.length})`);
+  assert.ok(calls.some((c) => c.kind === 'asks'), 'including the asks call');
+  for (const c of calls) {
+    for (const [k, v] of Object.entries(c)) {
+      const p = params.properties[k];
+      assert.ok(p, `${JSON.stringify(c)}: "${k}" is a parameter of missed_list`);
+      assert.equal(typeof v, p.type, `${JSON.stringify(c)}: "${k}" is a ${p.type}`);
+      if (p.enum) assert.ok(p.enum.includes(v), `${JSON.stringify(c)}: "${v}" is one of ${JSON.stringify(p.enum)}`);
+    }
+  }
+});
+
+test('G4 an artifact-only guest is never shown the asks, so they are never read and never recorded as listed', async () => {
+  const { prompt, row, asked } = await turn({ agent: { ...WITH, contextPolicy: 'artifact-only' }, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), asks: ASKS });
+  assert.equal(asked, 0);
+  assert.doesNotMatch(prompt, /Asked of you/);
+  assert.ok(!('asksListed' in row.wake), 'nothing it did not see is recorded as listed');
+});
