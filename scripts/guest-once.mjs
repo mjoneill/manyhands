@@ -36,7 +36,7 @@ import { makeExecutor, readMissedAsks, toolsFor } from '../core/board-tools.mjs'
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings, newsSince, nextReadAt, chatOutcomeOf, toldPostIds, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
+import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, toldPostIds, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -627,13 +627,21 @@ if ((typeof wake.conversation === 'string' && wake.conversation) || (Array.isArr
   }
 }
 // #2653 — in a conversation, "what is new" runs from where the seat's last wake READ the board (at most a day back).
-// #2705 — and at least the hour before the message: the rows from before that read come again, marked.
+// #2705 — and the rest of the hour before the message comes in a second read below (seenWindow), marked.
 const sinceIso = newsSince({ on: chatSettings(agent).on, state, wakeCreatedAt: wake.createdAt || null });
 if (!earlyContext) contextReadAt = new Date().toISOString();
 // #1561 — an unreadable list is rethrown through changes() so the wake says "could not be read", never shows it empty
 const ctx = earlyContext ?? await readContext(sinceIso);
 if (!earlyContext) holdOrGo(ctx);   // #2288 — a channel wake already decided before its claim
 const rows = ctx.rows; const changesError = ctx.error;
+// #2705 — in a conversation, the earlier part of the hour before the message: a second, small read, from the start of the
+// hour to the last read, so "what is new" keeps its own window and its own counts. A failed read only leaves it out.
+let seenNews = null;
+const sw = changesError ? null : seenWindow({ on: chatSettings(agent).on, state, wakeCreatedAt: wake.createdAt || null });
+if (sw) {
+  try { seenNews = seenRows(await fetchBoundedChanges(getRaw, sw.from), { until: sw.until, fresh: rows }); }
+  catch (e) { console.error(`[#2705] ${agent.seatKey}: the earlier part of the hour could not be read (${e.message}); the page shows only what is new`); }
+}
 if (changesError) console.error(`[#1201] changes unreadable — answering without the board's recent context: ${changesError.message}`);
 // #1202 — the ledger row goes to the board as a scrum:ModelCall node; the JSONL
 // file is the fallback if the board refuses, and the row says which happened.
@@ -765,8 +773,7 @@ const r = await guestOnce({
     } catch { handedReactions = { ok: false, reactions: [] }; }
     return handedReactions;
   },
-  // #2705 — where the last wake read the board: the rows before it come again, marked as already shown
-  seenBefore: chatSettings(agent).on ? (state.chatReadAt ?? null) : null,
+  seen: seenNews,   // #2705 — the earlier part of the hour, marked on the page as possibly already shown
   // #2653 — the record a conversation is built from: this seat's call records after its recorded cut (or fresh start),
   // and the posts they answered. Pure reads; a failure throws, and guestOnce says the record could not be read.
   chat: chatSettings(agent).on ? async (seat) => {

@@ -454,30 +454,38 @@ export function keepTotals(rows, sliced, extra = {}) {
  * #2653 audit — WHERE "WHAT IS NEW" STARTS. In a conversation: where the seat's last wake READ the board (not where it
  * finished, which is after its model call: a post in between would be in neither page), at most a day back. With no read
  * recorded, or the conversation off: the hour before the message, as before.
- * #2705 — and never later than the hour before the message. A room post was shown once, so a guest asked "what's going
- * on?" two minutes after a hello was handed four rows and answered from notices 100 minutes old. The rows from before the
- * last read come again, marked (`seenBefore` in buildMessages), so the hour is in one place.
  */
 export function newsSince({ on, state = {}, wakeCreatedAt = null, now = Date.now() }) {
   const hour = new Date(Date.parse(wakeCreatedAt || new Date(now).toISOString()) - 3600_000).toISOString();
   if (!on) return hour;
-  const read = typeof state?.chatReadAt === 'string' && !Number.isNaN(Date.parse(state.chatReadAt)) ? new Date(Date.parse(state.chatReadAt)).toISOString() : null;
+  const read = typeof state?.chatReadAt === 'string' && !Number.isNaN(Date.parse(state.chatReadAt)) ? state.chatReadAt : null;
   if (!read) return hour;
-  const from = read < hour ? read : hour;
   const dayBack = new Date(now - 24 * 3600_000).toISOString();
-  return from < dayBack ? dayBack : from;
+  return read < dayBack ? dayBack : read;
 }
 
 /**
- * #2705 — the rows of "what is new" split at the last read: `fresh` (at or after it) and `seen` (before it), each in the
- * order given. A row with no readable time is fresh: it is never marked as seen on a guess. No read: everything is fresh.
+ * #2705 — THE EARLIER PART OF THE HOUR, in a conversation. A room post was shown once, so a guest asked "what's going on?"
+ * two minutes after a hello was handed four rows and answered from notices 100 minutes old. When the last read is inside
+ * the hour before the message, the rows from the start of that hour up to the read come again, marked as possibly seen.
+ * They are a SECOND read: "what is new" keeps its own window and its own counts (review: one read of the whole hour made
+ * the left-out count and the "while you were away" wording cover rows the seat had just read).
+ * @returns {{ from: string, until: string } | null}  null when there is no earlier part (off, no read, or a read older than the hour)
  */
-export function splitSeen(rows, seenBefore) {
-  const list = Array.isArray(rows) ? rows : [];
-  const cut = typeof seenBefore === 'string' && !Number.isNaN(Date.parse(seenBefore)) ? Date.parse(seenBefore) : null;
-  if (cut == null) return { fresh: list, seen: [] };
-  const isSeen = (c) => { const t = Date.parse(c?.at ?? ''); return Number.isFinite(t) && t < cut; };
-  return { fresh: list.filter((c) => !isSeen(c)), seen: list.filter(isSeen) };
+export function seenWindow({ on, state = {}, wakeCreatedAt = null, now = Date.now() }) {
+  if (!on) return null;
+  const read = typeof state?.chatReadAt === 'string' && !Number.isNaN(Date.parse(state.chatReadAt)) ? new Date(Date.parse(state.chatReadAt)).toISOString() : null;
+  if (!read) return null;
+  const hour = new Date(Date.parse(wakeCreatedAt || new Date(now).toISOString()) - 3600_000).toISOString();
+  return read > hour ? { from: hour, until: read } : null;
+}
+
+/** #2705 — the rows of the earlier read that belong to it: before the last read, and not already among the new rows. */
+export function seenRows(rows, { until, fresh = [] } = {}) {
+  const cut = Date.parse(until ?? '');
+  if (!Array.isArray(rows) || !Number.isFinite(cut)) return [];
+  const freshIds = new Set((Array.isArray(fresh) ? fresh : []).map((c) => c?.id).filter(Boolean));
+  return rows.filter((c) => { const t = Date.parse(c?.at ?? ''); return Number.isFinite(t) && t < cut && !freshIds.has(c?.id); });
 }
 
 /** #2705 — how long a board notice kept with a turn (#2672) is still shown with it: after that it is history. */
