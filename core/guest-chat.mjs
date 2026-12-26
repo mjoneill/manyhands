@@ -58,8 +58,9 @@ function chatLine(p) {
 const CHAT_PRIVATE_NOTE = "(The board: this was in your private chat. The room hasn't seen it or your reply.)";
 
 function hopLine(h) {
-  const n = Number.isInteger(h?.rowCount) ? h.rowCount : 0;
-  return `(The result text is not kept on the record. This lookup ${h?.ok ? 'worked' : 'failed'} and returned ${n} row${n === 1 ? '' : 's'}.)`;
+  if (!h?.ok) return "(From an earlier turn. This lookup failed.)";
+  const outcome = h.rowCount === 0 ? 'It worked and found nothing' : 'It worked, and you saw the full result then';
+  return `(From an earlier turn. ${outcome}. The text isn't kept here, so look it up again if you need it. Something you used next, such as an id, may have come from it.)`;
 }
 
 /** The ids of the posts a call record answered: a channel wake answers several, a mention one. */

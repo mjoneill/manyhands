@@ -91,3 +91,17 @@ export function assembleMemories(memories, { owner, budgetBytes, tag = null } = 
   }
   return { owner, budgetBytes, bytes: bytes(text), text, included, omitted };
 }
+
+/** Guest-only guidance; the shared assembly and its byte budget are unchanged. */
+export function guestNotesLookup({ owner, omitted }, canSearch, aliases = []) {
+  if (!omitted?.length) return '';
+  if (!canSearch || !/^[a-z0-9][a-z0-9_-]*$/i.test(owner ?? '')) return '';
+  const keys = [...new Set([owner, ...(Array.isArray(aliases) ? aliases : [])])]
+    .filter((key) => typeof key === 'string' && /^[a-z][a-z0-9_-]*$/.test(key));
+  if (!keys.length) return '';
+  const owners = keys.length > 1 ? `VALUES ?me { ${keys.map((key) => `person:${key}`).join(' ')} } ` : '';
+  const ownerTerm = owners ? '?me' : `person:${owner}`;
+  return `To look up notes that didn't fit, use graph_query:
+SELECT ?when ?note WHERE { ${owners}?m a scrum:Memory ; scrum:owner ${ownerTerm} ; scrum:currentVersion ?v . ?v scrum:body ?note ; schema:dateCreated ?when . FILTER(CONTAINS(?note, "WORD")) } ORDER BY DESC(?when) LIMIT 5
+This finds the exact word you type. If it comes back empty, try another word: it doesn't mean you never wrote it.`;
+}

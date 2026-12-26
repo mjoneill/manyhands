@@ -129,15 +129,17 @@ test('C1b A CHANNEL WAKE is all the posts it answered, oldest first, in one turn
 });
 
 test('C5 A LOOKUP AND ITS RESULT LINE ARE ONE UNIT, and no result text is invented', () => {
-  const hops = [{ id: 'h1', name: 'card_get', arguments: { id: 2652 }, ok: true, rowCount: 1 }, { id: null, name: 'board_search', arguments: { query: 'x' }, ok: false, rowCount: 0 }];
+  const hops = [{ id: 'h1', name: 'card_get', arguments: { id: 2652 }, ok: true, rowCount: 1 }, { id: null, name: 'board_search', arguments: { query: 'x' }, ok: false, rowCount: 0 }, { id: 'h3', name: 'graph_query', arguments: { q: 'no matches' }, ok: true, rowCount: 0 }];
   const w = chatWindow({ rows: [row(1, { hops })], posts: postsFor(1), budgetTokens: 10_000 });
-  assert.deepEqual(w.messages.map((m) => m.role), ['user', 'assistant', 'tool', 'tool', 'assistant']);
+  assert.deepEqual(w.messages.map((m) => m.role), ['user', 'assistant', 'tool', 'tool', 'tool', 'assistant']);
   const call = w.messages[1];
-  assert.deepEqual(call.tool_calls.map((c) => c.name), ['card_get', 'board_search']);
+  assert.deepEqual(call.tool_calls.map((c) => c.name), ['card_get', 'board_search', 'graph_query']);
   assert.deepEqual(call.tool_calls[0].arguments, { id: 2652 });
-  assert.deepEqual(w.messages.slice(2, 4).map((m) => m.tool_call_id), call.tool_calls.map((c) => c.id), 'each result answers its own call');
-  assert.match(w.messages[2].content, /not kept on the record.*worked.*1 row\./);
-  assert.match(w.messages[3].content, /failed.*0 rows\./);
+  assert.deepEqual(w.messages.slice(2, 5).map((m) => m.tool_call_id), call.tool_calls.map((c) => c.id), 'each result answers its own call');
+  const suffix = "The text isn't kept here, so look it up again if you need it. Something you used next, such as an id, may have come from it.";
+  assert.equal(w.messages[2].content, `(From an earlier turn. It worked, and you saw the full result then. ${suffix})`);
+  assert.equal(w.messages[3].content, '(From an earlier turn. This lookup failed.)');
+  assert.equal(w.messages[4].content, `(From an earlier turn. It worked and found nothing. ${suffix})`);
 });
 
 test('C6 A CUT "WHAT IS NEW" SAYS HOW MANY IT LEFT OUT', () => {
@@ -352,4 +354,25 @@ test('A6 A FAILED READ DOES NOT MOVE chatReadAt: what it missed is shown next wa
   assert.equal(nextReadAt('2026-12-25T10:00:00.000Z', '2026-12-25T11:00:00.000Z', true), '2026-12-25T10:00:00.000Z', 'read failed: stays');
   assert.equal(nextReadAt(undefined, '2026-12-25T11:00:00.000Z', true), null, 'read failed, none before: none');
   assert.equal(nextReadAt('2026-12-25T10:00:00.000Z', null, false), '2026-12-25T10:00:00.000Z', 'no read this wake: stays');
+});
+
+test('#2655 recall wording names only the notes and desk the seat has', () => {
+  const system = (agent) => buildMessages({ agent, wake: WAKE })[0].content;
+  assert.match(system(AGENT), /here, and that includes your notes and your desk\./);
+  assert.match(system({ ...AGENT, deskCard: null }), /here, and that includes your notes\./);
+  assert.match(system({ ...AGENT, residency: 'guest' }), /What you know is what you can see here\. If/);
+});
+
+test('#2655 omitted-note lookup needs omitted notes and a grant, and searches old seat keys', () => {
+  const agent = { ...AGENT, seatKey: 'ada', aliases: ['old-ada'], toolGrants: ['graph_query'] };
+  const memories = { assembled: true, owner: 'ada', budgetBytes: 400, included: ['included'], omitted: [{ id: 'omitted', title: 'Old note' }],
+    text: 'One note\n\n---\n1 memory not included (budget 400 bytes). Fetch by id:\n- omitted  Old note\n' };
+  const page = (a, m) => buildMessages({ agent: a, wake: WAKE, memories: m }).map((msg) => msg.content).join('\n');
+  const shown = page(agent, memories);
+  assert.match(shown, /use graph_query/);
+  assert.match(shown, /VALUES \?me \{ person:ada person:old-ada \} \?m a scrum:Memory ; scrum:owner \?me/);
+  assert.match(shown, /it doesn't mean you never wrote it/);
+  assert.doesNotMatch(shown, /Fetch by id/);
+  assert.doesNotMatch(page(agent, { ...memories, omitted: [], text: 'One note' }), /To look up notes/);
+  assert.doesNotMatch(page({ ...agent, toolGrants: [] }, memories), /To look up notes/);
 });

@@ -106,8 +106,8 @@ test('O5 with the conversation off, the page is unchanged, byte for byte', () =>
   assert.deepEqual([hash(plain), hash(assembled), hash(none), hash(noneAssembled)], [PLAIN_OFF, ASSEMBLED_OFF, NONE_OFF, NONE_ASSEMBLED_OFF]);
 });
 
-// Taken from today's code (dcfaafce) before this change.
-const PLAIN_OFF = '5eba807dca8010c965a48fb80700ff5550a7ce9657abed69afdf40d1f964ba57';
-const ASSEMBLED_OFF = 'f34b7952d939ce700e5b70e6684948484c0a1c232ad5a83f2167adb3d5184f32';
-const NONE_OFF = 'ba1a38a3395605a3b6c0a968b113931d839633c67435e8f8c27484b6a1f6cbe3';
-const NONE_ASSEMBLED_OFF = 'ba1a38a3395605a3b6c0a968b113931d839633c67435e8f8c27484b6a1f6cbe3';   // no notes, assembled or not: the same page
+// #2655 added the recall sentence; the conversation-off page is otherwise unchanged.
+const PLAIN_OFF = '428c18597a56b3b279fc521b46a9d71745e7f49a4e91f7443e9342dee41da673';
+const ASSEMBLED_OFF = '8a62b1330d211be282075ce823d536e4f5c6590c57a10fbe4ea7e4c162f0e60c';
+const NONE_OFF = '401f001cfd9cc6741626d6555dd78bf45e52fcec057a54d1bd716133b9577ffc';
+const NONE_ASSEMBLED_OFF = '401f001cfd9cc6741626d6555dd78bf45e52fcec057a54d1bd716133b9577ffc';   // no notes, assembled or not: the same page

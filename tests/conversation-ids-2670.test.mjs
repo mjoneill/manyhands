@@ -56,9 +56,10 @@ test('I3 a chat message shows no id: nothing the seat holds can use one', () => 
 });
 
 test('I4 with the conversation off the page is unchanged, byte for byte', () => {
+  // #2655 added the recall sentence; the conversation-off page is otherwise unchanged.
   const hash = (wake) => createHash('sha256').update(JSON.stringify(buildMessages({ agent: AGENT, wake, changes: CHANGES }))).digest('hex');
-  assert.equal(hash(CHANNEL), 'ce4a24de2289edb0d2bc5a6321e85d97255f13b98046a82a2dfe11ee21a311de');
-  assert.equal(hash(MENTION), 'a3d89e1b4a3b478157ea715f0015bba774f7511c5ab0e60dabd4eec5504f4c38');
+  assert.equal(hash(CHANNEL), 'ab5da83d82c517b03194ee5baf029cb21efc1916df4a0fd3ab8b1b64a0069414');
+  assert.equal(hash(MENTION), '0a77d227f6c55b7d2037ca28f716866fbd1ad99770ccb29dfd3071dee594d6b7');
 });
 
 test('I5 every post id on the old page is on the new page, from the same inputs', () => {

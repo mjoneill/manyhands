@@ -31,6 +31,7 @@
  *     on the roster until P4 exists (restart-to-invite is the constraint this
  *     slice proves the loop under).
  */
+import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError } from './plan-hold.mjs';   // #2688
 import fs from 'node:fs';
@@ -761,6 +762,10 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
           + ', retag or retitle one, or append to it, including to say a lesson no longer holds.'
         : '')
     : 'You are invited for this question only and will not persist: nothing you say now will be handed back to you later unless someone writes it to the board.');
+  const recallContext = agent.residency === 'resident'
+    ? ', and that includes your notes' + (agent.deskCard ? ' and your desk' : '')
+    : '';
+  lines.push(`What you know is what you can see here${recallContext}. If something isn't here, don't assume you remember it. Look it up if you can, and it's always fine to say you don't know.`);
   if (agent.systemPrompt) lines.push(agent.systemPrompt);
   // #1376 — the ROLE the seat holds on the board, assembled at wake time by
   // the runner from the live declaration (core/role-section.mjs). State, not
@@ -874,12 +879,20 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
     // #1240 framing is kept word for word: assembled or not, these are her own
     // unverified sentences.
     if (memories && memories.assembled) {
+      const notesLookup = guestNotesLookup(memories, granted.includes('graph_query'), agent.aliases);
+      const omittedHeading = `---\n${memories.omitted?.length} memor${memories.omitted?.length === 1 ? 'y' : 'ies'} not included (budget ${memories.budgetBytes} bytes). Fetch by id:\n`;
+      const footerAt = notesLookup ? memories.text.lastIndexOf(omittedHeading) : -1;
+      const notesText = footerAt < 0 ? memories.text
+        : memories.text.slice(0, footerAt) + omittedHeading.replace(' Fetch by id:', '') + memories.text.slice(footerAt + omittedHeading.length);
       ctx.push(memories.included.length
         ? (chat ? NOTES_HEADING : 'What YOU SAID on earlier wakes') + ', most important first (your priorities), inside your memory budget. ⚠️ These are your own past sentences, NOT facts about the board and NOT verified by anyone. '
           + 'You may have been guessing when you wrote them. If one names a card, a person or a date and it matters to your answer, CHECK IT before repeating it; '
           + 'if you cannot check it, say where it came from rather than stating it:\n'
-          + memories.text
-        : (chat ? NO_NOTES : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.'));
+          + notesText
+        : (memories.omitted?.length
+          ? 'No saved notes fit within the memory budget.'
+          : (chat ? NO_NOTES : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.')));
+      if (notesLookup) ctx.push(notesLookup);
     } else ctx.push(memories.length
       ? (chat ? NOTES_HEADING : 'What YOU SAID on earlier wakes') + ' (newest last). ⚠️ These are your own past sentences, NOT facts about the board and NOT verified by anyone. '
         + 'You may have been guessing when you wrote them. If one names a card, a person or a date and it matters to your answer, CHECK IT before repeating it; '

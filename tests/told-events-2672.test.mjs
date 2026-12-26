@@ -194,4 +194,5 @@ test('T7b the same with model calls in the graph', { skip: HAVE_PY ? false : 'UN
 });
 
 // Taken from today's code (6fcd480e) before this change: the conversation-off page with these changes.
-const OFF_HASH = '6c08193ebd4a6fac13b90cc94d195fbc6fc59eedfa6c055786b1f6c5be5db0aa';
+// #2655 added the recall sentence; the conversation-off page is otherwise unchanged.
+const OFF_HASH = '6a48003da464eca698297cc467d23a84a02cc9f5cb5aaa2392f048756733988f';
