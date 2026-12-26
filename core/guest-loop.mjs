@@ -558,13 +558,16 @@ function failingRecallLine(posts) {
   return line ? `\n\n(The board: ${line.slice(0, 300)}.)` : '';
 }
 
-function wakeIntro(wake, seatKey = null) {
+// #2670 — in a conversation the waking messages are not in "what changed" (newsRows), so their ids are given here, in the
+// same shape as an earlier turn's line (postLine). With the conversation off they are in that list, and nothing changes.
+const idMark = (m, ids) => (ids && typeof m?.id === 'string' && m.id ? ` (post ${m.id})` : '');
+function wakeIntro(wake, seatKey = null, { ids = false } = {}) {
   switch (wake?.kind) {
     case 'channel': {
       const posts = Array.isArray(wake.posts) ? wake.posts : [];
       const note = (m) => { const n = formatAttachmentNote(m.attachments, { postId: m.id ?? null }); return n ? `\n${n}` : ''; };
       return `${posts.length} post${posts.length === 1 ? '' : 's'} on the commons ${posts.length === 1 ? 'was' : 'were'} delivered to you since your last turn (oldest first). This is ONE turn for all of them: answer what calls for you. If nothing does, your whole reply is exactly NO_REPLY and nothing else — a NO_REPLY at the end of a post is a post.\n`
-        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${talkMark(m, seatKey)}: ${m.body}${note(m)}`).join('\n')
+        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${idMark(m, ids)}${talkMark(m, seatKey)}: ${m.body}${note(m)}`).join('\n')
         + (posts.some((m) => talkMark(m, seatKey)) ? `\n\n${TALK_CONTRACT}` : '')
         + failingRecallLine(posts);
     }
@@ -583,7 +586,7 @@ function wakeIntro(wake, seatKey = null) {
     case 'schedule': return `Your scheduled wake (${wake.createdAt || 'now'}). Nobody asked you anything; look at your memory and what changed, and say what, if anything, you want to do or note.`;
     default: {
       const n = formatAttachmentNote(wake.attachments, { postId: wake.id ?? null });
-      return `A message on the commons mentioned you:\n[${wake.createdAt || 'unknown time'}] ${wake.author}${talkMark(wake, seatKey)}: ${wake.body}${n ? `\n${n}` : ''}`
+      return `A message on the commons mentioned you:\n[${wake.createdAt || 'unknown time'}] ${wake.author}${idMark(wake, ids)}${talkMark(wake, seatKey)}: ${wake.body}${n ? `\n${n}` : ''}`
         + (talkMark(wake, seatKey) ? `\n\n${TALK_CONTRACT}` : '');
     }
   }
@@ -868,7 +871,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
       + '\nTo publish it, answer this wake AGAIN WITHOUT the standalone `NO_REPLY` line — post the rest of that text as your reply (the text above is the recoverable body). '
       + 'If nothing about it has changed, you can quote the body verbatim and omit the sentinel line; the loop will not auto-replay it, you must answer again.');
   }
-  const intro = wakeIntro(wake, agent?.seatKey ?? null);
+  const intro = wakeIntro(wake, agent?.seatKey ?? null, { ids: Boolean(chat) });   // #2670
   ctx.push(intro);
   const introAt = ctx.length;
   // #2029 — reactions given since this seat's last settled wake ride along; a reaction never wakes a guest on its own.

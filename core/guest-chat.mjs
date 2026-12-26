@@ -51,8 +51,9 @@ function postLine(p) {
 // #2660 review — a line from the seat's PRIVATE chat, never shaped like a room post, so the seat cannot later take it for one
 function chatLine(p) {
   if (!p) return '(this message could not be read)';
-  if (p.redacted === true) return `[${p.createdAt || 'unknown time'}] in your private chat (message ${p.id}): This message was taken out.`;
-  return `[${p.createdAt || 'unknown time'}] ${p.author || '?'}, in your private chat (message ${p.id}): ${p.body ?? ''}`;
+  // #2670 — no id: nothing the seat holds takes one (a reaction needs a room post; a chat message is not one)
+  if (p.redacted === true) return `[${p.createdAt || 'unknown time'}] in your private chat: This message was taken out.`;
+  return `[${p.createdAt || 'unknown time'}] ${p.author || '?'}, in your private chat: ${p.body ?? ''}`;
 }
 const CHAT_PRIVATE_NOTE = "(The board: this was in your private chat. The room hasn't seen it or your reply.)";
 
@@ -212,7 +213,9 @@ export function wakeUnit(row, posts) {
     const content = `${lines}\n\n${settledLine(settled.outcome, { tries: settled.tries ?? null })}`;
     return { key: { id: row.id ?? null, at: row.at ?? null }, messages: [{ role: 'user', content }], tokens: estimateTokens(content) };
   }
-  const messages = [{ role: 'user', content: lines }];
+  // #2670 — the seat's own post's id, in the board's voice and the user role: never inside the seat's own words
+  const own = !isChat && typeof row.producedPost === 'string' && row.producedPost ? `\n\n(The board: your reply to this was posted as post ${row.producedPost}.)` : '';
+  const messages = [{ role: 'user', content: lines + own }];
   const hops = Array.isArray(row.toolHops) ? row.toolHops : [];
   if (hops.length) {
     const short = String(row.id ?? '').split('/').pop().slice(0, 8) || 'call';

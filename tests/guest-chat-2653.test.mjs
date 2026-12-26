@@ -41,7 +41,8 @@ test('C1 OWN TURNS: an earlier wake is its question as user and the seat\'s own 
   const w = chatWindow({ rows: [row(2), row(1)], posts: postsFor(2), budgetTokens: 10_000 });
   assert.deepEqual(w.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant'], 'oldest first, alternating');
   assert.equal(w.messages[1].content, 'reply 1', 'the reply exactly as it was posted');
-  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1', 'the question with its time, author and id');
+  // #2670 — the seat's own post's id rides in the board's line, after the question, never in the reply
+  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n\n(The board: your reply to this was posted as post r1.)', 'the question with its time, author and id');
   // #2661 — a wake that failed and was settled is no longer dropped (the seat lost sight of the message). It is shown, but
   // never as an unanswered question: the board's line closes it, so it is not handed back to be answered again.
   const failed = chatWindow({ rows: [row(1), row(2, { ok: false })], posts: postsFor(2), budgetTokens: 10_000 });
@@ -76,7 +77,7 @@ test('C3 ONLY GROWS AT THE END: the next page starts with this page, byte for by
   const histA = a.filter((x) => x.role !== 'system').slice(0, 4);
   assert.equal(JSON.stringify(b[0]), JSON.stringify(a[0]), 'the system message is unchanged');
   assert.equal(JSON.stringify(b.slice(1, 5)), JSON.stringify(histA), 'the earlier turns are unchanged, in place');
-  assert.equal(b[5].content, '[2026-12-25T10:03:00.000Z] ada (post p3): @pip question 3', 'the new turn is appended after them');
+  assert.equal(b[5].content, '[2026-12-25T10:03:00.000Z] ada (post p3): @pip question 3\n\n(The board: your reply to this was posted as post r3.)', 'the new turn is appended after them');
   assert.ok(prefix.length >= 5);
   const again = buildMessages({ agent: AGENT, wake: WAKE, chat: chatWindow({ rows: [row(2), row(1)], posts, budgetTokens: 10_000 }) });
   assert.equal(JSON.stringify(again), JSON.stringify(a), 'the same record renders to the same bytes');
@@ -122,7 +123,7 @@ test('C4b ONE LONG WAKE does not empty the conversation, and a wake bigger than 
 test('C1b A CHANNEL WAKE is all the posts it answered, oldest first, in one turn', () => {
   const r = { ...row(1), wake: { kind: 'channel', messageId: 'channel:p2', messageIds: ['p1', 'p2'] } };
   const w = chatWindow({ rows: [r], posts: postsFor(2), budgetTokens: 10_000 });
-  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n[2026-12-25T10:02:00.000Z] ada (post p2): @pip question 2');
+  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n[2026-12-25T10:02:00.000Z] ada (post p2): @pip question 2\n\n(The board: your reply to this was posted as post r1.)');
 });
 
 test('C5 A LOOKUP AND ITS RESULT LINE ARE ONE UNIT, and no result text is invented', () => {
