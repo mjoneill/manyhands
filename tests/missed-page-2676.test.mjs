@@ -136,12 +136,12 @@ test('P6 the page leaves off what the guest already had: an ask shown on an earl
 import { guestOnce } from '../core/guest-loop.mjs';
 import fsT from 'node:fs'; import osT from 'node:os'; import pathT from 'node:path';
 const MODEL = { model: 'm', protocol: 'openai-completions', baseUrl: 'http://provider.test' };
-async function turn({ agent, changes, asks }) {
+async function turn({ agent, changes, asks, chat = undefined, wake = WAKE }) {
   let prompt = ''; const rows = []; let asked = 0;
   const ldir = fsT.mkdtempSync(pathT.join(osT.tmpdir(), 'mp2676-'));
   try {
     await guestOnce({
-      agent: { ...agent, systemPrompt: 'answer', model: MODEL }, wake: WAKE, changes: () => changes,
+      agent: { ...agent, systemPrompt: 'answer', model: MODEL }, wake, changes: () => changes, ...(chat ? { chat } : {}),
       ...(asks === undefined ? {} : { asks: async (seat) => { asked += 1; assert.equal(seat, 'pip'); if (asks instanceof Error) throw asks; return asks; } }),
       callModel: async (_m, messages) => { prompt = messages.map((x) => x.content).join('\n'); return { text: 'ok', stopReason: 'stop', usage: null }; },
       post: async () => ({ id: 'x' }), ledgerSink: async (row) => { rows.push(row); return { id: 'row' }; }, ledgerFile: pathT.join(ldir, 'l.jsonl'),
@@ -207,4 +207,39 @@ test('G4 an artifact-only guest is never shown the asks, so they are never read 
   assert.equal(asked, 0);
   assert.doesNotMatch(prompt, /Asked of you/);
   assert.ok(!('asksListed' in row.wake), 'nothing it did not see is recorded as listed');
+});
+
+// the floors: on a tight page the 5 rows and 3 asks may run over the news quarter; then the earlier turns make room
+test('G5 a tight page after a gap: at least 5 rows of what changed and 3 asks, and the whole page inside its budget (the earlier turns make room)', async () => {
+  const budget = 3000;
+  const long = 'x'.repeat(400);
+  const many = Array.from({ length: 30 }, (_, k) => ({ kind: 'conversation', op: 'post', id: `c${k}`, title: `room post ${k} ${long.slice(0, 100)}`, by: 'bo', at: `2026-12-26T14:${String(k).padStart(2, '0')}:00.000Z` }));
+  const asks = { window: { since: '2026-12-19T16:00:00.000Z' }, named: { count: 0 },
+    items: Array.from({ length: 12 }, (_, k) => ({ id: `q${k}`, at: `2026-12-26T1${k % 10}:00:00.000Z`, author: 'ada', why: 'mentions you', tier: 'addressed', about: `ask ${k} ${long.slice(0, 150)}`, status: 'waiting' })) };
+  // many short earlier turns: the conversation fills its budget closely, so a reserve that undercounts the news shows as an overrun
+  const hist = Array.from({ length: 59 }, (_, k) => k + 1);
+  const chat = async () => ({
+    rows: hist.slice().reverse().map((n) => ({ id: `https://scrumboard.local/model-call/call-${n}`, agent: 'pip', ok: true, at: `2026-12-25T10:${String(n).padStart(2, '0')}:00.000Z`, wake: { kind: 'mention', messageId: `p${n}` }, producedPost: `r${n}`, postedText: `reply ${n} ${long.slice(0, 60)}`, toolHops: [] })),
+    posts: Object.fromEntries(hist.map((n) => [`p${n}`, { id: `p${n}`, author: 'ada', body: `@pip question ${n} ${long.slice(0, 60)}`, createdAt: `2026-12-25T10:${String(n).padStart(2, '0')}:00.000Z` }])),
+  });
+  // the message that woke it is long: what is always on the page takes most of the news quarter, so the floors bind
+  const wake = { ...WAKE, body: `@pip are you back? ${'here is the whole context of what I need from you. '.repeat(80)}` };
+  const { prompt, row } = await turn({ agent: { ...WITH, chatBudgetTokens: budget }, changes: cut(many, { posts: 300, cards: 60 }), asks, chat, wake });
+  const from = prompt.indexOf('What changed on the board while you were away');
+  assert.ok(from >= 0, 'what changed is on the page');
+  const rowsShown = prompt.slice(from).split('\n').filter((l) => /^- \S+ conversation post c\d+/.test(l)).length;
+  assert.ok(rowsShown >= 5, `at least 5 rows (${rowsShown})`);
+  assert.ok(row.wake.asksListed.length >= 3, `at least 3 asks (${row.wake.asksListed.length})`);
+  assert.ok(row.chat.pageTokens <= budget, `inside the budget, tools included (${row.chat.pageTokens} of ${budget})`);
+  assert.ok(row.chat.dropped >= 1, `the earlier turns made room (${row.chat.dropped} dropped)`);
+});
+
+test('P9 a list trimmed to nothing still names the lookup, with the call, for a seat that holds it (and not for one that does not)', () => {
+  const none = keepTotals(ROWS.slice(), [], { totals: { posts: 120, cards: 60 }, truncated: { posts: true, cards: true } });
+  const text = (agent) => buildMessages({ agent, wake: WAKE, changes: none, chat: { messages: [] } }).map((m) => String(m.content)).join('\n');
+  const withIt = text(WITH);
+  const line = (t) => t.split('\n').find((l) => l.startsWith('What changed on the board recently: (Left out of this list')) ?? '';
+  assert.ok(line(withIt), 'the trimmed-to-nothing line is there');
+  assert.match(line(withIt), /call missed_list/, `the call is named on that line though no rows are left: ${line(withIt)}`);
+  assert.doesNotMatch(line(text(AGENT)), /missed_list/, 'a seat without the lookup is not told of it');
 });

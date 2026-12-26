@@ -12,6 +12,9 @@
  *   R3  SEAM, A GUEST THAT READS THE WHOLE ROOM (a batch of 5): after a finished turn, an ask its page listed has its
  *       delivery settled as `listed`, so the next batch never hands it over in full; an ask that did not fit stays open
  *       and is what the next batch shows. A turn that did not finish (the model failed) settles nothing as listed.
+ *   R4  SEAM, THE PAGE'S BUDGET after a gap (the PO's review: the asks once took the whole news quarter and left 0 of
+ *       563 changes): an 8,000 page whose earlier turns fill what is left, more asks than fit and more than 20 changes.
+ *       The page shows asks AND at least 5 rows of what changed, and the whole page, tools included, is inside 8,000.
  *
  * Synthetic seats only (ada is human, pip is a guest agent).
  */
@@ -95,7 +98,7 @@ test('R1 SEAM: the real runner gives a granted missed_list the window from the s
 });
 
 // a model that answers at once, keeping what it was shown
-function plainVendor({ fail = false } = {}) {
+function plainVendor({ fail = false, reply = 'PIP-HERE' } = {}) {
   const prompts = [];
   const srv = http.createServer((req, res) => {
     let raw = ''; req.on('data', (c) => { raw += c; });
@@ -103,7 +106,7 @@ function plainVendor({ fail = false } = {}) {
       const body = JSON.parse(raw); prompts.push(body.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n'));
       if (fail) { res.statusCode = 500; res.end('{"error":"down"}'); return; }
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'PIP-HERE' }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 5 } }));
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: reply }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 5 } }));
     });
   });
   return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ prompts, baseUrl: `http://127.0.0.1:${srv.address().port}`, stop: () => new Promise((r) => srv.close(r)) })));
@@ -213,5 +216,43 @@ test('R3b a turn that did not finish settles nothing as listed', { timeout: 1200
     assert.ok((listedOn(v.prompts.at(-1)) ?? []).length > 0, 'the page did list asks');
     const all = (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo')).body.deliveries;
     assert.equal(all.filter((d) => d.events.some((e) => e.reason === 'listed')).length, 0, 'none settled as listed');
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(rosterFile, { force: true }); }
+});
+
+test('R4 SEAM, the page\'s budget after a gap: asks AND at least 5 rows of what changed, and the whole page inside 8,000', { timeout: 180000 }, async () => {
+  const rosterFile = path.join(os.tmpdir(), `mlr4-2676-roster-${process.pid}.json`);
+  fs.writeFileSync(rosterFile, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0', kind: 'human' }, bo: { name: 'Bo', glyph: 'b', color: '#7c7cc4' }, pip: { name: 'Pip', glyph: 'p', color: '#c4a07c' } } }));
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_ROSTER_FILE: rosterFile } });
+  // a long reply each turn, so the earlier turns fill what the page leaves them
+  const v = await plainVendor({ reply: `PIP-HERE ${'a considered answer with its reasons and what to check next. '.repeat(70)}` });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ml-runner4-2676-'));
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model, residency: 'resident', by: 'ada' })).status, 201);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { toolGrants: ['missed_list'], chatBudgetTokens: 8000, by: 'ada' })).status, 200);
+    const stateFile = path.join(dir, 'pip.state.json');
+    const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: stateFile };
+    for (let k = 0; k < 8; k++) {
+      await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `@pip warm-up ${k}: what do you think of the plan?` });
+      const w = await runOnce(env, 'pip');
+      assert.equal(w.code, 0, w.err + w.out);
+    }
+    const pad = 'a question long enough to take a real line on the page, with its context, the card it is about and what is needed';
+    for (let i = 0; i < 60; i++) assert.equal((await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `@pip gap-${i}: ${pad}` })).status, 201);
+    for (let i = 0; i < 25; i++) assert.equal((await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'bo', body: `room chatter ${i}: what the room was doing meanwhile` })).status, 201);
+    const r = await runOnce(env, 'pip');
+    assert.equal(r.code, 0, r.err + r.out);
+    const prompt = v.prompts.at(-1);
+    const asked = listedOn(prompt) ?? [];
+    assert.ok(asked.length >= 3, `at least 3 asks on the page (${asked.length})`);
+    const from = prompt.indexOf('What changed on the board while you were away');
+    assert.ok(from >= 0, 'what changed is on the page, headed as cut');
+    const changeRows = prompt.slice(from).split('\n').slice(1).filter((l) => /^- \S+ conversation /.test(l));
+    assert.ok(changeRows.length >= 5, `at least 5 rows of what changed (${changeRows.length})`);
+    assert.match(prompt.slice(from), /missed_list/, 'and the line names the call');
+    const row = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=pip&page=1&limit=1')).body.calls[0];
+    assert.ok(row.chat.shown >= 1 && row.chat.dropped >= 1, `the earlier turns fill the rest, so some had to make room (${row.chat.shown} shown, ${row.chat.dropped} dropped)`);
+    assert.ok(row.chat.pageTokens <= 8000, `the whole page, tools included, is inside 8,000 (${row.chat.pageTokens})`);
+    assert.deepEqual(row.wake.asksListed, asked, 'the record names exactly the asks the page showed');
   } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(rosterFile, { force: true }); }
 });

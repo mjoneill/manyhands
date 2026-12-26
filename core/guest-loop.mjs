@@ -714,8 +714,14 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
   // a guest with the conversation off has no page budget set: the quarter is then of the smallest page we run (8,000)
   const allowance = Math.floor((chatSettings(agent).budgetTokens ?? 8000) / 4);
   const ordered = [0, 1, 2, 3].flatMap((g) => candidates.filter((x) => rank(x) === g));
+  // #2676 review — the runner may give the lines their own budget (its share of the news quarter) and a floor (at least
+  // three after a gap); without one, a quarter of the page, as before
+  const linesBudget = Number.isFinite(asks.linesBudget) ? asks.linesBudget : allowance - 120;
+  const minLines = Number.isInteger(asks.minLines) ? asks.minLines : 0;
+  const drafted = ordered.map((x) => ({ x, l: askLine(x) }));
+  const need = drafted.reduce((n, { l }) => n + estimateTokens(l), 0);
   const lines = []; const listed = []; let used = 0;
-  for (const x of ordered) { const l = askLine(x); const n = estimateTokens(l); if (used + n > allowance - 120) break; lines.push(l); listed.push(x.id); used += n; }
+  for (const { x, l } of drafted) { const n = estimateTokens(l); if (lines.length >= minLines && used + n > linesBudget) break; lines.push(l); listed.push(x.id); used += n; }
   const notListed = items.length - lines.length;
   const named = Number(asks.named?.count) || 0;
   const tail = [
@@ -726,7 +732,7 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
     named ? `${named} posts only named you; they are not asks.` : '',
     `For all of them, oldest first, call missed_list with {"kind": "asks"}${since ? `; for asks before ${since}, add "before": "${since}"` : ''}.`,
   ].filter(Boolean).join(' ');
-  return { listed, text: `Asked of you while you were away${since ? ` (since ${since})` : ''}: `
+  return { listed, need, text: `Asked of you while you were away${since ? ` (since ${since})` : ''}: `
     + (items.length ? `${items.length} unanswered.\n${lines.join('\n')}` : 'none.')
     + `\n${tail}` };
 }
@@ -959,7 +965,9 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   // that only named the seat are counted and never called asks. It says what dates it covered, and the call for more.
   { const b = policy !== 'artifact-only' ? asksBlock(asks, { wake, agent }) : null; if (b) ctx.push(b.text); }
   // #2653 audit — a list trimmed to nothing still says how much it left out
-  if (chat && policy !== 'artifact-only' && !changes.length && changesCutLine(changes, [])) ctx.push(`What changed on the board recently: ${changesCutLine(changes, [])}`);
+  // #2676 review — the call that looks back, one sentence for both places a cut list is named
+  const lookBack = (oldestPost) => `To look back, call missed_list: ${oldestPost ? `{"before": "${oldestPost}"} for the posts before these, ` : ''}{"kind": "decisions"} or {"kind": "cards"} for the card side, {"kind": "asks"} for what was asked of you.`;
+  if (chat && policy !== 'artifact-only' && !changes.length && changesCutLine(changes, [])) ctx.push(`What changed on the board recently: ${changesCutLine(changes, [])}${granted.includes('missed_list') ? ` ${lookBack(null)}` : ''}`);
   if (policy !== 'artifact-only' && changes.length) {
     const line = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`;
     const shownRows = changes.slice(-20);
@@ -971,7 +979,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
       const part = (c) => (c?.kind === 'conversation' ? (c.by === 'board' ? 1 : 0) : c?.kind === 'decision' ? 0 : 2);
       const ordered = [0, 1, 2].flatMap((g) => shownRows.filter((c) => part(c) === g));
       const oldestPost = shownRows.filter((c) => c?.kind === 'conversation' && c.at).map((c) => c.at).sort()[0] ?? null;
-      const call = `To look back, call missed_list: ${oldestPost ? `{"before": "${oldestPost}"} for the posts before these, ` : ''}{"kind": "decisions"} or {"kind": "cards"} for the card side, {"kind": "asks"} for what was asked of you.`;
+      const call = lookBack(oldestPost);
       ctx.push('What changed on the board while you were away (cut: what people and seats said and decided first, then the board\'s own notices, then card moves; each part newest last):\n'
         + ordered.map(line).join('\n') + `\n${cutLine}\n${call}`);
     } else {
@@ -1318,14 +1326,32 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     const allowance = Math.floor(chatSet.budgetTokens / 4);
     const newsOf = (page) => page.slice(1).reduce((n, m) => n + estimateTokens(m.content), 0);
     const news = newsRows(rows, wake, agent.seatKey);   // filtered BEFORE the trim, so what it takes out is never counted as left out
+    const build = (shown) => buildMessages({ ...pageArgs, changes: shown, chat: { messages: [] } });
     let shownRows = Array.isArray(news) ? keepTotals(news, news.slice(-20)) : news;
-    let bare = buildMessages({ ...pageArgs, changes: shownRows, chat: { messages: [] } });
-    while (Array.isArray(shownRows) && shownRows.length && newsOf(bare) > allowance) {
+    // #2676 review — AFTER A GAP THE QUARTER IS SHARED. The asks once took all of it and left 0 of 563 rows of what
+    // changed. What is always there (the message, notes, reactions, goals, the two blocks' own lines) comes first; what is
+    // left is split in half between the ask lines and the change rows, and one that needs less gives the other the rest.
+    // Floors: at least 5 rows of what changed and 3 asks; if those run over the quarter, the earlier turns make room (the
+    // reserve below is what the news really takes), so the whole page stays inside its budget.
+    const gap = Boolean(pageArgs.asks) && !pageArgs.asks.unreadable && Array.isArray(news);
+    if (gap) {
+      const noLines = { ...pageArgs.asks, linesBudget: 0, minLines: 0 };
+      const fixed = newsOf(buildMessages({ ...pageArgs, changes: keepTotals(news, []), asks: noLines, chat: { messages: [] } }));
+      const room = Math.max(0, allowance - fixed);
+      const asksNeed = asksBlock(pageArgs.asks, { wake, agent })?.need ?? 0;
+      const changesNeed = Math.max(0, newsOf(buildMessages({ ...pageArgs, changes: shownRows, asks: noLines, chat: { messages: [] } })) - fixed);
+      const half = Math.floor(room / 2);
+      const asksShare = asksNeed <= half ? asksNeed : Math.min(asksNeed, Math.max(half, room - changesNeed));
+      pageArgs.asks = { ...pageArgs.asks, linesBudget: asksShare, minLines: 3 };
+    }
+    let bare = build(shownRows);
+    const floorRows = gap ? Math.min(5, news.length) : 0;
+    while (Array.isArray(shownRows) && shownRows.length > floorRows && newsOf(bare) > allowance) {
       shownRows = keepTotals(news, shownRows.slice(1));
-      bare = buildMessages({ ...pageArgs, changes: shownRows, chat: { messages: [] } });
+      bare = build(shownRows);
     }
     pageArgs.changes = shownRows;
-    const reserve = estimateTokens(bare[0].content) + estimateTokens(toolsFor(agent)) + allowance;
+    const reserve = estimateTokens(bare[0].content) + estimateTokens(toolsFor(agent)) + Math.max(allowance, newsOf(bare));
     try {
       const rec = (await chat(agent.seatKey)) || {};
       const holding = [...(Array.isArray(wake.messageIds) ? wake.messageIds : []), wake.id].filter((x) => typeof x === 'string' && x);   // #2661 review
@@ -1346,7 +1372,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       // #1346 — a channel digest answers MANY messages; the ledger names them all.
       ...(Array.isArray(wake.messageIds) ? { messageIds: wake.messageIds } : {}),
       // #2676 — the asks this page gave a line: a later page leaves them off, once this turn has finished (ok)
-      ...(() => { const b = asksRead && !asksRead.unreadable ? asksBlock(asksRead, { wake, agent }) : null; return b && b.listed.length ? { asksListed: b.listed } : {}; })() },
+      // the same asks, with the same share of the page, that buildMessages showed: the record never names one not shown
+      ...(() => { const b = pageArgs.asks && !pageArgs.asks.unreadable ? asksBlock(pageArgs.asks, { wake, agent }) : null; return b && b.listed.length ? { asksListed: b.listed } : {}; })() },
     memory: {
       handed: mem && mem.assembled ? mem.included.length : mem.length, state: memState,
       // #1473 — what she was handed, so "what did she wake with" is answerable after the fact.
