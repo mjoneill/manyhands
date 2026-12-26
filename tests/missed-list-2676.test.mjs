@@ -266,6 +266,7 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
     h1: [{ to: 'pip', conversation: 'h1', state: 'failed', events: [{ state: 'claimed' }, { state: 'failed' }, { state: 'claimed' }, { state: 'failed' }, { state: 'claimed' }, { state: 'failed' }] }],
     m1: [{ to: 'pip', conversation: 'm1', state: 'offered', events: [{ state: 'offered' }] }],
     t1: [],
+    s1: [{ to: 'pip', conversation: 's1', state: 'declined', events: [{ state: 'offered' }, { state: 'declined', reason: 'summarized' }] }],
   };
   const s = spy((p) => {
     const u = new URL(p, 'http://x');
@@ -312,6 +313,7 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
   assert.equal(by.h1.why, 'from a person'); assert.equal(by.m1.why, 'mentions you'); assert.equal(by.s1.why, 'spoke to you by name'); assert.equal(by.t1.why, 'in a talk with you'); assert.equal(by['#41'].why, 'open blocker');
   assert.equal(by.h1.status, 'never reached you', 'failed with no tries left: the delivery code\'s own test');
   assert.equal(by.m1.status, 'waiting'); assert.equal(by.t1.status, 'not sent to you as a delivery');
+  assert.equal(by.s1.status, 'counted on an earlier turn, not shown', 'settled as summarized: a turn only counted it');
   assert.equal(by.m1.about, 'what did the run say?', 'a leading name and greeting are skipped');
   assert.equal(by.m1.afterIt, 'the card\'s thread moved on: ada, 2026-12-24T12:00:00.000Z', 'on a card: the first later post by someone other than the seat and the asker');
   assert.equal(by.m1.status, 'waiting', 'and it stays an open ask: the thread moving on is information, not an answer');

@@ -916,22 +916,37 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   // that only named the seat are counted and never called asks. It says what dates it covered, and the call for more.
   if (asks && typeof asks === 'object' && Array.isArray(asks.items) && policy !== 'artifact-only') {
     const inFull = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
-    const items = asks.items.filter((x) => x && !inFull.has(x.id));
-    const addressed = items.filter((x) => x.tier !== 'spoken');
+    // #2676 review — what the guest already had is left to the lookup: an ask shown on an earlier turn (only COUNTED
+    // there is not shown, so it stays), and a post never sent to it as a delivery from before its last finished turn
+    // (nothing settles those, so they would come back on every gap for a week)
+    const lastTurn = typeof asks.lastTurnAt === 'string' ? asks.lastTurnAt : null;
+    const all = asks.items.filter((x) => x && !inFull.has(x.id));
+    const wasShown = all.filter((x) => x.status === 'shown on an earlier turn');
+    const beforeTurn = all.filter((x) => lastTurn && x.status === 'not sent to you as a delivery' && String(x.at ?? '') < lastTurn);
+    const items = all.filter((x) => !wasShown.includes(x) && !beforeTurn.includes(x));
+    const rank = (x) => (x.why === 'open blocker' ? 0 : x.why === 'mentions you' ? 1 : x.tier === 'spoken' ? 3 : 2);
     const spoken = items.filter((x) => x.tier === 'spoken');
-    const spokenShown = spoken.slice(-10);
+    const spokenShown = new Set(spoken.slice(-10));
+    const candidates = items.filter((x) => x.tier !== 'spoken' || spokenShown.has(x));
     const since = asks.window?.since ?? null;
     const askLine = (x) => `- ${x.at || ''} ${x.author ? `${x.author} ` : ''}${x.id}: ${x.about || ''} (${[x.why, x.status, x.afterIt, x.open].filter(Boolean).join('; ')})`;
+    // a quarter of the page at most: blockers and mentions first, then the rest, each part in time order
+    const allowance = Math.floor(chatSettings(agent).budgetTokens / 4);
+    const ordered = [0, 1, 2, 3].flatMap((g) => candidates.filter((x) => rank(x) === g));
+    const lines = []; let used = 0;
+    for (const x of ordered) { const l = askLine(x); const n = estimateTokens(l); if (used + n > allowance - 120) break; lines.push(l); used += n; }
+    const notListed = items.length - lines.length;
     const named = Number(asks.named?.count) || 0;
     const tail = [
-      spoken.length > spokenShown.length ? `${spoken.length - spokenShown.length} more spoke to you by name (older than these).` : '',
-      asks.more ? 'More asks than fit here.' : '',
+      notListed > 0 ? `${notListed} more ${notListed === 1 ? 'is' : 'are'} not listed here${spoken.length > spokenShown.size ? ` (${spoken.length - spokenShown.size} of them spoke to you by name, older than these)` : ''}.` : '',
+      wasShown.length ? `${wasShown.length} shown to you on an earlier turn ${wasShown.length === 1 ? 'is' : 'are'} left off.` : '',
+      beforeTurn.length ? `${beforeTurn.length} from before your last turn ${beforeTurn.length === 1 ? 'is' : 'are'} left off.` : '',
+      asks.more ? 'There are more asks than were read for this page.' : '',
       named ? `${named} posts only named you; they are not asks.` : '',
       `For all of them, oldest first, call missed_list with {"kind": "asks"}${since ? `; for asks before ${since}, add "before": "${since}"` : ''}.`,
     ].filter(Boolean).join(' ');
-    const shown = [...addressed, ...spokenShown];
     ctx.push(`Asked of you while you were away${since ? ` (since ${since})` : ''}: `
-      + (shown.length ? `${addressed.length + spoken.length} unanswered.\n${shown.map(askLine).join('\n')}` : 'none.')
+      + (items.length ? `${items.length} unanswered.\n${lines.join('\n')}` : 'none.')
       + `\n${tail}`);
   }
   // #2653 audit — a list trimmed to nothing still says how much it left out

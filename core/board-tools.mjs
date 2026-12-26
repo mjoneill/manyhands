@@ -484,7 +484,10 @@ export async function readMissedAsks({ get, post, by, missed }, { after: afterAr
       const mine = (Array.isArray(d?.deliveries) ? d.deliveries : []).filter((x) => x?.to === by && x?.conversation === r.id);
       if (mine.some((x) => x.state === 'published')) continue;   // answered by this seat: not an ask left open
       const status = !mine.length ? 'not sent to you as a delivery' : mine.some(isOpenDelivery) ? 'waiting'
-        : mine.some((x) => x.state === 'failed') ? 'never reached you' : 'shown or counted on an earlier turn';
+        : mine.some((x) => x.state === 'failed') ? 'never reached you'
+        // #2676 review — settled as "summarized" means the turn only COUNTED it; anything else settled means it was shown
+        : mine.every((x) => (Array.isArray(x.events) ? x.events : []).some((e) => e?.reason === 'summarized') || x.reason === 'summarized')
+          ? 'counted on an earlier turn, not shown' : 'shown on an earlier turn';
       const text = r.redacted === true ? '(taken out)' : String(r.body ?? '').replace(/\s+/g, ' ').trim().replace(greeting, '');
       // whether it was answered, the board cannot see (it records no replies). What it can see: on a card, who posted on
       // that card after the ask (not the seat, not the asker). Information for the guest to judge, never a change of state.

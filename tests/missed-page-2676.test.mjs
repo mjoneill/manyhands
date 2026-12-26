@@ -85,11 +85,49 @@ test('P4 the asks: every addressed one listed, the newest ten spoken-to (none al
   for (const id of listed) assert.match(block, new RegExp(`\\b${id}\\b`), `${id}: one of the newest ten`);
   assert.doesNotMatch(block, /\bs0\b/, 'the oldest spoken-to is counted, not listed');
   assert.doesNotMatch(block, new RegExp(WAKE.id), 'never a line for a post this page shows in full');
-  assert.match(block, /1 more spoke to you by name/);
+  assert.match(block, /1 more is not listed here \(1 of them spoke to you by name/);
   assert.match(block, /30 posts only named you.*not asks/i);
   assert.match(block, /since 2026-12-19T16:00:00\.000Z/); assert.match(block, /missed_list.*"kind": "asks"/);
   const none = buildMessages({ agent: WITH, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] } });
   assert.ok(!none.some((m) => /Asked of you while you were away/.test(String(m.content))), 'no asks handed, no block');
   const empty = buildMessages({ agent: WITH, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] }, asks: { window: { since: '2026-12-19T16:00:00.000Z' }, items: [], named: { count: 0 } } });
   assert.match(empty.find((m) => /Asked of you/.test(String(m.content))).content, /none/i, 'an empty list says it covered the dates and found none');
+});
+
+// #2676 review (live: one guest's week came to 219 lines, about 14,000 tokens on an 8,000-token page)
+test('P5 the asks block fits a quarter of the page: blockers and mentions first, the rest counted with the call', () => {
+  const small = { ...WITH, chatBudgetTokens: 2000 };   // a quarter is 500 tokens
+  const long = 'x'.repeat(150);
+  const items = [
+    ...Array.from({ length: 40 }, (_, k) => ({ id: `h${k}`, at: `2026-12-25T${String(k % 24).padStart(2, '0')}:00:00.000Z`, author: 'ada', why: 'from a person', tier: 'addressed', about: long, status: 'waiting' })),
+    { id: 'm1', at: '2026-12-25T23:00:00.000Z', author: 'bo', why: 'mentions you', tier: 'addressed', about: long, status: 'waiting' },
+    { id: '#41', at: '2026-12-25T23:30:00.000Z', author: null, why: 'open blocker', tier: 'addressed', about: long, status: 'open', open: 'card_get with shortId 41' },
+  ];
+  const msgs = buildMessages({ agent: small, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] }, asks: { window: { since: '2026-12-19T16:00:00.000Z' }, items, named: { count: 0 } } });
+  const whole = String(msgs.find((m) => /Asked of you while you were away/.test(String(m.content)))?.content ?? '');
+  const block = whole.slice(whole.indexOf('Asked of you while you were away'), whole.indexOf('What changed on the board while you were away'));
+  assert.ok(Math.ceil(block.length / 4) <= 500 + 80, `the block stays near a quarter of the page (${block.length} chars)`);
+  assert.match(block, /#41/, 'the blocker is on the page'); assert.match(block, /\bm1\b/, 'the mention is on the page');
+  assert.ok(block.indexOf('#41') < block.indexOf('h0') || !/\bh0\b/.test(block), 'blockers and mentions before the rest');
+  assert.match(block, /42 unanswered/, 'the count is all of them');
+  assert.match(block, /\d+ more (are|is) not listed here.*missed_list/, 'what did not fit is counted, with the call');
+});
+
+test('P6 the page leaves off what the guest already had: an ask shown on an earlier turn, and a room post never sent as a delivery from before its last finished turn', () => {
+  const t = (h) => `2026-12-26T${String(h).padStart(2, '0')}:00:00.000Z`;
+  const items = [
+    { id: 'shown1', at: t(1), author: 'ada', why: 'from a person', tier: 'addressed', about: 'seen', status: 'shown on an earlier turn' },
+    { id: 'counted1', at: t(2), author: 'ada', why: 'from a person', tier: 'addressed', about: 'only counted', status: 'counted on an earlier turn, not shown' },
+    { id: 'old1', at: t(3), author: 'ada', why: 'from a person', tier: 'addressed', about: 'before the last turn', status: 'not sent to you as a delivery' },
+    { id: 'new1', at: t(9), author: 'ada', why: 'from a person', tier: 'addressed', about: 'after the last turn', status: 'not sent to you as a delivery' },
+  ];
+  const msgs = buildMessages({ agent: WITH, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] }, asks: { window: { since: t(0) }, lastTurnAt: t(5), items, named: { count: 0 } } });
+  const whole = String(msgs.find((m) => /Asked of you while you were away/.test(String(m.content)))?.content ?? '');
+  const block = whole.slice(whole.indexOf('Asked of you while you were away'), whole.indexOf('What changed on the board while you were away'));
+  assert.doesNotMatch(block, /shown1/, 'shown to the guest before: not an unanswered line');
+  assert.match(block, /counted1/, 'only counted before: the guest never saw it, so it stays');
+  assert.doesNotMatch(block, /old1/, 'never sent as a delivery and older than the last finished turn: left to the lookup');
+  assert.match(block, /new1/);
+  assert.match(block, /2 unanswered/, 'the count is what the page calls unanswered');
+  assert.match(block, /1 shown to you on an earlier turn/); assert.match(block, /1 from before your last turn/);
 });
