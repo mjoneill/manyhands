@@ -13,9 +13,9 @@
  *       author; an unknown kind is refused before anything is read.
  *   M5  OPEN ONE: an id opens that post in full. A post in a private talk is refused and none of it comes back (the seat's
  *       own talk or another seat's alike); an id the board does not know answers `found: false` (a private chat message is not
- *       a room post, so its id is one of these); a room post from before the window opens (the window moves with every read,
- *       so an age limit would refuse tomorrow what the page listed today); an empty or dot id is refused before any request;
- *       the id is encoded into one path segment.
+ *       a room post, so its id is one of these). A post from before the window opens only if the board holds a record of
+ *       sending it to this seat (a delivery, which does not age out as the window moves with every read); one never sent
+ *       to it is refused with nothing of it. An empty or dot id is refused before any request; the id is one path segment.
  *   M6  IT ONLY READS: no write verb is ever called, across every row above.
  *   S1  ON A REAL BOARD: a room post, a post in a talk with another seat and the seat's own post: the list shows only the
  *       first; opening the talk post is refused; opening an id that is nobody's answers `found: false`.
@@ -132,13 +132,14 @@ test('M4 narrowed by kind and by author; an unknown kind is refused before anyth
   assert.deepEqual(writes(s), []);
 });
 
-test('M5 open one by id: in full when it is a room post, however old; refused for a talk, an empty or dot id; unknown is found:false', async () => {
+test('M5 open one by id: in full when it is a room post in the window or one the board sent this seat; refused for a talk, an old post never sent to it, an empty or dot id; unknown is found:false', async () => {
   const room = row('r1', 10, { body: 'the whole thing, every word' });
   const talkOwn = row('t1', 10, { conversation: 'talk-with-pip' });
   const talkOther = row('t2', 10, { conversation: 'talk-with-ada', body: 'between two other seats' });
   const old = { ...row('o1', 0), createdAt: '2026-12-25T00:00:00.000Z' };
   const byId = { r1: room, t1: talkOwn, t2: talkOther, o1: old };
   const s = spy((p) => {
+    if (p.startsWith('/api/deliveries')) return { deliveries: [], count: 0 };
     const id = decodeURIComponent(p.split('/').pop());
     if (byId[id]) return byId[id];
     throw new Error(`GET ${p} → 404`);   // the runner's own get: the status is only in the message
@@ -155,7 +156,16 @@ test('M5 open one by id: in full when it is a room post, however old; refused fo
   const statusErr = await makeExecutor({ get: async () => { throw Object.assign(new Error('nope'), { status: 404 }); }, by: 'pip', missed: WINDOW })('missed_list', { id: 'x' });
   assert.deepEqual(statusErr, { id: 'x', found: false }, 'a 404 carried as a status reads the same');
   await assert.rejects(() => makeExecutor({ get: async () => { throw new Error('GET /api/conversations/x → 503'); }, by: 'pip', missed: WINDOW })('missed_list', { id: 'x' }), /503/, 'an unreadable board is an error, never found:false');
-  assert.deepEqual(await execute('missed_list', { id: 'o1' }), old, 'a room post from before the window opens too: the window decides only what is listed');
+  // before the window: it opens only if the board holds a record of sending it to this seat (a delivery), whatever its age
+  const tooOld = await execute('missed_list', { id: 'o1' });
+  assert.equal(tooOld.found, true); assert.match(tooOld.refused, /before/i); assert.ok(!('body' in tooOld), 'never sent to this seat: nothing of it');
+  const dq = s.calls.filter((c) => String(c[1]).startsWith('/api/deliveries')).at(-1);
+  assert.ok(dq, 'the board was asked whether it sent this post to the seat');
+  const dqu = new URL(dq[1], 'http://x'); assert.equal(dqu.searchParams.get('to'), 'pip'); assert.equal(dqu.searchParams.get('conversation'), 'o1');
+  const sent = spy((p) => (p.startsWith('/api/deliveries') ? { deliveries: [{ id: 'd1', to: 'pip', conversation: 'o1', state: 'failed' }], count: 1 } : old));
+  assert.deepEqual(await makeExecutor({ get: sent.get, by: 'pip', missed: WINDOW })('missed_list', { id: 'o1' }), old, 'sent to this seat once: it opens, however old');
+  const inWindow = s.calls.length; await execute('missed_list', { id: 'r1' });
+  assert.ok(!s.calls.slice(inWindow).some((c) => String(c[1]).startsWith('/api/deliveries')), 'a post inside the window needs no delivery read');
   const n = s.calls.length;
   for (const bad of ['', '   ', '.', '..']) await assert.rejects(() => execute('missed_list', { id: bad }), /id/i);
   assert.equal(s.calls.length, n, 'no request for an id that cannot name a post');
