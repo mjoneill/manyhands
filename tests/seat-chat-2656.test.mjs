@@ -147,7 +147,7 @@ fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: { ada: { name: 'Ada', glyp
 test('S8 THE GRAPH READ PAGES IN THE QUERY: same answers with model calls in the graph, and the query carries ORDER BY + LIMIT', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)', timeout: 240000 }, async () => {
   const q = modelCallsQuery({ agent: 'pip', before: at(3), limit: 2 });
   assert.match(q, /FILTER\(\?at < "2026-12-25T10:03:00\.000Z"\)/);
-  assert.match(q, /ORDER BY DESC\(\?at\) LIMIT 2$/);
+  assert.match(q, /ORDER BY DESC\(\?at\) DESC\(\?c\) LIMIT 2 \}/);   // #2693: the limit is in the inner sort, on ?c ?at
   assert.ok(!/LIMIT/.test(modelCallsQuery({ agent: 'pip' })), 'CONTROL: a read with no limit is unchanged');
   const dsid = 's2656-test';
   const store = tmpStore('s2656-store-');

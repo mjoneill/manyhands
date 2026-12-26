@@ -651,7 +651,8 @@ const ledgerSink = dry ? null : async (row) => {
 // so the runner does not fetch /api/model-calls for the text — it walks the file
 // next to the state file.
 const priorRefusals = async (seat) => {
-  const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&limit=10`);
+  // #2693 — page=1: a limited read without it totals every call the seat ever made (2.4 s for one guest on 12-26)
+  const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=10`);
   return refusalsSince(j?.calls);
 };
 const priorWithheld = async (seat) => {
@@ -728,7 +729,7 @@ const r = await guestOnce({
     const set = chatSettings(agent);
     const cut = state.chatCut && typeof state.chatCut.at === 'string' ? state.chatCut : null;
     const after = [cut?.at, set.freshFrom].filter(Boolean).sort().at(-1) ?? null;
-    const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);
+    const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);   // #2693
     const calls = Array.isArray(j?.calls) ? j.calls : [];
     const posts = {};
     // #2660 — one lookup for a message by id: a chat wake's lines are read from the chat (with the board's state for each,

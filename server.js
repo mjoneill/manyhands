@@ -7249,7 +7249,11 @@ async function handleListModelCallsInner(req, res) {
     const lim = Number.parseInt(q.limit, 10);
     // #2656 — `page=1` asks for ONE PAGE of a seat's rows: the limit goes into the query, so a seat with a long ledger is
     // not read whole (one seat's was 281 MB on 12-25). Its `spent` is then not the seat's spend, so it answers null.
-    const g = await graphModelCalls({ agent: q.agent, since: q.since, before: q.before, ...(paged && Number.isInteger(lim) && lim > 0 ? { limit: lim } : {}) });
+    // #2693 — and a page reads through recent windows first (U3.newestModelCalls), so it does not sort every call the
+    // seat ever made: 1.0 s for 13,545 rows on the live store (12-26), about 0.13 s inside one day.
+    const g = paged && Number.isInteger(lim) && lim > 0
+      ? await U3.newestModelCalls((f) => graphModelCalls(f), { agent: q.agent, since: q.since || null, before: q.before || null, limit: Math.min(lim, 500) })
+      : await graphModelCalls({ agent: q.agent, since: q.since, before: q.before });
     if (g.unavailable) { const d = modelCallGraphDown(g.unavailable); return sendJSON(res, d.status, d.wire); }
     rows = g.calls;
   } else rows = modelCallsOf(readBoard());

@@ -246,9 +246,57 @@ export function modelCallsQuery({ iri, agent, since, before, limit } = {}) {
   // #2656 — a page of one seat's chat: newest first, before a time, a few at a time, without reading every row (one seat's
   // full list was 281 MB on 12-25). `before` is checked against SINCE_RE by the caller, `limit` is a whole number here.
   const lim = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 500) : null;
+  // #2693 — a page sorts on ?c ?at alone, then joins the JSON for its own rows: sorting every one of a seat's rows with
+  // its entity JSON joined took 1.0 s for 13,545 rows on the live store (12-26), the sort alone 0.45 s. The pattern starts
+  // from the seat and the time window (newestModelCalls), and checks the type after them: written type-first the same
+  // query took 220-260 ms, seat-first 150-185 ms (live, 12-26). Only rows that have their JSON are picked (a join, which
+  // cost nothing measurable; FILTER EXISTS cost 60 ms), so a row that would drop out cannot make a page come back short;
+  // two calls at the same instant are ordered by the call.
+  if (lim && !iri) {
+    const inner = `SELECT ?c ?at WHERE { ?c ${agent ? `${t('agent')} ${lit(agent)} ; ` : ''}${t('calledAt')} ?at .`
+      + `${since ? ` FILTER(?at >= ${lit(since)})` : ''}${before ? ` FILTER(?at < ${lit(before)})` : ''}`
+      + ` ?c <${RDF_TYPE}> ${t('ModelCall')} ; ${t('agent')} ?ag . GRAPH ${BK} { ?c ${t('entityJson')} ?ej } }`
+      + ` ORDER BY DESC(?at) DESC(?c) LIMIT ${lim}`;
+    return `SELECT ?c ?j ?t ?r WHERE { { ${inner} } GRAPH ${BK} { ?c ${t('entityJson')} ?j } OPTIONAL { ?c ${t('postedText')} ?t } OPTIONAL { ?c ${t('requestId')} ?r } } ORDER BY DESC(?at) DESC(?c)`;
+  }
   // #2287: ?r is the row's own requestId triple (#1582), which a row written before the field rode entityJson has only there
   return `SELECT ?c ?j ?t ?r WHERE { ${iri ? `VALUES ?c { <${iri}> } ` : ''}?c <${RDF_TYPE}> ${t('ModelCall')} ; ${t('calledAt')} ?at ; ${t('agent')} ?ag . GRAPH ${BK} { ?c ${t('entityJson')} ?j } `
     + `OPTIONAL { ?c ${t('postedText')} ?t } OPTIONAL { ?c ${t('requestId')} ?r }${agent ? ` FILTER(?ag = ${lit(agent)})` : ''}${since ? ` FILTER(?at >= ${lit(since)})` : ''}${before ? ` FILTER(?at < ${lit(before)})` : ''} }${lim ? ` ORDER BY DESC(?at) LIMIT ${lim}` : ''}`;
+}
+
+/**
+ * #2693 — the windows a page of a seat's newest calls tries: seven days back from `before` (or now), then `since` itself
+ * or everything. A window at or past `since` is `since`, and ends the list. ONE recent window, not a widening ladder:
+ * every window scans the time of each of the seat's calls, empty or not (160-290 ms on a 13,545-call history, 12-26), so
+ * a ladder's steps add up (1/7/30/365 days summed to ~2 s after a year away, slower than reading everything). A week
+ * costs an ordinary wake ~30-40 ms over a day, and no page takes more than two reads.
+ */
+const WINDOW_DAYS = [7];
+export function modelCallWindows({ since = null, before = null, now = Date.now } = {}) {
+  const anchor = before ? Date.parse(before) : now();
+  const out = [];
+  for (const d of WINDOW_DAYS) {
+    if (!Number.isFinite(anchor)) break;
+    const lo = new Date(anchor - d * 86_400_000).toISOString();
+    if (since && lo <= since) break;
+    out.push(lo);
+  }
+  out.push(since || null);
+  return out;
+}
+
+/**
+ * #2693 — a seat's newest `limit` calls (after `since`, before `before`), the same rows in the same order as one read of
+ * everything, without reading everything: each window is one limited query; it widens only while a window finds fewer
+ * than `limit` rows. `query({agent, since, before, limit})` → {calls} | {unavailable}; an unreadable window is unreadable.
+ */
+export async function newestModelCalls(query, { agent, since = null, before = null, limit, now = Date.now } = {}) {
+  let last = { calls: [] };
+  for (const lo of modelCallWindows({ since, before, now })) {
+    last = await query({ agent, since: lo ?? undefined, before: before ?? undefined, limit });
+    if (last.unavailable || last.calls.length >= limit) return last;
+  }
+  return last;
 }
 
 /** One row → the document-shaped entity the existing wire builder reads (modelCallToWire). Null for a row that does not parse. */

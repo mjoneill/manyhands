@@ -1025,7 +1025,10 @@ export async function budgetCheck({ agent, spentToday }) {
   if (budget == null) return { allowed: true, reason: 'no-budget' };
   let s;
   try { s = await spentToday(agent.seatKey); } catch (e) { return { allowed: false, reason: `budget-unreadable: ${e?.message ?? e}`, spent: null, budget }; }
-  const spent = Number(s?.spent ?? 0); const calls = Number(s?.count ?? 0);
+  // #2693 — a total the ledger did not give is not $0 spent: a page answers `spent: null`, and a read that came back as one
+  // would otherwise switch the day's budget off without an error. It takes #987's fail-closed path, as a failed read does.
+  if (s == null || s.spent == null || !Number.isFinite(Number(s.spent))) return { allowed: false, reason: `budget-unreadable: the ledger answered no total (spent ${JSON.stringify(s?.spent ?? null)})`, spent: null, budget };
+  const spent = Number(s.spent); const calls = Number(s?.count ?? 0);
   if (calls >= 1 && spent >= Number(budget)) return { allowed: false, reason: 'budget-breached', spent, budget, calls };
   return { allowed: true, reason: 'within-budget', spent, budget, calls };
 }
