@@ -1051,8 +1051,12 @@ export function scrubErrorText(error) {
 // #2169 — the first notice of an episode says the silence that follows is deliberate (review nit, 12-14).
 const EPISODE_CLAUSE = " I won't repeat this notice while the same failure continues, and I'll post once when my calls work again.";
 /** #2688 — a reset time as people read it: approximate (providers round), in UTC, the board's clock. */
-const aroundText = (iso) => { const d = new Date(iso); return `${d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })} ${d.toISOString().slice(11, 16)} UTC`; };
-async function postFailureLine({ agent, wake, error, latencyMs, post, onError, hold = null }) {
+const aroundText = (iso, nowMs = Date.now()) => {
+  const d = new Date(iso); const h = Math.round((d.getTime() - nowMs) / 3600_000);
+  const rel = h >= 48 ? ` (in about ${Math.round(h / 24)} days)` : h >= 1 ? ` (in about ${h} hour${h === 1 ? '' : 's'})` : ' (within the hour)';
+  return `${d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })} ${d.toISOString().slice(11, 16)} UTC${rel}`;
+};
+async function postFailureLine({ agent, wake, error, latencyMs, post, onError, hold = null, nowMs = Date.now() }) {
   const name = agent.name || agent.seatKey;
   const secs = Number.isFinite(latencyMs) ? ` after ${Math.round(latencyMs / 1000)} s` : '';
   // The error text is the PROVIDER's, not ours: it may echo a name (strip the
@@ -1067,7 +1071,7 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError, h
   const cause = { channel: 'a room post reached me', assignment: 'a card assigned to me woke me', schedule: 'my scheduled check-in woke me' }[wake?.kind];
   // #2688 — a used-up plan is a hold: said once, with when it may come back, and that nothing sent meanwhile is lost
   const body = hold
-    ? `⏸ ${name}: my model plan is used up, so I'm on hold. ${hold.resetAround ? `It resets around ${aroundText(hold.resetAround)}` : 'I don\'t know when it resets'}; I try again every hour. Messages to me wait, and none is lost. I'll post once when my calls work again.`
+    ? `⏸ ${name}: my model plan is used up, so I'm on hold. ${hold.resetAround ? `It resets around ${aroundText(hold.resetAround, nowMs)}` : 'I don\'t know when it resets'}; I try again every hour. Messages to me wait, and none is lost. I'll post once when my calls work again.`
     : cause
     ? `⚠️ ${name}: ${cause} but my model call failed${secs} (${why}) — no answer this time.${EPISODE_CLAUSE}`
     : `⚠️ ${name}: I was named but my model call failed${secs} (${why}) — no answer this time; name me again to retry.${EPISODE_CLAUSE}`;
@@ -1388,9 +1392,12 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
     const { holdUntil: _h, resetAround: _r, ...plainNext } = episode.next;
     const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround } : plainNext;
-    const failureLine = episode.post ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError, hold }) : null;
+    // #2688 review — a failure that BECOMES a hold is said once even inside an open episode (a busy-minute 429 just before the
+    // plan ran out shares its key, and would otherwise swallow the line); renewals of the hold say nothing new
+    const sayIt = episode.post || Boolean(hold && !failureEpisode?.holdUntil);
+    const failureLine = sayIt ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError, hold, nowMs: Date.parse(String(now())) || Date.now() }) : null;
     if (onFailureEpisode) { try { await onFailureEpisode(nextEpisode); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
-    return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !episode.post, failFast: isFailFastRefusal(e), modelDown: isModelDown(e), ...(hold ? { held: true, holdUntil: hold.until, resetAround: hold.resetAround } : {}) };
+    return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !sayIt, failFast: isFailFastRefusal(e), modelDown: isModelDown(e), ...(hold ? { held: true, holdUntil: hold.until, resetAround: hold.resetAround } : {}) };
   }
   // #2169 — the first call that works after an episode says so, once, and ends the episode.
   if (failureEpisode) {

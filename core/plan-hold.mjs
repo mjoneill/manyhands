@@ -16,8 +16,11 @@
  */
 export const PLAN_HOLD_STEP_MS = 60 * 60 * 1000;
 const RESET_TELL_MAX_MS = 31 * 24 * 3600 * 1000;
-// the words that make a 429 a used-up allowance rather than a busy minute
-const LIMIT_WORDS = /\b(?:usage limit|quota|limit (?:reached|exceeded)|plan (?:limit|allowance)|allowance (?:reached|used|exhausted)|credits? (?:exhausted|used up)|out of (?:credits|quota))\b/i;
+// the words that make a 429 a used-up allowance rather than a busy minute. Each is specific: a RATE limit "reached" or
+// "exceeded" is a busy minute ("Rate limit exceeded", "rate limit reached for requests"), and a bare "quota" is too loose
+// ("Resource has been exhausted (e.g. check quota)"). Nothing vetoes a hold: a used-up message that also says "rate"
+// somewhere (our own wrapper writes "rate limited — provider said:" before the provider's words) still holds.
+const LIMIT_WORDS = /\b(?:usage limit|(?:daily|weekly|monthly) limit|exceeded your (?:current )?quota|insufficient quota|plan (?:limit|allowance)|allowance (?:reached|used|exhausted)|credits? (?:exhausted|used up)|out of (?:credits|quota)|(?<!rate\s)limit (?:reached|exceeded))\b/i;
 // "resets in 1d 16h", "try again in 2h 30m", "retry in 20 minutes", "reset in 3600 seconds"
 const AFTER = /\b(?:resets?|try again|retry)\s+(?:in|after)\s+((?:[-+]?\d+(?:\.\d+)?\s*(?:d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b[\s,]*(?:and\s+)?)+)/i;
 const UNIT_MS = { d: 86400_000, h: 3600_000, m: 60_000, s: 1000 };

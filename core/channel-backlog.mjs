@@ -15,22 +15,30 @@ export function channelBatchSize(env = process.env) {
   return Number.isSafeInteger(n) && n > 0 ? n : CHANNEL_BATCH_DEFAULT;
 }
 
-/** A post that asks this seat: the board resolved a mention of it, the body says @key, or it is in a talk with it. */
-export function isAskOf(post, seatKey) {
+/**
+ * A post that asks this seat. The room rarely writes @key (12-26: 1 of 31 posts naming a seat in a day), so an ask is:
+ * a mention the board resolved; the seat's key, name or an alias as a whole word, with or without @; a talk with it; or
+ * anything a PERSON wrote. A few extra turns cost less than one question settled unseen.
+ * `who` = { names: [name, ...aliases], humans: Set of person keys (lower case) }.
+ */
+const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function isAskOf(post, seatKey, who = {}) {
   if (!post || !seatKey) return false;
   if (Array.isArray(post.mentions) && post.mentions.some((k) => String(k).toLowerCase() === seatKey.toLowerCase())) return true;
   if (typeof post.talkWith === 'string' && post.talkWith.toLowerCase() === seatKey.toLowerCase()) return true;
-  const re = new RegExp(`(^|[^A-Za-z0-9_])@${seatKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_])`, 'i');
-  return typeof post.body === 'string' && re.test(post.body);
+  if (who.humans instanceof Set && typeof post.author === 'string' && who.humans.has(post.author.toLowerCase())) return true;
+  if (typeof post.body !== 'string') return false;
+  const names = [seatKey, ...(Array.isArray(who.names) ? who.names : [])].filter((x) => typeof x === 'string' && x.trim());
+  return names.some((nm) => new RegExp(`(^|[^A-Za-z0-9_])@?${esc(nm.trim())}(?![A-Za-z0-9_])`, 'i').test(post.body));
 }
 
 const oldestFirst = (a, b) => String(a.post?.createdAt ?? '').localeCompare(String(b.post?.createdAt ?? ''));
 /** items: [{ delivery, post }] → { shown, waiting, settled }, each oldest first. */
-export function planBacklog(items, seatKey, batch = CHANNEL_BATCH_DEFAULT) {
+export function planBacklog(items, seatKey, batch = CHANNEL_BATCH_DEFAULT, who = {}) {
   const all = [...(Array.isArray(items) ? items : [])].sort(oldestFirst);
   if (all.length <= batch) return { shown: all, waiting: [], settled: [] };
-  const asks = all.filter((x) => isAskOf(x.post, seatKey));
-  const others = all.filter((x) => !isAskOf(x.post, seatKey));
+  const asks = all.filter((x) => isAskOf(x.post, seatKey, who));
+  const others = all.filter((x) => !isAskOf(x.post, seatKey, who));
   const shownAsks = asks.slice(0, batch);
   const room = batch - shownAsks.length;
   const newest = room > 0 ? others.slice(-room) : [];

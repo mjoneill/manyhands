@@ -52,7 +52,7 @@ test('#2688 P1 a used-up limit with a named reset is a one-hour step; the reset 
 });
 
 test('#2688 P2 a reset sooner than an hour is the step itself', () => {
-  const h = planHoldFromError(refusal(429, 'Quota exceeded for this plan; resets in 20 minutes'), NOW);
+  const h = planHoldFromError(refusal(429, 'Usage limit reached for this plan; resets in 20 minutes'), NOW);
   assert.equal(h.until, new Date(NOW + 20 * 60_000).toISOString());
   const g = planHoldFromError(refusal(429, 'usage limit reached, try again in 2h 30m'), NOW);
   assert.equal(g.until, new Date(NOW + HOUR).toISOString());
@@ -62,6 +62,12 @@ test('#2688 P2 a reset sooner than an hour is the step itself', () => {
 test('#2688 P3 a plain 429, or any other status, is not a hold (today\'s short retry stands)', () => {
   assert.equal(planHoldFromError(refusal(429, 'Too many requests'), NOW), null, 'a busy minute');
   assert.equal(planHoldFromError(refusal(429, 'rate limited, try again in 10 seconds'), NOW), null, 'a short wait named with no limit is still a busy minute');
+  // review 9cd26fad: providers' busy-minute words, which must not become an hour
+  for (const busy of ['Rate limit exceeded', 'Rate limit reached for requests', 'rate limit exceeded: free-models-per-min', 'Resource has been exhausted (e.g. check quota)']) {
+    assert.equal(planHoldFromError(refusal(429, busy), NOW), null, busy);
+  }
+  assert.ok(planHoldFromError(refusal(429, 'You exceeded your current quota, please check your plan'), NOW), 'an exceeded quota on the plan is a hold');
+  assert.ok(planHoldFromError(refusal(429, 'Rate limit reached: weekly usage limit used, resets in 2d'), NOW), 'a used-up message that also says "rate limit" still holds');
   assert.equal(planHoldFromError(refusal(402, LIMIT), NOW), null, '402 is the fail-fast path (#2169), not this one');
   assert.equal(planHoldFromError(refusal(503, LIMIT), NOW), null);
   const e = new Error('fetch failed'); e.code = 'ECONNREFUSED';
@@ -114,6 +120,7 @@ test('#2688 P6 the turn that hits the limit is held, says so once, and records t
   assert.equal(posts.length, 1, 'one line');
   assert.match(posts[0].body, /on hold/i);
   assert.match(posts[0].body, /around/i, 'the reset is said as approximate');
+  assert.match(posts[0].body, /in about 40 hours/, 'and how far off, so nobody does sums');
   assert.match(posts[0].body, /none (is|are) (lost|used up)/i, 'it says nothing is lost');
   assert.doesNotMatch(posts[0].body, /@/, 'the line wakes nobody');
   assert.equal(episodes[0].holdUntil, new Date(NOW + HOUR).toISOString());
@@ -258,4 +265,14 @@ test('#2688 P11 the guest\'s chat page says it is on hold, until around when, an
   assert.equal(planHoldFromCall({ ...row, error: 'model provider refused (429): rate limited — provider said: Too many requests' }, t), null);
   const unknown = seatStatus({ lastCall: { ...row, error: 'model provider refused (429): rate limited — provider said: Monthly usage limit reached' }, now: t });
   assert.match(unknown.text, /not known when it ends/);
+});
+
+test('#2688 P12 a failure that BECOMES a hold says so even inside an open episode (a busy minute came first)', async () => {
+  const busy = await turn({ callModel: async () => { throw refusal(429, 'Too many requests'); } });
+  assert.equal(busy.posts.length, 1, 'PRECONDITION: the busy minute opened an episode with its line');
+  const held = await turn({ callModel: atLimit, failureEpisode: busy.episodes[0] });
+  assert.equal(held.posts.length, 1, 'the hold line is not swallowed as a repeat of the same 429');
+  assert.match(held.posts[0].body, /on hold/i);
+  const renewed = await turn({ callModel: atLimit, failureEpisode: held.episodes[0] });
+  assert.equal(renewed.posts.length, 0, 'a renewal of the hold says nothing new');
 });

@@ -543,7 +543,22 @@ if (channelMode && !wakes.length) {
     // #2688 — over the batch, the asks go first and the rest is settled with a count (core/channel-backlog.mjs). The posts
     // are read BEFORE the claim, so an ask beyond the batch is never claimed: it stays open for the next turn.
     const batch = channelBatchSize();
-    if (openList.length > batch) {
+    if (state.failureEpisode?.holdUntil && openList.length > 1) {
+      // #2688 review — the hourly try while a hold stands claims ONE delivery, the newest, and reads and settles nothing: a
+      // claim, a start and a failure written to every open message each hour is ~15,000 commits over a 40-hour hold. Once a
+      // call works the episode is cleared, and the next run takes the backlog (asks first).
+      const newestOpen = [...openList].sort((a, b) => String(a.offeredAt ?? '').localeCompare(String(b.offeredAt ?? ''))).at(-1);
+      console.log(`[#2688] ${agent.seatKey}: a hold stands — this try takes 1 of ${openList.length} open deliveries; the rest wait`);
+      openList = [newestOpen];
+    } else if (openList.length > batch) {
+      // who counts as asking: the seat's own names, and every person (core/channel-backlog.mjs isAskOf)
+      let who = {};
+      try {
+        const roster = await get('/api/roster');
+        const seats = roster?.seats ?? roster ?? {};
+        const me = seats[agent.seatKey] ?? {};
+        who = { names: [agent.name, me.name, ...(Array.isArray(me.aliases) ? me.aliases : [])], humans: new Set(Object.entries(seats).filter(([, v]) => v?.kind === 'human').map(([k]) => k.toLowerCase())) };
+      } catch (e) { console.error(`[#2688] ${agent.seatKey}: the roster could not be read (${e.message}); only @${agent.seatKey} and resolved mentions count as asks this run`); }
       const items = [];
       for (const d of openList) {
         let post = null;
@@ -551,7 +566,7 @@ if (channelMode && !wakes.length) {
         items.push({ delivery: d, post: post ?? { id: d.conversation, createdAt: d.offeredAt } });
         if (post) prefetched.set(d.conversation, post);
       }
-      const plan = planBacklog(items, agent.seatKey, batch);
+      const plan = planBacklog(items, agent.seatKey, batch, who);
       settledIds = new Set(plan.settled.map((x) => x.delivery.id));
       summarized = plan.settled.length ? { count: plan.settled.length, from: plan.settled[0].post.createdAt ?? null, to: plan.settled.at(-1).post.createdAt ?? null } : null;
       console.log(`[#2688] ${agent.seatKey}: ${openList.length} open, over the batch of ${batch}: ${plan.shown.length} shown, ${plan.waiting.length} asks left open, ${plan.settled.length} settled with a count`);

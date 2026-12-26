@@ -62,6 +62,13 @@ test('#2688 B4 what counts as an ask', () => {
   assert.equal(isAskOf({ conversation: 't1', talkWith: 'gizmo', body: 'hi' }, 'gizmo'), true, 'a talk with the seat');
   assert.equal(isAskOf({ conversation: 't1', talkWith: 'bo', body: 'hi' }, 'gizmo'), false);
   assert.equal(isAskOf({ body: 'nothing for anyone' }, 'gizmo'), false);
+  // review 9cd26fad: the room names a seat without the @, and a person's post is always an ask
+  const who = { names: ['Gizmo', 'gz'], humans: new Set(['mira']) };
+  assert.equal(isAskOf({ author: 'bo', body: 'Gizmo, would you check this?' }, 'gizmo', who), true, 'the name, no @');
+  assert.equal(isAskOf({ author: 'bo', body: 'over to gz for the numbers' }, 'gizmo', who), true, 'an alias');
+  assert.equal(isAskOf({ author: 'bo', body: 'the gizmos are fine' }, 'gizmo', who), false, 'not a word that contains the name');
+  assert.equal(isAskOf({ author: 'Mira', body: 'anyone around?' }, 'gizmo', who), true, 'a person wrote it');
+  assert.equal(isAskOf({ author: 'bo', body: 'anyone around?' }, 'gizmo', who), false, 'CONTROL: a seat\'s chatter naming nobody');
   assert.equal(channelBatchSize({ SCRUM_CHANNEL_BATCH: '7' }), 7);
   assert.equal(channelBatchSize({ SCRUM_CHANNEL_BATCH: 'lots' }), CHANNEL_BATCH_DEFAULT);
   assert.equal(channelBatchSize({}), CHANNEL_BATCH_DEFAULT);
@@ -174,4 +181,35 @@ test('#2688 B8 SEAM — more asks than the batch: the oldest are answered, the o
     assert.equal(r2.code, 0, r2.err + r2.out);
     for (const i of [5, 6, 7]) assert.ok(v.calls[1].includes(`question ${i}`), `ask ${i} answered on the next turn`);
   } finally { await v.stop(); await srv.stop(); fs.rmSync(sdir, { recursive: true, force: true }); }
+});
+
+test('#2688 B9 SEAM — while a hold stands, the hourly try claims ONE delivery, the newest, and leaves the rest untouched', { timeout: 90000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const calls = [];
+  const limit = await new Promise((resolve) => { const s2 = http.createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => { calls.push(raw); res.statusCode = 429; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ error: { message: 'Plan usage limit reached (weekly, resets in 1d 16h)' } })); }); }); s2.listen(0, '127.0.0.1', () => resolve({ baseUrl: `http://127.0.0.1:${s2.address().port}`, stop: () => new Promise((r) => s2.close(r)) })); });
+  const sdir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb2688-probe-'));
+  const stateFile = path.join(sdir, 'gizmo.state.json');
+  // a hold whose step has ended, never cleared by a call that worked
+  fs.writeFileSync(stateFile, JSON.stringify({ failureEpisode: { provider: 'x', code: '429', since: new Date(Date.now() - 2 * 3600_000).toISOString(), withheld: 3, holdUntil: new Date(Date.now() - 1000).toISOString(), resetAround: null } }));
+  const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: stateFile };
+  try {
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', {
+      seatKey: 'gizmo', prompt: 'Be brief.', model: { model: 'fake', protocol: 'ollama-native', baseUrl: limit.baseUrl },
+      residency: 'resident', contextPolicy: 'artifact-only', by: 'ada', deliveryMode: 'channel', everyMinutes: 1,
+    })).status, 201);
+    const ids = [];
+    for (let i = 0; i < 4; i++) {
+      const m = (await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `post ${i}` })).body;
+      const d = (await api(srv.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: m.id, source: 'fanout', by: 'board' })).body;
+      ids.push(d.id);
+    }
+    const r = await runOnce(env);
+    assert.equal(r.code, 0, r.err + r.out);
+    const all = (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo')).body.deliveries;
+    const touched = all.filter((d) => d.events.length > 1);
+    assert.equal(touched.length, 1, `one delivery claimed — ${r.out}${r.err}`);
+    assert.equal(touched[0].id, ids.at(-1), 'the newest');
+    assert.equal(touched[0].events.at(-1).reason, 'model-held');
+    assert.equal((await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo&open=1')).body.deliveries.length, 4, 'all four still open');
+  } finally { await limit.stop(); await srv.stop(); fs.rmSync(sdir, { recursive: true, force: true }); }
 });
