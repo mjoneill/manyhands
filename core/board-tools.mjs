@@ -80,6 +80,26 @@ export const BOARD_TOOLS = Object.freeze([
   {
     type: 'function',
     function: {
+      // #2676 — coming back after a gap: the newest messages are on the page, the older ones scrolled off, and this is how the
+      // seat goes back for the ones that matter. One tool both lists and opens, and it reads only the room: never a private
+      // talk, never a private chat (a chat message is not a room post, so its id is simply not found here).
+      name: 'missed_list',
+      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It never shows a private talk or a private chat, yours or anyone else\'s.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'a message id from the list (or the page), to read that one in full' },
+          kind: { type: 'string', enum: ['all', 'posts', 'board'], description: 'all (the default), posts, or board' },
+          author: { type: 'string', description: 'only what this author wrote: a seat or person key, e.g. "ada"' },
+          before: { type: 'string', description: 'the `next.before` the previous page gave you, to see the next older page' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'board_search',
       description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Search every card by meaning rather than exact words. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure, plus the closest ideas from the knowledge graph. Use it before answering from memory and before saying the board does not cover something.',
       parameters: {
@@ -368,7 +388,7 @@ export function toolsFor(agent = {}) {
  * contract is testable without a server, and so this module never decides how
  * the board is reached.
  */
-export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null }) {
+export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null, missed = null }) {
   return async function execute(name, args = {}) {
     switch (name) {
       // #1383 - the seat's OWN state. The path is built from `by`, the seat the
@@ -516,6 +536,51 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         if (!id) throw new Error('conversation_get needs an id: the post id exactly as given to you');
         if (id === '.' || id === '..') throw new Error(`conversation_get: ${JSON.stringify(id)} is not a post id`);
         return get(`/api/conversations/${encodeURIComponent(id)}`);
+      }
+      case 'missed_list': {
+        // #2676 — the window is the runner's to give (where this seat was last here); without it there is nothing to look in
+        if (!missed || typeof missed.since !== 'string' || !missed.since) throw new Error('missed_list is not wired here: this executor was built without the window you missed');
+        if (args?.id !== undefined && args?.id !== null) {
+          const id = typeof args.id === 'string' ? args.id.trim() : '';
+          if (!id) throw new Error('missed_list needs an id that names a message, exactly as the list gave it');
+          if (id === '.' || id === '..') throw new Error(`missed_list: ${JSON.stringify(id)} is not a message id`);
+          let p;
+          try { p = await get(`/api/conversations/${encodeURIComponent(id)}`); }
+          catch (e) {
+            // only a 404 is "not found": an unreadable board is an error, never an absence
+            if (e?.status === 404 || /→ 404$/.test(String(e?.message))) return { id, found: false };
+            throw e;
+          }
+          // a private talk is refused, and NOTHING of it comes back: not its text, author or talk
+          if (p && typeof p.conversation === 'string' && p.conversation) return { id, found: true, refused: 'this message is in a private talk; the lookup never opens one' };
+          if (p && typeof p.createdAt === 'string' && p.createdAt < missed.since) return { id, found: true, refused: `this message is from before you were away (before ${missed.since}); the lookup opens only what you missed` };
+          return p;
+        }
+        const kind = args?.kind ?? 'all';
+        if (!['all', 'posts', 'board'].includes(kind)) throw new Error(`missed_list: kind must be "all", "posts" or "board", not ${JSON.stringify(String(kind).slice(0, 40))}`);
+        const author = kind === 'board' ? 'board' : (typeof args?.author === 'string' && args.author.trim() ? args.author.trim() : null);
+        const before = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : (typeof missed.before === 'string' ? missed.before : null);
+        const PAGE = 20;
+        const q = new URLSearchParams({ since: missed.since, limit: String(PAGE + 1) });
+        if (before) q.set('before', before);
+        if (author) q.set('author', author);
+        const got = await get(`/api/conversations?${q}`);
+        const rows = Array.isArray(got) ? got : [];
+        const page = rows.slice(0, PAGE);
+        const kept = page.filter((r) => !(typeof r?.conversation === 'string' && r.conversation) && r?.author !== by && !(kind === 'posts' && r?.author === 'board'));
+        const about = (r) => {
+          if (r?.redacted === true) return '(taken out)';
+          const t = String(r?.body ?? '').replace(/\s+/g, ' ').trim();
+          return t.length > 160 ? `${t.slice(0, 159)}…` : t;
+        };
+        const more = rows.length > PAGE;
+        return {
+          window: { since: missed.since, ...(before ? { before } : {}) },
+          items: kept.map((r) => ({ id: r.id, at: r.createdAt ?? null, author: r.author ?? null, onCard: r.attachedTo != null, about: about(r) })),
+          more,
+          // the next page starts below the oldest row READ, kept or not, so a row left out can never repeat or skip a page
+          next: more ? { before: page.at(-1)?.createdAt ?? null } : null,
+        };
       }
       case 'card_get': {
         const id = args?.shortId;

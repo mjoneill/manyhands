@@ -73,6 +73,7 @@ test('#1196B SEAM: every declared tool reaches a real route — no tool 404s', a
     assert.equal(dc.status, 201);
     const deskN = (await dc.json()).shortId;
     ARGS.desk_rewrite = { body: 'v2' };
+    ARGS.missed_list = {};   // #2676 — the list mode, over the window bound to the executor below
 
     // The real transport: no fakes, no injected shapes, no path strings in the
     // test. Whatever the executor asks for is what the server is asked for.
@@ -100,6 +101,7 @@ test('#1196B SEAM: every declared tool reaches a real route — no tool 404s', a
       patch: (p, b) => call('PATCH', p, b),  // #1470
       by: 'ada',
       desk: deskN,                           // #2502
+      missed: { since: new Date(Date.now() - 3600_000).toISOString() },   // #2676
     });
 
     const failures = [];
