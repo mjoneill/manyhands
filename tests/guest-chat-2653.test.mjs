@@ -376,3 +376,33 @@ test('#2655 omitted-note lookup needs omitted notes and a grant, and searches ol
   assert.doesNotMatch(page(agent, { ...memories, omitted: [], text: 'One note' }), /To look up notes/);
   assert.doesNotMatch(page({ ...agent, toolGrants: [] }, memories), /To look up notes/);
 });
+
+test('#2655 the real runner describes older tagged notes without a budget', { timeout: 60000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const v = await vendor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-2655-'));
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model,
+      residency: 'resident', contextPolicy: 'artifact-only', toolGrants: ['graph_query'], aliases: ['old-pip'], by: 'ada' })).status, 201);
+    for (let i = 1; i <= 13; i++) {
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/memories', { title: `Note ${i}`, body: `FIXTURE-NOTE-${i}-END`,
+        owner: 'pip', by: 'ada', tags: i <= 12 ? ['agent-memory'] : [] })).status, 201);
+    }
+    const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip Please wake.' });
+    let r = await runOnce(env, 'pip'); assert.equal(r.code, 0, r.err + r.out);
+    const page = () => v.calls.at(-1).messages.map((m) => m.content).join('\n');
+    assert.match(page(), /These are your newest 10 notes\. You have 2 older ones that aren't shown\./);
+    assert.equal((page().match(/FIXTURE-NOTE-\d+-END/g) || []).length, 10);
+    assert.doesNotMatch(page(), /FIXTURE-NOTE-13-END/);
+    assert.match(page(), /VALUES \?me \{ person:pip person:old-pip \}/);
+    assert.match(page(), /If it comes back empty, try another word/);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { toolGrants: [], by: 'ada' })).status, 200);
+    await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip Please wake again.' });
+    r = await runOnce(env, 'pip'); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(v.calls.length, 2);
+    assert.match(page(), /You have 2 older ones that aren't shown/);
+    assert.doesNotMatch(page(), /To look up notes/);
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

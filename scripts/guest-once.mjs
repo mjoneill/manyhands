@@ -91,7 +91,7 @@ if (seatArg) {
   if (a.headersError) { console.error(`${seatArg}: ${a.headersError} — refusing to wake this seat`); process.exit(2); }
   agent = { seatKey: a.seatKey, name: a.name, systemPrompt: a.prompt?.body ?? '', promptVersion: a.prompt?.id ?? null,
     contextPolicy: a.contextPolicy, residency: a.residency, budgetPerDay: a.budgetPerDay ?? undefined,
-    toolGrants: a.toolGrants ?? [], wakeOn: a.wakeOn ?? ['mention'], everyMinutes: a.everyMinutes ?? undefined,
+    aliases: a.aliases ?? [], toolGrants: a.toolGrants ?? [], wakeOn: a.wakeOn ?? ['mention'], everyMinutes: a.everyMinutes ?? undefined,
     deliveryMode: a.deliveryMode ?? 'wake',   // #1346 — the wire carries it; a runner that drops it runs the seat in wake mode whatever the board says
     // #1473 — the memory budget. A runner that drops it wakes the seat on the
     // newest-ten slice whatever the board says (found by the seam test: this
@@ -674,9 +674,15 @@ const memories = async (seat) => {
     const a = await get(`/api/memories/assemble?owner=${encodeURIComponent(seat)}&budget=${encodeURIComponent(agent.memoryBudgetBytes)}&tag=agent-memory`);
     return { assembled: true, ...a };
   }
-  const j = await get(`/api/memories?owner=${encodeURIComponent(seat)}&limit=50`);
+  const j = await get(`/api/memories?owner=${encodeURIComponent(seat)}&limit=50&tag=agent-memory`);
   const list = Array.isArray(j) ? j : (j?.memories ?? []);
-  return list.filter((m) => (m.tags || []).includes('agent-memory')).sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || ''))).slice(-10);
+  const notes = list.filter((m) => (m.tags || []).includes('agent-memory'))
+    .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
+  const shown = notes.slice(-10);
+  // A larger advertised total means this response was incomplete; don't invent a count.
+  if (Number.isInteger(j?.total) && j.total > list.length) shown.olderNotes = 'unknown';
+  else if (notes.length > shown.length) shown.olderNotes = notes.length - shown.length;
+  return shown;
 };
 // #2502 — the desk is one card read whole; a failed read throws, and the loop reports it as unreadable, never empty.
 const desk = async (n) => get(`/api/cards/${n}`);

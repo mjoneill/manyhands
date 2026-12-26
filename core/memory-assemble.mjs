@@ -93,8 +93,8 @@ export function assembleMemories(memories, { owner, budgetBytes, tag = null } = 
 }
 
 /** Guest-only guidance; the shared assembly and its byte budget are unchanged. */
-export function guestNotesLookup({ owner, omitted }, canSearch, aliases = []) {
-  if (!omitted?.length) return '';
+export function guestNotesLookup({ owner, omitted, olderNotes }, canSearch, aliases = []) {
+  if (!omitted?.length && !olderNotes) return '';
   if (!canSearch || !/^[a-z0-9][a-z0-9_-]*$/i.test(owner ?? '')) return '';
   const keys = [...new Set([owner, ...(Array.isArray(aliases) ? aliases : [])])]
     .filter((key) => typeof key === 'string' && /^[a-z][a-z0-9_-]*$/.test(key));

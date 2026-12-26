@@ -893,13 +893,24 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
           ? 'No saved notes fit within the memory budget.'
           : (chat ? NO_NOTES : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.')));
       if (notesLookup) ctx.push(notesLookup);
-    } else ctx.push(memories.length
+    } else {
+      ctx.push(memories.length
       ? (chat ? NOTES_HEADING : 'What YOU SAID on earlier wakes') + ' (newest last). ⚠️ These are your own past sentences, NOT facts about the board and NOT verified by anyone. '
         + 'You may have been guessing when you wrote them. If one names a card, a person or a date and it matters to your answer, CHECK IT before repeating it; '
         + 'if you cannot check it, say where it came from rather than stating it:\n'
         // #1470 — the id only when the seat can act on it (memory_update granted).
         + memories.slice(-10).map((m) => `- [${m.updatedAt || m.createdAt || ''}]${(agent.toolGrants || []).includes('memory_update') && m.id ? ` (id ${m.id})` : ''} you wrote: "${m.body}"`).join('\n')
       : (chat ? NO_NOTES : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.'));
+      if (memories.olderNotes) {
+        const prefix = memories.length === 10 ? 'These are your newest 10 notes. ' : '';
+        ctx.push(prefix + (memories.olderNotes === 'unknown'
+          ? "Older ones aren't shown."
+          : `You have ${memories.olderNotes} older ones that aren't shown.`));
+        const notesLookup = guestNotesLookup(
+          { owner: agent.seatKey, olderNotes: memories.olderNotes }, granted.includes('graph_query'), agent.aliases);
+        if (notesLookup) ctx.push(notesLookup);
+      }
+    }
   }
   // #1441 — WHAT YOU TRIED TO KEEP LAST TIME AND WAS NOT KEPT. #1240 refuses a
   // REMEMBER line naming a card no tool returned on that wake; until this, the
