@@ -440,7 +440,7 @@ test('#2655 the real runner says nothing about older notes at ten, and the singu
   } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('#2655 a ruling that merely spells the old seat key as a word does not reach the page, but the notes lookup still names both keys', { timeout: 60000 }, async () => {
+test('#2655 the rulings call does not read a guest\'s old seat keys, and the notes lookup still names both', { timeout: 60000 }, async () => {
   const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
   const v = await vendor();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-2655-alias-'));
@@ -449,8 +449,8 @@ test('#2655 a ruling that merely spells the old seat key as a word does not reac
     // Made-up seat, old key and words: nothing here is about a real seat or ruling.
     assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'quill', prompt: 'You are quill.', model,
       residency: 'resident', contextPolicy: 'artifact-only', toolGrants: ['graph_query'], aliases: ['nimbus'], by: 'ada' })).status, 201);
-    // The old key "nimbus" appears only as an ordinary word in the statement — it is not the ruling's subject.
-    assert.equal((await api(srv.baseUrl, 'POST', '/api/decisions', { statement: 'The nimbus archive is rebuilt weekly.',
+    // The old key "nimbus" is only an ordinary word here. The rulings call would take it for this seat if it were given old keys.
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/decisions', { statement: 'Every archive has two readers, and nimbus may be one of them.',
       decidedBy: 'ada', constrains: ['caching'], reopensIf: 'the cache policy changes', force: true })).status, 201);
     // Eleven notes: exactly one older, so the no-budget path builds the lookup for it.
     for (let i = 1; i <= 11; i++) {
@@ -461,7 +461,7 @@ test('#2655 a ruling that merely spells the old seat key as a word does not reac
     await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@quill Please wake.' });
     const r = await runOnce(env, 'quill'); assert.equal(r.code, 0, r.err + r.out);
     const page = () => v.calls.at(-1).messages.map((m) => m.content).join('\n');
-    assert.doesNotMatch(page(), /The nimbus archive is rebuilt weekly/, 'a word that only spells the old key is not a ruling about this seat');
+    assert.doesNotMatch(page(), /nimbus may be one of them/, 'a word that only spells the old key is not a ruling about this seat');
     assert.doesNotMatch(page(), /Rulings that bind this seat/, 'no ruling reaches this guest at all');
     assert.match(page(), /VALUES \?me \{ person:quill person:nimbus \} \?m a scrum:Memory ; scrum:owner \?me/, 'the notes lookup still searches the old key too');
     assert.match(page(), /You have 1 older one that isn't shown\./);

@@ -799,6 +799,7 @@ const r = await guestOnce({
   rulings: async (seatKey) => {
     const all = (await get('/api/decisions?live=1'));
     const list = Array.isArray(all) ? all : (all?.decisions ?? all?.rows ?? []);
+    // Old seat keys are left out on purpose: an old key can be an ordinary word (#2652).
     return bindingRulings(list, { seatKey, roleKey: agent.roleKey ?? null, displayName: agent.name ?? null, aliases: agent.aliases ?? [] });   // #2258
   },
   // #1237 — the file ledger (dry runs; the fallback when the board sink refuses)
