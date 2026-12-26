@@ -688,7 +688,7 @@ function renderReactions(read, seatKey) {
 const NOTES_HEADING = 'Notes you saved for yourself on earlier wakes (kept apart from your conversation)';
 // With the conversation on, "you have written nothing" would sit under the seat's own replies: it is about notes only.
 const NO_NOTES = 'You have saved no notes for yourself.';
-export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null }) {
+export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null }) {
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
   // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
@@ -909,6 +909,30 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   if (policy !== 'artifact-only' && changesUnreadable) {
     ctx.push('What changed on the board recently: the recent changes could not be read this wake. '
       + 'This is not evidence that nothing changed; do not tell anyone nothing changed, and do not act as if nothing did.');
+  }
+  // #2676 — ASKED OF YOU WHILE YOU WERE AWAY (done-when 2), before what changed. The runner hands this only after a gap,
+  // and only to a seat that holds the lookup. Every addressed ask (a person, an @, a talk, a blocker) is one line; of
+  // those spoken to by name, the newest ten that this page does not already show in full, and the rest counted; posts
+  // that only named the seat are counted and never called asks. It says what dates it covered, and the call for more.
+  if (asks && typeof asks === 'object' && Array.isArray(asks.items) && policy !== 'artifact-only') {
+    const inFull = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
+    const items = asks.items.filter((x) => x && !inFull.has(x.id));
+    const addressed = items.filter((x) => x.tier !== 'spoken');
+    const spoken = items.filter((x) => x.tier === 'spoken');
+    const spokenShown = spoken.slice(-10);
+    const since = asks.window?.since ?? null;
+    const askLine = (x) => `- ${x.at || ''} ${x.author ? `${x.author} ` : ''}${x.id}: ${x.about || ''} (${[x.why, x.status, x.afterIt, x.open].filter(Boolean).join('; ')})`;
+    const named = Number(asks.named?.count) || 0;
+    const tail = [
+      spoken.length > spokenShown.length ? `${spoken.length - spokenShown.length} more spoke to you by name (older than these).` : '',
+      asks.more ? 'More asks than fit here.' : '',
+      named ? `${named} posts only named you; they are not asks.` : '',
+      `For all of them, oldest first, call missed_list with {"kind": "asks"}${since ? `; for asks before ${since}, add "before": "${since}"` : ''}.`,
+    ].filter(Boolean).join(' ');
+    const shown = [...addressed, ...spokenShown];
+    ctx.push(`Asked of you while you were away${since ? ` (since ${since})` : ''}: `
+      + (shown.length ? `${addressed.length + spoken.length} unanswered.\n${shown.map(askLine).join('\n')}` : 'none.')
+      + `\n${tail}`);
   }
   // #2653 audit — a list trimmed to nothing still says how much it left out
   if (chat && policy !== 'artifact-only' && !changes.length && changesCutLine(changes, [])) ctx.push(`What changed on the board recently: ${changesCutLine(changes, [])}`);

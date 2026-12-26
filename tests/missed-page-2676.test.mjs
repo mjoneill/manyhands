@@ -8,6 +8,10 @@
  *       each part newest last; the cut line names the lookup with the call filled in (`before` the oldest post shown).
  *   P3  NO GAP, NO CHANGE (done-when 7): a seat that holds the lookup but whose list was not cut gets exactly the page a
  *       seat without it gets.
+ *   P4  THE ASKS ON THE PAGE (done-when 2): every addressed ask (a person, an @, a talk, a blocker) one line each; of those
+ *       spoken to by name, the newest ten, never one already shown in full on this page, and the rest counted; the posts
+ *       that only named the seat counted and never called asks; the dates covered and the call for older ones. Before
+ *       "what changed", and nothing at all when the runner hands no asks.
  *
  * Synthetic seats only.
  */
@@ -56,4 +60,36 @@ test('P3 no gap, no change: a seat holding the lookup whose list was not cut get
   const a = plain(AGENT); const b = plain(WITH);
   assert.deepEqual(news(b.map((content) => ({ content }))), news(a.map((content) => ({ content }))), 'the news block is byte for byte the same');
   assert.doesNotMatch(news(b.map((content) => ({ content }))), /missed_list/);
+});
+
+test('P4 the asks: every addressed one listed, the newest ten spoken-to (none already shown in full), the rest counted, named only counted', () => {
+  const t = (h) => `2026-12-26T${String(h).padStart(2, '0')}:00:00.000Z`;
+  const ask = (id, h, tier, extra = {}) => ({ id, at: t(h), author: 'bo', why: tier === 'spoken' ? 'spoke to you by name' : 'mentions you', tier, onCard: false, about: `about ${id}`, status: 'waiting', afterIt: "can't tell", ...extra });
+  const spoken = Array.from({ length: 12 }, (_, i) => ask(`s${i}`, i + 1, 'spoken'));
+  spoken[11] = { ...spoken[11], id: WAKE.id };   // the newest one is the message this page shows in full
+  const asks = {
+    window: { since: '2026-12-19T16:00:00.000Z' },
+    items: [ask('m1', 0, 'addressed'), { id: '#41', at: t(0), author: null, why: 'open blocker', tier: 'addressed', onCard: true, about: 'open witness blocker: is it better?', status: 'open', afterIt: "can't tell", open: 'card_get with shortId 41' }, ...spoken],
+    named: { count: 30 }, more: false, next: null,
+  };
+  const msgs = buildMessages({ agent: WITH, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] }, asks });
+  const i = msgs.findIndex((m) => /Asked of you while you were away/.test(String(m.content)));
+  assert.ok(i >= 0, 'the asks have their own block');
+  const whole = String(msgs[i].content);
+  const from = whole.indexOf('Asked of you while you were away');
+  const changedAt = whole.indexOf('What changed on the board while you were away');
+  assert.ok(changedAt > from, 'before what changed, on the same page');
+  const block = whole.slice(from, changedAt);
+  assert.match(block, /m1/); assert.match(block, /#41.*open witness blocker/); assert.match(block, /card_get with shortId 41/);
+  const listed = spoken.filter((x) => x.id !== WAKE.id).slice(-10).map((x) => x.id);
+  for (const id of listed) assert.match(block, new RegExp(`\\b${id}\\b`), `${id}: one of the newest ten`);
+  assert.doesNotMatch(block, /\bs0\b/, 'the oldest spoken-to is counted, not listed');
+  assert.doesNotMatch(block, new RegExp(WAKE.id), 'never a line for a post this page shows in full');
+  assert.match(block, /1 more spoke to you by name/);
+  assert.match(block, /30 posts only named you.*not asks/i);
+  assert.match(block, /since 2026-12-19T16:00:00\.000Z/); assert.match(block, /missed_list.*"kind": "asks"/);
+  const none = buildMessages({ agent: WITH, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] } });
+  assert.ok(!none.some((m) => /Asked of you while you were away/.test(String(m.content))), 'no asks handed, no block');
+  const empty = buildMessages({ agent: WITH, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), chat: { messages: [] }, asks: { window: { since: '2026-12-19T16:00:00.000Z' }, items: [], named: { count: 0 } } });
+  assert.match(empty.find((m) => /Asked of you/.test(String(m.content))).content, /none/i, 'an empty list says it covered the dates and found none');
 });

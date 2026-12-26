@@ -391,6 +391,131 @@ export function toolsFor(agent = {}) {
  * contract is testable without a server, and so this module never decides how
  * the board is reached.
  */
+/** #2676 — the open blockers waiting on this seat or naming it to clear them, on cards not done, oldest first; no age cut. */
+export async function readOpenBlockers({ post, by }) {
+  if (!SEAT_KEY_PLAIN.test(String(by))) throw new Error('missed_list: this seat\'s key is not a plain key, so its blockers cannot be asked for');
+  const who = `<https://scrumboard.local/person/${by}>`;
+  const query = 'SELECT ?card ?kind ?note ?openedAt WHERE { ?b scrum:blocks ?c ; scrum:status "open" . '
+    + `{ ?b scrum:blockedByPerson ${who} } UNION { ?b scrum:owner ${who} } `
+    + '?c schema:identifier ?card ; scrum:column ?col . FILTER(?col != <https://scrumboard.local/column/done>) '
+    + 'OPTIONAL { ?b scrum:blockerKind ?kind } OPTIONAL { ?b scrum:note ?note } OPTIONAL { ?b scrum:openedAt ?openedAt } }';
+  const out = await post('/api/graph', { query, by });
+  return (Array.isArray(out?.rows) ? out.rows : [])
+    .sort((x, y) => String(x.openedAt ?? '').localeCompare(String(y.openedAt ?? '')))
+    .map((r) => ({
+      id: `#${r.card}`, at: r.openedAt ?? null, author: null, onCard: true,
+      about: `open ${r.kind ? `${r.kind} ` : ''}blocker: ${String(r.note ?? '(no note)').replace(/\s+/g, ' ').trim().slice(0, 200)}`,
+      open: `card_get with shortId ${r.card}`,
+    }));
+}
+
+/**
+ * #2676 — THE ASKS, one read for the lookup and the page alike: what is ADDRESSED to the seat (askTier), oldest first.
+ * `limit` asks per call (the lookup pages by 20; the page takes them all), `after` / `before` as the lookup's arguments.
+ */
+export async function readMissedAsks({ get, post, by, missed }, { after: afterArg = null, before: beforeArg = null, limit = 20 } = {}) {
+  const args = { after: afterArg, before: beforeArg };
+  // an open blocker is an ask that is not a change: the change feed never shows one nobody has touched for days, so it
+  // is read where it lives. Waiting on this seat, or naming it as the one to clear it; cards not done; no age cut.
+  const readBlockers = () => readOpenBlockers({ post, by });
+    // #2676 — what is ADDRESSED to this seat, oldest first: a person's post, an @-mention the board resolved, a post in a
+    // talk with it, an open blocker. Targeted reads from the asks window (the runner's asksSince: the last turn or seven
+    // days, whichever is further back), never the whole room. With `before`, the seven days before it.
+    const DAY = 24 * 3600_000;
+    const end = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : null;
+    const from = end ? new Date(Date.parse(end) - 7 * DAY).toISOString() : (missed.asksSince ?? missed.since);
+    if (end && Number.isNaN(Date.parse(end))) throw new Error('missed_list: for asks, `before` is a time, e.g. the one the last list named');
+    const win = (extra) => { const q = new URLSearchParams({ since: from, ...extra }); if (end) q.set('before', end); return `/api/conversations?${q}`; };
+    const roster = await get('/api/roster');
+    const seats = roster?.seats ?? roster ?? {};
+    const humans = Object.entries(seats).filter(([k, v]) => v?.kind === 'human' && k !== by).map(([k]) => k);
+    const me = seats[by] ?? {};
+    const names = [...new Set([by, me.name, ...(Array.isArray(me.aliases) ? me.aliases : [])].filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().toLowerCase()))];
+    const talks = await get('/api/talks');
+    const talkList = Array.isArray(talks) ? talks : (talks?.talks ?? []);
+    const myTalks = talkList.filter((t) => t?.with === by).map((t) => t.id);
+    const withOf = new Map(talkList.map((t) => [t?.id, t?.with]));
+    const found = new Map();
+    const take = (rows, why) => { for (const r of Array.isArray(rows) ? rows : []) if (r?.id && !found.has(r.id)) found.set(r.id, { r, why }); };
+    for (const h of humans) take(await get(win({ author: h })), 'from a person');
+    take(await get(win({ mentions_me: by })), 'mentions you');
+    // spoken to by name ("Name, …" opening a paragraph): the board's word search finds the posts naming the seat, and the
+    // one definition (askTier) decides which of them speak TO it; the rest only name it and are not asks
+    for (const nm of names) take(await get(win({ q: nm })), null);
+    // posts in a talk with this seat: the route's `conversation` filter reads the whole history (~5 s live, 12-26), so
+    // the graph finds their ids (ms) and each is read by id. A talk id that is not a plain id is never spliced in.
+    const talkIds = myTalks.filter((t) => /^[0-9a-f-]{36}$/.test(String(t)));
+    if (talkIds.length) {
+      const lit = (x) => JSON.stringify(String(x));
+      const tq = `SELECT ?p WHERE { VALUES ?t { ${talkIds.map((t) => `<https://scrumboard.local/talk/${t}>`).join(' ')} } `
+        + `?p scrum:conversation ?t ; schema:dateCreated ?d . FILTER(STR(?d) >= ${lit(from)}${end ? ` && STR(?d) < ${lit(end)}` : ''}) }`;
+      const tr = await post('/api/graph', { query: tq, by });
+      const ids = (Array.isArray(tr?.rows) ? tr.rows : []).map((r) => String(r.p ?? '').replace(/^(entity:|https:\/\/scrumboard\.local\/entity\/)/, '')).filter(Boolean);
+      const rows = [];
+      for (const id of ids) { try { rows.push(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch (e) { if (!(e?.status === 404 || /→ 404$/.test(String(e?.message)))) throw e; } }
+      take(rows, 'in a talk with you');
+    }
+    const after = typeof args?.after === 'string' && args.after.trim() ? args.after.trim() : null;
+    if (after && Number.isNaN(Date.parse(after))) throw new Error('missed_list: for asks, `after` is a time: the `next.after` the last page gave you');
+    const tierWho = { names, humans: new Set(humans.map((h) => h.toLowerCase())), talks: withOf };
+    const WHY = { 'from a person': 'from a person', 'mentions you': 'mentions you', 'in a talk with you': 'in a talk with you' };
+    const tiered = [...found.values()].map(({ r, why }) => ({ r, why, tier: askTier(r, by, tierWho) }));
+    // the posts that only NAME the seat: counted, never called asks (the page says how many, and the call)
+    const namedCount = tiered.filter(({ tier }) => tier === 'named').length;
+    const posts = tiered
+      .filter(({ tier }) => tier === 'addressed' || tier === 'spoken')
+      .map(({ r, why, tier }) => ({ r, tier, why: tier === 'spoken' ? 'spoke to you by name' : (WHY[why] ?? (Array.isArray(r.mentions) && r.mentions.includes(by) ? 'mentions you' : typeof r.conversation === 'string' && r.conversation ? 'in a talk with you' : 'from a person')) }));
+    // oldest first, blockers among them; a delivery is read only for what fills this page
+    const candidates = [
+      ...posts.map(({ r, why, tier }) => ({ at: r.createdAt ?? null, r, why, tier })),
+      ...(end ? [] : (await readBlockers()).map((x) => ({ at: x.at, blocker: x }))),
+    ].filter((c) => !after || String(c.at ?? '') > after)
+      .sort((x, y) => String(x.at ?? '').localeCompare(String(y.at ?? '')));
+    const PAGE_ASKS = limit;
+    const greeting = new RegExp(`^(?:(?:@?${by.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|hi|hey|hello|ok|okay)\\b[\\s,:!.\\-—]*)+`, 'i');
+    const items = [];
+    const threads = new Map();   // card → the thread read once for this page
+    let i = 0;
+    for (; i < candidates.length && items.length < PAGE_ASKS; i++) {
+      const c = candidates[i];
+      if (c.blocker) { items.push({ ...c.blocker, why: 'open blocker', tier: 'addressed', status: 'open', afterIt: 'can\'t tell' }); continue; }
+      const { r, why, tier } = c;
+      const d = await get(`/api/deliveries?to=${encodeURIComponent(by)}&conversation=${encodeURIComponent(r.id)}`);
+      const mine = (Array.isArray(d?.deliveries) ? d.deliveries : []).filter((x) => x?.to === by && x?.conversation === r.id);
+      if (mine.some((x) => x.state === 'published')) continue;   // answered by this seat: not an ask left open
+      const status = !mine.length ? 'not sent to you as a delivery' : mine.some(isOpenDelivery) ? 'waiting'
+        : mine.some((x) => x.state === 'failed') ? 'never reached you' : 'shown or counted on an earlier turn';
+      const text = r.redacted === true ? '(taken out)' : String(r.body ?? '').replace(/\s+/g, ' ').trim().replace(greeting, '');
+      // whether it was answered, the board cannot see (it records no replies). What it can see: on a card, who posted on
+      // that card after the ask (not the seat, not the asker). Information for the guest to judge, never a change of state.
+      let afterIt = 'can\'t tell';
+      if (typeof r.attachedTo === 'string' && r.attachedTo && typeof r.createdAt === 'string') {
+        try {
+          // one read per card, oldest first from its first ask on this page (asks go oldest first, so later asks on the
+          // same card reuse it); a read that came back full and found nobody is read again from this ask on
+          const firstAfter = (rows) => rows.filter((x) => x?.id !== r.id && x?.author !== by && x?.author !== r.author && String(x?.createdAt ?? '') > r.createdAt)
+            .sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)))[0];
+          const readThread = async (since) => { const l = await get(`/api/conversations?${new URLSearchParams({ attachedTo: r.attachedTo, since, limit: '100', order: 'oldest' })}`); return Array.isArray(l) ? l : []; };
+          let t = threads.get(r.attachedTo);
+          if (!t) { t = { since: r.createdAt, rows: await readThread(r.createdAt) }; threads.set(r.attachedTo, t); }
+          let next = firstAfter(t.rows);
+          if (!next && t.rows.length >= 100) next = firstAfter(await readThread(r.createdAt));
+          if (next) afterIt = `the card's thread moved on: ${next.author}, ${next.createdAt}`;
+        } catch { /* can't tell */ }
+      }
+      items.push({ id: r.id, at: r.createdAt ?? null, author: r.author ?? null, why, tier, onCard: r.attachedTo != null, about: text.length > 160 ? `${text.slice(0, 159)}…` : text, status, afterIt });
+    }
+    const more = i < candidates.length;
+    const shown = items.length ? `${items.length} shown${more ? `, more after these: call missed_list with kind "asks" and after "${items.at(-1).at}"` : ''}` : 'none';
+    return {
+      window: { since: from, ...(end ? { before: end } : {}), ...(after ? { after } : {}) },
+      items, more,
+      next: more ? { after: items.at(-1)?.at ?? null } : null,
+      named: { count: namedCount },
+      note: `Asks since ${from}${end ? ` and before ${end}` : ''}: ${shown}. For older ones, call missed_list with kind "asks" and before "${from}".`,
+    };
+}
+
 // #2676 — what missed_list can be narrowed to: the room's posts (all, posts, board) or the card side (decisions, cards)
 const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers', 'asks'];
 const SEAT_KEY_PLAIN = /^[A-Za-z0-9_-]+$/;
@@ -549,22 +674,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         if (!missed || typeof missed.since !== 'string' || !missed.since) throw new Error('missed_list is not wired here: this executor was built without the window you missed');
         // an open blocker is an ask that is not a change: the change feed never shows one nobody has touched for days, so it
         // is read where it lives. Waiting on this seat, or naming it as the one to clear it; cards not done; no age cut.
-        const readBlockers = async () => {
-          if (!SEAT_KEY_PLAIN.test(String(by))) throw new Error('missed_list: this seat\'s key is not a plain key, so its blockers cannot be asked for');
-          const who = `<https://scrumboard.local/person/${by}>`;
-          const query = 'SELECT ?card ?kind ?note ?openedAt WHERE { ?b scrum:blocks ?c ; scrum:status "open" . '
-            + `{ ?b scrum:blockedByPerson ${who} } UNION { ?b scrum:owner ${who} } `
-            + '?c schema:identifier ?card ; scrum:column ?col . FILTER(?col != <https://scrumboard.local/column/done>) '
-            + 'OPTIONAL { ?b scrum:blockerKind ?kind } OPTIONAL { ?b scrum:note ?note } OPTIONAL { ?b scrum:openedAt ?openedAt } }';
-          const out = await post('/api/graph', { query, by });
-          return (Array.isArray(out?.rows) ? out.rows : [])
-            .sort((x, y) => String(x.openedAt ?? '').localeCompare(String(y.openedAt ?? '')))
-            .map((r) => ({
-              id: `#${r.card}`, at: r.openedAt ?? null, author: null, onCard: true,
-              about: `open ${r.kind ? `${r.kind} ` : ''}blocker: ${String(r.note ?? '(no note)').replace(/\s+/g, ' ').trim().slice(0, 200)}`,
-              open: `card_get with shortId ${r.card}`,
-            }));
-        };
+        const readBlockers = () => readOpenBlockers({ post, by });
         const talkWith = async (talkId) => {
           const t = await get('/api/talks');
           const found = (Array.isArray(t) ? t : (t?.talks ?? [])).find((x) => x?.id === talkId);
@@ -604,100 +714,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         const author = kind === 'board' ? 'board' : (typeof args?.author === 'string' && args.author.trim() ? args.author.trim() : null);
         const before = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : (typeof missed.before === 'string' ? missed.before : null);
         const PAGE = 20;
-        if (kind === 'asks') {
-          // #2676 — what is ADDRESSED to this seat, oldest first: a person's post, an @-mention the board resolved, a post in a
-          // talk with it, an open blocker. Targeted reads from the asks window (the runner's asksSince: the last turn or seven
-          // days, whichever is further back), never the whole room. With `before`, the seven days before it.
-          const DAY = 24 * 3600_000;
-          const end = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : null;
-          const from = end ? new Date(Date.parse(end) - 7 * DAY).toISOString() : (missed.asksSince ?? missed.since);
-          if (end && Number.isNaN(Date.parse(end))) throw new Error('missed_list: for asks, `before` is a time, e.g. the one the last list named');
-          const win = (extra) => { const q = new URLSearchParams({ since: from, ...extra }); if (end) q.set('before', end); return `/api/conversations?${q}`; };
-          const roster = await get('/api/roster');
-          const seats = roster?.seats ?? roster ?? {};
-          const humans = Object.entries(seats).filter(([k, v]) => v?.kind === 'human' && k !== by).map(([k]) => k);
-          const me = seats[by] ?? {};
-          const names = [...new Set([by, me.name, ...(Array.isArray(me.aliases) ? me.aliases : [])].filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().toLowerCase()))];
-          const talks = await get('/api/talks');
-          const talkList = Array.isArray(talks) ? talks : (talks?.talks ?? []);
-          const myTalks = talkList.filter((t) => t?.with === by).map((t) => t.id);
-          const withOf = new Map(talkList.map((t) => [t?.id, t?.with]));
-          const found = new Map();
-          const take = (rows, why) => { for (const r of Array.isArray(rows) ? rows : []) if (r?.id && !found.has(r.id)) found.set(r.id, { r, why }); };
-          for (const h of humans) take(await get(win({ author: h })), 'from a person');
-          take(await get(win({ mentions_me: by })), 'mentions you');
-          // spoken to by name ("Name, …" opening a paragraph): the board's word search finds the posts naming the seat, and the
-          // one definition (askTier) decides which of them speak TO it; the rest only name it and are not asks
-          for (const nm of names) take(await get(win({ q: nm })), null);
-          // posts in a talk with this seat: the route's `conversation` filter reads the whole history (~5 s live, 12-26), so
-          // the graph finds their ids (ms) and each is read by id. A talk id that is not a plain id is never spliced in.
-          const talkIds = myTalks.filter((t) => /^[0-9a-f-]{36}$/.test(String(t)));
-          if (talkIds.length) {
-            const lit = (x) => JSON.stringify(String(x));
-            const tq = `SELECT ?p WHERE { VALUES ?t { ${talkIds.map((t) => `<https://scrumboard.local/talk/${t}>`).join(' ')} } `
-              + `?p scrum:conversation ?t ; schema:dateCreated ?d . FILTER(STR(?d) >= ${lit(from)}${end ? ` && STR(?d) < ${lit(end)}` : ''}) }`;
-            const tr = await post('/api/graph', { query: tq, by });
-            const ids = (Array.isArray(tr?.rows) ? tr.rows : []).map((r) => String(r.p ?? '').replace(/^(entity:|https:\/\/scrumboard\.local\/entity\/)/, '')).filter(Boolean);
-            const rows = [];
-            for (const id of ids) { try { rows.push(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch (e) { if (!(e?.status === 404 || /→ 404$/.test(String(e?.message)))) throw e; } }
-            take(rows, 'in a talk with you');
-          }
-          const after = typeof args?.after === 'string' && args.after.trim() ? args.after.trim() : null;
-          if (after && Number.isNaN(Date.parse(after))) throw new Error('missed_list: for asks, `after` is a time: the `next.after` the last page gave you');
-          const tierWho = { names, humans: new Set(humans.map((h) => h.toLowerCase())), talks: withOf };
-          const WHY = { 'from a person': 'from a person', 'mentions you': 'mentions you', 'in a talk with you': 'in a talk with you' };
-          const posts = [...found.values()].map(({ r, why }) => ({ r, why, tier: askTier(r, by, tierWho) }))
-            .filter(({ tier }) => tier === 'addressed' || tier === 'spoken')
-            .map(({ r, why, tier }) => ({ r, why: tier === 'spoken' ? 'spoke to you by name' : (WHY[why] ?? (Array.isArray(r.mentions) && r.mentions.includes(by) ? 'mentions you' : typeof r.conversation === 'string' && r.conversation ? 'in a talk with you' : 'from a person')) }));
-          // oldest first, blockers among them; a delivery is read only for what fills this page
-          const candidates = [
-            ...posts.map(({ r, why }) => ({ at: r.createdAt ?? null, r, why })),
-            ...(end ? [] : (await readBlockers()).map((x) => ({ at: x.at, blocker: x }))),
-          ].filter((c) => !after || String(c.at ?? '') > after)
-            .sort((x, y) => String(x.at ?? '').localeCompare(String(y.at ?? '')));
-          const PAGE_ASKS = 20;
-          const greeting = new RegExp(`^(?:(?:@?${by.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|hi|hey|hello|ok|okay)\\b[\\s,:!.\\-—]*)+`, 'i');
-          const items = [];
-          const threads = new Map();   // card → the thread read once for this page
-          let i = 0;
-          for (; i < candidates.length && items.length < PAGE_ASKS; i++) {
-            const c = candidates[i];
-            if (c.blocker) { items.push({ ...c.blocker, why: 'open blocker', status: 'open', afterIt: 'can\'t tell' }); continue; }
-            const { r, why } = c;
-            const d = await get(`/api/deliveries?to=${encodeURIComponent(by)}&conversation=${encodeURIComponent(r.id)}`);
-            const mine = (Array.isArray(d?.deliveries) ? d.deliveries : []).filter((x) => x?.to === by && x?.conversation === r.id);
-            if (mine.some((x) => x.state === 'published')) continue;   // answered by this seat: not an ask left open
-            const status = !mine.length ? 'not sent to you as a delivery' : mine.some(isOpenDelivery) ? 'waiting'
-              : mine.some((x) => x.state === 'failed') ? 'never reached you' : 'shown or counted on an earlier turn';
-            const text = r.redacted === true ? '(taken out)' : String(r.body ?? '').replace(/\s+/g, ' ').trim().replace(greeting, '');
-            // whether it was answered, the board cannot see (it records no replies). What it can see: on a card, who posted on
-            // that card after the ask (not the seat, not the asker). Information for the guest to judge, never a change of state.
-            let afterIt = 'can\'t tell';
-            if (typeof r.attachedTo === 'string' && r.attachedTo && typeof r.createdAt === 'string') {
-              try {
-                // one read per card, oldest first from its first ask on this page (asks go oldest first, so later asks on the
-                // same card reuse it); a read that came back full and found nobody is read again from this ask on
-                const firstAfter = (rows) => rows.filter((x) => x?.id !== r.id && x?.author !== by && x?.author !== r.author && String(x?.createdAt ?? '') > r.createdAt)
-                  .sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)))[0];
-                const readThread = async (since) => { const l = await get(`/api/conversations?${new URLSearchParams({ attachedTo: r.attachedTo, since, limit: '100', order: 'oldest' })}`); return Array.isArray(l) ? l : []; };
-                let t = threads.get(r.attachedTo);
-                if (!t) { t = { since: r.createdAt, rows: await readThread(r.createdAt) }; threads.set(r.attachedTo, t); }
-                let next = firstAfter(t.rows);
-                if (!next && t.rows.length >= 100) next = firstAfter(await readThread(r.createdAt));
-                if (next) afterIt = `the card's thread moved on: ${next.author}, ${next.createdAt}`;
-              } catch { /* can't tell */ }
-            }
-            items.push({ id: r.id, at: r.createdAt ?? null, author: r.author ?? null, why, onCard: r.attachedTo != null, about: text.length > 160 ? `${text.slice(0, 159)}…` : text, status, afterIt });
-          }
-          const more = i < candidates.length;
-          const shown = items.length ? `${items.length} shown${more ? `, more after these: call missed_list with kind "asks" and after "${items.at(-1).at}"` : ''}` : 'none';
-          return {
-            window: { since: from, ...(end ? { before: end } : {}), ...(after ? { after } : {}) },
-            items, more,
-            next: more ? { after: items.at(-1)?.at ?? null } : null,
-            note: `Asks since ${from}${end ? ` and before ${end}` : ''}: ${shown}. For older ones, call missed_list with kind "asks" and before "${from}".`,
-          };
-        }
+        if (kind === 'asks') return readMissedAsks({ get, post, by, missed }, { after: args?.after ?? null, before: args?.before ?? null });
         if (kind === 'blockers') return { items: await readBlockers(), more: false, next: null };
         if (kind === 'decisions' || kind === 'cards') {
           // decisions and card changes are on the card side of the board's change feed, paged by the feed's own cursor. The

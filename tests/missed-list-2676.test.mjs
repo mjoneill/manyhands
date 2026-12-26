@@ -307,6 +307,8 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
   assert.deepEqual(out.items.map((x) => x.id), ['#41', 's1', 'm1', 'h1', 't1'], 'oldest first; spoken to by name is an ask; only named, a label, its own post and a talk between others are not');
   assert.ok(s.calls.some((c) => new URL(String(c[1]), 'http://x').searchParams.get('q') === 'pip'), 'the posts naming the seat come from the board\'s word search');
   const by = Object.fromEntries(out.items.map((x) => [x.id, x]));
+  assert.equal(by.s1.tier, 'spoken'); assert.equal(by.h1.tier, 'addressed'); assert.equal(by['#41'].tier, 'addressed');
+  assert.deepEqual(out.named, { count: 2 }, 'only named (n1) and a label (l1): counted, never listed as asks');
   assert.equal(by.h1.why, 'from a person'); assert.equal(by.m1.why, 'mentions you'); assert.equal(by.s1.why, 'spoke to you by name'); assert.equal(by.t1.why, 'in a talk with you'); assert.equal(by['#41'].why, 'open blocker');
   assert.equal(by.h1.status, 'never reached you', 'failed with no tries left: the delivery code\'s own test');
   assert.equal(by.m1.status, 'waiting'); assert.equal(by.t1.status, 'not sent to you as a delivery');
