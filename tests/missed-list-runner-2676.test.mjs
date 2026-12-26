@@ -6,6 +6,9 @@
  *   R1  SEAM: the real runner, a seat granted the tool, its last read recorded hours ago. The model asks for the list; what
  *       comes back to it is the board's real answer for that window: a post written during the gap is in it, and the
  *       window starts at the recorded read, not at the page's day-back cap.
+ *   R2  SEAM, TWO GAPS (gap, wake, gap, wake), with more asks than fit a quarter of the page: the first page lists some
+ *       and counts the rest, and its turn records which; the second page lists none of those again and lists some that
+ *       did not fit the first time (each page works through the list instead of repeating it).
  *
  * Synthetic seats only (ada is human, pip is a guest agent).
  */
@@ -86,4 +89,60 @@ test('R1 SEAM: the real runner gives a granted missed_list the window from the s
     assert.equal(out.window.since, lastRead, 'the window starts at the recorded read, not at a day back');
     assert.ok(out.items.some((x) => x.id === during.body.id), `the post written during the gap is listed: ${result.content.slice(0, 400)}`);
   } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// a model that answers at once, keeping what it was shown
+function plainVendor() {
+  const prompts = [];
+  const srv = http.createServer((req, res) => {
+    let raw = ''; req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw); prompts.push(body.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n'));
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'PIP-HERE' }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 5 } }));
+    });
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ prompts, baseUrl: `http://127.0.0.1:${srv.address().port}`, stop: () => new Promise((r) => srv.close(r)) })));
+}
+const listedOn = (prompt) => {
+  const from = prompt.indexOf('Asked of you while you were away');
+  if (from < 0) return null;
+  const block = prompt.slice(from, prompt.indexOf('\n\n', from) > 0 ? prompt.indexOf('\n\n', from) : undefined);
+  return [...block.matchAll(/^- \S+ ada ([0-9a-f-]{36}):/gm)].map((m) => m[1]);
+};
+
+test('R2 SEAM, two gaps: the second page lists none of the asks the first one listed, and lists some that did not fit', { timeout: 120000 }, async () => {
+  const rosterFile = path.join(os.tmpdir(), `mlr2676-roster-${process.pid}.json`);
+  fs.writeFileSync(rosterFile, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0', kind: 'human' }, pip: { name: 'Pip', glyph: 'p', color: '#c4a07c' } } }));
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_ROSTER_FILE: rosterFile } });
+  const v = await plainVendor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ml-runner2-2676-'));
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model, residency: 'resident', by: 'ada' })).status, 201);
+    const g = await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { toolGrants: ['missed_list'], chatBudgetTokens: 8000, by: 'ada' });
+    assert.equal(g.status, 200, g.text);
+    const stateFile = path.join(dir, 'pip.state.json');
+    fs.writeFileSync(stateFile, JSON.stringify({ chatReadAt: new Date(Date.now() - 6 * 3600_000).toISOString() }));
+    const pad = 'a question long enough to take a real line on the page, with its context, the card it is about and what is needed';
+    const gap = async (n, tag) => { for (let i = 0; i < n; i++) { const r = await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `@pip ${tag}-${i}: ${pad}` }); assert.equal(r.status, 201, r.text); } };
+    await gap(60, 'first');
+    const r1 = await runOnce({ SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: stateFile }, 'pip');
+    assert.equal(r1.code, 0, r1.err + r1.out);
+    const first = listedOn(v.prompts.at(-1));
+    assert.ok(first, `the first page has the asks block: ${r1.err.slice(-800)}`);
+    assert.ok(first.length > 0 && first.length < 59, `some listed, the rest counted (${first.length})`);
+    assert.match(v.prompts.at(-1), /more are not listed here/);
+    const rows = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=pip&page=1&limit=5')).body.calls;
+    assert.deepEqual(rows[0].wake.asksListed, first, 'the turn recorded exactly what its page listed');
+    await gap(30, 'second');
+    const r2 = await runOnce({ SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: stateFile }, 'pip');
+    assert.equal(r2.code, 0, r2.err + r2.out);
+    const second = listedOn(v.prompts.at(-1));
+    assert.ok(second && second.length > 0, 'the second page lists asks');
+    assert.deepEqual(second.filter((id) => first.includes(id)), [], 'nothing the first page listed comes back');
+    const firstGap = new Set((await api(srv.baseUrl, 'GET', '/api/conversations?author=ada&limit=200')).body.filter((p) => /@pip first-/.test(p.body)).map((p) => p.id));
+    assert.ok(second.some((id) => firstGap.has(id) && !first.includes(id)), 'and some that did not fit the first time get their line now');
+    assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).asksSwitchedOn, 'the runner noted the switch-on day');
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(rosterFile, { force: true }); }
 });

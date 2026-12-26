@@ -700,7 +700,9 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
   const lastTurn = typeof asks.lastTurnAt === 'string' ? asks.lastTurnAt : null;
   const all = asks.items.filter((x) => x && !inFull.has(x.id));
   const wasShown = all.filter((x) => x.status === 'shown on an earlier turn' || x.status === 'listed on an earlier turn');
-  const beforeTurn = all.filter((x) => lastTurn && x.status === 'not sent to you as a delivery' && String(x.at ?? '') < lastTurn);
+  // only a person's room post that never named the guest: an @-mention, a talk post or one spoken to by name that did
+  // not fit stays open and gets its line on a later page (the PO's rule)
+  const beforeTurn = all.filter((x) => lastTurn && x.why === 'from a person' && x.status === 'not sent to you as a delivery' && String(x.at ?? '') < lastTurn);
   const items = all.filter((x) => !wasShown.includes(x) && !beforeTurn.includes(x));
   const rank = (x) => (x.why === 'open blocker' ? 0 : x.why === 'mentions you' ? 1 : x.tier === 'spoken' ? 3 : 2);
   const spoken = items.filter((x) => x.tier === 'spoken');
@@ -709,7 +711,8 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
   const since = asks.window?.since ?? null;
   const askLine = (x) => `- ${x.at || ''} ${x.author ? `${x.author} ` : ''}${x.id}: ${x.about || ''} (${[x.why, x.status, x.afterIt, x.open].filter(Boolean).join('; ')})`;
   // a quarter of the page at most: blockers and mentions first, then the rest, each part in time order
-  const allowance = Math.floor(chatSettings(agent).budgetTokens / 4);
+  // a guest with the conversation off has no page budget set: the quarter is then of the smallest page we run (8,000)
+  const allowance = Math.floor((chatSettings(agent).budgetTokens ?? 8000) / 4);
   const ordered = [0, 1, 2, 3].flatMap((g) => candidates.filter((x) => rank(x) === g));
   const lines = []; const listed = []; let used = 0;
   for (const x of ordered) { const l = askLine(x); const n = estimateTokens(l); if (used + n > allowance - 120) break; lines.push(l); listed.push(x.id); used += n; }

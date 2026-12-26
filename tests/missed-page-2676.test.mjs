@@ -171,3 +171,12 @@ test('G3 an unreadable asks read is said on the page, never shown as none, and r
   assert.match(prompt, /your asks could not be read this wake\. This is not evidence that nobody asked you anything/);
   assert.ok(!('asksListed' in row.wake));
 });
+
+test('P7 a guest with the conversation off still gets its asks listed (the quarter is of the smallest page, 8,000)', () => {
+  const noChat = { seatKey: 'pip', name: 'pip', residency: 'resident', toolGrants: ['card_get', 'missed_list'] };
+  const items = [{ id: 'a1', at: '2026-12-26T10:00:00.000Z', author: 'ada', why: 'from a person', tier: 'addressed', about: 'can you look?', status: 'waiting' }];
+  const msgs = buildMessages({ agent: noChat, wake: WAKE, changes: cut(ROWS.slice(), { posts: 120, cards: 60 }), asks: { window: { since: '2026-12-19T16:00:00.000Z' }, items, named: { count: 0 } } });
+  const whole = String(msgs.find((m) => /Asked of you while you were away/.test(String(m.content)))?.content ?? '');
+  assert.match(whole, /a1: can you look\?/, 'listed, not only counted');
+  assert.doesNotMatch(whole, /1 more is not listed/);
+});

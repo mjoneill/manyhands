@@ -32,11 +32,11 @@ import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/gu
 import { wakePostOf } from '../core/guest-loop.mjs';   // #2615
 import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
 import { scanWindowSince, fetchCommitWindow, COMMIT_TIP_PATH, mergeRecent } from '../core/guest-loop.mjs';   // #2627
-import { makeExecutor } from '../core/board-tools.mjs';
+import { makeExecutor, readMissedAsks, toolsFor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings, newsSince, nextReadAt, chatOutcomeOf, toldPostIds, missedSince } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
+import { chatSettings, newsSince, nextReadAt, chatOutcomeOf, toldPostIds, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -688,6 +688,39 @@ const claimCard = dry ? async (n, seat) => console.log(`[dry-run] would claim #$
   if (!r.ok) throw new Error(`claim #${n} → ${r.status}`);
 };
 
+// #1196 / #2676 — this board, as this seat: the executor's reads, also used for the asks a page lists after a gap
+const boardGet = async (p) => {
+  const r = await fetch(`${BOARD}${p}`, { signal: AbortSignal.timeout(90_000) });
+  if (!r.ok) throw new Error(`GET ${p} → ${r.status}`);
+  return r.json();
+};
+const boardPost = async (p, body) => {
+  const r = await fetch(`${BOARD}${p}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(90_000),
+  });
+  // #1895 - the route's own sentence goes back to the model, as put/del/patch already do: link_decide's refusals (a confirm
+  // naming no card, an unknown link, links unavailable) are useless to a model as a bare status.
+  // #2440 - and the board's hint after it, as the MCP adapter does: a made-up class is answered with the real name there.
+  if (!r.ok) { const j = await r.json().catch(() => null); throw new Error(`POST ${p} → ${r.status}${j && j.error ? `: ${j.error}` : ''}${j && j.hint ? `\nhint: ${j.hint}` : ''}`); }
+  return r.json();
+};
+// #2676 — WHAT WAS ASKED OF IT WHILE IT WAS AWAY. The window: the last turn or seven days, whichever is further back,
+// never before the day the lookup was switched on for this guest (noted here, on the first wake that holds it). The
+// window is read once, lazily, and shared by the page and by the lookup the model may call.
+const holdsLookup = toolsFor(agent).some((t) => t.function.name === 'missed_list');
+const asksOn = asksSwitchedOn({ prev: state.asksSwitchedOn ?? null, holdsLookup, now: new Date().toISOString() });
+if (asksOn !== (state.asksSwitchedOn ?? null) && !dry) { state = { ...state, asksSwitchedOn: asksOn }; try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2676] could not note the switch-on day: ${e.message}`); } }
+let asksWindowRead = null;
+const asksWindowOf = () => (asksWindowRead ??= (async () => {
+  let lastTurnAt = null;
+  try {
+    const recent = await boardGet(`/api/model-calls?${new URLSearchParams({ agent: agent.seatKey, page: '1', limit: '20' })}`);
+    lastTurnAt = (Array.isArray(recent?.calls) ? recent.calls : []).find((c) => c?.ok === true && typeof c.at === 'string')?.at ?? null;
+  } catch (e) { console.error(`[#2676] ${agent.seatKey}: last turn unreadable (${e.message}); the asks go back seven days`); }
+  return { since: asksWindow({ now: new Date().toISOString(), lastTurnAt, switchedOn: asksOn }), lastTurnAt };
+})());
+const missedFor = () => ({ since: missedSince({ state, fallback: sinceIso }), asksSince: async () => (await asksWindowOf()).since });
 let handedReactions = null;   // #2029 — what this wake was handed, for the checkpoint below
 const r = await guestOnce({
   // #1631 — a mention's reply is made durable BEFORE its POST: the exact payload and a requestId derived from the mention
@@ -775,22 +808,8 @@ const r = await guestOnce({
   // agent quietly means nothing. What it may reach is still decided by the
   // agent's grants, not by this wiring.
   execute: makeExecutor({
-    get: async (p) => {
-      const r = await fetch(`${BOARD}${p}`, { signal: AbortSignal.timeout(90_000) });
-      if (!r.ok) throw new Error(`GET ${p} → ${r.status}`);
-      return r.json();
-    },
-    post: async (p, body) => {
-      const r = await fetch(`${BOARD}${p}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(90_000),
-      });
-      // #1895 - the route's own sentence goes back to the model, as put/del/patch already do: link_decide's refusals (a confirm
-      // naming no card, an unknown link, links unavailable) are useless to a model as a bare status.
-      // #2440 - and the board's hint after it, as the MCP adapter does: a made-up class is answered with the real name there.
-      if (!r.ok) { const j = await r.json().catch(() => null); throw new Error(`POST ${p} → ${r.status}${j && j.error ? `: ${j.error}` : ''}${j && j.hint ? `\nhint: ${j.hint}` : ''}`); }
-      return r.json();
-    },
+    get: boardGet,
+    post: boardPost,
     // #1383 - the seat's own declaration; the route's refusal text is worth
     // handing back to the model (an expiry too far out, a role not minted).
     put: async (p, body) => {
@@ -818,8 +837,14 @@ const r = await guestOnce({
     // #2502 — desk_rewrite writes only this card: bound here from the agent record, never from the model's arguments.
     desk: Number.isInteger(agent.deskCard) ? agent.deskCard : null,
     // #2676 — missed_list looks back from where this seat last read the board (not capped at a day, as the page's news is)
-    missed: { since: missedSince({ state, fallback: sinceIso }) },
+    missed: missedFor(),
   }),
+  // #2676 — read by guestOnce only after a gap, and only for a seat that holds the lookup
+  asks: async (seat) => {
+    const w = await asksWindowOf();
+    const out = await readMissedAsks({ get: boardGet, post: boardPost, by: seat, missed: { ...missedFor(), asksSince: w.since } }, { limit: 500 });
+    return { ...out, lastTurnAt: w.lastTurnAt };
+  },
   post,
   log: (l) => console.log(l), onError: (l) => console.error(l),
 });

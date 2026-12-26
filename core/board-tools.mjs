@@ -423,7 +423,8 @@ export async function readMissedAsks({ get, post, by, missed, callsPage = 200 },
     // days, whichever is further back), never the whole room. With `before`, the seven days before it.
     const DAY = 24 * 3600_000;
     const end = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : null;
-    const from = end ? new Date(Date.parse(end) - 7 * DAY).toISOString() : (missed.asksSince ?? missed.since);
+    const asksSince = typeof missed.asksSince === 'function' ? await missed.asksSince() : missed.asksSince;   // #2676 — the runner's window, read lazily
+    const from = end ? new Date(Date.parse(end) - 7 * DAY).toISOString() : (asksSince ?? missed.since);
     if (end && Number.isNaN(Date.parse(end))) throw new Error('missed_list: for asks, `before` is a time, e.g. the one the last list named');
     const win = (extra) => { const q = new URLSearchParams({ since: from, ...extra }); if (end) q.set('before', end); return `/api/conversations?${q}`; };
     const roster = await get('/api/roster');
@@ -458,13 +459,16 @@ export async function readMissedAsks({ get, post, by, missed, callsPage = 200 },
     const after = typeof args?.after === 'string' && args.after.trim() ? args.after.trim() : null;
     if (after && Number.isNaN(Date.parse(after))) throw new Error('missed_list: for asks, `after` is a time: the `next.after` the last page gave you');
     const tierWho = { names, humans: new Set(humans.map((h) => h.toLowerCase())), talks: withOf };
-    const WHY = { 'from a person': 'from a person', 'mentions you': 'mentions you', 'in a talk with you': 'in a talk with you' };
     const tiered = [...found.values()].map(({ r, why }) => ({ r, why, tier: askTier(r, by, tierWho) }));
     // the posts that only NAME the seat: counted, never called asks (the page says how many, and the call)
     const namedCount = tiered.filter(({ tier }) => tier === 'named').length;
     const posts = tiered
       .filter(({ tier }) => tier === 'addressed' || tier === 'spoken')
-      .map(({ r, why, tier }) => ({ r, tier, why: tier === 'spoken' ? 'spoke to you by name' : (WHY[why] ?? (Array.isArray(r.mentions) && r.mentions.includes(by) ? 'mentions you' : typeof r.conversation === 'string' && r.conversation ? 'in a talk with you' : 'from a person')) }));
+      // the STRONGEST reason, never the first read that happened to find it: an @-mention from a person is "mentions you"
+      // (a page treats a person's room post that never named the seat differently: see asksBlock)
+      .map(({ r, tier }) => ({ r, tier, why: Array.isArray(r.mentions) && r.mentions.includes(by) ? 'mentions you'
+        : typeof r.conversation === 'string' && r.conversation ? 'in a talk with you'
+          : tier === 'spoken' ? 'spoke to you by name' : 'from a person' }));
     // oldest first, blockers among them; a delivery is read only for what fills this page
     const candidates = [
       ...posts.map(({ r, why, tier }) => ({ at: r.createdAt ?? null, r, why, tier })),
@@ -510,7 +514,7 @@ export async function readMissedAsks({ get, post, by, missed, callsPage = 200 },
       const { r, why, tier } = c;
       const d = await get(`/api/deliveries?to=${encodeURIComponent(by)}&conversation=${encodeURIComponent(r.id)}`);
       const mine = (Array.isArray(d?.deliveries) ? d.deliveries : []).filter((x) => x?.to === by && x?.conversation === r.id);
-      if (mine.some((x) => x.state === 'published')) continue;   // answered by this seat: not an ask left open
+      if (mine.some((x) => x.state === 'published')) continue;   // the seat replied on the turn that took this post (its delivery was published): not an ask left open
       const fromDelivery = !mine.length ? 'not sent to you as a delivery' : mine.some(isOpenDelivery) ? 'waiting'
         : mine.some((x) => x.state === 'failed') ? 'never reached you'
         // #2676 review — settled as "summarized" means the turn only COUNTED it; anything else settled means it was shown
@@ -520,7 +524,7 @@ export async function readMissedAsks({ get, post, by, missed, callsPage = 200 },
       const status = shownIds.has(r.id) ? 'shown on an earlier turn' : listedIds.has(r.id) ? 'listed on an earlier turn'
         : turnsComplete || fromDelivery === 'shown on an earlier turn' ? fromDelivery : `${fromDelivery}; couldn't check whether you were shown this`;
       const text = r.redacted === true ? '(taken out)' : String(r.body ?? '').replace(/\s+/g, ' ').trim().replace(greeting, '');
-      // whether it was answered, the board cannot see (it records no replies). What it can see: on a card, who posted on
+      // whether anyone replied to it, the board cannot see (it records no replies). What it can see: on a card, who posted on
       // that card after the ask (not the seat, not the asker). Information for the guest to judge, never a change of state.
       let afterIt = 'can\'t tell';
       if (typeof r.attachedTo === 'string' && r.attachedTo && typeof r.createdAt === 'string') {

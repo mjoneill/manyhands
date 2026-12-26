@@ -397,6 +397,26 @@ export function missedSince({ state, fallback }) {
   return read ?? fallback;
 }
 
+/**
+ * #2676 — HOW FAR BACK THE ASKS GO: to the last turn or seven days, whichever is further back, never before the day the
+ * lookup was switched on for the guest. The seven days hold even for a guest that woke a minute ago, so a list that did
+ * not fit one page is worked through on later ones instead of being dropped.
+ */
+export function asksWindow({ now, lastTurnAt = null, switchedOn = null }) {
+  const valid = (x) => typeof x === 'string' && !Number.isNaN(Date.parse(x));
+  const week = new Date(Date.parse(now) - 7 * 864e5).toISOString();
+  let from = valid(lastTurnAt) && lastTurnAt < week ? new Date(Date.parse(lastTurnAt)).toISOString() : week;
+  if (valid(switchedOn) && new Date(Date.parse(switchedOn)).toISOString() > from) from = new Date(Date.parse(switchedOn)).toISOString();
+  return from;
+}
+
+/** #2676 — the day the lookup was switched on for this guest, noted by the runner on the first wake that holds it. */
+export function asksSwitchedOn({ prev = null, holdsLookup, now }) {
+  if (typeof prev === 'string' && !Number.isNaN(Date.parse(prev))) return prev;
+  if (!holdsLookup) return null;
+  return `${String(now).slice(0, 10)}T00:00:00.000Z`;
+}
+
 /** #2653 audit — chatReadAt moves only past a read that worked; a failed read leaves it, so what it missed is shown next wake. */
 export function nextReadAt(prev, readAt, readFailed) {
   const keep = typeof prev === 'string' && prev ? prev : null;
