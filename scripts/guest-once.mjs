@@ -34,7 +34,7 @@ import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings, newsSince, nextReadAt, chatOutcomeOf } from '../core/guest-chat.mjs';   // #2653
+import { chatSettings, newsSince, nextReadAt, chatOutcomeOf, toldPostIds } from '../core/guest-chat.mjs';   // #2653, #2672
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -696,6 +696,12 @@ const r = await guestOnce({
         if (chatIds.has(id)) { const m = await get(`/api/chat/${encodeURIComponent(id)}`); posts[id] = { id: m.id, author: m.author, body: m.body, createdAt: m.at, redacted: m.redacted === true, chatState: m.state, tries: m.tries }; }
         else posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`));
       } catch { /* shown as unreadable, by id */ }
+    }
+    // #2672 — the board posts a turn was told about, read now so their lines are the posts' own (a post that is gone, or
+    // cannot be read, leaves no line: nothing is kept that would show it)
+    for (const id of toldPostIds(calls)) {
+      if (posts[id]) continue;
+      try { posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* left out */ }
     }
     return { rows: calls, posts, cut };
   } : null,

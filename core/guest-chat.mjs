@@ -197,6 +197,73 @@ export function lastChatRowsFor(rows, keepRow, isClosed) {
 }
 
 /**
+ * #2672 — WHAT THE BOARD TOLD A SEAT AT A TURN, KEPT WITH THE TURN. In a conversation a card change or a post is told once
+ * (the card and the post can be opened on purpose), but an event the board said once (a maintenance notice, a refused
+ * write, a deploy's run) was gone from the next page, so a later reply could be out of date unseen.
+ *
+ * An EVENT is every change that is not a card, not a post and not a memory, plus every post by `board`. Written as that
+ * rule, never as a list of today's kinds, so a kind added later is included. A memory is a seat's own note: its line
+ * could carry the note's words.
+ */
+// A guard on what the server stores (a longer list is refused whole), never a cap a page meets: a conversation page shows
+// at most 20 news rows, so a turn holds at most 20 events.
+export const TOLD_CAP = 40;
+// #2672 review — a field that names something (who, which, where, why) is kept only when it LOOKS like an identifier, so
+// words typed where a name or an address goes (a sentence as the author, in the web address) are left out, not kept.
+const IDENT = /^[A-Za-z0-9._:\/#@-]{1,200}$/;
+const TOLD_ID = (v, n) => (typeof v === 'string' && v.length <= n && IDENT.test(v) ? v : null);
+const TOLD_ROUTE = (v) => { const m = typeof v === 'string' ? /^([A-Z]{3,7}) (\S+)$/.exec(v) : null; return m && TOLD_ID(m[2], 190) ? v : null; };
+export function isToldEvent(c) {
+  if (!c || typeof c !== 'object' || typeof c.kind !== 'string' || !c.kind) return false;
+  if (c.kind === 'conversation') return c.by === 'board';
+  return c.kind !== 'card' && c.kind !== 'memory';
+}
+/**
+ * What is kept: ids and short board lines, for the events the page showed. A `board` post is kept by its id only, and
+ * its line is read from the post when the page is built, so a post taken out by hand leaves no copy. Another event is
+ * what, who, when and the id. A refused request adds what was refused (the route), its status and its code: never its
+ * reason sentence, request or response. Each field is kept only if it looks like an identifier; otherwise it is left out.
+ */
+export function toldOf(rows) {
+  const told = (Array.isArray(rows) ? rows : []).filter(isToldEvent).slice(-TOLD_CAP).map((c) => {
+    if (c.kind === 'conversation') { const id = TOLD_ID(c.id, 200); return id ? { post: id } : null; }
+    const kind = TOLD_ID(c.kind, 40);
+    if (!kind) return null;
+    const e = { at: TOLD_ID(c.at, 40), kind, op: TOLD_ID(c.op, 40), id: c.shortId != null ? TOLD_ID(`#${c.shortId}`, 20) : TOLD_ID(c.id, 200), by: TOLD_ID(c.by, 60) };
+    if (c.op === 'refused') {
+      const code = TOLD_ID(c.response?.code ?? c.code, 60);
+      Object.assign(e, { route: TOLD_ROUTE(c.route), status: Number.isInteger(c.status) ? c.status : null, ...(code ? { code } : {}) });
+    }
+    return e;
+  }).filter(Boolean);
+  return { told };
+}
+/** The `board` posts the turns' told lists name, so the runner can read their lines. */
+export function toldPostIds(rows) {
+  const ids = (Array.isArray(rows) ? rows : []).flatMap((r) => (Array.isArray(r?.chat?.told) ? r.chat.told : []))
+    .map((e) => e?.post).filter((x) => typeof x === 'string' && x);
+  return [...new Set(ids)];
+}
+const toldEventLine = (e) => `- ${e.at ?? ''} ${e.kind} ${e.op ?? ''} ${e.id ?? ''}${e.by ? ` (by ${e.by})` : ''}`
+  + (e.op === 'refused' ? `: refused${e.status != null ? ` ${e.status}` : ''}${e.code ? ` ${e.code}` : ''}${e.route ? ` (${e.route})` : ''}` : '');
+/** The told block for a turn, or '' when there is nothing to say. A post that cannot be read leaves no line. */
+export function toldBlock(row, posts) {
+  const told = Array.isArray(row?.chat?.told) ? row.chat.told : [];
+  const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
+  const lines = told.map((e) => {
+    if (typeof e?.post === 'string') {
+      const p = get(e.post);
+      // gone, unreadable, redacted (wakePostOf names the author 'redacted'), or not the board's: no line
+      if (!p || p.redacted || p.author !== 'board' || typeof p.body !== 'string') return null;
+      return `- ${p.createdAt ?? ''} board (post ${e.post}): ${p.body.replace(/\s+/g, ' ').trim().slice(0, 120)}`;
+    }
+    return e && typeof e.kind === 'string' ? toldEventLine(e) : null;
+  }).filter(Boolean);
+  if (!lines.length) return '';
+  return `(At that turn the board told you, besides cards and posts:\n${lines.join('\n')})`;
+}
+
+/**
  * One earlier wake as its turns. `posts` maps a post id to the post. Pure: the same row and posts give the same turns.
  * @returns {{ key: {id, at}, messages: object[], tokens: number }}
  */
@@ -208,7 +275,8 @@ export function wakeUnit(row, posts) {
   // #2660 — settled without a reply: the message, then the board's line, both in the user role; the seat said nothing
   const settled = row.settled ?? (isSilentChatTurn(row, posts) ? { outcome: silenceOf(row) } : null);
   const isChat = row?.wake?.kind === 'chat';
-  const lines = isChat ? `${asked.map(chatLine).join('\n')}\n\n${CHAT_PRIVATE_NOTE}` : asked.map(postLine).join('\n');
+  const told = toldBlock(row, posts);   // #2672 — what the board told the seat at this turn, before what it was handed
+  const lines = (told ? `${told}\n\n` : '') + (isChat ? `${asked.map(chatLine).join('\n')}\n\n${CHAT_PRIVATE_NOTE}` : asked.map(postLine).join('\n'));
   if (settled) {
     const content = `${lines}\n\n${settledLine(settled.outcome, { tries: settled.tries ?? null })}`;
     return { key: { id: row.id ?? null, at: row.at ?? null }, messages: [{ role: 'user', content }], tokens: estimateTokens(content) };

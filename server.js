@@ -6622,11 +6622,45 @@ function modelCallEntityFrom(body) {
       const c = body.chat;
       if (!c || typeof c !== 'object') return null;
       const cut = c.cut && typeof c.cut === 'object' && typeof c.cut.at === 'string' ? { id: typeof c.cut.id === 'string' ? c.cut.id.slice(0, 200) : null, at: c.cut.at.slice(0, 40) } : null;
-      return { state: c.state === 'read' || c.state === 'unreadable' ? c.state : null, shown: n(c.shown), dropped: n(c.dropped), tokens: n(c.tokens), historyBudget: n(c.historyBudget), pageTokens: n(c.pageTokens), cut };
+      // #2672 — the events that page told the seat: ids and short board lines, in the shape core/guest-chat.mjs toldOf()
+      // writes. A list that is not exactly that shape is dropped whole, never stored half-formed or with a field it does
+      // not name (a refused request's text must never ride in under another key).
+      const told = toldListOf(c.told);
+      return { state: c.state === 'read' || c.state === 'unreadable' ? c.state : null, shown: n(c.shown), dropped: n(c.dropped), tokens: n(c.tokens), historyBudget: n(c.historyBudget), pageTokens: n(c.pageTokens), cut,
+        ...(told ? { told } : {}) };
     })(),
     text: typeof body.error === 'string' ? body.error.slice(0, 2000) : '',
   };
   return { entity, by };
+}
+// #2672 — a call record's `chat.told`, validated to the exact shape toldOf() writes, or null. Every string is bounded;
+// an entry is a board post's id ({post}) or an event's what/who/when/id, plus route/status/code for a refusal. 40 is a
+// guard that refuses an oversized write whole, never a cap a page meets (a page shows at most 20 news rows).
+const TOLD_KEYS = new Set(['at', 'kind', 'op', 'id', 'by', 'route', 'status', 'code']);
+const TOLD_MAX = { at: 40, kind: 40, op: 40, id: 200, by: 60, route: 200, code: 60 };
+function toldListOf(v) {
+  if (!Array.isArray(v) || v.length > 40) return null;
+  const out = [];
+  for (const e of v) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+    const keys = Object.keys(e);
+    if (keys.length === 1 && keys[0] === 'post') {
+      if (typeof e.post !== 'string' || !e.post || e.post.length > 200 || !/^[A-Za-z0-9._:/#@-]+$/.test(e.post)) return null;
+      out.push({ post: e.post }); continue;
+    }
+    if (!keys.every((k) => TOLD_KEYS.has(k)) || typeof e.kind !== 'string' || !e.kind) return null;
+    const r = {};
+    for (const k of keys) {
+      const x = e[k];
+      if (k === 'status') { if (x !== null && !Number.isInteger(x)) return null; r.status = x; continue; }
+      if (x !== null && (typeof x !== 'string' || x.length > TOLD_MAX[k])) return null;
+      // identifiers only: words typed where a name or an address goes are not stored (the runner leaves them out too)
+      if (x !== null && !(k === 'route' ? /^[A-Z]{3,7} [A-Za-z0-9._:/#@-]{1,190}$/ : /^[A-Za-z0-9._:/#@-]+$/).test(x)) return null;
+      r[k] = x;
+    }
+    out.push(r);
+  }
+  return out;
 }
 /**
  * #1294 — COST IS COMPUTED HERE, FROM THE REGISTRY, NEVER ACCEPTED.

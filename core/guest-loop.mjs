@@ -43,7 +43,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, newsRows } from './guest-chat.mjs';   // #2653
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, newsRows, toldOf } from './guest-chat.mjs';   // #2653, #2672
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -1280,7 +1280,9 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // #2656 — and how big the first page was (estimated, like the budget it is held to). A wake's tokensIn is summed over
     // every call in its tool loop, so it is not the page's size once a seat looks something up.
     ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut, historyBudget: chatOut.historyBudget ?? null,
-      pageTokens: messages.reduce((n, m) => n + estimateTokens(m.content), 0) + estimateTokens(toolsFor(agent)) } } : {}),
+      pageTokens: messages.reduce((n, m) => n + estimateTokens(m.content), 0) + estimateTokens(toolsFor(agent)),
+      // #2672 — the events this page told the seat (ids and short board lines), kept so later pages show them with this turn
+      told: toldOf(Array.isArray(pageArgs.changes) ? pageArgs.changes : []).told } } : {}),
     at: now(),
   };
   // #1196 slice C — THE COLLEAGUE LOOKS THINGS UP. A grant is real: `toolsFor`
