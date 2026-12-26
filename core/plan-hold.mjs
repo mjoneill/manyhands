@@ -42,8 +42,12 @@ function durationMs(spec) {
 
 /** The hold a refusal asks for, or null when it is not a used-up limit. `nowMs` is the time of the refusal. */
 export function planHoldFromError(error, nowMs = Date.now()) {
-  if (error?.code !== 'REFUSED' || error?.status !== 429) return null;
-  const text = providerText(error);
+  if (error?.code !== 'REFUSED') return null;
+  return planHoldFromText(error?.status, providerText(error), nowMs);
+}
+/** The same rule over a status and the provider's words: both readers (the runner's refusal, the page's ledger row) use it. */
+function planHoldFromText(status, text, nowMs) {
+  if (status !== 429) return null;
   const specific = LIMIT_WORDS.test(text);
   if (!specific && !GENERAL_WORDS.test(text)) return null;
   const m = AFTER.exec(text);
@@ -74,7 +78,7 @@ export function planHoldFromCall(row, nowMs = Date.now()) {
   const m = /refused \((\d{3})\)/.exec(row.error);
   const at = Date.parse(row.at ?? '');
   if (!m || !Number.isFinite(at)) return null;
-  const hold = planHoldFromError({ code: 'REFUSED', status: Number(m[1]), message: row.error }, at);
+  const hold = planHoldFromText(Number(m[1]), row.error, at);
   if (!hold || nowMs > Date.parse(hold.until) + SHOW_GRACE_MS) return null;
   return { resetAround: hold.resetAround };
 }

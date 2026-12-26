@@ -85,14 +85,15 @@ test('#2688 B5 the settled posts take the turn\'s outcome: answered → summariz
 
 test('#2688 B6 the turn is told how many posts it was not shown, from when to when, and that they are settled', async () => {
   let prompt = '';
-  await guestOnce({
+  const ldir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb2688-'));
+  try { await guestOnce({
     agent: { seatKey: 'gizmo', name: 'Gizmo', systemPrompt: 'answer', model: { model: 'm', protocol: 'openai-completions', baseUrl: 'http://provider.test' } },
     wake: { kind: 'channel', id: 'w', createdAt: at(30), author: null, body: '', posts: [item(29).post, item(30).post], messageIds: ['p29', 'p30'], deliveries: ['d29', 'd30'],
       summarized: { count: 25, from: at(1), to: at(28) } },
     callModel: async (_m, messages) => { prompt = messages.map((x) => x.content).join('\n'); return { text: 'ok', stopReason: 'stop', usage: null }; },
     post: async () => ({ id: 'x' }),
-    ledgerFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cb2688-')), 'l.jsonl'),
-  });
+    ledgerFile: path.join(ldir, 'l.jsonl'),
+  }); } finally { fs.rmSync(ldir, { recursive: true, force: true }); }
   assert.match(prompt, /25 other room posts/);
   assert.ok(prompt.includes(at(1)) && prompt.includes(at(28)), 'the span is named');
   assert.match(prompt, /asked you nothing/i);
@@ -230,3 +231,61 @@ test('#2688 B10 never settle what could not be judged: an unread post waits; wit
   assert.equal(q.waiting.length, 7, 'everything else stays open');
   assert.ok(ids(q.waiting).includes('d1'), "the person's question waits");
 });
+
+// ── B11/B12, a real failing read (adapted from the PO's review seam, 2026-12-26) ──
+// A proxy in front of the board answers 503 to the reads chosen, and passes everything else through.
+function refusingProxy(base, deny) {
+  const srv = http.createServer(async (req, res) => {
+    if (deny(req.method, req.url)) { res.statusCode = 503; res.setHeader('content-type', 'application/json'); return res.end('{"error":"busy"}'); }
+    const chunks = []; for await (const c of req) chunks.push(c);
+    const r = await fetch(base + req.url, { method: req.method, headers: { 'content-type': req.headers['content-type'] || 'application/json' }, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks) });
+    res.statusCode = r.status;
+    for (const h of ['content-type', 'x-total-count']) if (r.headers.get(h)) res.setHeader(h, r.headers.get(h));
+    res.end(Buffer.from(await r.arrayBuffer()));
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, stop: () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(r); }) })));
+}
+async function backlogWorld(fn) {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const v = await vendor();
+  const sdir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb2688-fail-'));
+  try {
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', {
+      seatKey: 'gizmo', prompt: 'Be brief.', model: { model: 'fake', protocol: 'ollama-native', baseUrl: v.baseUrl },
+      residency: 'resident', contextPolicy: 'artifact-only', by: 'ada', deliveryMode: 'channel', everyMinutes: 1,
+    })).status, 201);
+    const ids = [];
+    for (let i = 0; i < 12; i++) {
+      const m = (await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `chatter ${i}` })).body;
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: m.id, source: 'fanout', by: 'board' })).status, 201);
+      ids.push(m.id);
+    }
+    await fn({ srv, v, ids, env: { SCRUM_GUEST_STATE_FILE: path.join(sdir, 'gizmo.state.json'), SCRUM_CHANNEL_BATCH: '5' } });
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(sdir, { recursive: true, force: true }); }
+}
+
+test('#2688 B11 SEAM — one post cannot be read: it stays open and unclaimed, and the readable rest is settled with a count', { timeout: 90000 }, () => backlogWorld(async ({ srv, v, ids, env }) => {
+  const p = await refusingProxy(srv.baseUrl, (m, u) => m === 'GET' && u.startsWith(`/api/conversations/${ids[2]}`));
+  try {
+    const r = await runOnce({ ...env, SCRUM_BOARD_URL: p.url });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(v.calls.length, 1, r.err + r.out);
+    const open = (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo&open=1')).body.deliveries;
+    assert.deepEqual(open.map((d) => d.conversation), [ids[2]], 'only the unread post is open');
+    assert.ok(!open[0].events.some((e) => /claimed/.test(e.state)), 'and it was never claimed');
+    assert.match(v.calls[0], /6 other room posts/, '12 - 5 shown - 1 unread');
+  } finally { await p.stop(); }
+}));
+
+test('#2688 B12 SEAM — the roster cannot be read: nothing is settled, the batch is answered, the rest stays open', { timeout: 90000 }, () => backlogWorld(async ({ srv, v, env }) => {
+  const p = await refusingProxy(srv.baseUrl, (m, u) => m === 'GET' && u.startsWith('/api/roster'));
+  try {
+    const r = await runOnce({ ...env, SCRUM_BOARD_URL: p.url });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(v.calls.length, 1, r.err + r.out);
+    assert.equal((await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo&open=1')).body.deliveries.length, 7, 'seven stay open');
+    const all = (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo&all=1')).body.deliveries;
+    assert.equal(all.filter((d) => d.events.at(-1).reason === 'summarized').length, 0, 'none settled');
+    assert.doesNotMatch(v.calls[0], /other room post/);
+  } finally { await p.stop(); }
+}));
