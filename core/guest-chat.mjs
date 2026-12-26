@@ -379,6 +379,8 @@ export function changesCutLine(rows, shown = rows) {
   const totalPosts = Number.isInteger(t.posts) ? Math.max(0, t.posts - excluded) : n(list, true);
   const totalCards = Number.isInteger(t.cards) ? t.cards : n(list, false);
   const leftPosts = Math.max(0, totalPosts - n(vis, true)); const leftCards = Math.max(0, totalCards - n(vis, false));
+  // #2681 — a cut window counted only its newest part, so its totals are a floor: say the list was cut, never "N of M"
+  if (rows?.windowCut) return '(This list shows only the newest changes since you were last here: older posts and card changes were not read. They are on the board; look one up if you need it.)';
   const parts = [];
   if (leftPosts) parts.push(`${leftPosts} of ${totalPosts} posts`);
   if (leftCards) parts.push(`${leftCards} of ${totalCards} card changes`);
@@ -406,7 +408,7 @@ export function newsRows(changesIn, wake, seatKey) {
 /** A list of changes, sliced, keeping what the board said about the whole window. */
 export function keepTotals(rows, sliced, extra = {}) {
   const props = {};
-  for (const k of ['totals', 'truncated', 'excluded']) if (rows?.[k] !== undefined || extra[k] !== undefined) props[k] = { value: extra[k] ?? rows[k] };
+  for (const k of ['totals', 'truncated', 'excluded', 'windowCut']) if (rows?.[k] !== undefined || extra[k] !== undefined) props[k] = { value: extra[k] ?? rows[k] };
   return Object.defineProperties(sliced, props);
 }
 

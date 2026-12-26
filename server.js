@@ -137,8 +137,8 @@ import { authorizeModelCall } from './core/model-addresses.mjs';   // #2530
 import { deriveGraph, personByKey, EXCLUDED_IDENTITIES } from './core/people.mjs';   // EXCLUDED_IDENTITIES: #1689
 import { queryCards, facetCards, excerptOf, EXCERPT_CEILING } from './core/cards-query.mjs';
 import { similarCards } from './core/similar-cards.mjs';
-import { queryChangesFromLog, parseSince, EPOCH_CHANGED, incarnationTag } from './core/changes-log-query.mjs';
-import { feedQuery, feedRowsFromBindings, postFeedQuery, postFeedRows, REDACTED_IDS_QUERY, redactedIdsFrom, windowFloor } from './core/logborn-feed.mjs';   // #1561 — the unit's writes in the change feed
+import { queryChangesFromLog, parseSince, parseBefore, EPOCH_CHANGED, incarnationTag } from './core/changes-log-query.mjs';
+import { feedQuery, feedRowsFromBindings, postFeedQuery, postFeedRows, REDACTED_IDS_QUERY, redactedIdsFrom, windowFloor, readFeedWindow, WINDOW_MAX_COMMITS } from './core/logborn-feed.mjs';   // #1561 — the unit's writes in the change feed
 import { FRONTIER_QUERY, classifyFrontier } from './core/history-frontier.mjs';   // #1762 S3 — card history from the graph past F
 import { legacyQuery, legacyEventsFromBindings, nativeQuery, nativeRowsFromBindings, refusalQuery, refusalRowsFromBindings, markerOf, instantKey } from './core/history-graph-read.mjs';
 import { readEvents, nextSeq, oldestRetainedAt, seqAsOf, seqOfEntityEvent, activityReadWindow, advanceActivityCursor } from './core/event-log.mjs';
@@ -11967,6 +11967,17 @@ const CHANGES_PARAMS = new Set([
   'history', 'entity', 'actor', 'limitCards', 'limitPosts',
 ]);
 
+// #2681 — the widest since= window one /api/changes read takes, in commits; wider is cut to its newest part (said in the reply)
+const CHANGES_WINDOW_MAX_COMMITS = Number(process.env.SCRUM_CHANGES_WINDOW_MAX_COMMITS) > 0 ? Math.floor(Number(process.env.SCRUM_CHANGES_WINDOW_MAX_COMMITS)) : WINDOW_MAX_COMMITS;
+/** #2681 — the highest graph commit a page token still owes (its bounds are exclusive), or null for no token / not one of ours. */
+function pageTokenTop(before) {
+  if (before == null || before === '') return null;
+  let tok;
+  try { tok = parseBefore(before); } catch { return null; }   // queryChangesFromLog refuses a bad token with its own error
+  if (!tok || !Number.isSafeInteger(tok.graph)) return null;
+  return Math.max(tok.graph, Number.isSafeInteger(tok.graphPosts) ? tok.graphPosts : tok.graph) - 1;
+}
+
 async function handleChanges(req, res) {
   try {
     const q = parseQuery(req.url);
@@ -12034,6 +12045,7 @@ async function handleChanges(req, res) {
     // An unreadable executor REFUSES (503) — a feed that silently drops a source
     // reads as "nothing happened", which is the blindness this closes.
     let graph = null;
+    let graphCut = null;
     let redactedPostIds = null;
     // #1574 C1–C6 — with the conversations unit ON, posts and redactions are graph receipts too, and the log's older
     // conversation rows are projected through the graph's tombstones. Either unit makes the executor a REQUIRED source:
@@ -12045,9 +12057,13 @@ async function handleChanges(req, res) {
         // the meter logged the unbounded feed texts here), so without it a window read fetched every receipt and post ever
         // committed. queryChangesFromLog still applies the exact window; the floor only removes rows it would drop.
         const notBefore = from.cursor ? null : windowFloor(q.since);
-        graph = feedRowsFromBindings(await (LOGBORN ? logbornFeedQuery(feedQuery(after, { notBefore })) : convQuery(feedQuery(after, { notBefore }))));
+        // #2681 — read the window BY INDEX (core/logborn-feed.mjs readFeedWindow): the floor above still left both queries
+        // matching every receipt ever committed before they filtered, ~2.4 s on the live store at 453k receipts.
+        const win = await readFeedWindow({ feedQ: LOGBORN ? logbornFeedQuery : convQuery, postQ: convQuery, after, notBefore, upTo: pageTokenTop(q.before), maxCommits: CHANGES_WINDOW_MAX_COMMITS });
+        graph = win.feed;
+        graphCut = win.cut;
         if (convQuery) {
-          graph.rows = [...graph.rows, ...postFeedRows(await convQuery(postFeedQuery(after, { notBefore })), graph.through)];
+          graph.rows = [...graph.rows, ...postFeedRows(win.postBindings, graph.through)];
           redactedPostIds = redactedIdsFrom(await convQuery(REDACTED_IDS_QUERY));
         }
       } catch (e) {
@@ -12057,6 +12073,7 @@ async function handleChanges(req, res) {
     }
     const result = queryChangesFromLog(events, {
       redactedPostIds,
+      graphCut,
       graphRows: graph ? graph.rows : null,
       graphThrough: graph ? graph.through : null,
       graphEpoch: graph ? graph.epoch : null,          // #1575 — from the same snapshot as the rows
@@ -12131,8 +12148,11 @@ async function handleChangesFromGraph(res, { q, from, F, marker, histQuery, conv
   const readPage = async (expectHw) => {
     const legacyB = await histQuery(legacyQuery({ logSeqMax: F.logSeq, sinceIso: from.cursor ? null : q.since, afterSeq: from.cursor ? from.log : null }));
     const after = from.cursor ? from.graph : 0;
-    const graph = feedRowsFromBindings(await (LOGBORN ? logbornFeedQuery(feedQuery(after, { notBefore })) : convQuery(feedQuery(after, { notBefore }))));
-    graph.rows = [...graph.rows, ...postFeedRows(await convQuery(postFeedQuery(after, { notBefore })), graph.through)];
+    // #2681 — by index, as in handleChanges
+    const win = await readFeedWindow({ feedQ: LOGBORN ? logbornFeedQuery : convQuery, postQ: convQuery, after, notBefore, upTo: pageTokenTop(q.before), maxCommits: CHANGES_WINDOW_MAX_COMMITS });
+    const graph = win.feed;
+    graph.rows = [...graph.rows, ...postFeedRows(win.postBindings, graph.through)];
+    graph.cut = win.cut;
     const redactedPostIds = redactedIdsFrom(await convQuery(REDACTED_IDS_QUERY));
     const nativeB = await histQuery(nativeQuery({ afterCommitSeq: F.commitSeq, through: graph.through }));
     const refusalB = await histQuery(refusalQuery({ afterCommitSeq: F.commitSeq, through: graph.through }));
@@ -12183,6 +12203,7 @@ async function handleChangesFromGraph(res, { q, from, F, marker, histQuery, conv
     graphEpochBase: page.graph.epochBase,
     graphIncarnation: page.graph.incarnation,
     graphIncarnationFrom: page.graph.incarnationFrom,
+    graphCut: page.graph.cut,
     logThrough: F.logSeq,          // the log half stops at F: nothing past it is log history
     oldestRetainedSeq: null,       // the graph keeps every pre-F row; there is no retention floor to refuse at
     since: q.since,

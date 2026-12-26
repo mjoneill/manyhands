@@ -77,18 +77,25 @@ export function feedQuery(afterCommitSeq = 0, { notBefore = null } = {}) {
   const n = Number(afterCommitSeq);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error(`feedQuery: afterCommitSeq must be a non-negative integer (got ${afterCommitSeq})`);
   const floor = atFloorFilter(notBefore, 'feedQuery');
-  const keep = [TM.type, TM.ofMemory, TM.version, TM.author, TM.decidedBy, TM.declaredSeat].map(I).join(', ');
-  return `SELECT ?hw ?ep ?eb ?inc ?incf ?op ?seq ?at ?actor ?target ?tseat ?towner ?rec ?rp ?ro WHERE {
-  { GRAPH ${BK} { ${RX('dataset')} ${RX('commitSeq')} ?hw ; ${RX('epoch')} ?ep . OPTIONAL { ${RX('dataset')} ${RX('epochBase')} ?eb }
-      OPTIONAL { ${RX('dataset')} ${RX('incarnation')} ?inc } OPTIONAL { ${RX('dataset')} ${RX('incarnationFrom')} ?incf } } }
+  return `SELECT ${FEED_VARS} WHERE {
+  { ${MARKER_PATTERN} }
   UNION
-  { GRAPH ${BK} { ?op ${RX('outcome')} ${RX('APPLIED')} ; ${RX('commitSeq')} ?seq ; ${RX('at')} ?at ; ${RX('actor')} ?actor }
-    FILTER(STRSTARTS(STR(?op), ${JSON.stringify(LIVE_OP_PREFIX)}) && ?seq > ${n})${floor}
+  { ${receiptsBranch('', ` && ?seq > ${n}`, floor)} }
+}`;
+}
+
+const FEED_VARS = '?hw ?ep ?eb ?inc ?incf ?op ?seq ?at ?actor ?target ?tseat ?towner ?rec ?rp ?ro';
+const MARKER_PATTERN = `GRAPH ${BK} { ${RX('dataset')} ${RX('commitSeq')} ?hw ; ${RX('epoch')} ?ep . OPTIONAL { ${RX('dataset')} ${RX('epochBase')} ?eb }
+      OPTIONAL { ${RX('dataset')} ${RX('incarnation')} ?inc } OPTIONAL { ${RX('dataset')} ${RX('incarnationFrom')} ?incf } }`;
+/** The receipt half of feedQuery. `head` comes before the pattern (a VALUES list of commits), `seqTest` joins the op filter. */
+function receiptsBranch(head, seqTest, floor) {
+  const keep = [TM.type, TM.ofMemory, TM.version, TM.author, TM.decidedBy, TM.declaredSeat].map(I).join(', ');
+  return `${head}GRAPH ${BK} { ?op ${RX('outcome')} ${RX('APPLIED')} ; ${RX('commitSeq')} ?seq ; ${RX('at')} ?at ; ${RX('actor')} ?actor }
+    FILTER(STRSTARTS(STR(?op), ${JSON.stringify(LIVE_OP_PREFIX)})${seqTest})${floor}
     OPTIONAL { GRAPH ${BK} { ?op ${RX('target')} ?target }
       OPTIONAL { ?target ${I(TM.declaredSeat)} ?tseat }
       OPTIONAL { ?target ${I(TM.owner)} ?towner } }
-    OPTIONAL { GRAPH ${BK} { ?rec ${I(TM.recordedBy)} ?op } ?rec ?rp ?ro . FILTER(?rp IN (${keep})) } }
-}`;
+    OPTIONAL { GRAPH ${BK} { ?rec ${I(TM.recordedBy)} ?op } ?rec ?rp ?ro . FILTER(?rp IN (${keep})) }`;
 }
 
 const local = (iri) => String(iri).replace(/^.*[#/:]/, '');
@@ -206,10 +213,14 @@ export function postFeedQuery(afterCommitSeq = 0, { notBefore = null } = {}) {
   const n = Number(afterCommitSeq);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error(`postFeedQuery: afterCommitSeq must be a non-negative integer (got ${afterCommitSeq})`);
   const floor = atFloorFilter(notBefore, 'postFeedQuery');
+  return postFeedText('', ` && ?seq > ${n}`, floor);
+}
+
+function postFeedText(head, seqTest, floor) {
   const pre = POST_OP_PREFIXES.map((p) => `STRSTARTS(STR(?op), ${JSON.stringify(p)})`).join(' || ');
   return `SELECT ?op ?seq ?at ?actor ?p ?t ?text ?author WHERE {
-  GRAPH ${BK} { ?op ${RX('outcome')} ${RX('APPLIED')} ; ${RX('commitSeq')} ?seq ; ${RX('at')} ?at ; ${RX('actor')} ?actor }
-  FILTER((${pre}) && ?seq > ${n})${floor}
+  ${head}GRAPH ${BK} { ?op ${RX('outcome')} ${RX('APPLIED')} ; ${RX('commitSeq')} ?seq ; ${RX('at')} ?at ; ${RX('actor')} ?actor }
+  FILTER((${pre})${seqTest})${floor}
   { GRAPH ${BK} { ?p <${T_RECBY}> ?op } } UNION { ?p <${T_REDBY}> ?op }
   ?p <${T_POSTSEQ}> ?ps .
   OPTIONAL { ?p <${RDF_T}> ?t } OPTIONAL { ?p <${S_TEXT}> ?text } OPTIONAL { ?p <${S_AUTHOR}> ?author }
@@ -246,3 +257,114 @@ export function postFeedRows(bindings, through) {
 /** Every post the graph holds as a tombstone: a log row naming one is served without its text. */
 export const REDACTED_IDS_QUERY = `SELECT ?p WHERE { ?p <${RDF_T}> <${T_REDACTED}> }`;
 export const redactedIdsFrom = (bindings) => new Set((bindings || []).map((b) => String(b.p.value)).filter((v) => v.startsWith(ENTITY_IRI)).map((v) => v.slice(ENTITY_IRI.length)));
+
+// ── #2681 — READ A WINDOW BY INDEX ─────────────────────────────────────────────────────────────────────────────────────────
+// feedQuery and postFeedQuery match every APPLIED receipt the store has ever recorded and only then filter `?seq > n` and the
+// time floor: no index serves either filter, so the cost grows with the whole history (live 12-26: 453,415 receipts, ~780 ms
+// and ~1,600 ms for a window of a few minutes). An exact `commitSeq` lookup IS indexed. So a window is read as:
+//   1. the commit high-water and the store's identity, once (MARKER_QUERY);
+//   2. the window's first commit, by a binary search over exact lookups (firstSeqAtOrAfter);
+//   3. the commits from there to the high-water, listed in pieces (`VALUES ?seq { … }`), with the same op filter and time
+//      floor as the scan, so a piece returns exactly the scan's bindings for its commits;
+//   4. the identity again: a store that changed epoch or incarnation while it was read is refused, never mixed.
+// The search trusts `at` to rise with the commit number to within WINDOW_FLOOR_MARGIN_MS, the margin the time floor already
+// leaves below `since`: a receipt timed less than that ahead of a LATER commit is still found (tests W3).
+
+export const SEQ_PIECE = 2000;                   // commits per query: the executor refuses a query past 20,000 tokens (#2527)
+export const WINDOW_MAX_COMMITS = 36000;         // ~3 days of the live board, ~0.8 s; a wider window is cut to its newest part
+const PROBE_WIDTHS = [32, 256, 2048];            // how far a search step looks for an existing commit before giving up on it
+
+export const MARKER_QUERY = `SELECT ?hw ?ep ?eb ?inc ?incf WHERE { ${MARKER_PATTERN} }`;
+const seqList = (from, to) => `VALUES ?seq { ${Array.from({ length: to - from + 1 }, (_, i) => from + i).join(' ')} }\n    `;
+const checkSpan = (from, to, fn) => {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from || to - from + 1 > SEQ_PIECE) {
+    throw new Error(`${fn}: commits must be 1 ≤ from ≤ to, at most ${SEQ_PIECE} of them (got ${from}..${to})`);
+  }
+};
+/** feedQuery's receipt half for commits from..to (no marker row). */
+export function feedPieceQuery(from, to, { notBefore = null } = {}) {
+  checkSpan(from, to, 'feedPieceQuery');
+  return `SELECT ${FEED_VARS} WHERE {
+  { ${receiptsBranch(seqList(from, to), '', atFloorFilter(notBefore, 'feedPieceQuery'))} }
+}`;
+}
+/** postFeedQuery for commits from..to. */
+export function postFeedPieceQuery(from, to, { notBefore = null } = {}) {
+  checkSpan(from, to, 'postFeedPieceQuery');
+  return postFeedText(seqList(from, to), '', atFloorFilter(notBefore, 'postFeedPieceQuery'));
+}
+
+const unreadable = (why) => Object.assign(new Error(`graph feed: ${why}`), { code: 'GRAPH_EXECUTOR_UNAVAILABLE' });
+function markerOfBindings(bindings) {
+  const m = (bindings || []).filter((b) => b.hw);
+  if (m.length !== 1) throw unreadable(`the commit marker is not one row (${m.length} rows)`);
+  return m[0];
+}
+const identity = (b) => JSON.stringify([b.ep?.value ?? null, b.eb?.value ?? null, b.inc?.value ?? null, b.incf?.value ?? null]);
+
+/**
+ * The smallest commit k in [lo, hi + 1] such that no commit below k is timed at or after `notBefore` (within the margin
+ * above). Each step reads the first existing commit at or after its midpoint; a step that finds none, or a time it cannot
+ * read, moves the answer DOWN — the window is then read wider than it needs, never narrower.
+ */
+export async function firstSeqAtOrAfter(query, notBefore, lo, hi) {
+  const t = Date.parse(notBefore);
+  if (!Number.isFinite(t)) throw new Error(`firstSeqAtOrAfter: notBefore must be an ISO instant (got ${JSON.stringify(notBefore)})`);
+  const atFrom = async (k) => {
+    for (const w of PROBE_WIDTHS) {
+      const to = Math.min(k + w - 1, hi);
+      const b = await query(`SELECT ?seq ?at WHERE { ${seqList(k, to)}GRAPH ${BK} { ?op ${RX('commitSeq')} ?seq ; ${RX('at')} ?at } } ORDER BY ?seq LIMIT 1`);
+      if (b.length) return Date.parse(b[0].at.value);
+      if (to === hi) break;
+    }
+    return NaN;
+  };
+  let L = lo, H = hi + 1;
+  while (L < H) {
+    const mid = Math.floor((L + H) / 2);
+    const at = await atFrom(mid);
+    if (Number.isFinite(at) && at < t) L = mid + 1; else H = mid;
+  }
+  return L;
+}
+
+/**
+ * One window of the feed, read by index. Returns what feedQuery + postFeedQuery returned, in the same shapes:
+ *   feed          feedRowsFromBindings(...) — rows, through (the high-water read FIRST), epoch, incarnation
+ *   postBindings  postFeedQuery's bindings (for postFeedRows), or null when no postQ is given
+ *   cut           null, or { fromCommit } when the window was wider than maxCommits and only its newest part was read
+ *   method        'index' | 'scan'
+ * `after` is a forward cursor's graph position (rows strictly after it); `notBefore` a since= read's time floor; `upTo` a
+ * page token's upper bound (rows at or below it). A since= window wider than maxCommits is cut to its newest commits; a
+ * cursor read is never cut, because the commits it skipped would never be served: wider than maxCommits it keeps the scan.
+ */
+export async function readFeedWindow({ feedQ, postQ = null, after = 0, notBefore = null, upTo = null, maxCommits = WINDOW_MAX_COMMITS }) {
+  const n = Number(after);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error(`readFeedWindow: after must be a non-negative integer (got ${after})`);
+  const marker = markerOfBindings(await feedQ(MARKER_QUERY));
+  const hw = Number(marker.hw.value);
+  if (!Number.isSafeInteger(hw) || hw < 0) throw unreadable(`the commit high-water is not an integer (${marker.hw.value})`);
+  const hi = upTo == null ? hw : Math.min(hw, Math.max(0, Math.floor(Number(upTo))));
+  let lo = n + 1;
+  if (notBefore != null && hi >= lo) lo = await firstSeqAtOrAfter(feedQ, notBefore, lo, hi);
+  let cut = null;
+  if (hi - lo + 1 > maxCommits) {
+    if (notBefore == null) {   // a cursor: never cut
+      const feed = feedRowsFromBindings(await feedQ(feedQuery(n)));
+      const postBindings = postQ ? await postQ(postFeedQuery(n)) : null;
+      return { feed, postBindings, cut: null, method: 'scan' };
+    }
+    lo = hi - maxCommits + 1;
+    cut = { fromCommit: lo };
+  }
+  const feedB = [marker];
+  const postB = postQ ? [] : null;
+  for (let a = lo; a <= hi; a += SEQ_PIECE) {
+    const b = Math.min(a + SEQ_PIECE - 1, hi);
+    feedB.push(...await feedQ(feedPieceQuery(a, b, { notBefore })));
+    if (postQ) postB.push(...await postQ(postFeedPieceQuery(a, b, { notBefore })));
+  }
+  const again = markerOfBindings(await feedQ(MARKER_QUERY));
+  if (identity(again) !== identity(marker)) throw unreadable('the store changed epoch or incarnation while this window was read; ask again');
+  return { feed: feedRowsFromBindings(feedB), postBindings: postB, cut, method: 'index' };
+}

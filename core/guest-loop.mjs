@@ -956,6 +956,8 @@ export async function fetchBoundedChanges(get, since, { limit = 20 } = {}) {
   const rows = Array.isArray(r.body?.changes) ? r.body.changes : [];
   // #2653 — how much the board left out, carried on the list so a conversation's "what is new" can say so
   if (r.body?.totals && r.body?.truncated) Object.defineProperties(rows, { totals: { value: r.body.totals }, truncated: { value: r.body.truncated } });
+  // #2681 — a window too wide for one read was cut to its newest part: the totals are a floor, and the line has to say so
+  if (r.body?.windowCut) Object.defineProperty(rows, 'windowCut', { value: r.body.windowCut });
   return rows;
 }
 

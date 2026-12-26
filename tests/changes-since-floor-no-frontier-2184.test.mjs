@@ -12,7 +12,8 @@
  * server, conversations unit on, a fresh store (no frontier). Synthetic content only.
  *
  *   N1  CONTROL — the meter logs posts-label queries for `GET /api/changes` (else N2's absence would prove nothing)
- *   N2  a `since=<ISO>` read sends the BOUNDED post feed (notBefore = windowFloor(since)) and never the unbounded one
+ *   N2  a `since=<ISO>` read never sends the unbounded post feed. Since #2681 it sends no whole-history scan at all, bounded
+ *       or not: the window is read by index (core/logborn-feed.mjs readFeedWindow), starting from the commit marker
  *   N3  the same holds for the receipt feed (feedQuery)
  *   N4  the window still answers: a post written now is a row of a `since=<a minute ago>` read
  */
@@ -24,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
-import { feedQuery, postFeedQuery, windowFloor } from '../core/logborn-feed.mjs';
+import { feedQuery, postFeedQuery, windowFloor, MARKER_QUERY } from '../core/logborn-feed.mjs';
 
 const T = { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)', timeout: 90000 };
 const DSID = 'chg-floor-test';
@@ -72,22 +73,24 @@ test('N1 CONTROL: the meter logs the queries a since= read of /api/changes sends
   assert.ok(changesBodies().size > 0, `no meter line for /api/changes; stderr tail:\n${rest.stderr().slice(-2000)}`);
 });
 
-test('N2 a since= read on a store with no frontier sends the BOUNDED post feed, never the unbounded one', T, async () => {
+test('N2 a since= read on a store with no frontier reads by index, never the unbounded post feed (nor, since #2681, the bounded scan)', T, async () => {
   const since = new Date(Date.now() - 5 * 60_000).toISOString();
   const r = await get(`/api/changes?since=${encodeURIComponent(since)}`);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const seen = changesBodies();
-  assert.ok(seen.has(sha16(postFeedQuery(0, { notBefore: windowFloor(since) }))), `bounded post feed not sent; saw ${[...seen].join(' ')}`);
+  assert.ok(seen.has(sha16(MARKER_QUERY)), `the index read starts from the commit marker; saw ${[...seen].join(' ')}`);
   assert.ok(!seen.has(sha16(postFeedQuery(0))), 'the unbounded post feed (every post ever committed) was sent');
+  assert.ok(!seen.has(sha16(postFeedQuery(0, { notBefore: windowFloor(since) }))), '#2681: the bounded post scan was sent (it still matches every receipt before filtering)');
 });
 
-test('N3 the receipt feed is bounded the same way', T, async () => {
+test('N3 the receipt feed is read the same way', T, async () => {
   const since = new Date(Date.now() - 7 * 60_000).toISOString();
   const r = await get(`/api/changes?since=${encodeURIComponent(since)}`);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const seen = changesBodies();
-  assert.ok(seen.has(sha16(feedQuery(0, { notBefore: windowFloor(since) }))), `bounded receipt feed not sent; saw ${[...seen].join(' ')}`);
+  assert.ok(seen.has(sha16(MARKER_QUERY)), `the index read starts from the commit marker; saw ${[...seen].join(' ')}`);
   assert.ok(!seen.has(sha16(feedQuery(0))), 'the unbounded receipt feed was sent');
+  assert.ok(!seen.has(sha16(feedQuery(0, { notBefore: windowFloor(since) }))), '#2681: the bounded receipt scan was sent');
 });
 
 test('N4 the window still answers: a post written now is a row of a since= read', T, async () => {

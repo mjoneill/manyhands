@@ -216,7 +216,8 @@ const TOKEN_SHAPED = /^chgb?\d/;
 function unknownCursor(s) {
   return Object.assign(new Error(`unknown cursor ${JSON.stringify(String(s).slice(0, 80))}: not a cursor this board issued (chg1/chg2/chg3 forward, chgb1/chgb2/chgb3/chgb4 backward)`), { code: 'UNKNOWN_CURSOR' });
 }
-function parseBefore(before) {
+/** #2681 — exported so a reader can bound its graph read by a page token's positions (rows strictly below them). */
+export function parseBefore(before) {
   const s = String(before);
   let m = BACK4.exec(s);
   if (m) return { cardsLog: Number(m[1]), postsLog: Number(m[2]), incarnation: m[3], epoch: Number(m[4]), graph: Number(m[5]), graphPosts: Number(m[6]) };
@@ -267,6 +268,7 @@ export function queryChangesFromLog(events, {
   graphEpoch = null, graphEpochBase = null, graphIncarnation = null, graphIncarnationFrom = null,
   windowFiltered = false,   // #1762 S3 — the caller already applied the ISO window at full precision: do not re-filter by text
   redactedPostIds = null,   // #1574 C4 — posts the graph holds as tombstones: a LOG row naming one is served without its text
+  graphCut = null,          // #2681 — { fromCommit }: the graph source was read only from this commit up (a window too wide for one read)
 } = {}) {
   if (since == null || since === '') {
     const err = new Error('since is required (ISO timestamp, or the `cursor` of a previous reply): a changes query without a cutoff is an unbounded read');
@@ -426,10 +428,15 @@ export function queryChangesFromLog(events, {
   };
   // #1762 S3 — a commit larger than the quota is served WHOLE and named: `returned` may exceed the limit, never a split commit
   const over = [cut.cards, cut.posts].flatMap((c, i) => (c.length > [quota.cards, quota.posts][i] && c[0]?.src === 'graph' ? [c[0].row.graph.commitSeq] : []));
+  // #2681 — a cut graph read holds only the window's newest commits: older rows exist that were never counted, so both kinds
+  // say "truncated", and the next page starts below the cut for a kind whose read rows were all served.
+  const cutAt = graphRows != null && Number.isSafeInteger(graphCut?.fromCommit) ? graphCut.fromCommit : null;
   const truncated = {
-    cards: totals.cards > cut.cards.length,
-    posts: totals.posts > cut.posts.length,
+    cards: cutAt != null || totals.cards > cut.cards.length,
+    posts: cutAt != null || totals.posts > cut.posts.length,
   };
+  const graphCount = (list) => list.filter((it) => it.src === 'graph').length;
+  const belowCut = (bucket, dflt) => (cutAt != null && graphCount(cut[bucket]) === graphCount(buckets[bucket]) ? Math.min(dflt, cutAt) : dflt);
   const inPage = new Set([...cut.cards, ...cut.posts]);
   const merged = rows.filter((it) => inPage.has(it));
 
@@ -437,10 +444,10 @@ export function queryChangesFromLog(events, {
   const nextBefore = (truncated.cards || truncated.posts) ? backCursor({
     cardsLog: minPos(cut.cards, 'log', bound.cardsLog),
     postsLog: minPos(cut.posts, 'log', bound.postsLog),
-    graph: minPos(cut.cards, 'graph', bound.graph),
+    graph: belowCut('cards', minPos(cut.cards, 'graph', bound.graph)),
     // #1574 — each bucket's graph prefix advances on its own, but only when graph POSTS are in this window at all; with
     // none, the posts bucket has no graph prefix to keep and the token stays the chgb3 every older caller expects.
-    graphPosts: graphHasPosts ? minPos(cut.posts, 'graph', bound.graphPosts) : minPos(cut.cards, 'graph', bound.graph),
+    graphPosts: graphHasPosts ? belowCut('posts', minPos(cut.posts, 'graph', bound.graphPosts)) : belowCut('cards', minPos(cut.cards, 'graph', bound.graph)),
     epoch: outEpoch,
     incarnation: outInc,
   }) : null;
@@ -465,6 +472,8 @@ export function queryChangesFromLog(events, {
     cursor: forwardCursor(lt, outEpoch, from.cursor && graphRows == null ? from.graph : gt, outInc),
     nextBefore,
     ...(over.length ? { oversizedCommit: over[0] } : {}),
+    // #2681 — said plainly: rows older than fromCommit were not read, so `totals` count only what was; they are on nextBefore
+    ...(cutAt != null ? { windowCut: { fromCommit: cutAt, why: 'this window spans more commits than one read takes: older rows are on nextBefore, and totals count only the part read' } } : {}),
   };
 }
 
