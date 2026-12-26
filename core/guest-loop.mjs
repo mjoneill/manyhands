@@ -45,7 +45,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, newsRows, toldOf } from './guest-chat.mjs';   // #2653, #2672
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, newsRows, splitSeen, toldOf } from './guest-chat.mjs';   // #2653, #2672, #2705
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -738,7 +738,7 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
     + `\n${tail}` };
 }
 
-export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null }) {
+export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null, seenBefore = null }) {
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
   // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
@@ -996,18 +996,23 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
     const line = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`;
     const shownRows = changes.slice(-20);
     const cutLine = chat ? changesCutLine(changes, shownRows) : '';
+    // #2705 — IN A CONVERSATION THE HOUR COMES AGAIN, MARKED. Rows from before the seat's last read are shown under their
+    // own line, below the new ones, so a guest asked "what's going on?" just after a hello still has the hour. They are
+    // the oldest rows, so the trim above drops them first and a new row is never pushed out by an old one.
+    const { fresh: freshRows, seen: seenRows } = chat ? splitSeen(shownRows, seenBefore) : { fresh: shownRows, seen: [] };
+    const seenPart = (fmt) => (seenRows.length ? `\nFrom before your last turn (you may have been shown these already):\n${seenRows.map(fmt).join('\n')}` : '');
     // #2676 — AFTER A GAP, for a seat that holds the lookup: what the room said and settled first (posts by people and seats,
     // and decisions), then the board's own notices, then card moves, each part newest last; and the cut line names the call
     // that looks back, filled in. No cut, or no lookup: the page is today's, byte for byte (done-when 7).
     if (cutLine && granted.includes('missed_list')) {
       const part = (c) => (c?.kind === 'conversation' ? (c.by === 'board' ? 1 : 0) : c?.kind === 'decision' ? 0 : 2);
-      const ordered = [0, 1, 2].flatMap((g) => shownRows.filter((c) => part(c) === g));
+      const ordered = [0, 1, 2].flatMap((g) => freshRows.filter((c) => part(c) === g));
       const oldestPost = shownRows.filter((c) => c?.kind === 'conversation' && c.at).map((c) => c.at).sort()[0] ?? null;
       const call = lookBack(oldestPost);
       ctx.push('What changed on the board while you were away (cut: what people and seats said and decided first, then the board\'s own notices, then card moves; each part newest last):\n'
-        + ordered.map(line).join('\n') + `\n${cutLine}\n${call}`);
+        + ordered.map(line).join('\n') + seenPart(line) + `\n${cutLine}\n${call}`);
     } else {
-      ctx.push('What changed on the board recently (bounded, newest last):\n' + shownRows.map(line).join('\n')
+      ctx.push('What changed on the board recently (bounded, newest last):\n' + freshRows.map(line).join('\n') + seenPart(line)
         + (cutLine ? `\n${cutLine}` : ''));   // #2653 — a cut list says how much it left out
     }
   }
@@ -1253,7 +1258,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seenBefore = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
@@ -1344,6 +1349,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   const chatSet = chatSettings(agent);
   let chatOut = null;
   if (chatSet.on && typeof chat === 'function') {
+    pageArgs.seenBefore = seenBefore;   // #2705 — where the rows already shown end, for the marked part of the news
     // #2653 audit — THE NEWS HAS ITS OWN ALLOWANCE (a quarter of the budget, the message included), trimmed oldest row
     // first, with the count. The conversation gets what is left after the system message, the tools and that allowance,
     // which does not depend on how busy the hour was: only the conversation growing can move the cut.
@@ -1379,8 +1385,19 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     try {
       const rec = (await chat(agent.seatKey)) || {};
       const holding = [...(Array.isArray(wake.messageIds) ? wake.messageIds : []), wake.id].filter((x) => typeof x === 'string' && x);   // #2661 review
-      const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve, holding });
+      const nowMs = Date.parse(now());
+      const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve, holding, now: Number.isFinite(nowMs) ? nowMs : null });
       chatOut = { state: 'read', ...w, historyBudget: chatSet.budgetTokens - reserve };
+      // #2705 — a post that is already one of the shown turns (a hello, or each post a channel seat answered) is not news
+      // as well. Taking rows out only shrinks the news, so the page stays inside the budget the window was given.
+      const turnIds = new Set(w.shownIds || []);
+      if (turnIds.size && Array.isArray(pageArgs.changes)) {
+        const kept = pageArgs.changes.filter((c) => !(c?.kind === 'conversation' && turnIds.has(c.id)));
+        if (kept.length !== pageArgs.changes.length) {
+          const prior = Number.isInteger(pageArgs.changes.excluded) ? pageArgs.changes.excluded : 0;
+          pageArgs.changes = keepTotals(pageArgs.changes, kept, { excluded: prior + (pageArgs.changes.length - kept.length) });
+        }
+      }
     } catch (e) {
       onError(`[#2653] conversation record unreadable for ${agent.seatKey}; waking without its earlier turns: ${e?.message ?? e}`);
       chatOut = { state: 'unreadable', cut: null, cutMoved: false, shown: 0, dropped: 0, tokens: 0,

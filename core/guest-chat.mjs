@@ -248,7 +248,11 @@ export function toldPostIds(rows) {
 const toldEventLine = (e) => `- ${e.at ?? ''} ${e.kind} ${e.op ?? ''} ${e.id ?? ''}${e.by ? ` (by ${e.by})` : ''}`
   + (e.op === 'refused' ? `: refused${e.status != null ? ` ${e.status}` : ''}${e.code ? ` ${e.code}` : ''}${e.route ? ` (${e.route})` : ''}` : '');
 /** The told block for a turn, or '' when there is nothing to say. A post that cannot be read leaves no line. */
-export function toldBlock(row, posts) {
+export function toldBlock(row, posts, { now = null } = {}) {
+  // #2705 — a notice kept with a turn over an hour old is not shown: the page cannot say whether a restart it announced has
+  // finished. The turn itself is still shown. No `now` given: every notice, as before.
+  const turnAt = Date.parse(row?.at ?? '');
+  if (Number.isFinite(now) && Number.isFinite(turnAt) && now - turnAt >= TOLD_FRESH_MS) return '';
   const told = Array.isArray(row?.chat?.told) ? row.chat.told : [];
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const lines = told.map((e) => {
@@ -268,7 +272,7 @@ export function toldBlock(row, posts) {
  * One earlier wake as its turns. `posts` maps a post id to the post. Pure: the same row and posts give the same turns.
  * @returns {{ key: {id, at}, messages: object[], tokens: number }}
  */
-export function wakeUnit(row, posts) {
+export function wakeUnit(row, posts, { now = null } = {}) {
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   // a closing try is told only the lines IT closed (#2660 review: batches can share lines)
   const ids = row.settled && Array.isArray(row.closes) ? row.closes : wakeMessageIds(row);
@@ -276,7 +280,7 @@ export function wakeUnit(row, posts) {
   // #2660 — settled without a reply: the message, then the board's line, both in the user role; the seat said nothing
   const settled = row.settled ?? (isSilentChatTurn(row, posts) ? { outcome: silenceOf(row) } : null);
   const isChat = row?.wake?.kind === 'chat';
-  const told = toldBlock(row, posts);   // #2672 — what the board told the seat at this turn, before what it was handed
+  const told = toldBlock(row, posts, { now });   // #2672 — what the board told the seat at this turn, before what it was handed
   const lines = (told ? `${told}\n\n` : '') + (isChat ? `${asked.map(chatLine).join('\n')}\n\n${CHAT_PRIVATE_NOTE}` : asked.map(postLine).join('\n'));
   if (settled) {
     const content = `${lines}\n\n${settledLine(settled.outcome, { tries: settled.tries ?? null })}`;
@@ -315,7 +319,7 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
  * @param {number} o.budgetTokens what the conversation may take
  * @returns {{ messages: object[], cut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
-export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [] }) {
+export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null }) {
   // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
@@ -325,7 +329,8 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   const held = new Set((Array.isArray(holding) ? holding : []).filter((x) => typeof x === 'string' && x));
   const room = settledRoomTurns(rows).map((r) => ({ ...r, closes: r.closes.filter((id) => !held.has(id)) })).filter((r) => r.closes.length);
   const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent, ...room];
-  let units = turnRows(all, { cut, freshFrom, keep: () => true }).map((r) => wakeUnit(r, posts));
+  let picked = turnRows(all, { cut, freshFrom, keep: () => true });
+  let units = picked.map((r) => wakeUnit(r, posts, { now }));
   let next = cut ?? null; let dropped = 0;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
   const budget = Math.max(0, Number(budgetTokens) || 0);
@@ -333,14 +338,14 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   // recorded and would outlive the wake that caused it. The seat is told its turns are not shown.
   if (budget <= 0) {
     return { messages: units.length || cut ? [{ role: 'user', content: '(Your conversation so far is not shown here: this page had no room for it. The board still keeps it.)' }] : [],
-      cut: cut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0 };
+      cut: cut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0, shownIds: [] };
   }
   if (total(units) > budget) {
     // THE JUMP: down to half, in whole wakes, oldest first. Recorded, so it holds until the next one.
     const half = Math.floor(budget / 2);
     // The newest wake is kept if it fits the whole budget on its own: one long reply must not empty the conversation.
-    while (units.length > 1 && total(units) > half) { next = units[0].key; units = units.slice(1); dropped += 1; }
-    if (units.length === 1 && units[0].tokens > budget) { next = units[0].key; units = []; dropped += 1; }
+    while (units.length > 1 && total(units) > half) { next = units[0].key; units = units.slice(1); picked = picked.slice(1); dropped += 1; }
+    if (units.length === 1 && units[0].tokens > budget) { next = units[0].key; units = []; picked = []; dropped += 1; }
   }
   const lastHidden = next?.at ?? null;
   // A fresh start is said from the setting, not inferred from the rows: the runner reads only rows after it (review).
@@ -363,7 +368,9 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
     if (messages.length) messages[0] = { ...messages[0], content: `${line}\n\n${messages[0].content}` };
     else messages.push({ role: 'user', content: line });
   }
-  return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units) };
+  // #2705 — the posts the shown turns carry, so "what is new" does not repeat one as news
+  const shownIds = [...new Set(picked.flatMap((r) => (r.settled && Array.isArray(r.closes) ? r.closes : wakeMessageIds(r))))];
+  return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units), shownIds };
 }
 
 /**
@@ -447,12 +454,31 @@ export function keepTotals(rows, sliced, extra = {}) {
  * #2653 audit — WHERE "WHAT IS NEW" STARTS. In a conversation: where the seat's last wake READ the board (not where it
  * finished, which is after its model call: a post in between would be in neither page), at most a day back. With no read
  * recorded, or the conversation off: the hour before the message, as before.
+ * #2705 — and never later than the hour before the message. A room post was shown once, so a guest asked "what's going
+ * on?" two minutes after a hello was handed four rows and answered from notices 100 minutes old. The rows from before the
+ * last read come again, marked (`seenBefore` in buildMessages), so the hour is in one place.
  */
 export function newsSince({ on, state = {}, wakeCreatedAt = null, now = Date.now() }) {
   const hour = new Date(Date.parse(wakeCreatedAt || new Date(now).toISOString()) - 3600_000).toISOString();
   if (!on) return hour;
-  const read = typeof state?.chatReadAt === 'string' && !Number.isNaN(Date.parse(state.chatReadAt)) ? state.chatReadAt : null;
+  const read = typeof state?.chatReadAt === 'string' && !Number.isNaN(Date.parse(state.chatReadAt)) ? new Date(Date.parse(state.chatReadAt)).toISOString() : null;
   if (!read) return hour;
+  const from = read < hour ? read : hour;
   const dayBack = new Date(now - 24 * 3600_000).toISOString();
-  return read < dayBack ? dayBack : read;
+  return from < dayBack ? dayBack : from;
 }
+
+/**
+ * #2705 — the rows of "what is new" split at the last read: `fresh` (at or after it) and `seen` (before it), each in the
+ * order given. A row with no readable time is fresh: it is never marked as seen on a guess. No read: everything is fresh.
+ */
+export function splitSeen(rows, seenBefore) {
+  const list = Array.isArray(rows) ? rows : [];
+  const cut = typeof seenBefore === 'string' && !Number.isNaN(Date.parse(seenBefore)) ? Date.parse(seenBefore) : null;
+  if (cut == null) return { fresh: list, seen: [] };
+  const isSeen = (c) => { const t = Date.parse(c?.at ?? ''); return Number.isFinite(t) && t < cut; };
+  return { fresh: list.filter((c) => !isSeen(c)), seen: list.filter(isSeen) };
+}
+
+/** #2705 — how long a board notice kept with a turn (#2672) is still shown with it: after that it is history. */
+export const TOLD_FRESH_MS = 3600_000;

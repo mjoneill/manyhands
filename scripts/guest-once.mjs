@@ -627,6 +627,7 @@ if ((typeof wake.conversation === 'string' && wake.conversation) || (Array.isArr
   }
 }
 // #2653 — in a conversation, "what is new" runs from where the seat's last wake READ the board (at most a day back).
+// #2705 — and at least the hour before the message: the rows from before that read come again, marked.
 const sinceIso = newsSince({ on: chatSettings(agent).on, state, wakeCreatedAt: wake.createdAt || null });
 if (!earlyContext) contextReadAt = new Date().toISOString();
 // #1561 — an unreadable list is rethrown through changes() so the wake says "could not be read", never shows it empty
@@ -764,6 +765,8 @@ const r = await guestOnce({
     } catch { handedReactions = { ok: false, reactions: [] }; }
     return handedReactions;
   },
+  // #2705 — where the last wake read the board: the rows before it come again, marked as already shown
+  seenBefore: chatSettings(agent).on ? (state.chatReadAt ?? null) : null,
   // #2653 — the record a conversation is built from: this seat's call records after its recorded cut (or fresh start),
   // and the posts they answered. Pure reads; a failure throws, and guestOnce says the record could not be read.
   chat: chatSettings(agent).on ? async (seat) => {

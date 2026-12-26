@@ -324,12 +324,14 @@ test('A2 THE LEFT-OUT COUNT counts what the page shows, not what it was handed',
 test('A3/A4 WHAT IS NEW starts where the last wake READ the board, for a mention and a channel wake alike', async () => {
   const { newsSince } = await import('../core/guest-chat.mjs');
   const now = Date.parse('2026-12-25T12:00:00.000Z');
-  const state = { at: '2026-12-25T11:50:00.000Z', chatReadAt: '2026-12-25T11:48:57.000Z' };
-  assert.equal(newsSince({ on: true, state, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T11:48:57.000Z', 'when the last wake read, not when it finished');
+  // #2705: a read inside the hour before the message no longer moves the start (the hour comes again, marked), so the read
+  // here is older than that hour, where it still decides
+  const state = { at: '2026-12-25T10:50:00.000Z', chatReadAt: '2026-12-25T10:48:57.000Z' };
+  assert.equal(newsSince({ on: true, state, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T10:48:57.000Z', 'when the last wake read, not when it finished');
   assert.equal(newsSince({ on: true, state: { at: state.at }, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T10:59:00.000Z', 'no read recorded yet: the hour before the message, as today');
   assert.equal(newsSince({ on: false, state, wakeCreatedAt: '2026-12-25T11:59:00.000Z', now }), '2026-12-25T10:59:00.000Z', 'off: today\'s hour');
   assert.equal(newsSince({ on: true, state: { chatReadAt: '2026-12-20T00:00:00.000Z' }, wakeCreatedAt: null, now }), '2026-12-24T12:00:00.000Z', 'at most a day back');
-  assert.equal(newsSince({ on: true, state, wakeCreatedAt: null, now }), '2026-12-25T11:48:57.000Z', 'a channel wake (no single message) uses the same rule');
+  assert.equal(newsSince({ on: true, state, wakeCreatedAt: null, now }), '2026-12-25T10:48:57.000Z', 'a channel wake (no single message) uses the same rule');
 });
 
 // Audit of 131fccb2: two small gaps.
