@@ -22,8 +22,11 @@
  *   M7  DECISIONS AND CARD MOVES: from the board's change feed, newest first, a page at a time with the feed's own cursor; posts,
  *       memories and refusals in the feed are not listed.
  *
- * NOT COVERED, by name: the "asks nobody has answered" filter, the runner
- * wiring the window in, the page naming the lookup (done-when 4), a private chat message on a board with the chat unit on.
+ *   S2  A PRIVATE CHAT, ON A BOARD WITH THE CHAT UNIT ON: a message in the seat's own chat and one in another seat's chat are
+ *       never listed, and opening either by its id answers found:false, with nothing of it. Control: each is readable at
+ *       its own chat route, so the id is real. Without a python with pyoxigraph S2 is SKIPPED, and a skip is not a pass.
+ *
+ * NOT COVERED, by name: the "asks nobody has answered" filter, the page naming the lookup (done-when 4).
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +35,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { BOARD_TOOLS, toolsFor, makeExecutor } from '../core/board-tools.mjs';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
+import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 
 const names = (ts) => ts.map((t) => t.function.name);
 // what the two guests hold on the live board today (read 12-26 16:45Z): the new tool must not reach either by default
@@ -237,4 +241,40 @@ test('S1 on a real board: only the room post is listed; the talk post is refused
     assert.match(cards.items[0].about, /planned/, 'the newest change, the move, comes first');
     assert.ok(cards.items.every((x) => x.id.startsWith('#')), 'nothing but card changes');
   } finally { await srv.stop(); try { fs.unlinkSync(rosterFile); } catch { /* gone */ } }
+});
+
+test('S2 a private chat, the seat\'s own or another seat\'s, is never listed and never opened', { skip: HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)', timeout: 180000 }, async () => {
+  const rosterFile = path.join(os.tmpdir(), `ml2676c-roster-${process.pid}.json`);
+  fs.writeFileSync(rosterFile, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, pip: { name: 'Pip', glyph: 'p', color: '#c4a07c' }, gizmo: { name: 'Gizmo', glyph: 'g', color: '#a07cc4' } } }));
+  const store = tmpStore('ml2676-store-');
+  const dsid = 'ml2676-chat';
+  const exec = await startExecutor({ store, datasetId: dsid, create: true });
+  const srv = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: rosterFile, SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_SMALLKINDS: '1' } });
+  try {
+    const call = async (method, route, body) => {
+      const r = await fetch(`${srv.baseUrl}${route}`, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    };
+    const since = new Date(Date.now() - 60_000).toISOString();
+    for (const seatKey of ['pip', 'gizmo']) {
+      const a = await call('POST', '/api/agents', { by: 'ada', seatKey, prompt: `You are ${seatKey}.`, name: seatKey, model: { model: 'm', protocol: 'openai-completions' }, residency: 'guest' });
+      assert.equal(a.status, 201, JSON.stringify(a.body));
+      assert.equal((await call('PATCH', `/api/agents/${seatKey}`, { by: 'ada', chatBox: true })).status, 200);
+    }
+    const own = await call('POST', '/api/seats/pip/chat', { by: 'ada', body: 'PRIVATE-TO-PIP' });
+    const other = await call('POST', '/api/seats/gizmo/chat', { by: 'ada', body: 'PRIVATE-TO-GIZMO' });
+    assert.equal(own.status, 201, JSON.stringify(own.body)); assert.equal(other.status, 201, JSON.stringify(other.body));
+    for (const m of [own, other]) assert.equal((await call('GET', `/api/chat/${m.body.id}`)).status, 200, 'control: the id is real, at its own route');
+    const room = await call('POST', '/api/conversations', { author: 'ada', body: 'for the whole room' });
+    assert.equal(room.status, 201);
+    const get = async (p) => { const r = await fetch(`${srv.baseUrl}${p}`); if (!r.ok) throw new Error(`GET ${p} → ${r.status}`); return r.json(); };
+    const execute = makeExecutor({ get, by: 'pip', missed: { since } });
+    const list = await execute('missed_list', {});
+    assert.deepEqual(list.items.map((x) => x.id), [room.body.id], 'only the room post');
+    assert.doesNotMatch(JSON.stringify(list), /PRIVATE-TO/);
+    for (const m of [own, other]) {
+      const out = await execute('missed_list', { id: m.body.id });
+      assert.deepEqual(out, { id: m.body.id, found: false }, `a chat message is not opened: ${JSON.stringify(out)}`);
+    }
+  } finally { await srv.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); try { fs.unlinkSync(rosterFile); } catch { /* gone */ } }
 });
