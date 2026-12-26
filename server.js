@@ -138,7 +138,7 @@ import { deriveGraph, personByKey, EXCLUDED_IDENTITIES } from './core/people.mjs
 import { queryCards, facetCards, excerptOf, EXCERPT_CEILING } from './core/cards-query.mjs';
 import { similarCards } from './core/similar-cards.mjs';
 import { queryChangesFromLog, parseSince, parseBefore, EPOCH_CHANGED, incarnationTag } from './core/changes-log-query.mjs';
-import { feedQuery, feedRowsFromBindings, postFeedQuery, postFeedRows, REDACTED_IDS_QUERY, redactedIdsFrom, windowFloor, readFeedWindow, WINDOW_MAX_COMMITS } from './core/logborn-feed.mjs';   // #1561 — the unit's writes in the change feed
+import { feedQuery, feedRowsFromBindings, postFeedQuery, postFeedRows, REDACTED_IDS_QUERY, redactedIdsFrom, windowFloor, readFeedWindow, WINDOW_MAX_COMMITS, MARKER_QUERY } from './core/logborn-feed.mjs';   // #1561 — the unit's writes in the change feed
 import { FRONTIER_QUERY, classifyFrontier } from './core/history-frontier.mjs';   // #1762 S3 — card history from the graph past F
 import { legacyQuery, legacyEventsFromBindings, nativeQuery, nativeRowsFromBindings, refusalQuery, refusalRowsFromBindings, markerOf, instantKey } from './core/history-graph-read.mjs';
 import { readEvents, nextSeq, oldestRetainedAt, seqAsOf, seqOfEntityEvent, activityReadWindow, advanceActivityCursor } from './core/event-log.mjs';
@@ -16981,8 +16981,9 @@ async function handleCursorReport(req, res) {
 
 /**
  * #1571 — the executor's commit high-water, for starting a FRESH lane's executor
- * cursor at head (as its log cursor starts at the log's). Same one-snapshot feed
- * query the pull uses, asked for nothing past MAX: only the marker row comes back.
+ * cursor at head (as its log cursor starts at the log's). #2689: the commit marker alone
+ * (MARKER_QUERY, an index lookup). feedQuery(MAX) returned the same row but matched every
+ * APPLIED receipt first: ~780 ms per new lane on the live store (453k receipts, 12-26).
  * null when the unit is OFF, or when the executor cannot be read — the lane is then
  * created without an executor cursor, which means "owed every live log-born write":
  * at-least-once, never a silent skip.
@@ -16992,7 +16993,7 @@ async function graphHeadOrNull() {
   try {
     // #1575 — the head is a position IN AN EPOCH: { through, epoch, epochBase }, one snapshot.
     // #1577 — and in an INCARNATION (+ the one it was promoted from).
-    const { through, epoch, epochBase, incarnation, incarnationFrom } = feedRowsFromBindings(await LOGBORN.query(feedQuery(Number.MAX_SAFE_INTEGER)));
+    const { through, epoch, epochBase, incarnation, incarnationFrom } = feedRowsFromBindings(await LOGBORN.query(MARKER_QUERY));
     return { through, epoch, epochBase, incarnation, incarnationFrom };
   } catch (e) {
     console.error(`[#1571] executor head unreadable; a new lane starts without an executor cursor: ${e.message}`);

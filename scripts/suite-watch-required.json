@@ -301,6 +301,7 @@
   "tests/changes-since-floor-no-frontier-2184.test.mjs",
   "tests/changes-feed-by-index-2681.test.mjs",
   "tests/changes-feed-by-index-server-2681.test.mjs",
+  "tests/graph-head-marker-2689.test.mjs",
   "tests/wake-nudge-2308.test.mjs",
   "tests/delivery-open-marker-2380.test.mjs",
   "tests/delivery-open-marker-backfill-2380.test.mjs",
