@@ -68,6 +68,12 @@ test('#2688 P3 a plain 429, or any other status, is not a hold (today\'s short r
   }
   assert.ok(planHoldFromError(refusal(429, 'You exceeded your current quota, please check your plan'), NOW), 'an exceeded quota on the plan is a hold');
   assert.ok(planHoldFromError(refusal(429, 'Rate limit reached: weekly usage limit used, resets in 2d'), NOW), 'a used-up message that also says "rate limit" still holds');
+  // review 967850cd: the GENERAL words hold only with a named reset more than 10 minutes away
+  for (const busy of ['Rate-limit exceeded', 'Request limit exceeded, slow down', 'Concurrency limit reached', 'Tokens per minute limit reached', 'Request limit exceeded, retry in 30 seconds', 'Concurrency limit reached, try again in 10 minutes']) {
+    assert.equal(planHoldFromError(refusal(429, busy), NOW), null, busy);
+  }
+  assert.ok(planHoldFromError(refusal(429, 'Limit reached, resets in 3h'), NOW), 'a general word with a far reset holds');
+  assert.ok(planHoldFromError(refusal(429, 'Weekly limit reached'), NOW), 'a specific word holds with no time');
   assert.equal(planHoldFromError(refusal(402, LIMIT), NOW), null, '402 is the fail-fast path (#2169), not this one');
   assert.equal(planHoldFromError(refusal(503, LIMIT), NOW), null);
   const e = new Error('fetch failed'); e.code = 'ECONNREFUSED';

@@ -213,3 +213,20 @@ test('#2688 B9 SEAM — while a hold stands, the hourly try claims ONE delivery,
     assert.equal((await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo&open=1')).body.deliveries.length, 4, 'all four still open');
   } finally { await limit.stop(); await srv.stop(); fs.rmSync(sdir, { recursive: true, force: true }); }
 });
+
+test('#2688 B10 never settle what could not be judged: an unread post waits; with no roster nothing is settled', () => {
+  const ids = (xs) => xs.map((x) => x.delivery.id);
+  // review 967850cd: a read that failed leaves only a placeholder, which must not be settled unseen
+  const items = Array.from({ length: 12 }, (_, i) => item(i));
+  items[2] = { delivery: { id: 'd2' }, post: { id: 'p2', createdAt: at(2) }, unread: true };
+  const p = planBacklog(items, 'gizmo', 5, { names: ['Gizmo'], humans: new Set() });
+  assert.ok(!ids(p.settled).includes('d2') && !ids(p.shown).includes('d2'), 'the unread post is neither settled nor shown');
+  assert.ok(ids(p.waiting).includes('d2'), 'it waits for a later turn');
+  assert.equal(p.settled.length, 6, 'CONTROL: the readable rest is still settled (12 - 5 shown - 1 unread)');
+  // with the roster unreadable, a person's open question cannot be told from chatter: settle nothing
+  const q = planBacklog(Array.from({ length: 12 }, (_, i) => item(i, i === 1 ? { author: 'mira', body: 'what does everyone think?' } : {})), 'gizmo', 5, { unknown: true });
+  assert.equal(q.settled.length, 0, 'nothing settled');
+  assert.equal(q.shown.length, 5, 'the batch is still shown');
+  assert.equal(q.waiting.length, 7, 'everything else stays open');
+  assert.ok(ids(q.waiting).includes('d1'), "the person's question waits");
+});

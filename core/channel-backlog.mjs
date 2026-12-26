@@ -37,16 +37,21 @@ const oldestFirst = (a, b) => String(a.post?.createdAt ?? '').localeCompare(Stri
 export function planBacklog(items, seatKey, batch = CHANNEL_BATCH_DEFAULT, who = {}) {
   const all = [...(Array.isArray(items) ? items : [])].sort(oldestFirst);
   if (all.length <= batch) return { shown: all, waiting: [], settled: [] };
-  const asks = all.filter((x) => isAskOf(x.post, seatKey, who));
-  const others = all.filter((x) => !isAskOf(x.post, seatKey, who));
+  // #2688 review — never settle what could not be judged: a post that could not be read waits for a later turn, and with
+  // no roster (who.unknown) nothing is settled at all: the batch is shown and everything else stays open.
+  const unread = all.filter((x) => x.unread);
+  const readable = all.filter((x) => !x.unread);
+  const asks = readable.filter((x) => isAskOf(x.post, seatKey, who));
+  const others = readable.filter((x) => !isAskOf(x.post, seatKey, who));
   const shownAsks = asks.slice(0, batch);
   const room = batch - shownAsks.length;
   const newest = room > 0 ? others.slice(-room) : [];
   const keep = new Set(newest);
+  const rest = others.filter((x) => !keep.has(x));
   return {
     shown: [...shownAsks, ...newest].sort(oldestFirst),
-    waiting: asks.slice(batch),
-    settled: others.filter((x) => !keep.has(x)),
+    waiting: [...asks.slice(batch), ...unread, ...(who.unknown ? rest : [])].sort(oldestFirst),
+    settled: who.unknown ? [] : rest,
   };
 }
 

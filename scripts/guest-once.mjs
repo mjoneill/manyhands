@@ -558,12 +558,12 @@ if (channelMode && !wakes.length) {
         const seats = roster?.seats ?? roster ?? {};
         const me = seats[agent.seatKey] ?? {};
         who = { names: [agent.name, me.name, ...(Array.isArray(me.aliases) ? me.aliases : [])], humans: new Set(Object.entries(seats).filter(([, v]) => v?.kind === 'human').map(([k]) => k.toLowerCase())) };
-      } catch (e) { console.error(`[#2688] ${agent.seatKey}: the roster could not be read (${e.message}); only @${agent.seatKey} and resolved mentions count as asks this run`); }
+      } catch (e) { who = { unknown: true }; console.error(`[#2688] ${agent.seatKey}: the roster could not be read (${e.message}); nothing is settled this run, only the batch is shown`); }
       const items = [];
       for (const d of openList) {
         let post = null;
         try { post = await get(`/api/conversations/${encodeURIComponent(d.conversation)}`); } catch { /* read again below, delivered as unreadable */ }
-        items.push({ delivery: d, post: post ?? { id: d.conversation, createdAt: d.offeredAt } });
+        items.push(post ? { delivery: d, post } : { delivery: d, post: { id: d.conversation, createdAt: d.offeredAt }, unread: true });
         if (post) prefetched.set(d.conversation, post);
       }
       const plan = planBacklog(items, agent.seatKey, batch, who);
