@@ -6,13 +6,13 @@
  *   M1  THE CATALOG: `missed_list` is in it, every argument optional (id, kind, author, before), and nobody gets it by default:
  *       the grants a guest holds today map to the same tools as before; only an explicit grant yields it.
  *   M2  NOT WIRED IS A REFUSAL: an executor built without the missed window refuses, and asks the board nothing.
- *   M3  A PAGE, NEWEST FIRST: one read of the room's posts since the window opened; posts in a private talk and the seat's own
- *       posts are left out; each line is who, when, the id and what it is about; `more` and the next page's `before` say
+ *   M3  A PAGE, NEWEST FIRST: one read of the room's posts since the window opened; a post in a talk WITH this seat is listed
+ *       (it was sent to the seat), one in a talk between other seats is left out, and so are the seat's own posts; each line is who, when, the id and what it is about; `more` and the next page's `before` say
  *       there is more, from the oldest row read (not the oldest kept, so a dropped row cannot repeat or skip a page).
  *   M4  NARROWED: `kind: "board"` asks for the board's own notices, `kind: "posts"` leaves them out, `author` narrows to one
  *       author; an unknown kind is refused before anything is read.
- *   M5  OPEN ONE: an id opens that post in full. A post in a private talk is refused and none of it comes back (the seat's
- *       own talk or another seat's alike); an id the board does not know answers `found: false` (a private chat message is not
+ *   M5  OPEN ONE: an id opens that post in full. A talk with this seat opens; a talk between other seats is refused and none
+ *       of it comes back, and so is a talk whose seat could not be read; an id the board does not know answers `found: false` (a private chat message is not
  *       a room post, so its id is one of these). A post from before the window opens only if the board holds a record of
  *       sending it to this seat (a delivery, which does not age out as the window moves with every read); one never sent
  *       to it is refused with nothing of it. An empty or dot id is refused before any request; the id is one path segment.
@@ -83,20 +83,22 @@ test('M3 a page, newest first: talk posts and the seat\'s own are left out, and 
   rows[19] = row('p19', 19, { conversation: 'talk-2' });   // the 20th row read is one left out: the next page still starts below it
   rows[7] = row('p7', 7, { body: `  a long\n\n post ${'x'.repeat(400)}`, attachedTo: 'card-uuid' });
   // the board answers the newest N oldest-first within them (measured on the live board, 12-26); the stand-in does the same
-  const s = spy(() => rows.slice().reverse());
+  const talks = { talks: [{ id: 'talk-1', with: 'pip' }, { id: 'talk-2', with: 'ada' }] };
+  const s = spy((p) => (p === '/api/talks' ? talks : rows.slice().reverse()));
   const execute = makeExecutor({ get: s.get, post: s.post, by: 'pip', missed: WINDOW });
   const out = await execute('missed_list', {});
-  const [, url] = s.calls[0];
+  const [, url] = s.calls.find((c) => String(c[1]).startsWith('/api/conversations'));
   const u = new URL(url, 'http://x');
   assert.equal(u.pathname, '/api/conversations');
   assert.equal(u.searchParams.get('since'), WINDOW.since, 'from where the window opened');
   assert.equal(u.searchParams.get('limit'), '21', 'a page and one more, to know there is more');
   assert.equal(u.searchParams.get('before'), null, 'the first page has no before');
   const ids = out.items.map((x) => x.id);
-  assert.ok(!ids.includes('p3') && !ids.includes('p19'), 'a post in a private talk is never listed');
+  assert.ok(ids.includes('p3'), 'a post in a talk WITH this seat was sent to it: listed');
+  assert.ok(!ids.includes('p19'), 'a post in a talk between other seats is never listed');
   assert.ok(!ids.includes('p20'), 'the extra row only says there is more; it is not on this page');
   assert.ok(!ids.includes('p5'), 'the seat\'s own post is not news to it');
-  assert.deepEqual(ids, rows.slice(0, 20).filter((r) => !r.conversation && r.author !== 'pip').map((r) => r.id), 'newest first, whatever order the board answers in');
+  assert.deepEqual(ids, rows.slice(0, 20).filter((r) => r.conversation !== 'talk-2' && r.author !== 'pip').map((r) => r.id), 'newest first, whatever order the board answers in');
   const first = out.items[0];
   assert.deepEqual(Object.keys(first).sort(), ['about', 'at', 'author', 'id', 'onCard'].sort());
   const long = out.items.find((x) => x.id === 'p7');
@@ -140,17 +142,20 @@ test('M5 open one by id: in full when it is a room post in the window or one the
   const byId = { r1: room, t1: talkOwn, t2: talkOther, o1: old };
   const s = spy((p) => {
     if (p.startsWith('/api/deliveries')) return { deliveries: [], count: 0 };
+    if (p === '/api/talks') return { talks: [{ id: 'talk-with-pip', with: 'pip' }, { id: 'talk-with-ada', with: 'ada' }] };
     const id = decodeURIComponent(p.split('/').pop());
     if (byId[id]) return byId[id];
     throw new Error(`GET ${p} → 404`);   // the runner's own get: the status is only in the message
   });
   const execute = makeExecutor({ get: s.get, by: 'pip', missed: WINDOW });
   assert.deepEqual(await execute('missed_list', { id: 'r1' }), room, 'a room post comes back whole');
-  for (const id of ['t1', 't2']) {
-    const out = await execute('missed_list', { id });
-    assert.equal(out.found, true); assert.match(out.refused, /private/i);
-    assert.ok(!('body' in out) && !('author' in out) && !('conversation' in out), `nothing of a talk post comes back: ${JSON.stringify(out)}`);
-  }
+  assert.deepEqual(await execute('missed_list', { id: 't1' }), talkOwn, 'a talk with this seat was sent to it: it opens');
+  const between = await execute('missed_list', { id: 't2' });
+  assert.equal(between.found, true); assert.match(between.refused, /between other seats/i);
+  assert.ok(!('body' in between) && !('author' in between) && !('conversation' in between), `nothing of a talk between others comes back: ${JSON.stringify(between)}`);
+  const noTalks = await makeExecutor({ get: async (p) => { if (p === '/api/talks') throw new Error('GET /api/talks → 503'); return talkOwn; }, by: 'pip', missed: WINDOW })('missed_list', { id: 't1' });
+  assert.match(noTalks.refused ?? '', /could not be read/i, 'whose talk it is unreadable: refused, never guessed');
+  assert.ok(!('body' in noTalks));
   const unknown = await execute('missed_list', { id: 'chat-message-id' });
   assert.deepEqual(unknown, { id: 'chat-message-id', found: false });
   const statusErr = await makeExecutor({ get: async () => { throw Object.assign(new Error('nope'), { status: 404 }); }, by: 'pip', missed: WINDOW })('missed_list', { id: 'x' });
@@ -215,7 +220,7 @@ test('M6 it only reads, whatever it is asked', async () => {
   assert.deepEqual(writes(s), []);
 });
 
-test('S1 on a real board: only the room post is listed; the talk post is refused when opened; an id nobody has is found:false; a card made and moved is listed under cards', async () => {
+test('S1 on a real board: a room post and a talk with the seat are listed; a talk between others is refused when opened; an id nobody has is found:false; a card made and moved is listed under cards', async () => {
   const rosterFile = path.join(os.tmpdir(), `ml2676-roster-${process.pid}.json`);
   fs.writeFileSync(rosterFile, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, pip: { name: 'Pip', glyph: 'p', color: '#c4a07c' }, bo: { name: 'Bo', glyph: 'b', color: '#a07cc4' } } }));
   const srv = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: rosterFile } });
@@ -231,14 +236,19 @@ test('S1 on a real board: only the room post is listed; the talk post is refused
     const talkId = talk.body.id ?? talk.body.talk?.id;
     const roomPost = await call('POST', '/api/conversations', { author: 'ada', body: 'for the whole room' });
     const talkPost = await call('POST', '/api/conversations', { author: 'ada', body: 'only for bo', conversation: talkId });
+    const pipTalk = await call('POST', '/api/talks', { by: 'ada', with: 'pip', title: 'with pip' });
+    assert.equal(pipTalk.status, 201, JSON.stringify(pipTalk.body));
+    const pipTalkPost = await call('POST', '/api/conversations', { author: 'ada', body: 'pip, in our talk', conversation: pipTalk.body.id ?? pipTalk.body.talk?.id });
+    assert.equal(pipTalkPost.status, 201, JSON.stringify(pipTalkPost.body));
     const own = await call('POST', '/api/conversations', { author: 'pip', body: 'my own' });
     for (const x of [roomPost, talkPost, own]) assert.equal(x.status, 201, JSON.stringify(x.body));
     const get = async (p) => { const r = await fetch(`${srv.baseUrl}${p}`); if (!r.ok) throw new Error(`GET ${p} → ${r.status}`); return r.json(); };
     const execute = makeExecutor({ get, by: 'pip', missed: { since } });
     const list = await execute('missed_list', {});
-    assert.deepEqual(list.items.map((x) => x.id), [roomPost.body.id], 'only the room post');
+    assert.deepEqual(list.items.map((x) => x.id).sort(), [roomPost.body.id, pipTalkPost.body.id].sort(), 'the room post and the post in a talk with pip; not the talk between others, not its own');
     const opened = await execute('missed_list', { id: talkPost.body.id });
-    assert.match(opened.refused, /private/i); assert.ok(!('body' in opened));
+    assert.match(opened.refused, /between other seats/i); assert.ok(!('body' in opened));
+    assert.equal((await execute('missed_list', { id: pipTalkPost.body.id })).body, 'pip, in our talk', 'a talk with pip opens');
     assert.equal((await execute('missed_list', { id: roomPost.body.id })).body, 'for the whole room');
     assert.deepEqual(await execute('missed_list', { id: 'no-such-post' }), { id: 'no-such-post', found: false });
     // the card side, through the real change feed: a card made and moved is listed, newest change first

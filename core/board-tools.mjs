@@ -84,7 +84,7 @@ export const BOARD_TOOLS = Object.freeze([
       // seat goes back for the ones that matter. One tool both lists and opens, and it reads only the room: never a private
       // talk, never a private chat (a chat message is not a room post, so its id is simply not found here).
       name: 'missed_list',
-      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices, "decisions" for decisions recorded, "cards" for cards changed or moved) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It never shows a private talk or a private chat, yours or anyone else\'s.',
+      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices, "decisions" for decisions recorded, "cards" for cards changed or moved) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It shows a talk only when the talk is with you, and never a private chat, yours or anyone else\'s.',
       parameters: {
         type: 'object',
         properties: {
@@ -543,6 +543,11 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
       case 'missed_list': {
         // #2676 — the window is the runner's to give (where this seat was last here); without it there is nothing to look in
         if (!missed || typeof missed.since !== 'string' || !missed.since) throw new Error('missed_list is not wired here: this executor was built without the window you missed');
+        const talkWith = async (talkId) => {
+          const t = await get('/api/talks');
+          const found = (Array.isArray(t) ? t : (t?.talks ?? [])).find((x) => x?.id === talkId);
+          return found?.with ?? null;
+        };
         if (args?.id !== undefined && args?.id !== null) {
           const id = typeof args.id === 'string' ? args.id.trim() : '';
           if (!id) throw new Error('missed_list needs an id that names a message, exactly as the list gave it');
@@ -554,8 +559,15 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             if (e?.status === 404 || /→ 404$/.test(String(e?.message))) return { id, found: false };
             throw e;
           }
-          // a private talk is refused, and NOTHING of it comes back: not its text, author or talk
-          if (p && typeof p.conversation === 'string' && p.conversation) return { id, found: true, refused: 'this message is in a private talk; the lookup never opens one' };
+          // a talk is readable by the room (decision c86896b0), but the lookup opens what was sent to THIS seat: a talk with it
+          // opens; a talk between other seats is refused and NOTHING of it comes back (not its text, author or talk), and so is
+          // one whose seat could not be read: never a guess
+          if (p && typeof p.conversation === 'string' && p.conversation) {
+            let withSeat;
+            try { withSeat = await talkWith(p.conversation); } catch { return { id, found: true, refused: 'this message is in a talk, and whose talk it is could not be read just now; try again later' }; }
+            if (withSeat !== by) return { id, found: true, refused: 'this message is in a talk between other seats; the lookup opens what was sent to you' };
+            return p;
+          }
           // what was missed: a post inside the window, or one the board holds a record of SENDING to this seat, however old (a
           // delivery does not age out as the window moves with every read, so what the page listed yesterday still opens today)
           if (p && typeof p.createdAt === 'string' && p.createdAt < missed.since) {
@@ -600,7 +612,12 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         // or the page would drop the newest row and the next page would start at the wrong end
         const rows = (Array.isArray(got) ? got : []).slice().sort((x, y) => String(y?.createdAt ?? '').localeCompare(String(x?.createdAt ?? '')));
         const page = rows.slice(0, PAGE);
-        const kept = page.filter((r) => !(typeof r?.conversation === 'string' && r.conversation) && r?.author !== by && !(kind === 'posts' && r?.author === 'board'));
+        // a post in a talk is listed only when the talk is WITH this seat; if the talks cannot be read, no talk post is listed
+        let talkOf = () => null;
+        if (page.some((r) => typeof r?.conversation === 'string' && r.conversation)) {
+          try { const t = await get('/api/talks'); const m = new Map((Array.isArray(t) ? t : (t?.talks ?? [])).map((x) => [x?.id, x?.with])); talkOf = (c) => m.get(c) ?? null; } catch { /* none listed */ }
+        }
+        const kept = page.filter((r) => (!(typeof r?.conversation === 'string' && r.conversation) || talkOf(r.conversation) === by) && r?.author !== by && !(kind === 'posts' && r?.author === 'board'));
         const about = (r) => {
           if (r?.redacted === true) return '(taken out)';
           const t = String(r?.body ?? '').replace(/\s+/g, ' ').trim();
