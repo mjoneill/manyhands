@@ -44,7 +44,8 @@ async function until(fn, ms = 6000) { const t0 = Date.now(); for (;;) { const v 
 test('#1510 /api/version reports the served sha, read fresh on every call', async () => {
   const root = staticRoot(SHA_A);
   await withBrowserServer(async ({ server }) => {
-    const get = async () => (await (await fetch(`${server.baseUrl}/api/version`)).json());
+    // #2673 — the reply also names the running code; this test is about `sha`, read fresh
+    const get = async () => ({ sha: (await (await fetch(`${server.baseUrl}/api/version`)).json()).sha });
     assert.deepEqual(await get(), { sha: SHA_A });
     root.set(SHA_B);
     assert.deepEqual(await get(), { sha: SHA_B }, 'a deploy that replaces the file is seen without a restart');

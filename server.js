@@ -565,6 +565,18 @@ function deployedSha() {
     return DEPLOYED_SHA_RE.test(sha) ? sha : null;
   } catch { return null; }
 }
+// #2673 — WHICH CODE IS ANSWERING. `deployedSha()` reads the stamp fresh (an open page learns of a deploy without a
+// restart, #1510), but a deploy writes the stamp BEFORE the server restarts, so for a while it named code no running
+// process had loaded, and a check that took "live" from it ran on the old code. The stamp this process read when it
+// started is the code it runs: /api/version reports both, and whether they differ.
+const RUNNING_SHA = deployedSha();
+const RUNNING_SINCE = new Date().toISOString();
+function versionReport() {
+  const deployed = deployedSha();
+  return { sha: deployed, deployed, running: RUNNING_SHA, runningSince: RUNNING_SINCE,
+    // null when either is unknown: "cannot tell" is neither "the same" nor "differs"
+    restartPending: deployed && RUNNING_SHA ? deployed !== RUNNING_SHA : null };
+}
 // SCRUM_DEPLOY_WATCH_MS is a test seam (a browser test cannot wait half a minute); unset → 30 s.
 const DEPLOY_WATCH_MS = Number(process.env.SCRUM_DEPLOY_WATCH_MS) > 0 ? Number(process.env.SCRUM_DEPLOY_WATCH_MS) : 30000;
 // Text is built with textContent, never innerHTML; no dollar signs, because this string is
@@ -17561,7 +17573,7 @@ const API_ROUTES = [
   { method: 'PUT',    re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatDeclare(req, res, decodeURIComponent(m[1])) },
   { method: 'DELETE', re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatClear(req, res, decodeURIComponent(m[1])) },
   { method: 'GET',    re: /^\/api\/roster$/,               fn: (req, res) => handleGetRoster(req, res) },
-  { method: 'GET',    re: /^\/api\/version$/,              fn: (req, res) => sendJSON(res, 200, { sha: deployedSha() }) },   // #1510 — read fresh: a deploy replaces the file, no restart needed
+  { method: 'GET',    re: /^\/api\/version$/,              fn: (req, res) => sendJSON(res, 200, versionReport()) },   // #1510 — `sha` read fresh: a deploy replaces the file, no restart needed; #2673 — `running` is what this process loaded
   { method: 'GET',    re: /^\/api\/config\/limits$/,       fn: (req, res) => handleGetConfigLimits(req, res) },
   { method: 'GET',    re: /^\/api\/config$/,               fn: (req, res) => handleGetConfig(req, res) },
   { method: 'GET',    re: /^\/api\/channel-status$/,       fn: (req, res) => handleChannelStatus(req, res) },

@@ -104,6 +104,9 @@ on_exit() {
   rc=$?
   # #2246 (c) — settle the claimed yes: succeeded on a clean exit, unknown on any other. An unknown is settled later
   # by a person who checks what is served (/api/version) and records it with a note; nothing retries on its own.
+  # #2673 — WHICH FIELD A WITNESS READS: `running` is the sha of the code the answering process loaded; `sha` (and
+  # `deployed`) is the stamp, which this script writes BEFORE the restart, so it names the new code early.
+  # `restartPending: true` means the stamp is ahead of the process. A live check waits for running == the deploy's sha.
   # #2246 bootstrap — the local claim is settled first, then the board claim is made from it (on the board just deployed)
   if [ -n "${YES_CLAIM_FILE:-}" ]; then
     if [ "$rc" = 0 ]; then YES_STATE=succeeded; else YES_STATE=unknown; fi
