@@ -36,7 +36,7 @@ import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings, newsSince, nextReadAt, chatOutcomeOf, toldPostIds } from '../core/guest-chat.mjs';   // #2653, #2672
+import { chatSettings, newsSince, nextReadAt, chatOutcomeOf, toldPostIds, missedSince } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -817,6 +817,8 @@ const r = await guestOnce({
     by: agent.seatKey,
     // #2502 — desk_rewrite writes only this card: bound here from the agent record, never from the model's arguments.
     desk: Number.isInteger(agent.deskCard) ? agent.deskCard : null,
+    // #2676 — missed_list looks back from where this seat last read the board (not capped at a day, as the page's news is)
+    missed: { since: missedSince({ state, fallback: sinceIso }) },
   }),
   post,
   log: (l) => console.log(l), onError: (l) => console.error(l),

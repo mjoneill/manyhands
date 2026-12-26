@@ -387,6 +387,16 @@ export function changesCutLine(rows, shown = rows) {
   return parts.length ? `(Left out of this list to keep it short: ${parts.join(' and ')}. They are on the board; look one up if you need it.)` : '';
 }
 
+/**
+ * #2676 — WHERE "WHAT YOU MISSED" OPENS, for the lookup (missed_list): where the seat last read the board, however long ago.
+ * Unlike the page's "what is new" (newsSince, at most a day back), a gap is not capped here: the page shows the newest, and
+ * the lookup is how the seat goes back for the rest. With no read recorded, the news window's own start (`fallback`).
+ */
+export function missedSince({ state, fallback }) {
+  const read = typeof state?.chatReadAt === 'string' && !Number.isNaN(Date.parse(state.chatReadAt)) ? state.chatReadAt : null;
+  return read ?? fallback;
+}
+
 /** #2653 audit — chatReadAt moves only past a read that worked; a failed read leaves it, so what it missed is shown next wake. */
 export function nextReadAt(prev, readAt, readFailed) {
   const keep = typeof prev === 'string' && prev ? prev : null;
