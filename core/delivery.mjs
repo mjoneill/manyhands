@@ -29,11 +29,13 @@ const OPEN = new Set(['offered', 'queued']);
  */
 export const DELIVERY_MAX_ATTEMPTS = 3;
 const claims = (d) => (Array.isArray(d?.events) ? d.events : []).filter((e) => e?.state === 'claimed' || e?.state === 'runner-claimed').length;
+// #2688 — a try the model plan refused (the seat was put on hold) is not a try: the record waits for the plan to come back.
+const heldTries = (d) => (Array.isArray(d?.events) ? d.events : []).filter((e) => e?.state === 'failed' && e?.reason === 'model-held').length;
 /** The drain rule on a WIRE record: never claimed, or failed with tries left. */
 export function isOpenDelivery(d) {
   if (OPEN.has(d?.state)) return true;
   // #2169 — a `fail-fast` failure (a refusal the provider will repeat, e.g. a 402) is final: retrying it only repeats the refusal.
-  return d?.state === 'failed' && d?.events?.at?.(-1)?.reason !== 'fail-fast' && claims(d) < DELIVERY_MAX_ATTEMPTS;
+  return d?.state === 'failed' && d?.events?.at?.(-1)?.reason !== 'fail-fast' && claims(d) - heldTries(d) < DELIVERY_MAX_ATTEMPTS;
 }
 const latestAt = (d) => Date.parse(d?.events?.at(-1)?.at ?? d?.offeredAt ?? 0) || 0;
 

@@ -1,0 +1,55 @@
+/**
+ * #2688 — A USED-UP MODEL PLAN IS A HOLD, NOT A BUSY MINUTE.
+ *
+ * 2026-12-26 07:12:19Z: a weekly plan limit answered every call with a 429 that said, in words, when it resets
+ * ("usage limit reached (weekly, resets in 1d 16h)"). The runner treated it as a busy moment, so every room post was tried
+ * three times and closed for good. This module reads such a refusal into a HOLD:
+ *
+ *   until        the end of this step: the sooner of the named reset and one hour. A step is short on purpose: the plan
+ *                can be switched back on (pay-as-you-go) at any time, and a refused call costs nothing, so the seat tries
+ *                once an hour. A wrong or hostile time can therefore cost one hour at most.
+ *   resetAround  the named reset, ONLY for telling people ("around ..."): providers round it, and it is untrusted text.
+ *                null when it cannot be read, or reads as nothing sensible (not in the future, or more than 31 days out).
+ *
+ * A 429 that names no used-up limit is a busy minute: null here, and today's short retry stands. Any other status is
+ * someone else's rule (402 is #2169's fail-fast).
+ */
+export const PLAN_HOLD_STEP_MS = 60 * 60 * 1000;
+const RESET_TELL_MAX_MS = 31 * 24 * 3600 * 1000;
+// the words that make a 429 a used-up allowance rather than a busy minute
+const LIMIT_WORDS = /\b(?:usage limit|quota|limit (?:reached|exceeded)|plan (?:limit|allowance)|allowance (?:reached|used|exhausted)|credits? (?:exhausted|used up)|out of (?:credits|quota))\b/i;
+// "resets in 1d 16h", "try again in 2h 30m", "retry in 20 minutes", "reset in 3600 seconds"
+const AFTER = /\b(?:resets?|try again|retry)\s+(?:in|after)\s+((?:[-+]?\d+(?:\.\d+)?\s*(?:d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b[\s,]*(?:and\s+)?)+)/i;
+const UNIT_MS = { d: 86400_000, h: 3600_000, m: 60_000, s: 1000 };
+
+function providerText(error) {
+  const b = error?.body;
+  const body = typeof b === 'string' ? b : (b == null ? '' : JSON.stringify(b));
+  return `${body} ${typeof error?.message === 'string' ? error.message : ''}`;
+}
+function durationMs(spec) {
+  let total = 0, seen = 0;
+  for (const m of spec.matchAll(/([-+]?\d+(?:\.\d+)?)\s*(d|h|m|s)/gi)) { total += Number(m[1]) * UNIT_MS[m[2].toLowerCase()]; seen++; }
+  return seen ? total : NaN;
+}
+
+/** The hold a refusal asks for, or null when it is not a used-up limit. `nowMs` is the time of the refusal. */
+export function planHoldFromError(error, nowMs = Date.now()) {
+  if (error?.code !== 'REFUSED' || error?.status !== 429) return null;
+  const text = providerText(error);
+  if (!LIMIT_WORDS.test(text)) return null;
+  const m = AFTER.exec(text);
+  const ms = m ? durationMs(m[1]) : NaN;
+  const sensible = Number.isFinite(ms) && ms > 0 && ms <= RESET_TELL_MAX_MS;
+  const step = sensible ? Math.min(ms, PLAN_HOLD_STEP_MS) : PLAN_HOLD_STEP_MS;
+  return {
+    until: new Date(nowMs + step).toISOString(),
+    resetAround: sensible ? new Date(nowMs + ms).toISOString() : null,
+  };
+}
+
+/** Is the seat on hold now? Only a step that is still running and no longer than one step (a file is not trusted further). */
+export function planHoldActive(episode, nowMs = Date.now()) {
+  const t = Date.parse(episode?.holdUntil ?? '');
+  return Number.isFinite(t) && t > nowMs && t - nowMs <= PLAN_HOLD_STEP_MS;
+}

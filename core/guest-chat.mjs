@@ -104,7 +104,7 @@ export function chatOutcomeOf(r) {
   if (!r || r.posted || r.halted) return null;
   // a NO_REPLY, or a note saved with nothing said ("please remember I like tea"): read, and let go
   if (r.declined || r.reason === 'memory-only') return 'silent';
-  if (r.reason === 'model-failed' && r.modelDown) return null;
+  if (r.reason === 'model-failed' && (r.modelDown || r.held)) return null;   // #2688 — a seat on hold: the lines wait
   return 'failed';
 }
 

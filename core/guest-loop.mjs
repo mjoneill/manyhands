@@ -32,6 +32,7 @@
  *     slice proves the loop under).
  */
 import { openGoalsText } from './goal-command.mjs';   // #2448
+import { planHoldFromError } from './plan-hold.mjs';   // #2688
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -406,6 +407,8 @@ export function deliveryOutcome(r, deliveries) {
   // #2661 review — a note saved with nothing said is the seat's choice, settled as it is by mention (shouldMarkAnswered):
   // handing it over again would tell the seat "you chose not to reply" about a message it is asked to answer.
   if (r?.reason === 'memory-only') return { state: 'declined', reason: 'memory-only', ...modelCall };
+  // #2688 — the model plan is used up and the seat is on hold: `model-held` is not a try (isOpenDelivery), so nothing is used up.
+  if (r?.held) return { state: 'failed', reason: 'model-held', note: r?.reason ?? 'model-failed', ...modelCall };
   // #2169 — a refusal the provider will repeat is not retried: `fail-fast` makes the failure final (isOpenDelivery).
   if (r?.failFast) return { state: 'failed', reason: 'fail-fast', note: r?.reason ?? 'model-failed', ...modelCall };
   return { state: 'failed', note: r?.reason ?? 'halted', ...modelCall };
@@ -972,6 +975,7 @@ export async function fetchBoundedChanges(get, since, { limit = 20 } = {}) {
 export function shouldMarkAnswered(result) {
   if (!result) return false;
   if (result.halted) return false;
+  if (result.held) return false;   // #2688 — the model plan is used up: the mention is answered when it comes back
   // #1254 — a DECLINE discharges the wake. Only a drop that was NOT a decline
   // (a real reply that lost its marker) is left owed for another attempt.
   if (result.declined === true) return true;
@@ -1041,7 +1045,9 @@ export function scrubErrorText(error) {
  */
 // #2169 — the first notice of an episode says the silence that follows is deliberate (review nit, 12-14).
 const EPISODE_CLAUSE = " I won't repeat this notice while the same failure continues, and I'll post once when my calls work again.";
-async function postFailureLine({ agent, wake, error, latencyMs, post, onError }) {
+/** #2688 — a reset time as people read it: approximate (providers round), in UTC, the board's clock. */
+const aroundText = (iso) => { const d = new Date(iso); return `${d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })} ${d.toISOString().slice(11, 16)} UTC`; };
+async function postFailureLine({ agent, wake, error, latencyMs, post, onError, hold = null }) {
   const name = agent.name || agent.seatKey;
   const secs = Number.isFinite(latencyMs) ? ` after ${Math.round(latencyMs / 1000)} s` : '';
   // The error text is the PROVIDER's, not ours: it may echo a name (strip the
@@ -1054,7 +1060,10 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError })
   // naming a channel-mode seat wakes nothing, so the retry instruction was false too. Only a mention is a naming: an
   // assignment or a scheduled check-in says what woke it.
   const cause = { channel: 'a room post reached me', assignment: 'a card assigned to me woke me', schedule: 'my scheduled check-in woke me' }[wake?.kind];
-  const body = cause
+  // #2688 — a used-up plan is a hold: said once, with when it may come back, and that nothing sent meanwhile is lost
+  const body = hold
+    ? `⏸ ${name}: my model plan is used up (${why}), so I'm on hold. ${hold.resetAround ? `It resets around ${aroundText(hold.resetAround)}` : 'I don\'t know when it resets'}; I try again every hour. Messages to me wait, and none is lost. I'll post once when my calls work again.`
+    : cause
     ? `⚠️ ${name}: ${cause} but my model call failed${secs} (${why}) — no answer this time.${EPISODE_CLAUSE}`
     : `⚠️ ${name}: I was named but my model call failed${secs} (${why}) — no answer this time; name me again to retry.${EPISODE_CLAUSE}`;
   const where = {
@@ -1370,9 +1379,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // logged and never thrown — the ledger row already holds the truth.
     // #2169 — but once per failure EPISODE, not once per wake: the same (provider, code) again is withheld and counted.
     const episode = failureNoticeDecision({ prior: failureEpisode, key: failureEpisodeKey({ agent, error: e }), at: now() });
-    const failureLine = episode.post ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError }) : null;
-    if (onFailureEpisode) { try { await onFailureEpisode(episode.next); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
-    return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !episode.post, failFast: isFailFastRefusal(e), modelDown: isModelDown(e) };
+    // #2688 — a used-up plan puts the seat on hold for one step; the step rides the episode, so the recovery line ends both
+    const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
+    const { holdUntil: _h, resetAround: _r, ...plainNext } = episode.next;
+    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround } : plainNext;
+    const failureLine = episode.post ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError, hold }) : null;
+    if (onFailureEpisode) { try { await onFailureEpisode(nextEpisode); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
+    return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !episode.post, failFast: isFailFastRefusal(e), modelDown: isModelDown(e), ...(hold ? { held: true, holdUntil: hold.until, resetAround: hold.resetAround } : {}) };
   }
   // #2169 — the first call that works after an episode says so, once, and ends the episode.
   if (failureEpisode) {

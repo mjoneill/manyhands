@@ -19,6 +19,7 @@
  * read at call time and never written anywhere (#1197's rule).
  */
 import fs from 'node:fs';
+import { planHoldActive } from '../core/plan-hold.mjs';   // #2688
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { callModel } from '../core/model-adapter.mjs';
@@ -213,6 +214,13 @@ if (state.outbox && !dry) {
     console.error(`[#1631] ${agent.seatKey}: outbox POST failed (${e.message}) for mention ${ob.wakeId} — kept for the next run; no new turn this run`);
   }
   process.exit(0);   // one publication per run; a new turn waits for the next run
+}
+// #2688 — ON HOLD: the model plan is used up. Until this step ends nothing is claimed, no mention is scanned and no model is
+// called, so nothing sent to the seat is used up. The step is an hour at most; the next run after it makes one try.
+if (planHoldActive(state.failureEpisode) && !opt('--once-id')) {
+  const ep = state.failureEpisode;
+  console.log(`[#2688] ${agent.seatKey}: on hold until ${ep.holdUntil} (the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}) — nothing claimed, nothing called`);
+  process.exit(0);
 }
 // #1237 — scan by SINCE cursor, not the newest 60: a mention buried under a busy
 // night was invisible for good. mentionScanPath is tested.
