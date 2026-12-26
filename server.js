@@ -1089,6 +1089,20 @@ const ROUTE_KINDS = [
 ];
 const WRITE_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
+// #2674 — ROUTES WHOSE REFUSED BODY IS NEVER KEPT, in one list so the next private route is one line. Matched on the raw
+// path, as the router matches it, so every request a chat handler answers matches here (`/api/seats/%70ip/chat` included;
+// a path the router does not route, `/api/seats/pip/%63hat`, is a 404 that never reads its body). `strict`: a field kept
+// as an identifier (who, the seat in the path) is kept only when it is a roster name, so text put in such a field is not
+// kept either; a requestId is never kept, because no chat route takes one (a sentence written in hyphens has an id's
+// shape). Room posts (#1574) keep their own rule, unchanged.
+const CONTENT_FREE_REFUSALS = [
+  { re: /^POST \/api\/conversations\/?$/, strict: false },                     // #1574 W39/W40
+  { re: /^POST \/api\/seats\/[^/]+\/chat(?:\/outcomes)?\/?$/, strict: true },    // #2674 — a seat's chat, decision f3a1be5a
+];
+function contentFreeRefusal(method, url) {
+  const hit = CONTENT_FREE_REFUSALS.find((r) => r.re.test(`${method} ${url}`));
+  return hit ? { strict: hit.strict } : null;
+}
 /**
  * #1217 — record one refusal, with the payload that would otherwise be lost.
  *
@@ -1124,7 +1138,15 @@ function logRefused(req, statusCode, data) {
     const rawTail = url.split('/').filter(Boolean)[2] || '';
     let tail = rawTail;
     try { tail = decodeURIComponent(rawTail); } catch { /* malformed escape — the raw form is the only id it has */ }
-    const actor = (request && (request.by || request.author || request.createdBy || request.decidedBy)) || null;
+    let actor = (request && (request.by || request.author || request.createdBy || request.decidedBy)) || null;
+    const contentFree = contentFreeRefusal(req.method, url);
+    // #2674 — on a strict route, an identifier is kept only when it is a roster name, and a requestId never
+    const roster = contentFree?.strict ? rosterKeysOrEmpty() : null;
+    const seatName = (v) => (typeof v === 'string' && roster.has(v) ? v : null);
+    if (roster) { actor = seatName(actor); tail = seatName(tail) ?? ''; }
+    // the path itself: a seat that is not a roster name is not kept (the path is the only identity a refusal has)
+    const routeUrl = roster ? url.replace(/^\/api\/seats\/[^/]+/, `/api/seats/${tail || ':seat'}`) : url;
+    const requestIdOf = (o) => (!roster && o && typeof o.requestId === 'string' ? o.requestId : undefined);
     // #1762 S2 — with native history on, the refusal is ONE content-free graph record and nothing goes to the event log.
     if (historyNativeOn()) {
       if (req._noRefusalAudit) return;   // the audit write of a refusal report failed: that failure is counted, not recorded
@@ -1132,7 +1154,7 @@ function logRefused(req, statusCode, data) {
       const facts = {
         route: mr && mr.path === url ? routeTemplate(req.method, mr.route) : REFUSAL_UNLISTED, status: statusCode,
         code: data && data.code, rule: null, entityKind: kindEntry ? kindEntry[1] : 'request', entityId: tail || null,
-        requestId: request && request.requestId, authSeat: req.auth && req.auth.seat, declared: actor,
+        requestId: roster ? requestIdOf(request) : (request && request.requestId), authSeat: req.auth && req.auth.seat, declared: actor,
       };
       setImmediate(() => { recordRefusal(facts); });   // v2.2 §3: after the response is handed on, never on its path
       return;
@@ -1141,12 +1163,13 @@ function logRefused(req, statusCode, data) {
     // it, so a refused conversation write (a retry of a redacted post above all) would put the post's text back into a
     // retained store. Its audit keeps the outcome and the identifiers: who, which requestId, which status and code. Not the
     // body, attachments, mentions, card or talk, and not the human-readable error, which can name the card or talk.
-    const contentFree = req.method === 'POST' && /^\/api\/conversations\/?$/.test(url);
     // The author is WHO (an identifier, as #1217 records for every refused write), never what was said.
-    const ident = (o) => (o && typeof o === 'object' ? { ...(typeof o.author === 'string' ? { author: o.author } : {}), ...(typeof o.requestId === 'string' ? { requestId: o.requestId } : {}), ...(typeof o.code === 'string' ? { code: o.code } : {}) } : null);
+    // #2674 — a chat write names its writer `by`; on a strict route both are kept only when they are roster names.
+    const who = (v) => (typeof v === 'string' && (!roster || roster.has(v)) ? v : undefined);
+    const ident = (o) => (o && typeof o === 'object' ? { ...(who(o.author) ? { author: o.author } : {}), ...(roster && who(o.by) ? { by: o.by } : {}), ...(requestIdOf(o) ? { requestId: o.requestId } : {}), ...(typeof o.code === 'string' ? { code: o.code } : {}) } : null);
     appendEvent(EVENT_LOG_DIR, {
       op: 'refused',
-      entity: { kind: kindEntry ? kindEntry[1] : 'request', id: tail || url },
+      entity: { kind: kindEntry ? kindEntry[1] : 'request', id: tail || routeUrl },
       actor: typeof actor === 'string' ? actor : null,
       state: null,
       reason: redactSecrets(contentFree
@@ -1159,7 +1182,7 @@ function logRefused(req, statusCode, data) {
       // what, which is the audit gap #1167 exists to close. #2531 slice C — redact secrets in it too.
       response: contentFree ? ident(data) : redactSecrets(data ?? null),
       status: statusCode,
-      route: `${req.method} ${url}`,
+      route: `${req.method} ${routeUrl}`,
     });
     // #1217 — a refusal writes NO board document, so nothing else marks the
     // replica dirty and the activity stays invisible until some unrelated write

@@ -318,6 +318,7 @@
   "tests/chat-store-2660.test.mjs",
   "tests/chat-2660.test.mjs",
   "tests/chat-doors-2660.test.mjs",
+  "tests/chat-refusal-record-2674.test.mjs",
   "tests/guest-chat-box-2660.test.mjs",
   "tests/seat-chat-box-2660.test.mjs"
 ]
