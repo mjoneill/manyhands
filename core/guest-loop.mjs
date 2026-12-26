@@ -879,7 +879,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
     // #1240 framing is kept word for word: assembled or not, these are her own
     // unverified sentences.
     if (memories && memories.assembled) {
-      const notesLookup = guestNotesLookup(memories, granted.includes('graph_query'), agent.aliases);
+      const notesLookup = guestNotesLookup(memories, granted.includes('graph_query'), agent.noteKeys);
       const omittedHeading = `---\n${memories.omitted?.length} memor${memories.omitted?.length === 1 ? 'y' : 'ies'} not included (budget ${memories.budgetBytes} bytes). Fetch by id:\n`;
       const footerAt = notesLookup ? memories.text.lastIndexOf(omittedHeading) : -1;
       const notesText = footerAt < 0 ? memories.text
@@ -905,9 +905,9 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
         const prefix = memories.length === 10 ? 'These are your newest 10 notes. ' : '';
         ctx.push(prefix + (memories.olderNotes === 'unknown'
           ? "Older ones aren't shown."
-          : `You have ${memories.olderNotes} older ones that aren't shown.`));
+          : `You have ${memories.olderNotes} older ${memories.olderNotes === 1 ? "one that isn't" : "ones that aren't"} shown.`));
         const notesLookup = guestNotesLookup(
-          { owner: agent.seatKey, olderNotes: memories.olderNotes }, granted.includes('graph_query'), agent.aliases);
+          { owner: agent.seatKey, olderNotes: memories.olderNotes }, granted.includes('graph_query'), agent.noteKeys);
         if (notesLookup) ctx.push(notesLookup);
       }
     }

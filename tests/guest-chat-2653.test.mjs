@@ -364,7 +364,7 @@ test('#2655 recall wording names only the notes and desk the seat has', () => {
 });
 
 test('#2655 omitted-note lookup needs omitted notes and a grant, and searches old seat keys', () => {
-  const agent = { ...AGENT, seatKey: 'ada', aliases: ['old-ada'], toolGrants: ['graph_query'] };
+  const agent = { ...AGENT, seatKey: 'ada', noteKeys: ['old-ada'], toolGrants: ['graph_query'] };
   const memories = { assembled: true, owner: 'ada', budgetBytes: 400, included: ['included'], omitted: [{ id: 'omitted', title: 'Old note' }],
     text: 'One note\n\n---\n1 memory not included (budget 400 bytes). Fetch by id:\n- omitted  Old note\n' };
   const page = (a, m) => buildMessages({ agent: a, wake: WAKE, memories: m }).map((msg) => msg.content).join('\n');
@@ -385,6 +385,10 @@ test('#2655 the real runner describes older tagged notes without a budget', { ti
     const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
     assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model,
       residency: 'resident', contextPolicy: 'artifact-only', toolGrants: ['graph_query'], aliases: ['old-pip'], by: 'ada' })).status, 201);
+    // #2655 — the no-budget path is the one this test exercises: pip declares no memory budget, so the runner reads the
+    // newest-ten slice and names the older notes. If a budget ever appears here, this test would silently stop covering it.
+    const pipAgent = (await api(srv.baseUrl, 'GET', '/api/agents')).body.find((a) => a.seatKey === 'pip');
+    assert.equal(pipAgent.memoryBudgetBytes ?? null, null, 'pip is created with no declared memory budget');
     for (let i = 1; i <= 13; i++) {
       assert.equal((await api(srv.baseUrl, 'POST', '/api/memories', { title: `Note ${i}`, body: `FIXTURE-NOTE-${i}-END`,
         owner: 'pip', by: 'ada', tags: i <= 12 ? ['agent-memory'] : [] })).status, 201);
@@ -404,5 +408,62 @@ test('#2655 the real runner describes older tagged notes without a budget', { ti
     assert.equal(v.calls.length, 2);
     assert.match(page(), /You have 2 older ones that aren't shown/);
     assert.doesNotMatch(page(), /To look up notes/);
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2655 the real runner says nothing about older notes at ten, and the singular at eleven', { timeout: 60000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const v = await vendor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-2655-ten-'));
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model,
+      residency: 'resident', contextPolicy: 'artifact-only', toolGrants: ['graph_query'], aliases: ['old-pip'], by: 'ada' })).status, 201);
+    for (let i = 1; i <= 10; i++) {
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/memories', { title: `Note ${i}`, body: `TEN-NOTE-${i}-END`,
+        owner: 'pip', by: 'ada', tags: ['agent-memory'] })).status, 201);
+    }
+    const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip Please wake.' });
+    let r = await runOnce(env, 'pip'); assert.equal(r.code, 0, r.err + r.out);
+    const page = () => v.calls.at(-1).messages.map((m) => m.content).join('\n');
+    assert.equal((page().match(/TEN-NOTE-\d+-END/g) || []).length, 10, 'all ten notes are shown');
+    assert.doesNotMatch(page(), /older one/i, 'ten notes: no line about older notes');
+    // the eleventh note: exactly one is left off, and it is said in the singular
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/memories', { title: 'Note 11', body: 'TEN-NOTE-11-END',
+      owner: 'pip', by: 'ada', tags: ['agent-memory'] })).status, 201);
+    await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@pip Please wake again.' });
+    r = await runOnce(env, 'pip'); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(v.calls.length, 2, 'two wakes, two calls');
+    assert.match(page(), /These are your newest 10 notes\. You have 1 older one that isn't shown\./);
+    assert.doesNotMatch(page(), /older ones/i, 'the plural is not used for one');
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2655 a ruling that merely spells the old seat key as a word does not reach the page, but the notes lookup still names both keys', { timeout: 60000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const v = await vendor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-2655-alias-'));
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    // Made-up seat, old key and words: nothing here is about a real seat or ruling.
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'quill', prompt: 'You are quill.', model,
+      residency: 'resident', contextPolicy: 'artifact-only', toolGrants: ['graph_query'], aliases: ['nimbus'], by: 'ada' })).status, 201);
+    // The old key "nimbus" appears only as an ordinary word in the statement — it is not the ruling's subject.
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/decisions', { statement: 'The nimbus archive is rebuilt weekly.',
+      decidedBy: 'ada', constrains: ['caching'], reopensIf: 'the cache policy changes', force: true })).status, 201);
+    // Eleven notes: exactly one older, so the no-budget path builds the lookup for it.
+    for (let i = 1; i <= 11; i++) {
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/memories', { title: `Note ${i}`, body: `QUILL-NOTE-${i}-END`,
+        owner: 'quill', by: 'ada', tags: ['agent-memory'] })).status, 201);
+    }
+    const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: path.join(dir, 'quill.state.json') };
+    await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: '@quill Please wake.' });
+    const r = await runOnce(env, 'quill'); assert.equal(r.code, 0, r.err + r.out);
+    const page = () => v.calls.at(-1).messages.map((m) => m.content).join('\n');
+    assert.doesNotMatch(page(), /The nimbus archive is rebuilt weekly/, 'a word that only spells the old key is not a ruling about this seat');
+    assert.doesNotMatch(page(), /Rulings that bind this seat/, 'no ruling reaches this guest at all');
+    assert.match(page(), /VALUES \?me \{ person:quill person:nimbus \} \?m a scrum:Memory ; scrum:owner \?me/, 'the notes lookup still searches the old key too');
+    assert.match(page(), /You have 1 older one that isn't shown\./);
   } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

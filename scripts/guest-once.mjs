@@ -91,7 +91,7 @@ if (seatArg) {
   if (a.headersError) { console.error(`${seatArg}: ${a.headersError} — refusing to wake this seat`); process.exit(2); }
   agent = { seatKey: a.seatKey, name: a.name, systemPrompt: a.prompt?.body ?? '', promptVersion: a.prompt?.id ?? null,
     contextPolicy: a.contextPolicy, residency: a.residency, budgetPerDay: a.budgetPerDay ?? undefined,
-    aliases: a.aliases ?? [], toolGrants: a.toolGrants ?? [], wakeOn: a.wakeOn ?? ['mention'], everyMinutes: a.everyMinutes ?? undefined,
+    noteKeys: a.aliases ?? [], toolGrants: a.toolGrants ?? [], wakeOn: a.wakeOn ?? ['mention'], everyMinutes: a.everyMinutes ?? undefined,
     deliveryMode: a.deliveryMode ?? 'wake',   // #1346 — the wire carries it; a runner that drops it runs the seat in wake mode whatever the board says
     // #1473 — the memory budget. A runner that drops it wakes the seat on the
     // newest-ten slice whatever the board says (found by the seam test: this
