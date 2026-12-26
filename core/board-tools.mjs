@@ -554,9 +554,10 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             if (e?.status === 404 || /→ 404$/.test(String(e?.message))) return { id, found: false };
             throw e;
           }
-          // a private talk is refused, and NOTHING of it comes back: not its text, author or talk
+          // a private talk is refused, and NOTHING of it comes back: not its text, author or talk. Any other room post or card comment
+          // opens however old it is: a guest can already read the room through graph_query, and an age limit would refuse
+          // tomorrow what the page listed today (the window moves with every read). The window decides only what is LISTED.
           if (p && typeof p.conversation === 'string' && p.conversation) return { id, found: true, refused: 'this message is in a private talk; the lookup never opens one' };
-          if (p && typeof p.createdAt === 'string' && p.createdAt < missed.since) return { id, found: true, refused: `this message is from before you were away (before ${missed.since}); the lookup opens only what you missed` };
           return p;
         }
         const kind = args?.kind ?? 'all';
