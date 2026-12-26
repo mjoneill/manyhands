@@ -84,12 +84,12 @@ export const BOARD_TOOLS = Object.freeze([
       // seat goes back for the ones that matter. One tool both lists and opens, and it reads only the room: never a private
       // talk, never a private chat (a chat message is not a room post, so its id is simply not found here).
       name: 'missed_list',
-      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices, "decisions" for decisions recorded, "cards" for cards changed or moved) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It shows a talk only when the talk is with you, and never a private chat, yours or anyone else\'s.',
+      description: 'Look back at what happened in the room while you were away: the posts you missed, newest first, a page at a time, one line each (who, when, the id, what it was about). With no arguments it lists the newest page. Narrow it with kind ("posts" for what people and seats wrote, "board" for the board\'s automatic notices, "decisions" for decisions recorded, "cards" for cards changed or moved, "blockers" for open blockers waiting on you, however old) or author. To see the next older page, pass the `before` the last page gave you. To read one message in full, pass its id. It shows a talk only when the talk is with you, and never a private chat, yours or anyone else\'s.',
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'a message id from the list (or the page), to read that one in full' },
-          kind: { type: 'string', enum: ['all', 'posts', 'board', 'decisions', 'cards'], description: 'all (the default: every room post), posts, board, decisions, or cards (card changes and moves)' },
+          kind: { type: 'string', enum: ['all', 'posts', 'board', 'decisions', 'cards', 'blockers'], description: 'all (the default: every room post), posts, board, decisions, cards (card changes and moves), or blockers (open blockers waiting on you, however old)' },
           author: { type: 'string', description: 'only what this author wrote: a seat or person key, e.g. "ada"' },
           before: { type: 'string', description: 'the `next.before` the previous page gave you, to see the next older page' },
         },
@@ -389,7 +389,8 @@ export function toolsFor(agent = {}) {
  * the board is reached.
  */
 // #2676 — what missed_list can be narrowed to: the room's posts (all, posts, board) or the card side (decisions, cards)
-const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards'];
+const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers'];
+const SEAT_KEY_PLAIN = /^[A-Za-z0-9_-]+$/;
 
 export function makeExecutor({ get, post, put = null, del = null, patch = null, by = 'board', desk = null, missed = null }) {
   return async function execute(name, args = {}) {
@@ -582,6 +583,27 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         const author = kind === 'board' ? 'board' : (typeof args?.author === 'string' && args.author.trim() ? args.author.trim() : null);
         const before = typeof args?.before === 'string' && args.before.trim() ? args.before.trim() : (typeof missed.before === 'string' ? missed.before : null);
         const PAGE = 20;
+        if (kind === 'blockers') {
+          // an open blocker is an ask that is not a change: the change feed never shows one nobody has touched for days, so
+          // it is read where it lives. Waiting on this seat, or naming it as the one to clear it; cards not done; no age cut.
+          if (!SEAT_KEY_PLAIN.test(String(by))) throw new Error('missed_list: this seat\'s key is not a plain key, so its blockers cannot be asked for');
+          const who = `<https://scrumboard.local/person/${by}>`;
+          const query = 'SELECT ?card ?kind ?note ?openedAt WHERE { ?b scrum:blocks ?c ; scrum:status "open" . '
+            + `{ ?b scrum:blockedByPerson ${who} } UNION { ?b scrum:owner ${who} } `
+            + '?c schema:identifier ?card ; scrum:column ?col . FILTER(?col != <https://scrumboard.local/column/done>) '
+            + 'OPTIONAL { ?b scrum:blockerKind ?kind } OPTIONAL { ?b scrum:note ?note } OPTIONAL { ?b scrum:openedAt ?openedAt } }';
+          const out = await post('/api/graph', { query, by });
+          const rows = (Array.isArray(out?.rows) ? out.rows : [])
+            .sort((x, y) => String(x.openedAt ?? '').localeCompare(String(y.openedAt ?? '')));
+          return {
+            items: rows.map((r) => ({
+              id: `#${r.card}`, at: r.openedAt ?? null, author: null, onCard: true,
+              about: `open ${r.kind ? `${r.kind} ` : ''}blocker: ${String(r.note ?? '(no note)').replace(/\s+/g, ' ').trim().slice(0, 200)}`,
+              open: `card_get with shortId ${r.card}`,
+            })),
+            more: false, next: null,
+          };
+        }
         if (kind === 'decisions' || kind === 'cards') {
           // decisions and card changes are on the card side of the board's change feed, paged by the feed's own cursor. The
           // feed also carries posts (read above, where a talk can be left out), memories and refusals: none of those is listed.

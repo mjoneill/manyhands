@@ -27,6 +27,10 @@
  *       never listed, and opening either by its id answers found:false, with nothing of it. Control: each is readable at
  *       its own chat route, so the id is real. Without a python with pyoxigraph S2 is SKIPPED, and a skip is not a pass.
  *
+ *   M8  OPEN BLOCKERS: one graph read of the open blockers that wait on this seat or name it to clear them, on cards not done,
+ *       oldest first, with no age cut; each line names the blocker and says how to open the card; the seat key is the
+ *       runner's, and one that is not a plain key is refused before any query.
+ *
  * NOT COVERED, by name: the "asks nobody has answered" filter, the page naming the lookup (done-when 4).
  */
 import { test } from 'node:test';
@@ -211,6 +215,29 @@ test('M7 decisions and card moves come from the board\'s change feed, newest fir
   const last = await makeExecutor({ get: async () => ({ ...feed, truncated: { cards: false, posts: true } }), by: 'pip', missed: WINDOW })('missed_list', { kind: 'cards' });
   assert.equal(last.more, false); assert.equal(last.next, null, 'the posts side being cut does not make a card page "more"');
   assert.deepEqual(writes(s), []);
+});
+
+test('M8 open blockers that name this seat: one graph read, a line each naming the blocker, oldest first; no age cut', async () => {
+  const rows = [
+    { card: '2657', kind: 'decision', note: 'Is it all right with you that your thinking is kept?', openedAt: '2026-12-26T15:00:00.000Z', viaOwner: 'false' },
+    { card: '2653', kind: 'witness', note: 'Better, worse or no different?', openedAt: '2026-12-01T10:00:00.000Z', viaOwner: 'true' },
+  ];
+  const s = spy(); s.post = async (...a) => { s.calls.push(['post', ...a]); return { rows }; };
+  const execute = makeExecutor({ get: s.get, post: s.post, by: 'pip', missed: WINDOW });
+  const out = await execute('missed_list', { kind: 'blockers' });
+  const [verb, route, body] = s.calls.at(-1);
+  assert.equal(verb, 'post'); assert.equal(route, '/api/graph');
+  assert.equal(body.by, 'pip');
+  assert.match(body.query, /scrum:status "open"/); assert.match(body.query, /<https:\/\/scrumboard\.local\/person\/pip>/, 'the seat bound by the runner, never an argument');
+  assert.match(body.query, /scrum:blockedByPerson/); assert.match(body.query, /scrum:owner/, 'waiting on the seat, or the seat is the one to clear it');
+  assert.doesNotMatch(body.query, /2026-12-26T07/, 'no window: a blocker nobody has touched for days is still an ask');
+  assert.deepEqual(out.items.map((x) => x.id), ['#2653', '#2657'], 'oldest first');
+  assert.match(out.items[0].about, /^open witness blocker: Better, worse/, 'the line names the blocker, not just the card');
+  assert.match(out.items[0].open, /card_get.*2653/, 'and says how to open it');
+  const n = s.calls.length;
+  await assert.rejects(() => makeExecutor({ get: s.get, post: s.post, by: 'p ip"> }', missed: WINDOW })('missed_list', { kind: 'blockers' }), /seat/i);
+  assert.equal(s.calls.length, n, 'a seat key that is not a plain key is never spliced into a query');
+  await assert.rejects(() => makeExecutor({ get: s.get, post: async () => { throw new Error('POST /api/graph → 503'); }, by: 'pip', missed: WINDOW })('missed_list', { kind: 'blockers' }), /503/, 'unreadable is an error, never "no blockers"');
 });
 
 test('M6 it only reads, whatever it is asked', async () => {
