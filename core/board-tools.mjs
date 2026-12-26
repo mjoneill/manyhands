@@ -658,10 +658,11 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           const PAGE_ASKS = 20;
           const greeting = new RegExp(`^(?:(?:@?${by.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|hi|hey|hello|ok|okay)\\b[\\s,:!.\\-—]*)+`, 'i');
           const items = [];
+          const threads = new Map();   // card → the thread read once for this page
           let i = 0;
           for (; i < candidates.length && items.length < PAGE_ASKS; i++) {
             const c = candidates[i];
-            if (c.blocker) { items.push({ ...c.blocker, why: 'open blocker', status: 'open', answeredSince: 'not checked' }); continue; }
+            if (c.blocker) { items.push({ ...c.blocker, why: 'open blocker', status: 'open', afterIt: 'can\'t tell' }); continue; }
             const { r, why } = c;
             const d = await get(`/api/deliveries?to=${encodeURIComponent(by)}&conversation=${encodeURIComponent(r.id)}`);
             const mine = (Array.isArray(d?.deliveries) ? d.deliveries : []).filter((x) => x?.to === by && x?.conversation === r.id);
@@ -669,7 +670,24 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             const status = !mine.length ? 'not sent to you as a delivery' : mine.some(isOpenDelivery) ? 'waiting'
               : mine.some((x) => x.state === 'failed') ? 'never reached you' : 'shown or counted on an earlier turn';
             const text = r.redacted === true ? '(taken out)' : String(r.body ?? '').replace(/\s+/g, ' ').trim().replace(greeting, '');
-            items.push({ id: r.id, at: r.createdAt ?? null, author: r.author ?? null, why, onCard: r.attachedTo != null, about: text.length > 160 ? `${text.slice(0, 159)}…` : text, status, answeredSince: 'not checked' });
+            // whether it was answered, the board cannot see (it records no replies). What it can see: on a card, who posted on
+            // that card after the ask (not the seat, not the asker). Information for the guest to judge, never a change of state.
+            let afterIt = 'can\'t tell';
+            if (typeof r.attachedTo === 'string' && r.attachedTo && typeof r.createdAt === 'string') {
+              try {
+                // one read per card, oldest first from its first ask on this page (asks go oldest first, so later asks on the
+                // same card reuse it); a read that came back full and found nobody is read again from this ask on
+                const firstAfter = (rows) => rows.filter((x) => x?.id !== r.id && x?.author !== by && x?.author !== r.author && String(x?.createdAt ?? '') > r.createdAt)
+                  .sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)))[0];
+                const readThread = async (since) => { const l = await get(`/api/conversations?${new URLSearchParams({ attachedTo: r.attachedTo, since, limit: '100', order: 'oldest' })}`); return Array.isArray(l) ? l : []; };
+                let t = threads.get(r.attachedTo);
+                if (!t) { t = { since: r.createdAt, rows: await readThread(r.createdAt) }; threads.set(r.attachedTo, t); }
+                let next = firstAfter(t.rows);
+                if (!next && t.rows.length >= 100) next = firstAfter(await readThread(r.createdAt));
+                if (next) afterIt = `the card's thread moved on: ${next.author}, ${next.createdAt}`;
+              } catch { /* can't tell */ }
+            }
+            items.push({ id: r.id, at: r.createdAt ?? null, author: r.author ?? null, why, onCard: r.attachedTo != null, about: text.length > 160 ? `${text.slice(0, 159)}…` : text, status, afterIt });
           }
           const more = i < candidates.length;
           const shown = items.length ? `${items.length} shown${more ? `, more after these: call missed_list with kind "asks" and after "${items.at(-1).at}"` : ''}` : 'none';

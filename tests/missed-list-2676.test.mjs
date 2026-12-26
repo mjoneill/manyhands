@@ -276,6 +276,12 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
       if (u.searchParams.get('mentions_me') === 'pip') return [posts.mention, posts.own, posts.talkOthers];
       if (u.searchParams.get('author') === 'ada') return [posts.person, posts.talkOthers];
       if (u.searchParams.get('q') === 'pip') return [posts.spoken, posts.named, posts.label, posts.own];
+      // the card thread the mention sits on: the asker again, the seat itself, then someone else
+      if (u.searchParams.get('attachedTo') === 'card-x') return [
+        { id: 'r3', createdAt: '2026-12-24T12:00:00.000Z', author: 'ada', body: 'done' },
+        { id: 'r2', createdAt: '2026-12-24T11:00:00.000Z', author: 'pip', body: 'mine' },
+        { id: 'r1', createdAt: '2026-12-24T10:00:00.000Z', author: 'bo', body: 'and another thing' },
+      ];
       return [];
     }
     if (u.pathname === '/api/conversations/t1') return posts.talk;
@@ -289,7 +295,7 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
   const talkIds = { 'talk-pip': '00000000-0000-4000-8000-000000000001', 'talk-bo': '00000000-0000-4000-8000-000000000002' };
   const execute = makeExecutor({ get: s.get, post: s.post, by: 'pip', missed: { since: WINDOW.since, asksSince: ASKS } });
   const out = await execute('missed_list', { kind: 'asks' });
-  for (const c of s.calls.filter((c) => c[0] === 'get' && new URL(c[1], 'http://x').pathname === '/api/conversations')) {
+  for (const c of s.calls.filter((c) => c[0] === 'get' && new URL(c[1], 'http://x').pathname === '/api/conversations' && !new URL(c[1], 'http://x').searchParams.has('attachedTo'))) {
     assert.equal(new URL(c[1], 'http://x').searchParams.get('since'), ASKS, `every post read starts at the asks window: ${c[1]}`);
   }
   assert.ok(s.calls.some((c) => String(c[1]).includes('mentions_me=pip')) && s.calls.some((c) => String(c[1]).includes('author=ada')), 'targeted reads: mentions, and each person');
@@ -305,7 +311,12 @@ test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mentio
   assert.equal(by.h1.status, 'never reached you', 'failed with no tries left: the delivery code\'s own test');
   assert.equal(by.m1.status, 'waiting'); assert.equal(by.t1.status, 'not sent to you as a delivery');
   assert.equal(by.m1.about, 'what did the run say?', 'a leading name and greeting are skipped');
-  assert.equal(by.h1.answeredSince, 'not checked', 'whether someone else answered is said, never guessed');
+  assert.equal(by.m1.afterIt, 'the card\'s thread moved on: ada, 2026-12-24T12:00:00.000Z', 'on a card: the first later post by someone other than the seat and the asker');
+  assert.equal(by.m1.status, 'waiting', 'and it stays an open ask: the thread moving on is information, not an answer');
+  const threadRead = s.calls.find((c) => new URL(String(c[1]), 'http://x').searchParams.get('attachedTo') === 'card-x');
+  assert.equal(new URL(threadRead[1], 'http://x').searchParams.get('since'), '2026-12-24T09:00:00.000Z', 'read from the ask on');
+  assert.equal(new URL(threadRead[1], 'http://x').searchParams.get('order'), 'oldest', 'the EARLIEST posts after the ask: a limited read is otherwise the newest');
+  assert.equal(by.h1.afterIt, 'can\'t tell', 'a post in the room: the board records no replies, so it says it cannot tell');
   assert.equal(out.window.since, ASKS);
   assert.match(out.note, /Asks since 2026-12-19T17:00:00\.000Z: 5 shown\./); assert.match(out.note, /missed_list.*"asks".*before.*2026-12-19T17:00:00\.000Z/, 'how to ask for older ones');
   const empty = await makeExecutor({ get: async (p) => (p.startsWith('/api/roster') ? { seats: {} } : p.startsWith('/api/talks') ? { talks: [] } : []), post: async () => ({ rows: [] }), by: 'pip', missed: { since: WINDOW.since, asksSince: ASKS } })('missed_list', { kind: 'asks' });
