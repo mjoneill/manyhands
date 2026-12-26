@@ -2379,6 +2379,72 @@ export function censusByType(store) {
  * #1570 — every check graph_query makes BEFORE it runs (read-only, unbounded path, prefixes, vocabulary)
  * and the LIMIT probe, independent of WHICH store answers. Returns the text to run and the row cap.
  */
+/**
+ * #2664 — OUR OWN PREFIXES KEEP OUR ADDRESS. A caller who writes `PREFIX schema: <http://schema.org/>` (the usual
+ * address for schema.org) overrides the `https://schema.org/` that SPARQL_PREFIXES put before the query, and every
+ * term in it then matches no triple. Rewrite such a declaration to our address and return the note the answer carries.
+ * Literals and comments are text, not declarations: a PREFIX line quoted inside a string or a comment is left alone.
+ */
+function maskQueryText(s) {
+  const out = s.split('');
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '#') {
+      while (i < s.length && s[i] !== '\n' && s[i] !== '\r') { out[i] = ' '; i += 1; }
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const long = s.startsWith(c.repeat(3), i);
+      const q = long ? c.repeat(3) : c;
+      let j = i + q.length;
+      while (j < s.length) {
+        if (s[j] === '\\') { j += 2; continue; }
+        if (!long && (s[j] === '\n' || s[j] === '\r')) break;
+        if (s.startsWith(q, j)) { j += q.length; break; }
+        j += 1;
+      }
+      for (let k = i; k < Math.min(j, s.length); k += 1) if (s[k] !== '\n' && s[k] !== '\r') out[k] = ' ';
+      i = j;
+      continue;
+    }
+    if (c === '<') {
+      let j = i + 1;
+      while (j < s.length && !/[\u0000-\u0020<>"{}|^`\\]/.test(s[j])) j += 1;
+      if (j < s.length && s[j] === '>') { i = j + 1; continue; }
+    }
+    i += 1;
+  }
+  return out.join('');
+}
+
+function normalizeOwnPrefixes(sparql) {
+  const masked = maskQueryText(sparql);
+  const re = /\bPREFIX\s+([A-Za-z][\w-]*)?\s*:\s*<([^>]*)>/gi;
+  const notes = new Map();
+  const canonical = (a) => String(a).trim().replace(/^http:\/\//i, 'https://').replace(/[/#]+$/u, '');
+  const own = Object.entries(IRI).map(([key, iri]) => [key, iri, canonical(iri)]);
+  let last = 0;
+  const parts = [];
+  for (const m of masked.matchAll(re)) {
+    const prefix = m[1] ?? '';
+    const byName = Object.prototype.hasOwnProperty.call(IRI, prefix) ? [prefix, IRI[prefix]] : null;
+    const hit = byName ?? own.find(([, , norm]) => norm === canonical(m[2]));
+    if (!hit) continue;
+    const [targetKey, target] = hit;
+    if (m[2] === target) continue;
+    const start = m.index + m[0].lastIndexOf('<') + 1;
+    parts.push(sparql.slice(last, start), target);
+    last = start + m[2].length;
+    notes.set(prefix, prefix === targetKey
+      ? `${prefix}: here is ${target}; I used ours. You can leave the PREFIX line out.`
+      : `${prefix}: points to ${target} here; I used that address.`);
+  }
+  if (!parts.length) return { sparql, note: null };
+  parts.push(sparql.slice(last));
+  return { sparql: parts.join(''), note: [...notes.values()].join(' ') };
+}
+
 export function prepareGraphQuery(sparql, { limit, vocabulary = GRAPH_VOCABULARY } = {}) {
   if (typeof sparql !== 'string' || !sparql.trim()) throw Object.assign(new Error('empty query'), { code: 'EMPTY_QUERY' });
   // ⛔ #899 — STRIP STRING LITERALS BEFORE LOOKING FOR VERBS, or the board's own
@@ -2644,21 +2710,22 @@ export function prepareGraphQuery(sparql, { limit, vocabulary = GRAPH_VOCABULARY
     );
   }
 
-  const declared = sparql.match(/\bLIMIT\s+(\d+)/i);
+  const normalized = normalizeOwnPrefixes(sparql);
+  const declared = normalized.sparql.match(/\bLIMIT\s+(\d+)/i);
   const wanted = Math.min(Number(limit ?? (declared ? declared[1] : DEFAULT_LIMIT)) || DEFAULT_LIMIT, LIMIT_CEILING);
   const probe = wanted + 1;
-  const body = declared ? sparql.replace(/\bLIMIT\s+\d+/i, `LIMIT ${probe}`) : `${sparql}\nLIMIT ${probe}`;
+  const body = declared ? normalized.sparql.replace(/\bLIMIT\s+\d+/i, `LIMIT ${probe}`) : `${normalized.sparql}\nLIMIT ${probe}`;
 
-  return { text: `${SPARQL_PREFIXES}\n${body}`, wanted };
+  return { text: `${SPARQL_PREFIXES}\n${body}`, wanted, ...(normalized.note ? { prefixNote: normalized.note } : {}) };
 }
 
 export function queryGraph(store, sparql, { limit, terms = false } = {}) {
-  const { text, wanted } = prepareGraphQuery(sparql, { limit });
+  const { text, wanted, prefixNote } = prepareGraphQuery(sparql, { limit });
   const t = performance.now();
   const out = store.query(text);
   const ms = performance.now() - t;
 
-  if (typeof out === 'boolean') return { ask: out, rows: [], returned: 0, truncated: false, ms };
+  if (typeof out === 'boolean') return { ask: out, rows: [], returned: 0, truncated: false, ms, ...(prefixNote ? { prefixNote } : {}) };
   const rows = [];
   for (const binding of out) {
     const row = {};
@@ -2672,7 +2739,7 @@ export function queryGraph(store, sparql, { limit, terms = false } = {}) {
   }
   const truncated = rows.length > wanted;
   if (truncated) rows.length = wanted;
-  return { rows, returned: rows.length, truncated, limit: wanted, ms: Math.round(ms * 10) / 10 };
+  return { rows, returned: rows.length, truncated, limit: wanted, ms: Math.round(ms * 10) / 10, ...(prefixNote ? { prefixNote } : {}) };
 }
 
 /**
@@ -2783,7 +2850,7 @@ export async function vocabularyDriftFromExecutor(executorUrl, opts = {}) {
 }
 
 export async function queryGraphExecutor(executorUrl, sparql, { limit, terms = false, timeoutMs = 30_000, fetchImpl = fetch } = {}) {
-  const { text, wanted } = prepareGraphQuery(sparql, { limit, vocabulary: EXECUTOR_VOCABULARY });
+  const { text, wanted, prefixNote } = prepareGraphQuery(sparql, { limit, vocabulary: EXECUTOR_VOCABULARY });
   const t = performance.now();
   let res; let raw;
   try {
@@ -2799,7 +2866,7 @@ export async function queryGraphExecutor(executorUrl, sparql, { limit, terms = f
   if (res.status !== 200 || !j) {
     throw Object.assign(new Error(`the executor refused the query: HTTP ${res.status} ${(j?.error ?? raw).slice(0, 300)}`), { code: res.status === 400 ? 'QUERY_ERROR' : 'GRAPH_UNAVAILABLE' });
   }
-  if (typeof j.boolean === 'boolean') return { ask: j.boolean, rows: [], returned: 0, truncated: false, ms };
+  if (typeof j.boolean === 'boolean') return { ask: j.boolean, rows: [], returned: 0, truncated: false, ms, ...(prefixNote ? { prefixNote } : {}) };
   if (!Array.isArray(j?.results?.bindings)) {
     throw Object.assign(new Error('the executor answered 200 without a result set (no results.bindings)'), { code: 'GRAPH_UNAVAILABLE' });
   }
@@ -2817,7 +2884,7 @@ export async function queryGraphExecutor(executorUrl, sparql, { limit, terms = f
   }
   const truncated = rows.length > wanted;
   if (truncated) rows.length = wanted;
-  return { rows, returned: rows.length, truncated, limit: wanted, ms: Math.round(ms * 10) / 10 };
+  return { rows, returned: rows.length, truncated, limit: wanted, ms: Math.round(ms * 10) / 10, ...(prefixNote ? { prefixNote } : {}) };
 }
 
 /**
