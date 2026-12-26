@@ -81,7 +81,8 @@ test('M3 a page, newest first: talk posts and the seat\'s own are left out, and 
   rows[5] = row('p5', 5, { author: 'pip' });
   rows[19] = row('p19', 19, { conversation: 'talk-2' });   // the 20th row read is one left out: the next page still starts below it
   rows[7] = row('p7', 7, { body: `  a long\n\n post ${'x'.repeat(400)}`, attachedTo: 'card-uuid' });
-  const s = spy(() => rows);
+  // the board answers the newest N oldest-first within them (measured on the live board, 12-26); the stand-in does the same
+  const s = spy(() => rows.slice().reverse());
   const execute = makeExecutor({ get: s.get, post: s.post, by: 'pip', missed: WINDOW });
   const out = await execute('missed_list', {});
   const [, url] = s.calls[0];
@@ -94,7 +95,7 @@ test('M3 a page, newest first: talk posts and the seat\'s own are left out, and 
   assert.ok(!ids.includes('p3') && !ids.includes('p19'), 'a post in a private talk is never listed');
   assert.ok(!ids.includes('p20'), 'the extra row only says there is more; it is not on this page');
   assert.ok(!ids.includes('p5'), 'the seat\'s own post is not news to it');
-  assert.deepEqual(ids, rows.slice(0, 20).filter((r) => !r.conversation && r.author !== 'pip').map((r) => r.id), 'newest first, in the board\'s order');
+  assert.deepEqual(ids, rows.slice(0, 20).filter((r) => !r.conversation && r.author !== 'pip').map((r) => r.id), 'newest first, whatever order the board answers in');
   const first = out.items[0];
   assert.deepEqual(Object.keys(first).sort(), ['about', 'at', 'author', 'id', 'onCard'].sort());
   const long = out.items.find((x) => x.id === 'p7');
@@ -104,7 +105,7 @@ test('M3 a page, newest first: talk posts and the seat\'s own are left out, and 
   assert.equal(out.next.before, rows[19].createdAt, 'the next page starts below the 20th row read, kept or not');
   assert.equal(out.window.since, WINDOW.since);
 
-  const s2 = spy(() => rows.slice(0, 4));
+  const s2 = spy(() => rows.slice(0, 4).reverse());
   const out2 = await makeExecutor({ get: s2.get, by: 'pip', missed: WINDOW })('missed_list', { before: rows[19].createdAt });
   assert.equal(new URL(s2.calls[0][1], 'http://x').searchParams.get('before'), rows[19].createdAt, 'the next page asks below where the last ended');
   assert.equal(out2.more, false); assert.equal(out2.next, null, 'the last page says so');
@@ -233,6 +234,13 @@ test('S1 on a real board: only the room post is listed; the talk post is refused
     // the card side, through the real change feed: a card made and moved is listed, newest change first
     const card = await call('POST', '/api/cards', { title: 'a card made while pip was away', by: 'ada' });
     assert.equal(card.status, 201, JSON.stringify(card.body));
+    // a post on a card's thread is a room post too: listed, and it opens
+    const threadPost = await call('POST', '/api/conversations', { author: 'ada', body: 'pip, a question on this card', attachedTo: card.body.id });
+    assert.equal(threadPost.status, 201, JSON.stringify(threadPost.body));
+    const withThread = await execute('missed_list', {});
+    assert.equal(withThread.items[0].id, threadPost.body.id, 'a card-thread post is listed');
+    assert.equal(withThread.items[0].onCard, true);
+    assert.equal((await execute('missed_list', { id: threadPost.body.id })).body, 'pip, a question on this card', 'and opens in full');
     const moved = await call('PATCH', `/api/cards/${card.body.shortId}`, { column: 'planned', by: 'ada' });
     assert.equal(moved.status, 200, JSON.stringify(moved.body));
     const cards = await execute('missed_list', { kind: 'cards' });

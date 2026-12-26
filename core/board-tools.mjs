@@ -590,7 +590,9 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         if (before) q.set('before', before);
         if (author) q.set('author', author);
         const got = await get(`/api/conversations?${q}`);
-        const rows = Array.isArray(got) ? got : [];
+        // the board answers the NEWEST matches, oldest first within them (measured live, 12-26): sort before cutting the page,
+        // or the page would drop the newest row and the next page would start at the wrong end
+        const rows = (Array.isArray(got) ? got : []).slice().sort((x, y) => String(y?.createdAt ?? '').localeCompare(String(x?.createdAt ?? '')));
         const page = rows.slice(0, PAGE);
         const kept = page.filter((r) => !(typeof r?.conversation === 'string' && r.conversation) && r?.author !== by && !(kind === 'posts' && r?.author === 'board'));
         const about = (r) => {
