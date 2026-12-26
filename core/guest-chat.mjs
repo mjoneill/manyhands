@@ -263,7 +263,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   // No room at all (the fixed parts of the page took the budget): nothing is shown and NOTHING IS CUT, because a cut is
   // recorded and would outlive the wake that caused it. The seat is told its turns are not shown.
   if (budget <= 0) {
-    return { messages: units.length || cut ? [{ role: 'user', content: '(Earlier turns of this conversation are not shown here: this page had no room for them. They are not gone: they are on the board\'s record.)' }] : [],
+    return { messages: units.length || cut ? [{ role: 'user', content: '(Your conversation so far is not shown here: this page had no room for it. The board still keeps it.)' }] : [],
       cut: cut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0 };
   }
   if (total(units) > budget) {
@@ -277,13 +277,22 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   // A fresh start is said from the setting, not inferred from the rows: the runner reads only rows after it (review).
   const hiddenExists = Boolean(next) || Boolean(freshFrom);
   const messages = units.flatMap((u) => u.messages.map((m) => ({ ...m })));
-  if (hiddenExists) {
-    const why = next
-      ? `Earlier turns of this conversation are not shown here, to keep it inside its size. They are not gone: they are on the board's record, up to and including your reply at ${lastHidden} (call ${String(next.id ?? '').split('/').pop() || 'unknown'}).`
-      : `This conversation was started fresh at ${freshFrom}: anything before that is not shown here. It is not gone: it is on the board's record.`;
+  // #2675 — THE PAGE SAYS WHOSE TURNS THESE ARE. A seat handed ten of its own replies could not tell they were its own:
+  // the only line said what was NOT shown. So the first turn opens by saying this is the seat's own conversation, and
+  // what was left off. The words depend only on the cut and the fresh start, so they hold from wake to wake until a cut.
+  const own = 'This is your conversation so far. The turns below are in order, oldest first: what reached you, then your own lookups and your own earlier reply.';
+  const left = next
+    // "the turn", not "your reply": the mark is the last dropped turn, and a turn can end with no reply (review 595dd5aa).
+    // "The board still keeps them": true, and no promise of a way back the seat does not have.
+    ? `The oldest turns were left off to keep it inside its size, up to and including the turn at ${lastHidden} (call ${String(next.id ?? '').split('/').pop() || 'unknown'}). The board still keeps them.`
+    : freshFrom
+      ? `It was started fresh at ${freshFrom}: anything before that is left off. The board still keeps it.`
+      : 'Nothing has been left off.';
+  if (messages.length || hiddenExists) {
+    const line = `(${own} ${left})`;
     // Said even when no turn is shown: a cut that leaves nothing must still be said somewhere.
-    if (messages.length) messages[0] = { ...messages[0], content: `(${why})\n\n${messages[0].content}` };
-    else messages.push({ role: 'user', content: `(${why})` });
+    if (messages.length) messages[0] = { ...messages[0], content: `${line}\n\n${messages[0].content}` };
+    else messages.push({ role: 'user', content: line });
   }
   return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units) };
 }

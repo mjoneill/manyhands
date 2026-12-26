@@ -675,6 +675,11 @@ function renderReactions(read, seatKey) {
     + (read.truncated ? '\n(the board also cut reactions on some older posts)' : '');
 }
 
+// #2675 — with the conversation on, the seat's own words are its turns; its saved notes are called what they are, so they
+// are not read as the conversation. The #1240 warning after the heading is unchanged.
+const NOTES_HEADING = 'Notes you saved for yourself on earlier wakes (kept apart from your conversation)';
+// With the conversation on, "you have written nothing" would sit under the seat's own replies: it is about notes only.
+const NO_NOTES = 'You have saved no notes for yourself.';
 export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null }) {
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
@@ -813,18 +818,18 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
     // unverified sentences.
     if (memories && memories.assembled) {
       ctx.push(memories.included.length
-        ? 'What YOU SAID on earlier wakes, most important first (your priorities), inside your memory budget. ⚠️ These are your own past sentences, NOT facts about the board and NOT verified by anyone. '
+        ? (chat ? NOTES_HEADING : 'What YOU SAID on earlier wakes') + ', most important first (your priorities), inside your memory budget. ⚠️ These are your own past sentences, NOT facts about the board and NOT verified by anyone. '
           + 'You may have been guessing when you wrote them. If one names a card, a person or a date and it matters to your answer, CHECK IT before repeating it; '
           + 'if you cannot check it, say where it came from rather than stating it:\n'
           + memories.text
-        : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.');
+        : (chat ? NO_NOTES : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.'));
     } else ctx.push(memories.length
-      ? 'What YOU SAID on earlier wakes (newest last). ⚠️ These are your own past sentences, NOT facts about the board and NOT verified by anyone. '
+      ? (chat ? NOTES_HEADING : 'What YOU SAID on earlier wakes') + ' (newest last). ⚠️ These are your own past sentences, NOT facts about the board and NOT verified by anyone. '
         + 'You may have been guessing when you wrote them. If one names a card, a person or a date and it matters to your answer, CHECK IT before repeating it; '
         + 'if you cannot check it, say where it came from rather than stating it:\n'
         // #1470 — the id only when the seat can act on it (memory_update granted).
         + memories.slice(-10).map((m) => `- [${m.updatedAt || m.createdAt || ''}]${(agent.toolGrants || []).includes('memory_update') && m.id ? ` (id ${m.id})` : ''} you wrote: "${m.body}"`).join('\n')
-      : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.');
+      : (chat ? NO_NOTES : 'You have written nothing on earlier wakes: this is your first, or you kept nothing.'));
   }
   // #1441 — WHAT YOU TRIED TO KEEP LAST TIME AND WAS NOT KEPT. #1240 refuses a
   // REMEMBER line naming a card no tool returned on that wake; until this, the

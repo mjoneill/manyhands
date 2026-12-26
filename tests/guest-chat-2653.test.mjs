@@ -35,6 +35,8 @@ const row = (n, { reply = `reply ${n}`, hops = [], ok = true } = {}) => ({
   wake: { kind: 'mention', messageId: `p${n}` }, producedPost: ok ? `r${n}` : null, postedText: ok ? reply : null, toolHops: hops,
 });
 const postsFor = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`p${i + 1}`, post(`p${i + 1}`, `@pip question ${i + 1}`, `2026-12-25T10:${String(i + 1).padStart(2, '0')}:00.000Z`)]));
+// #2675 — the first turn opens by saying whose conversation this is, and what was left off
+const OPEN = '(This is your conversation so far. The turns below are in order, oldest first: what reached you, then your own lookups and your own earlier reply. Nothing has been left off.)\n\n';
 const WAKE = { kind: 'mention', id: 'pNEW', author: 'ada', body: '@pip THE-NEW-QUESTION', createdAt: '2026-12-25T11:00:00.000Z' };
 
 test('C1 OWN TURNS: an earlier wake is its question as user and the seat\'s own reply as assistant, exactly', () => {
@@ -42,7 +44,7 @@ test('C1 OWN TURNS: an earlier wake is its question as user and the seat\'s own 
   assert.deepEqual(w.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant'], 'oldest first, alternating');
   assert.equal(w.messages[1].content, 'reply 1', 'the reply exactly as it was posted');
   // #2670 — the seat's own post's id rides in the board's line, after the question, never in the reply
-  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n\n(The board: your reply to this was posted as post r1.)', 'the question with its time, author and id');
+  assert.equal(w.messages[0].content, OPEN + '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n\n(The board: your reply to this was posted as post r1.)', 'the question with its time, author and id');
   // #2661 — a wake that failed and was settled is no longer dropped (the seat lost sight of the message). It is shown, but
   // never as an unanswered question: the board's line closes it, so it is not handed back to be answered again.
   const failed = chatWindow({ rows: [row(1), row(2, { ok: false })], posts: postsFor(2), budgetTokens: 10_000 });
@@ -95,10 +97,10 @@ test('C4 THE CUT IS AN EVENT: a jump to half the budget, whole wakes, recorded, 
   assert.equal(w.cutMoved, true);
   assert.deepEqual(w.cut, { id: rows[6].id, at: rows[6].at }, 'the cut names the last dropped wake');
   assert.equal(w.messages.length % 2, 0, 'whole wakes only: every question kept with its answer');
-  assert.match(w.messages[0].content, /^\(Earlier turns of this conversation are not shown here/, 'said once, at the top of the first turn shown');
+  assert.match(w.messages[0].content, /^\(This is your conversation so far[^)]*\. The oldest turns were left off/, 'said once, at the top of the first turn shown');
   assert.match(w.messages[0].content, new RegExp(rows[6].at.replace(/[.]/g, '\\.')), 'it names when');
   assert.match(w.messages[0].content, /\(call call-7\)/, 'and which call: the last dropped wake\'s id');
-  assert.equal(w.messages.map((m) => m.content).join('').split('Earlier turns').length - 1, 1);
+  assert.equal(w.messages.map((m) => m.content).join('').split('The oldest turns were left off').length - 1, 1);
   // the next wake, with that cut recorded and one more wake on the record: the cut does not move, the page only grows
   const more = [...rows, row(11, { reply: long })];
   const n = chatWindow({ rows: more, posts: postsFor(11), cut: w.cut, budgetTokens: budget });
@@ -116,14 +118,14 @@ test('C4b ONE LONG WAKE does not empty the conversation, and a wake bigger than 
   const tiny = chatWindow({ rows, posts: postsFor(2), budgetTokens: 50 });
   assert.equal(tiny.shown, 0);
   assert.deepEqual(tiny.messages.map((m) => m.role), ['user'], 'only the marker');
-  assert.match(tiny.messages[0].content, /not shown here/);
+  assert.match(tiny.messages[0].content, /The oldest turns were left off/);
   assert.deepEqual(tiny.cut, { id: rows[1].id, at: rows[1].at });
 });
 
 test('C1b A CHANNEL WAKE is all the posts it answered, oldest first, in one turn', () => {
   const r = { ...row(1), wake: { kind: 'channel', messageId: 'channel:p2', messageIds: ['p1', 'p2'] } };
   const w = chatWindow({ rows: [r], posts: postsFor(2), budgetTokens: 10_000 });
-  assert.equal(w.messages[0].content, '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n[2026-12-25T10:02:00.000Z] ada (post p2): @pip question 2\n\n(The board: your reply to this was posted as post r1.)');
+  assert.equal(w.messages[0].content, OPEN + '[2026-12-25T10:01:00.000Z] ada (post p1): @pip question 1\n[2026-12-25T10:02:00.000Z] ada (post p2): @pip question 2\n\n(The board: your reply to this was posted as post r1.)');
 });
 
 test('C5 A LOOKUP AND ITS RESULT LINE ARE ONE UNIT, and no result text is invented', () => {
@@ -298,7 +300,7 @@ test('A1b THE MARKER IS SAID EVEN WHEN NO TURNS ARE SHOWN, and no room for histo
   const cut = { id: 'x', at: '2026-12-25T10:05:00.000Z' };
   const none = chatWindow({ rows: [row(1)], posts: postsFor(1), cut, budgetTokens: 1000 });
   assert.equal(none.shown, 0);
-  assert.match(none.messages.map((m) => m.content).join(''), /Earlier turns of this conversation are not shown here/);
+  assert.match(none.messages.map((m) => m.content).join(''), /The oldest turns were left off/);
   const noRoom = chatWindow({ rows: [row(1), row(2)], posts: postsFor(2), budgetTokens: 0 });
   assert.equal(noRoom.cutMoved, false, 'with no room at all the cut stays where it was');
   assert.equal(noRoom.cut, null);
