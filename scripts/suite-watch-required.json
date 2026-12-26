@@ -314,5 +314,10 @@
   "tests/consolidation-publish-2589.test.mjs",
   "tests/consolidation-reading-2589-s2-overlaps.test.mjs",
   "tests/consolidation-reading-2589-s2.test.mjs",
-  "tests/guest-scan-commit-2627.test.mjs"
+  "tests/guest-scan-commit-2627.test.mjs",
+  "tests/chat-store-2660.test.mjs",
+  "tests/chat-2660.test.mjs",
+  "tests/chat-doors-2660.test.mjs",
+  "tests/guest-chat-box-2660.test.mjs",
+  "tests/seat-chat-box-2660.test.mjs"
 ]

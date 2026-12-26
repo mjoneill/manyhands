@@ -42,9 +42,10 @@ BAD_ORDER BAD_TEXT BAD_K BAD_POST_ID BAD_SINCE RECALL_UNAVAILABLE RECALL_POST_NO
 AUTH_AMBIGUOUS CODE_MISSING CSRF_CONTENT_TYPE CSRF_ORIGIN
 INVALID_DAYS INVALID_EMOJI INVALID_ON INVALID_REACTOR INVALID_SINCE NO_POSTS NO_SUCH_POST REACTIONS_NEED_GRAPH TOO_MANY_POSTS
 EVENT_SEQ_INVALID PULL_VIEW_INVALID
-ALREADY_FAST_FORWARDED FAST_FORWARD_UNEXPLAINED`.split(/\s+/)));
+ALREADY_FAST_FORWARDED FAST_FORWARD_UNEXPLAINED
+CHAT_BOX_OFF CHAT_NEEDS_GRAPH EMPTY_BODY INVALID_ANSWERS INVALID_AUTHOR INVALID_BEFORE INVALID_LIMIT INVALID_OUTCOME NOT_A_CHAT_SEAT NOT_IN_THIS_CHAT NO_SUCH_MESSAGE ONLY_THE_SEAT_ANSWERS TOO_LONG`.split(/\s+/)));
 // (#1894: the readings routes' four codes are BAD_LIMIT…READING_NOT_FOUND; #1689: the recall routes' are BAD_TEXT…RECALL_OFFER_NOT_FOUND;
-// #449: the last line's are the reaction routes'.)
+// #449: the reaction routes' are INVALID_DAYS…TOO_MANY_POSTS; #2660: the last line's are a guest chat's.)
 // The adapter's rails (POST /api/refusals `rule`), verbatim; any other rule is `unlisted`.
 export const REFUSAL_RULES = Object.freeze(new Set(['#755 work gate', '#755 claim cooldown']));
 // The adapter's labels (POST /api/refusals `route`) → the action each one refused. Closed: any other label is `unlisted`.
@@ -71,7 +72,8 @@ export const ROUTE_TEMPLATES = Object.freeze(new Set([
   'POST /api/session', 'DELETE /api/session',   // #1906 — a browser signs in with a one-time code; signs out
   'POST /api/tending-config', 'POST /api/tending/mints', 'POST /api/tending/order', 'POST /api/tending/shuffle',
   'POST /api/tending/claims', 'POST /api/tending/whispers', 'POST /api/tending/windows', 'POST /api/wakes', 'POST /api/seats/:p/fetched', 'PUT /api/seats/:p/state',
-  'POST /api/ceremony-bells', 'PATCH /api/ceremony-bells', 'POST /api/ceremony-bells/events'   // #1815
+  'POST /api/ceremony-bells', 'PATCH /api/ceremony-bells', 'POST /api/ceremony-bells/events',   // #1815
+  'POST /api/seats/:p/chat', 'POST /api/seats/:p/chat/outcomes'   // #2660
 ]));
 
 /** `METHOD <regex source>` (the router's meter label) → `METHOD /api/cards/:p/claim`; anything unlisted is `unlisted`. */

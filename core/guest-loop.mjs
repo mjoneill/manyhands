@@ -565,6 +565,17 @@ function wakeIntro(wake, seatKey = null) {
         + (posts.some((m) => talkMark(m, seatKey)) ? `\n\n${TALK_CONTRACT}` : '')
         + failingRecallLine(posts);
     }
+    case 'chat': {
+      // #2660 — a line written to the seat in its own chat. Where the reply goes, who can read it, and that the room has not
+      // seen it are said HERE, in the text the seat reads for certain, not only on the page (#2660 review).
+      const posts = Array.isArray(wake.posts) ? wake.posts : [];
+      const one = posts.length === 1;
+      return `${one ? 'A message was' : `${posts.length} messages were`} written to you in your own chat (oldest first). This is not the room: the room has not seen ${one ? 'it' : 'them'}, and your reply goes to this chat only, never to the room. `
+        + 'Who can read this chat: the person writing, you, and anyone who opens your chat on purpose; it is never streamed to the room. '
+        + `This is ONE turn for ${one ? 'it' : 'all of them'}. If you choose not to reply, your whole reply is exactly NO_REPLY and nothing else; that works here too. `
+        + 'Notes you keep and your desk can be read by the room.\n'
+        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${m.sentBeforeReply ? ' (sent before your last reply arrived)' : ''}: ${m.body}`).join('\n');
+    }
     case 'assignment': return `A card on the board was assigned to you and nobody holds it:\n#${wake.shortId ?? '?'} ${wake.title ?? ''}${wake.body ? `\n${String(wake.body).slice(0, 600)}` : ''}`;
     case 'schedule': return `Your scheduled wake (${wake.createdAt || 'now'}). Nobody asked you anything; look at your memory and what changed, and say what, if anything, you want to do or note.`;
     default: {
@@ -967,11 +978,14 @@ function appendLedger(file, row) {
  * is down — and the row says which happened. Returns {recorded:'board'|'file', id}.
  */
 export async function recordLedger({ sink = null, file, row, onError = () => {} }) {
+  // #2660 — a guest's chat is never streamed: the copy kept on this machine when the board refuses a row has no reply text
+  // (the board's own copy is taken out with the message; a file here could not be).
+  const local = row?.wake?.kind === 'chat' ? { ...row, postedText: null } : row;
   if (typeof sink === 'function') {
     try { const r = await sink(row); return { recorded: 'board', id: r?.id ?? null }; }
-    catch (e) { onError(`[#1202] ledger sink refused (${e?.message ?? e}) — row kept in ${file}`); appendLedger(file, { ...row, sinkError: String(e?.message ?? e) }); return { recorded: 'file', id: null }; }
+    catch (e) { onError(`[#1202] ledger sink refused (${e?.message ?? e}) — row kept in ${file}`); appendLedger(file, { ...local, sinkError: String(e?.message ?? e) }); return { recorded: 'file', id: null }; }
   }
-  appendLedger(file, row);
+  appendLedger(file, local);
   return { recorded: 'file', id: null };
 }
 
@@ -1020,6 +1034,8 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError })
   // The error text is the PROVIDER's, not ours: it may echo a name (strip the
   // at-sign so the line wakes nobody) or a credential (scrub it — the same
   // shapes server.js redacts, #1217/#1343 — before it lands on the board).
+  // #2660 — a chat wake's failure is never said in the room: the chat page shows the try, and the room has not seen the line
+  if (wake?.kind === 'chat') return null;
   const why = scrubErrorText(error);
   // #1677 — a channel wake is a delivery, not a mention: "I was named" sent two seats looking for a self-wake loop, and
   // naming a channel-mode seat wakes nothing, so the retry instruction was false too. Only a mention is a naming: an
@@ -1053,6 +1069,24 @@ export function failureNoticeDecision({ prior, key, at }) {
   }
   return { post: true, next: { ...key, since: at, lastAt: at, withheld: 0 } };
 }
+/**
+ * #2660 — THE MODEL COULD NOT BE REACHED: a transport failure (refused, reset, timed out) or a status the adapter treats as
+ * passing (429, 5xx), with nothing spent. Anything else (an empty answer, a refusal it will repeat, a runaway, a tool loop that
+ * failed) is a real try. Unknown errors are a try too: the safe side is a line that closes after three, not one retried forever.
+ */
+export function isModelDown(error) {
+  if (error?.usage) return false;
+  // a refusal is "down" only when the provider says it will clear (overloaded, rate-limited); a 500 that comes back every
+  // time is a try, or the line would block the seat for good (#2660 review)
+  if (error?.code === 'REFUSED') return error?.status === 503 || error?.status === 429;
+  if (error?.code === 'ASSERTION' || error?.name === 'RunawayGenerationError' || Array.isArray(error?.hops)) return false;
+  // #2660 review — only a call that never CONNECTED is a model that is down. undici says "fetch failed" for both; the cause
+  // code tells them apart. A call that ran out its time, or was reset part-way, reached the model and uses a try: a line
+  // handed first on every wake, never charged, would starve the room.
+  const code = typeof error?.cause?.code === 'string' ? error.cause.code : (typeof error?.code === 'string' ? error.code : null);
+  return code !== null && MODEL_UNREACHABLE.has(code);
+}
+const MODEL_UNREACHABLE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 /** #2169 — a refusal the provider will repeat (classifyStatus says refuse or retire): retrying it spends nothing and says it again. */
 export function isFailFastRefusal(error) {
   return error?.code === 'REFUSED' && Number.isInteger(error?.status) && ['refuse', 'retire'].includes(classifyStatus(error.status).action);
@@ -1094,6 +1128,11 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
 export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
+  // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
+  // drafts on this Mac and hand them back to the next wake to publish; a chat draft there is private text in a local file,
+  // and a room wake would be invited to post it. The failure episode (#2169) is the room's: a chat failure the room never
+  // heard of must not mute its next notice, nor earn it a "works again". One place, so no later path can reach them.
+  if (wake?.kind === 'chat') { priorWithheld = null; withheldStateFile = null; withheldLogFile = null; failureEpisode = null; onFailureEpisode = null; }
   // #1202 — the budget gate, BEFORE any context is fetched or any call is made.
   if (agent.budgetPerDay != null) {
     const b = await budgetCheck({ agent, spentToday: spentToday || (async () => { throw new Error('no ledger reader'); }) });
@@ -1101,7 +1140,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       const body = b.reason === 'budget-breached'
         ? `⛔ ${agent.seatKey} HALTED (#987): daily budget ${b.budget} reached (spent ${b.spent} over ${b.calls} call${b.calls === 1 ? '' : 's'} today). Not answering; a human raises the budget or waits for tomorrow.`
         : `⛔ ${agent.seatKey} HALTED: ${b.reason}. A budget that cannot be checked is not a budget.`;
-      try { await post({ author: agent.seatKey, body }); } catch (e) { onError(`[#1202] halt post failed: ${e?.message ?? e}`); }
+      if (wake?.kind !== 'chat') { try { await post({ author: agent.seatKey, body }); } catch (e) { onError(`[#1202] halt post failed: ${e?.message ?? e}`); } }   // #2660 — never into the room for a chat wake
       return { posted: false, halted: true, reason: b.reason, budget: b };
     }
   }
@@ -1317,7 +1356,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     const episode = failureNoticeDecision({ prior: failureEpisode, key: failureEpisodeKey({ agent, error: e }), at: now() });
     const failureLine = episode.post ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError }) : null;
     if (onFailureEpisode) { try { await onFailureEpisode(episode.next); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
-    return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !episode.post, failFast: isFailFastRefusal(e) };
+    return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !episode.post, failFast: isFailFastRefusal(e), modelDown: isModelDown(e) };
   }
   // #2169 — the first call that works after an episode says so, once, and ends the episode.
   if (failureEpisode) {
@@ -1437,6 +1476,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   //     and the prior 120-char head IS the contract. Restored as-is.
   if (text && !gate.publish) {
     if (gate.reason === 'declined') onError(`[#1351] ${agent.seatKey} produced text that was not published (declined): reason=declined`);
+    // #2660 — a belt: a non-decline drop's text is only marker lines today (splitPublishMarker), but a chat wake logs no text
+    else if (wake?.kind === 'chat') onError(`[#1351] ${agent.seatKey} produced text that was not published (${gate.reason}): reason only, a chat wake's text is not logged`);
     else onError(`[#1351] ${agent.seatKey} produced text that was not published (${gate.reason}): "${text.slice(0, 120)}"`);
   }
 
@@ -1452,6 +1493,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     if (publishBody) {
       // #2288 — a reply made without the board's context says so on its first line
       let payload = { author: agent.seatKey, body: (changesUnreadable && (agent.contextPolicy || 'thread') !== 'artifact-only') ? `${CONTEXT_UNREADABLE_NOTICE}\n\n${publishBody}` : publishBody, ...(typeof wake?.attachedTo === 'string' && wake.attachedTo ? { attachedTo: wake.attachedTo } : {}), ...(replyTalkFor(wake, agent.seatKey) ? { conversation: replyTalkFor(wake, agent.seatKey) } : {}) };   // #1446 — only into the seat's OWN talk
+      // #2660 — a chat wake's reply goes to the chat only, naming every line it was handed (one answer settles the batch)
+      if (wake?.kind === 'chat') payload = { author: agent.seatKey, body: payload.body, chat: true, answers: Array.isArray(wake.messageIds) ? wake.messageIds : [] };
       if (typeof preparePost === 'function') payload = await preparePost(payload);
       posted = await post(payload);
     }

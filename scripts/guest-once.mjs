@@ -34,7 +34,7 @@ import { makeExecutor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings, newsSince, nextReadAt } from '../core/guest-chat.mjs';   // #2653
+import { chatSettings, newsSince, nextReadAt, chatOutcomeOf } from '../core/guest-chat.mjs';   // #2653
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -132,6 +132,13 @@ const stateFile = process.env.SCRUM_GUEST_STATE_FILE || (agentFile ? path.join(p
 
 const get = async (p) => { const r = await fetch(`${BOARD}${p}`); if (!r.ok) throw new Error(`GET ${p} → ${r.status}`); return r.json(); };
 const post = async (body) => {
+  // #2660 — a chat wake's reply goes to the seat's own chat, naming what it answers; never to the room. Its text is not logged.
+  if (body.chat) {
+    if (dry) { console.log(`[dry-run] would answer ${body.answers.length} chat line(s) as ${body.author}`); return { id: null }; }
+    const r = await fetch(`${BOARD}/api/seats/${encodeURIComponent(body.author)}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: body.author, body: body.body, answers: body.answers }) });
+    if (!r.ok) throw new Error(`POST /api/seats/:seat/chat → ${r.status}`);
+    return r.json();
+  }
   if (dry) { console.log(`[dry-run] would post as ${body.author}:\n${body.body}`); return { id: null }; }
   const r = await fetch(`${BOARD}/api/conversations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`POST /api/conversations → ${r.status}`);
@@ -390,6 +397,36 @@ if (residents && !opt('--once-id')) {
   }
 }
 if (opt('--once-id')) wakes = messages.filter((m) => m.id === opt('--once-id')).map((m) => ({ kind: 'mention', ...m }));
+
+// #2660 — A LINE IN THE SEAT'S OWN CHAT COMES FIRST: someone wrote to it from its page, and it is woken with no @mention.
+// Every line still waiting is handed in ONE wake, and one answer settles them all. A mention found above stays owed (it is
+// not settled by this run), so the room is answered on the next tick. A line that keeps failing is closed after three tries
+// by the board, so it cannot hold the room off for good. A spent budget leaves the lines waiting and says nothing anywhere.
+async function chatWake() {
+  const seat = encodeURIComponent(agent.seatKey);
+  const read = async (q) => { const r = await fetch(`${BOARD}/api/seats/${seat}/chat${q}`); if (r.status === 404 || r.status === 400) return null; if (!r.ok) throw new Error(`GET /api/seats/:seat/chat → ${r.status}`); return r.json(); };
+  const open = await read('?unanswered=1&limit=20');
+  const lines = Array.isArray(open?.messages) ? open.messages : [];
+  if (!lines.length) return null;
+  const budget = await budgetCheck({ agent, spentToday });
+  if (!budget.allowed) { console.log(`[#2660] ${agent.seatKey}: ${lines.length} chat line(s) waiting, left for later — ${budget.reason}`); return null; }
+  // "sent before your last reply arrived": a line older than the seat's newest reply was written while it was answering
+  const recent = await read('?limit=50').catch(() => null);
+  const lastReplyAt = (recent?.messages ?? []).filter((m) => m.author === agent.seatKey).map((m) => m.at).sort().at(-1) ?? null;
+  const posts = lines.map((m) => ({ id: m.id, author: m.author, body: m.redacted ? '(this message was taken out)' : m.body, createdAt: m.at, ...(lastReplyAt && m.at < lastReplyAt ? { sentBeforeReply: true } : {}) }));
+  const newest = posts.at(-1);
+  return { kind: 'chat', id: `chat:${newest.id}`, createdAt: newest.createdAt, author: null, body: '', posts, messageIds: posts.map((m) => m.id) };
+}
+// #2660 review — after a chat wake that used no try (a model that could not be reached, or said it would clear), the
+// room goes first on the next run: whatever the error, a line that is never charged cannot hold the room off for good.
+if (!opt('--once-id') && state.chatYield) {
+  console.log(`[#2660] ${agent.seatKey}: the last chat wake used no try; the room goes first this run`);
+  const { chatYield: _y, ...rest } = state; state = rest;
+  if (!dry) writeStateAtomic(stateFile, state);
+} else if (!opt('--once-id')) {
+  try { const w = await chatWake(); if (w) wakes = [w]; }
+  catch (e) { console.error(`[#2660] ${agent.seatKey}: the chat could not be read (${e.message}); the room's wakes go ahead`); }
+}
 
 // #1346 slice 3 — CHANNEL MODE: the room reaches this seat as delivery records
 // (offered by the fanout, one per post). Drain "offered to me, not yet
@@ -651,8 +688,14 @@ const r = await guestOnce({
     const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);
     const calls = Array.isArray(j?.calls) ? j.calls : [];
     const posts = {};
+    // #2660 — one lookup for a message by id: a chat wake's lines are read from the chat (with the board's state for each,
+    // so a closed line is said once), every other wake's from the room
+    const chatIds = new Set(calls.filter((c) => c?.wake?.kind === 'chat').flatMap((c) => (Array.isArray(c.wake.messageIds) ? c.wake.messageIds : [])));
     for (const id of new Set(calls.flatMap((c) => (Array.isArray(c?.wake?.messageIds) ? c.wake.messageIds : [c?.wake?.messageId])).filter((x) => typeof x === 'string' && x))) {
-      try { posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* shown as unreadable, by id */ }
+      try {
+        if (chatIds.has(id)) { const m = await get(`/api/chat/${encodeURIComponent(id)}`); posts[id] = { id: m.id, author: m.author, body: m.body, createdAt: m.at, redacted: m.redacted === true, chatState: m.state, tries: m.tries }; }
+        else posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`));
+      } catch { /* shown as unreadable, by id */ }
     }
     return { rows: calls, posts, cut };
   } : null,
@@ -737,6 +780,19 @@ if (wake.kind === 'channel' && !dry) {
   const recorded = await deliverySteps(wake.deliveries.map((id) => ({ id, ...outcome })));
   for (const x of recorded) {
     if (!(x.status >= 200 && x.status < 300)) console.error(`[#1346] ${agent.seatKey}: delivery ${x.id} outcome ${outcome.state} NOT recorded → ${x.status}${x.body?.error ? ` (${x.body.error})` : ''}`);
+  }
+}
+// #2660 — what became of a chat wake's lines. A reply already settled them (it names them). The seat's own NO_REPLY settles
+// them as a chosen silence. A try that ended badly counts (the board closes a line after three); a spent budget or a model
+// that could not be reached does not (the lines wait, and nothing is said anywhere).
+if (wake.kind === 'chat' && !dry) {
+  const outcome = chatOutcomeOf(r);
+  if (!outcome && !r.posted) { state = { ...state, chatYield: true }; try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2660] ${agent.seatKey}: could not record that the room goes next: ${e.message}`); } }
+  if (outcome) {
+    try {
+      const x = await fetch(`${BOARD}/api/seats/${encodeURIComponent(agent.seatKey)}/chat/outcomes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: agent.seatKey, answers: wake.messageIds, outcome, reason: outcome === 'failed' ? String(r.reason ?? 'failed') : null }) });
+      if (!x.ok) console.error(`[#2660] ${agent.seatKey}: the chat outcome (${outcome}) was NOT recorded → ${x.status}`);
+    } catch (e) { console.error(`[#2660] ${agent.seatKey}: the chat outcome (${outcome}) was NOT recorded: ${e.message}`); }
   }
 }
 // Advance the cursor only on an outcome that settles the mention; a halt leaves

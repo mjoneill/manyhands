@@ -48,6 +48,14 @@ function postLine(p) {
   return `[${p.createdAt || 'unknown time'}] ${p.author || '?'} (post ${p.id}): ${p.body ?? ''}`;
 }
 
+// #2660 review — a line from the seat's PRIVATE chat, never shaped like a room post, so the seat cannot later take it for one
+function chatLine(p) {
+  if (!p) return '(this message could not be read)';
+  if (p.redacted === true) return `[${p.createdAt || 'unknown time'}] in your private chat (message ${p.id}): This message was taken out.`;
+  return `[${p.createdAt || 'unknown time'}] ${p.author || '?'}, in your private chat (message ${p.id}): ${p.body ?? ''}`;
+}
+const CHAT_PRIVATE_NOTE = "(The board: this was in your private chat. The room hasn't seen it or your reply.)";
+
 function hopLine(h) {
   const n = Number.isInteger(h?.rowCount) ? h.rowCount : 0;
   return `(The result text is not kept on the record. This lookup ${h?.ok ? 'worked' : 'failed'} and returned ${n} row${n === 1 ? '' : 's'}.)`;
@@ -71,13 +79,90 @@ export function isTurn(row) {
 }
 
 /**
+ * #2660 — THE BOARD'S LINE FOR A MESSAGE THAT WAS SETTLED WITHOUT A REPLY, in the board's voice and never the seat's: the
+ * seat's own NO_REPLY is never put back in its history (#1254 measured a seat going quiet in 14 of 16 turns once it was).
+ * A chosen silence and a message that could not be answered read differently, in the words and not only in the record.
+ * ONE function, so every page that says it (this chat, and the room's settled messages, #2661) says the same thing.
+ */
+export function settledLine(outcome, { tries = null } = {}) {
+  if (outcome === 'silent') return '(The board: you chose not to reply to this. It\'s closed.)';
+  if (outcome === 'closed') return `(The board: this couldn't be answered after ${Number.isInteger(tries) && tries > 0 ? tries : 'several'} tries. It's closed.)`;
+  throw new Error(`settledLine: unknown outcome ${JSON.stringify(outcome)}`);
+}
+
+/**
+ * #2660 — what a chat wake's result settles for the lines it was handed: null when nothing is to be recorded (a reply
+ * already names them; a spent budget or a model that could not be reached leaves them waiting, and uses no try).
+ */
+export function chatOutcomeOf(r) {
+  if (!r || r.posted || r.halted) return null;
+  // a NO_REPLY, or a note saved with nothing said ("please remember I like tea"): read, and let go
+  if (r.declined || r.reason === 'memory-only') return 'silent';
+  if (r.reason === 'model-failed' && r.modelDown) return null;
+  return 'failed';
+}
+
+/** #2660 — a chat wake the seat chose silence on: a settled turn with no reply of its own. */
+export function isSilentChatTurn(row, posts = null) {
+  if (!row || row.wake?.kind !== 'chat' || row.ok !== true || wakeMessageIds(row).length === 0) return false;
+  if (row.withheldReason === 'standalone-no-reply') return true;
+  // #2660 review — a wake that worked and posted nothing (a note saved, nothing said) is a silence only when the BOARD
+  // settled its lines as one; a dropped answer the board counted as a try is not a choice
+  if (isTurn(row)) return false;
+  const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
+  return wakeMessageIds(row).every((id) => get(id)?.chatState === 'silent');
+}
+
+/**
+ * #2660 — a chat wake that failed, kept as a turn only when it is the LAST try of messages the board has closed (each
+ * message's `chatState` is 'closed', as the chat route says), so the next wake is told once, at the try that closed them.
+ */
+export function closedChatTurns(rows, posts) {
+  return lastFailedFor(rows, (id) => (posts instanceof Map ? posts.get(id) : posts?.[id])?.chatState === 'closed');
+}
+/** #2660 review — the same per-message rule for a silence the board recorded on a wake that posted nothing. */
+export function silentChatTurns(rows, posts) {
+  const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
+  return lastChatRowsFor(rows, (r) => r.ok === true && r.withheldReason !== 'standalone-no-reply' && isSilentChatTurn(r, posts), (id) => get(id)?.chatState === 'silent');
+}
+/**
+ * #2660 review — per MESSAGE, never per batch: the newest failed chat try holding each closed message is the try that
+ * closed it. Batches can share lines (r1=[A], r2=[A,B], r4=[B]), so each returned row carries `closes`, the messages it
+ * closed, and a message is in exactly one row's `closes`. Shared with the page (core/seat-chat-view.mjs).
+ */
+export function lastFailedFor(rows, isClosed) {
+  return lastChatRowsFor(rows, (r) => r.ok === false, isClosed);
+}
+export function lastChatRowsFor(rows, keepRow, isClosed) {
+  const failed = (Array.isArray(rows) ? rows : []).filter((r) => r?.wake?.kind === 'chat' && keepRow(r) && wakeMessageIds(r).length > 0)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.id).localeCompare(String(a.id)));
+  const seen = new Set(); const out = [];
+  for (const r of failed) {
+    const closes = wakeMessageIds(r).filter((id) => !seen.has(id) && isClosed(id));
+    for (const id of wakeMessageIds(r)) seen.add(id);
+    if (closes.length) out.push({ ...r, closes });
+  }
+  return out;
+}
+
+/**
  * One earlier wake as its turns. `posts` maps a post id to the post. Pure: the same row and posts give the same turns.
  * @returns {{ key: {id, at}, messages: object[], tokens: number }}
  */
 export function wakeUnit(row, posts) {
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
-  const asked = wakeMessageIds(row).map((id) => get(id) ?? { id, body: '(this message could not be read)' });
-  const messages = [{ role: 'user', content: asked.map(postLine).join('\n') }];
+  // a closing try is told only the lines IT closed (#2660 review: batches can share lines)
+  const ids = row.settled && Array.isArray(row.closes) ? row.closes : wakeMessageIds(row);
+  const asked = ids.map((id) => get(id) ?? { id, body: '(this message could not be read)' });
+  // #2660 — settled without a reply: the message, then the board's line, both in the user role; the seat said nothing
+  const settled = row.settled ?? (isSilentChatTurn(row, posts) ? { outcome: 'silent' } : null);
+  const isChat = row?.wake?.kind === 'chat';
+  const lines = isChat ? `${asked.map(chatLine).join('\n')}\n\n${CHAT_PRIVATE_NOTE}` : asked.map(postLine).join('\n');
+  if (settled) {
+    const content = `${lines}\n\n${settledLine(settled.outcome, { tries: settled.tries ?? null })}`;
+    return { key: { id: row.id ?? null, at: row.at ?? null }, messages: [{ role: 'user', content }], tokens: estimateTokens(content) };
+  }
+  const messages = [{ role: 'user', content: lines }];
   const hops = Array.isArray(row.toolHops) ? row.toolHops : [];
   if (hops.length) {
     const short = String(row.id ?? '').split('/').pop().slice(0, 8) || 'call';
@@ -90,9 +175,9 @@ export function wakeUnit(row, posts) {
 }
 
 /** The call records that become turns, oldest first, after the cut and the fresh start. */
-export function turnRows(rows = [], { cut = null, freshFrom = null } = {}) {
+export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTurn } = {}) {
   const after = [cut?.at, freshFrom].filter((t) => typeof t === 'string' && t).sort().at(-1) ?? null;
-  return (Array.isArray(rows) ? rows : []).filter(isTurn)
+  return (Array.isArray(rows) ? rows : []).filter(keep)
     .filter((r) => (after ? String(r.at) > after : true))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
 }
@@ -109,8 +194,12 @@ export function turnRows(rows = [], { cut = null, freshFrom = null } = {}) {
  * @returns {{ messages: object[], cut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
 export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0 }) {
-  const all = (Array.isArray(rows) ? rows : []).filter(isTurn);
-  let units = turnRows(all, { cut, freshFrom }).map((r) => wakeUnit(r, posts));
+  // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
+  const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
+  const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
+  const silent = silentChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'silent' } }));
+  const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent];
+  let units = turnRows(all, { cut, freshFrom, keep: () => true }).map((r) => wakeUnit(r, posts));
   let next = cut ?? null; let dropped = 0;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
   const budget = Math.max(0, Number(budgetTokens) || 0);

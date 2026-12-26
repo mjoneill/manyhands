@@ -15,6 +15,8 @@
     { "file": "tests/page-output-2529.test.mjs", "rows": ["#2529 P1"] },
     { "file": "tests/served-files-2531.test.mjs", "rows": ["#2531 S1", "#2531 S2"] },
     { "file": "tests/served-text-assets-have-no-nul.test.mjs", "rows": ["#485 no served text asset anywhere"] },
-    { "file": "tests/robots.test.mjs", "rows": ["every HTML page carries"] }
+    { "file": "tests/robots.test.mjs", "rows": ["every HTML page carries"] },
+    { "file": "tests/graph-vocabulary-writers-2361.test.mjs", "rows": ["every term", "every predicate", "the 18 terms", "MUTATION CONTROL", "bookkeeping stays out:", "#2600"] },
+    { "file": "tests/history-native-s1-1762.test.mjs", "rows": ["#1762 R4 (static)"] }
   ]
 }

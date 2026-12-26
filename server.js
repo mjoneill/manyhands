@@ -57,6 +57,7 @@ import {
   Q_POSITION,   // #1643 — the executor's commit marker, read for the checks' stated currency
 } from './core/logborn-unit.mjs';
 import { createSmallkindsUnit, wakeCreateIntention, wakeIri, REACTION_PALETTE, reactionIntention, reactionIri } from './core/smallkinds-unit.mjs';   // #1624, #449
+import { createChatUnit, chatMessageIntention, chatOutcomeIntention, isChatId, chatIri, CHAT_BODY_MAX, CHAT_REPLY_MAX } from './core/chat-unit.mjs';   // #2660
 import { REACTION_BATCH_MAX, normalizeReactionEmoji, topEmoji, TOP_DAYS, TOP_DAYS_MAX } from './core/reaction-palette.mjs';   // #449, #2026
 import { BOARD_TOOLS } from './core/board-tools.mjs';
 import { resolveAttachedTo } from './core/attached-to.mjs'; // #761
@@ -5936,7 +5937,9 @@ function agentToWire(data, e) {
     memoryBudgetBytes: e['scrum:memoryBudgetBytes'] ?? null,   // #1473 — unset ⇒ the legacy newest-ten wake
     deskCard: e['scrum:deskCard'] ?? null,   // #2502 — the card read first on every wake; unset ⇒ no desk
     chatBudgetTokens: e['scrum:chatBudgetTokens'] ?? null,   // #2653 — a conversation of this size; unset ⇒ today's fresh page
-    chatFreshFrom: e['scrum:chatFreshFrom'] ?? null,   // #2653 — the seat's own fresh start; nothing before it is shown
+    // chatFreshFrom (#2653): the seat's own fresh start, nothing before it is shown. chatBox (#2660): someone may write to
+    // this seat from its chat page; off until turned on.
+    chatFreshFrom: e['scrum:chatFreshFrom'] ?? null, chatBox: e['scrum:chatBox'] === true,
     deliveryMode: AGENT_DELIVERY_MODES.has(e['scrum:deliveryMode']) ? e['scrum:deliveryMode'] : DELIVERY_MODE_DEFAULT,   // #1346
     // #1196 — whether this ROLE reasons before answering. Three states, not two:
     // unset sends no flag at all, because a model with no such flag must not be
@@ -6100,7 +6103,7 @@ async function handleAgentPromptVersion(req, res, seat) {
 // nobody happened to read the value back.
 const AGENT_PATCH_FIELDS = new Set(['by', 'state', 'contextPolicy', 'toolGrants', 'budgetPerDay', 'model', 'modelKey',
   'name', 'emoji', 'color', 'residency', 'wakeOn', 'everyMinutes', 'thinking', 'maxHops', 'prompt', 'sampling',
-  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom']);   // #1346, #1473, #2258, #2502, #2653
+  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom', 'chatBox']);   // #1346, #1473, #2258, #2502, #2653, #2660
 // #1258 — sampling is BEHAVIOUR and lives on the agent: two seats can share one
 // registered model and run different temperatures. Until this field existed the
 // only ways to write it replaced the whole model spec (`model`, which also
@@ -6288,6 +6291,11 @@ async function handlePatchAgent(req, res, seat) {
           return { status: 400, wire: { error: `chatFreshFrom must be a time (ISO 8601), or null for no fresh start (got ${JSON.stringify(t)})` } };
         }
         updated['scrum:chatFreshFrom'] = t === null ? null : new Date(t).toISOString();
+      }
+      // #2660 — the chat box: true or false. Off (the default) refuses a new line to the seat; it never hides what was written.
+      if (body.chatBox !== undefined) {
+        if (typeof body.chatBox !== 'boolean') return { status: 400, wire: { error: `chatBox must be true (someone may write to this seat from its page) or false (got ${JSON.stringify(body.chatBox)})` } };
+        updated['scrum:chatBox'] = body.chatBox;
       }
       if (body.deliveryMode !== undefined) { if (!AGENT_DELIVERY_MODES.has(body.deliveryMode)) return { status: 400, wire: { error: `unknown deliveryMode ${JSON.stringify(body.deliveryMode)} — wake or channel (#1346)` } }; updated['scrum:deliveryMode'] = body.deliveryMode; }
       if (body.thinking !== undefined) updated['scrum:thinking'] = body.thinking === null ? null : !!body.thinking;
@@ -7000,7 +7008,9 @@ async function graphCreateModelCall(rid, built, declaredCost) {
   const row = { ...entity, '@id': iri, 'scrum:cost': priced.cost, 'scrum:costMeasured': priced.measured, 'scrum:costCategories': priced.categories ?? [] };
   const text = row['scrum:postedText'];
   const pp = row['scrum:producedPost'];
-  const ppIri = typeof pp === 'string' && U3.POST_ID_RE.test(pp) ? `${G.ENTITY}${pp}` : null;
+  // #2660 — a chat wake's reply is a chat message, not a room post: its node is the chat IRI, so taking the message out (and
+  // the late-call guard) reaches this row's copy of its text
+  const ppIri = typeof pp === 'string' && U3.POST_ID_RE.test(pp) ? (row['scrum:wakeKind'] === 'chat' && isChatId(pp) ? chatIri(pp) : `${G.ENTITY}${pp}`) : null;
   // The text is stored only where the guard can see its post: a producedPost the graph cannot link stores no text.
   const storeText = typeof text === 'string' && (pp == null || ppIri != null) ? text : null;
   const r = await ANNOUNCE_EXECUTOR.update({
@@ -7036,6 +7046,9 @@ async function handleCreateModelCall(req, res) {
       // whether a missing category was free or unpriced, and that ambiguity is
       // the whole reason the ledger read 22% of actual without ever looking wrong.
       entity['scrum:costCategories'] = priced.categories ?? [];
+      // #2660 — a chat reply's text is never kept in the document or its event log: nothing could take it out there
+      // (removal reaches the graph's copy only). Production keeps call rows in the graph, where it is kept and removable.
+      if (entity['scrum:wakeKind'] === 'chat') entity['scrum:postedText'] = null;
       data.modelCalls = [...modelCallsOf(data), entity];
       writeBoard(data, [modelCallEvent(entity, by)]);
       return { status: 201, wire: modelCallToWire(entity) };
@@ -15867,6 +15880,116 @@ async function handleGetConversation(req, res, id) {
 // folded AFTER the write. Adding a reaction that is already live, or removing one that is not, writes nothing and is a 200.
 // Graph-only: with the small-kinds unit off this is a 400 REACTIONS_NEED_GRAPH, never a silent no-op. `by` is declared,
 // not authenticated, like every seat field here.
+// ── #2660 — A GUEST'S PERSONAL CHAT. Its own kind in the graph (core/chat-unit.mjs), never a room post: none of these routes
+// announces, pushes, logs an event or offers recall, and no room reader asks for the chat types. Who can read it (decision
+// f3a1be5a): the person writing, the seat, and anyone who opens the chat on purpose; it is never streamed.
+// Taking a message out is NOT a route (#681, #642 R8): it is a host action by hand (chat.redact), as a room post's is (#1604).
+const CHAT_NEEDS_GRAPH = { error: 'a guest\'s chat is stored in the graph: it needs the small-kinds unit on (SCRUM_GRAPH_UNIT_SMALLKINDS=1)', code: 'CHAT_NEEDS_GRAPH' };
+/**
+ * The seat a chat can be written to: one with an agent record that is not retired, i.e. a seat the board runs. Seats that run
+ * in their own harness have no agent record, so they are refused. ⚠️ If the board ever runs a seat that is NOT a guest through
+ * an agent record, this needs a real flag: residency cannot tell them apart today (every record is `resident`).
+ */
+function chatSeatOf(seat) {
+  const agent = findAgent(readBoard(), seat);
+  if (!agent) return { error: `${seat} can't be written to here: a chat is for a seat the board runs, and ${seat} has no agent record` };
+  if ((agent['scrum:state'] ?? 'invited') === 'retired') return { error: `${seat} can't be written to here: that seat is retired` };
+  return { agent };
+}
+const chatWire = (m) => m;
+async function handleSendChat(req, res, seat) {
+  try {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return sendJSON(res, 400, { error: 'the body must be JSON: {by, body, answers?}' }); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJSON(res, 400, { error: 'the body must be a JSON object: {by, body, answers?}' });
+    const by = typeof body.by === 'string' ? body.by.trim() : '';
+    if (!by) return sendJSON(res, 400, { error: 'by is required: who is writing. Declared, not authenticated.', code: 'INVALID_AUTHOR' });
+    const text = typeof body.body === 'string' ? body.body : '';
+    if (!text.trim()) return sendJSON(res, 400, { error: 'body is required: what you are saying', code: 'EMPTY_BODY' });
+    // #2660 review — the cap is for lines written TO the seat; its own reply is only bounded by what its model may write
+    // (a 32,768-token answer is ~130k characters), so a long answer is delivered, never refused and retried three times
+    const cap = by === seat ? CHAT_REPLY_MAX : CHAT_BODY_MAX;
+    if (text.length > cap) return sendJSON(res, 400, { error: `a chat message is at most ${cap} characters (got ${text.length})`, code: 'TOO_LONG' });
+    const answers = body.answers === undefined ? [] : body.answers;
+    if (!Array.isArray(answers) || !answers.every(isChatId)) return sendJSON(res, 400, { error: 'answers must be a list of chat message ids', code: 'INVALID_ANSWERS' });
+    if (answers.length && by !== seat) return sendJSON(res, 400, { error: `only ${seat} answers in its own chat`, code: 'ONLY_THE_SEAT_ANSWERS' });
+    if (!SMALLKINDS_UNIT) return sendJSON(res, 400, CHAT_NEEDS_GRAPH);
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    // the switch refuses a NEW line to the seat; the seat answering what already waits is never refused by it
+    if (by !== seat && target.agent['scrum:chatBox'] !== true) return sendJSON(res, 409, { error: `${seat}'s chat box isn't turned on yet: the seat is told before it is`, code: 'CHAT_BOX_OFF' });
+    const at = new Date().toISOString();
+    const { id, intention } = chatMessageIntention({ actor: graphActor(by), seat, author: by, at, text, answers: [...new Set(answers)] });
+    const w = await CHAT.write(intention);
+    if (w.status === 'APPLIED') return sendJSON(res, 201, chatWire({ id, seat, author: by, at, body: text, redacted: false, answers: [...new Set(answers)].sort() }));
+    if (w.status === 'PRECONDITION_FAILED') return sendJSON(res, 409, { error: `a message it answers is not in ${seat}'s chat`, code: 'NOT_IN_THIS_CHAT' });
+    if (w.status === 'UNAVAILABLE') return sendJSON(res, 503, { error: `the graph could not be written, so the message was not sent: ${w.reason}`, code: 'GRAPH_UNAVAILABLE' });
+    return sendJSON(res, 400, { error: `the graph refused the message: ${w.reason ?? 'rejected'}` });
+  } catch (e) {
+    console.error('POST /api/seats/:seat/chat:', e.message);
+    sendJSON(res, 500, { error: 'Failed to send the message' });
+  }
+}
+async function handleChatOutcome(req, res, seat) {
+  try {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return sendJSON(res, 400, { error: 'the body must be JSON: {by, answers, outcome, reason?}' }); }
+    const by = typeof body?.by === 'string' ? body.by.trim() : '';
+    if (by !== seat) return sendJSON(res, 400, { error: `only ${seat} records what became of a message in its chat`, code: 'ONLY_THE_SEAT_ANSWERS' });
+    if (!Array.isArray(body.answers) || !body.answers.length || !body.answers.every(isChatId)) return sendJSON(res, 400, { error: 'answers must name at least one chat message id', code: 'INVALID_ANSWERS' });
+    if (body.outcome !== 'silent' && body.outcome !== 'failed') return sendJSON(res, 400, { error: 'outcome must be silent (the seat chose not to reply) or failed (a try that ended badly)', code: 'INVALID_OUTCOME' });
+    // a reason is a short machine word, never text the model wrote
+    const reason = typeof body.reason === 'string' ? body.reason.slice(0, 120) : null;
+    if (!SMALLKINDS_UNIT) return sendJSON(res, 400, CHAT_NEEDS_GRAPH);
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    const at = new Date().toISOString();
+    const answers = [...new Set(body.answers)];
+    const { id, intention } = chatOutcomeIntention({ actor: graphActor(by), seat, answers, outcome: body.outcome, reason, at });
+    const w = await CHAT.write(intention);
+    if (w.status === 'APPLIED') return sendJSON(res, 201, { id, seat, answers: answers.sort(), outcome: body.outcome, reason, at });
+    if (w.status === 'PRECONDITION_FAILED') return sendJSON(res, 409, { error: `a message it names is not in ${seat}'s chat`, code: 'NOT_IN_THIS_CHAT' });
+    if (w.status === 'UNAVAILABLE') return sendJSON(res, 503, { error: `the graph could not be written: ${w.reason}`, code: 'GRAPH_UNAVAILABLE' });
+    return sendJSON(res, 400, { error: `the graph refused the outcome: ${w.reason ?? 'rejected'}` });
+  } catch (e) {
+    console.error('POST /api/seats/:seat/chat/outcomes:', e.message);
+    sendJSON(res, 500, { error: 'Failed to record the outcome' });
+  }
+}
+// GET /api/seats/:seat/chat[?limit=N&before=ISO] → {seat, messages (oldest first), more}; ?unanswered=1 → every message still
+// waiting, oldest first: what the seat's next wake is handed.
+async function handleGetSeatChat(req, res, seat) {
+  try {
+    if (!SMALLKINDS_UNIT) return sendJSON(res, 400, CHAT_NEEDS_GRAPH);
+    const q = parseQuery(req.url);
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    const limit = q.limit === undefined ? 50 : Number(q.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) return sendJSON(res, 400, { error: 'limit must be a whole number from 1 to 200', code: 'INVALID_LIMIT' });
+    let before = null;
+    if (q.before !== undefined) { const t = Date.parse(String(q.before)); if (!Number.isFinite(t)) return sendJSON(res, 400, { error: 'before must be a time', code: 'INVALID_BEFORE' }); before = new Date(t).toISOString(); }
+    const r = await CHAT.readChat({ seat, limit, before, open: q.unanswered === '1' });
+    if (r.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${r.unavailable}`, code: 'GRAPH_UNAVAILABLE' });
+    sendJSON(res, 200, { seat, messages: r.messages.map(chatWire), more: !!r.more });
+  } catch (e) {
+    console.error('GET /api/seats/:seat/chat:', e.message);
+    sendJSON(res, 500, { error: 'Failed to read the chat' });
+  }
+}
+async function handleGetChatMessage(req, res, id) {
+  try {
+    if (!SMALLKINDS_UNIT) return sendJSON(res, 400, CHAT_NEEDS_GRAPH);
+    if (!isChatId(id)) return sendJSON(res, 404, { error: `no chat message ${id}`, code: 'NO_SUCH_MESSAGE' });
+    const r = await CHAT.readMessage(id);
+    if (r.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${r.unavailable}`, code: 'GRAPH_UNAVAILABLE' });
+    if (!r.message) return sendJSON(res, 404, { error: `no chat message ${id}`, code: 'NO_SUCH_MESSAGE' });
+    sendJSON(res, 200, chatWire(r.message));
+  } catch (e) {
+    console.error('GET /api/chat/:id:', e.message);
+    sendJSON(res, 500, { error: 'Failed to read the message' });
+  }
+}
+
 async function handleReactToConversation(req, res, id) {
   try {
     let body;
@@ -17374,6 +17497,10 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/seats\/attention$/,      fn: (req, res) => handleSeatsAttention(req, res) },   // #1902
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/fetched$/, fn: (req, res, m) => handleSeatFetched(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/waiting$/, fn: (req, res, m) => handleSeatWaiting(req, res, decodeURIComponent(m[1])) },   // #2154
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleGetSeatChat(req, res, decodeURIComponent(m[1])) },   // #2660
+  { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleSendChat(req, res, decodeURIComponent(m[1])) },   // #2660
+  { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat\/outcomes$/, fn: (req, res, m) => handleChatOutcome(req, res, decodeURIComponent(m[1])) },   // #2660
+  { method: 'GET',    re: /^\/api\/chat\/([^\/]+)$/,        fn: (req, res, m) => handleGetChatMessage(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'PUT',    re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatDeclare(req, res, decodeURIComponent(m[1])) },
   { method: 'DELETE', re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatClear(req, res, decodeURIComponent(m[1])) },
   { method: 'GET',    re: /^\/api\/roster$/,               fn: (req, res) => handleGetRoster(req, res) },
@@ -17589,9 +17716,11 @@ if (CARDS_UNIT) {
 // #1624 — the small-kinds unit. Lives in the same family: needs the conversations unit (so
 // the executor exists), and reads requests when ANNOUNCE_EXECUTOR is built. OFF ⇒ today's path.
 let SMALLKINDS = null;   // { writeWake, readWakes }
+let CHAT = null;         // #2660 { readChat, readMessage, write } — a guest's personal chat, in the same executor
 if (SMALLKINDS_UNIT) {
   if (!ANNOUNCE_EXECUTOR) throw new Error('#1624: SCRUM_GRAPH_UNIT_SMALLKINDS=1 requires SCRUM_GRAPH_UNIT_CONVERSATIONS=1 (wakes live in the graph executor)');
   SMALLKINDS = createSmallkindsUnit({ slice: GRAPH_SLICE });
+  CHAT = createChatUnit({ slice: GRAPH_SLICE });
   // #1624 — the mutable families, filled from the graph BEFORE the server listens (a board without them refuses to serve).
   if (COLLECTION_FAMILIES.length) {
     const { createCollectionsUnit } = await import('./core/collections-unit.mjs');   // lazily: oxigraph (#868)

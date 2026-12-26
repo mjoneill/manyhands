@@ -55,6 +55,22 @@
   details.sc-meta dl { display:grid; grid-template-columns:max-content 1fr; gap:2px 12px; margin:6px 0 0; font-variant-numeric:tabular-nums; }
   details.sc-meta dd { margin:0; font-family:var(--mono); overflow-wrap:anywhere; }
   @media (max-width: 520px) { .sc-asked { margin-right:0; } .sc-reply, ol.sc-hops, .sc-thought { margin-left:0; } }
+  /* #2660 — the box: what is waiting, then where to type, kept at the bottom of the screen while you read. */
+  .sc-box { position:sticky; bottom:env(safe-area-inset-bottom, 0px); z-index:5; background:var(--bg); border-top:1px solid var(--line); padding:10px 0 12px; margin-top:16px; }
+  ol.sc-waiting { list-style:none; margin:0 0 8px; padding:0; display:flex; flex-direction:column; gap:6px; max-height:30vh; overflow-y:auto; }
+  .sc-waitline { margin-right:12%; }
+  .sc-label { font-size:.75rem; color:var(--link); margin-top:2px; }
+  .sc-label[data-state="closed"] { color:var(--ember); }
+  .sc-label[data-state="silent"] { color:var(--muted); }
+  #send { display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; min-width:0; }
+  #send[hidden] { display:none; }
+  #say { flex:1 1 240px; min-width:0; resize:vertical; font:inherit; font-size:.92rem; padding:8px 10px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); color:var(--ink); }
+  #writeas { font-size:.8rem; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:4px; }
+  #sendbtn { background:var(--violet); color:var(--bg); border:0; border-radius:99px; padding:7px 16px; font-size:.85rem; cursor:pointer; }
+  #sendbtn:disabled { opacity:.5; cursor:default; }
+  #boxnote { font-size:.75rem; color:var(--muted); margin:6px 0 0; }
+  #senderr { font-size:.8rem; color:var(--ember); margin:4px 0 0; }
+  @media (max-width: 520px) { .sc-waitline { margin-right:0; } }
 </style>
 </head>
 <body>
@@ -70,18 +86,28 @@
   <button id="older" type="button" hidden>show older turns</button>
   <ol class="sc-turns" id="turns"></ol>
   <p class="sub" id="foot"></p>
+  <section class="sc-box" id="box" aria-label="Write to this seat">
+    <ol class="sc-waiting" id="waiting"></ol>
+    <form id="send" hidden>
+      <label class="sub" for="writeas">as</label><select id="writeas"></select>
+      <textarea id="say" rows="2" placeholder="Write here. Enter sends; Shift+Enter is a new line."></textarea>
+      <button id="sendbtn" type="submit">Send</button>
+    </form>
+    <p id="senderr" role="status"></p>
+    <p id="boxnote"></p>
+  </section>
 </div>
 </div>
 
 <script type="module">
   import { mountTopNav } from './core/header.mjs';
-  import { chatView, seatStatus } from './core/seat-chat-view.mjs';
+  import { chatView, seatStatus, chatLineLabel } from './core/seat-chat-view.mjs';
   import { renderTurn, renderGauge, fmtTime } from './core/seat-chat-render.mjs';
   import { renderChatMarkdown } from './core/render.mjs';
   import { visibleInterval } from './core/visible-interval.mjs';
   // The room's own renderer: it escapes everything first, then adds bold, italics, lists and card links (core/render.mjs).
   const bodyInto = (node, text) => { node.classList.add('sc-md'); node.innerHTML = renderChatMarkdown(String(text ?? '')); };
-  import { identityOf } from './core/identity.mjs';
+  import { identityOf, roster } from './core/identity.mjs';
   const nameOf = (k) => { const w = identityOf(k); return (w.glyph ? w.glyph + ' ' : '') + (w.name || k); };
   mountTopNav(document, 'seat-chat');
 
@@ -101,10 +127,16 @@
     for (const r of list) {
       const w = r.wake || {};
       const ids = Array.isArray(w.messageIds) && w.messageIds.length ? w.messageIds : (typeof w.messageId === 'string' && !w.messageId.startsWith('channel:') ? [w.messageId] : []);
-      for (const id of ids) if (!posts.has(id)) want.add(id);
+      // #2660 review — a chat line still waiting is read again when a new call names it: its state moves (a try, a close)
+      for (const id of ids) if (!posts.has(id) || (posts.get(id)?.chat === true && posts.get(id)?.state === 'waiting')) want.add(id);
     }
+    // #2660 — a chat wake's lines are read from the chat (with each line's state), every other wake's from the room
+    const chatIds = new Set(list.filter((r) => r.wake?.kind === 'chat').flatMap((r) => (Array.isArray(r.wake.messageIds) ? r.wake.messageIds : [])));
     await Promise.all([...want].map(async (id) => {
-      try { posts.set(id, await getJSON(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* shown as unreadable, by id */ }
+      try {
+        if (chatIds.has(id)) { const m = await getJSON(`/api/chat/${encodeURIComponent(id)}`); posts.set(id, { id: m.id, author: m.author, body: m.body, createdAt: m.at, redacted: m.redacted === true, chat: true, state: m.state, tries: m.tries }); }
+        else posts.set(id, await getJSON(`/api/conversations/${encodeURIComponent(id)}`));
+      } catch { /* shown as unreadable, by id */ }
     }));
   }
 
@@ -177,6 +209,66 @@
     return view;
   }
 
+  // ── #2660 — THE BOX. What waits for the seat is read every tick (a small read: only the lines still waiting); a line you
+  // send shows at once, as waiting, and leaves this list when the seat's answer is drawn above.
+  let waitingLines = [];
+  async function readWaiting() {
+    // only while the box is on: a board without a chat has no list to read (a seat that answers what waited from before
+    // the box was turned off still shows those turns above)
+    if (agent?.chatBox !== true) return;
+    try { const j = await getJSON(`/api/seats/${encodeURIComponent(seat)}/chat?unanswered=1&limit=20`); waitingLines = Array.isArray(j?.messages) ? j.messages : []; }
+    catch { /* the list keeps what it had; the record line above says when the board cannot be read */ }
+    drawWaiting();
+  }
+  function drawWaiting() {
+    const name = agent?.name || seat;
+    $('waiting').replaceChildren(...waitingLines.map((m) => {
+      const li = document.createElement('li'); li.className = 'sc-asked sc-waitline';
+      const head = document.createElement('div'); head.className = 'sc-head';
+      const who = document.createElement('span'); who.className = 'sc-who'; who.textContent = nameOf(m.author);
+      const when = document.createElement('span'); when.textContent = fmtTime(m.at);
+      head.append(who, when);
+      const b = document.createElement('div'); b.className = 'sc-body';
+      if (m.redacted) { b.textContent = 'This message was taken out.'; } else bodyInto(b, m.body);
+      const lab = document.createElement('div'); lab.className = 'sc-label'; lab.dataset.state = m.state || 'waiting'; lab.textContent = chatLineLabel(m, name) || '';
+      li.append(head, b, lab);
+      return li;
+    }));
+  }
+  function setUpBox() {
+    const name = agent?.name || seat;
+    const reach = `Who can read this: you, ${name}, and anyone who opens this chat on purpose. It is never shown in the room. To have a message taken out, ask whoever runs this board: it is done by hand on the board's machine.`;
+    if (agent?.chatBox !== true) { $('send').hidden = true; $('boxnote').textContent = `${name}'s chat box isn't turned on yet: ${name} is told before it is.`; return; }
+    $('send').hidden = false; $('boxnote').textContent = reach;
+    // who you write as: a person on the roster (never the seat itself), remembered in this browser
+    const people = roster().filter((p) => p.key !== seat && p.kind !== 'system' && p.key !== 'wiki');
+    const humans = people.filter((p) => p.kind === 'human');
+    let saved = null; try { saved = localStorage.getItem('sc-writeas'); } catch { /* fine */ }
+    const pick = people.some((p) => p.key === saved) ? saved : (humans[0] ?? people[0])?.key;
+    $('writeas').replaceChildren(...people.map((p) => Object.assign(document.createElement('option'), { value: p.key, textContent: p.name || p.key, selected: p.key === pick })));
+  }
+  let sending = false;   // #2660 review — one send at a time: a second Enter while the first is on its way sends nothing
+  async function sendLine() {
+    const text = $('say').value;
+    if (!text.trim() || sending) return;
+    sending = true;
+    const by = $('writeas').value;
+    $('sendbtn').disabled = true; $('senderr').textContent = '';
+    try {
+      const r = await fetch(`/api/seats/${encodeURIComponent(seat)}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, body: text }) });
+      const j = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(j?.error || `the board answered ${r.status}`);
+      try { localStorage.setItem('sc-writeas', by); } catch { /* fine */ }
+      $('say').value = '';
+      waitingLines = [...waitingLines.filter((m) => m.id !== j.id), { ...j, state: 'waiting', tries: 0 }];
+      drawWaiting();
+      window.scrollTo(0, document.body.scrollHeight);
+    } catch (e) { $('senderr').textContent = `Not sent: ${e.message}. Your text is still in the box.`; }
+    finally { sending = false; $('sendbtn').disabled = false; }
+  }
+  $('send').addEventListener('submit', (e) => { e.preventDefault(); sendLine(); });
+  $('say').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendLine(); } });
+
   function showError(e) {
     lastError = e;
     // Unreadable is said, never shown as an empty chat (#2656 done-when).
@@ -192,6 +284,7 @@
       const added = newest ? await catchUp(newest) : (await loadPage()).added;
       lastError = null; $('err').textContent = '';
       if (added) { render({ keepBottom: true }); statusTick(); }
+      await readWaiting();   // #2660
     } catch (e) { showError(e); if ([...rows.values()].length) render({ keepBottom: true }); }
     finally { ticking = false; }
   }
@@ -210,8 +303,10 @@
       if (!agent) { $('err').textContent = `${seat} has no agent record on this board, so there is no chat to show.`; $('status').textContent = ''; return; }
       document.title = `${agent.name || seat} · chat · manyhands`;
       $('title').textContent = `${agent.emoji ? agent.emoji + ' ' : ''}${agent.name || seat}`;
+      setUpBox();   // #2660
       await loadPage();
       render({ keepBottom: false });
+      await readWaiting();
       window.scrollTo(0, document.body.scrollHeight);   // opens on the newest turn
     } catch (e) { showError(e); render({ keepBottom: false }); }
     tick();

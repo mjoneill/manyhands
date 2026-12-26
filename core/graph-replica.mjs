@@ -2702,6 +2702,10 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   // SourceVersion (pointer + hash), what it could not publish a RejectedProposal on the run, and the run's numbers an
   // ExtractionReport. Executor-only: the old in-process copy never projects them.
   'scrum:Assertion', 'scrum:SourceVersion', 'scrum:RejectedProposal', 'scrum:ExtractionReport',
+  // #2660 — a guest's chat (core/chat-unit.mjs): executor-only, never projected. A query that names these terms is opening
+  // the chat on purpose, which its readers allow (decision f3a1be5a); no ambient surface reads them.
+  'scrum:ChatMessage', 'scrum:RedactedChatMessage', 'scrum:ChatOutcome', 'scrum:chatSeat', 'scrum:chatAuthor', 'scrum:chatAt',
+  'scrum:chatText', 'scrum:chatAnswers', 'scrum:chatOutcome', 'scrum:chatReason',
   // #2396 — a large run's claims and rejections before its finalising publish: labelled partial data, which a seat must be
   // able to NAME in graph_query (the orphan-run count on #2396 does), and which the vocabulary census must not call drift
   'scrum:PendingAssertion', 'scrum:PendingRejectedProposal',

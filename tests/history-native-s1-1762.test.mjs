@@ -108,6 +108,10 @@ const NOT_HISTORY = ['person.import', 'post.import', 'delivery.import', 'origin.
   // #1689: recall.offer / recall.open / recall.read are each their own node (offer, opening, read) with actor and time; they change
   // no card, column or collection, so there is nothing for a ChangeActivity to describe
   'recall.offer', 'recall.open', 'recall.read',
+  // #2660: chat.redact takes a guest's chat message out by hand on the host. It is not history: the room's changes feed is
+  // built from history, and nothing about a guest's chat goes in the feed. The message keeps its own record of the removal
+  // (RedactedChatMessage, redactedBy), as the chat is the only place it was ever shown
+  'chat.redact',
   // #1902: delivery.retrieved is a mark ON a delivery row (what the seat's own credential retrieved), beside its steps; seat.latestFetched
   // is one small per-seat value replaced upward. Neither changes a card, column or collection, so there is no ChangeActivity to describe
   'delivery.retrieved', 'seat.latestFetched',

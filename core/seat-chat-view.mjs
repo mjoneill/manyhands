@@ -10,7 +10,7 @@
  * shown, the cut). The line goes above the oldest turn that wake could see; turns above it are still readable by us.
  */
 
-import { isTurn } from './guest-chat.mjs';
+import { isTurn, lastFailedFor } from './guest-chat.mjs';
 
 const isTurnRow = (r) => r && typeof r === 'object' && typeof r.at === 'string';
 
@@ -24,8 +24,20 @@ export function wakeIdsOf(row) {
 export function chatPost(id, posts) {
   const p = posts instanceof Map ? posts.get(id) : posts?.[id];
   if (!p) return { id, unreadable: true, text: '(this message could not be read)' };
-  if (p.redacted === true) return { id, redacted: true, author: null, at: p.createdAt ?? null, text: 'This post was redacted.' };
+  if (p.redacted === true) return { id, redacted: true, author: null, at: p.createdAt ?? null, text: p.chat === true ? 'This message was taken out.' : 'This post was redacted.' };
   return { id, author: p.author ?? '?', at: p.createdAt ?? null, text: String(p.body ?? '') };
+}
+
+/**
+ * #2660 — what a line written to the seat says about itself, under it, until its answer is shown: it waits (and how many
+ * tries it has had), it was read and let go, or it could not be answered. An answered line needs none: its reply is there.
+ */
+export function chatLineLabel(m, name) {
+  if (!m || m.state == null || m.state === 'replied') return null;
+  if (m.state === 'silent') return 'read, no reply';
+  if (m.state === 'closed') return `couldn't be answered, tried ${m.tries} time${m.tries === 1 ? '' : 's'}`;
+  const tries = Number(m.tries) || 0;
+  return `waiting for ${name}${tries ? ` · tried ${tries === 1 ? 'once' : `${tries} times`}` : ''}`;
 }
 
 /** The numbers under one reply. What the record does not hold is null, and the page says "not recorded". */
@@ -51,7 +63,13 @@ export function chatTurn(row, posts, agent = {}) {
     ? { postId: row.producedPost ?? null, text: row.postedText }
     : null;
   // A turn that posted nothing says why, in the record's own words, never as an empty reply.
-  const none = reply ? null : (row.ok === false ? `no reply: ${row.error || 'the call failed'}`
+  // #2660 — a chat wake says it in the chat's words: a decline is "read, no reply" (never the token), a failure says only that this wake didn't answer (a model that is down uses no try)
+  const chat = row.wake?.kind === 'chat';
+  const none = reply ? null : chat && row.ok === false ? `not answered this time: ${row.error || 'the call failed'}`
+    : chat && row.withheldReason === 'standalone-no-reply' ? 'read, no reply'
+    // #2660 review — a wake that worked and posted nothing, whose lines the board settled as a silence (a note saved)
+    : chat && row.ok === true && wakeIdsOf(row).length && wakeIdsOf(row).every((id) => (posts instanceof Map ? posts.get(id) : posts?.[id])?.state === 'silent') ? 'read, no reply'
+    : (row.ok === false ? `no reply: ${row.error || 'the call failed'}`
     : row.withheldReason ? `no reply: ${row.withheldReason}`
     // a reply was posted but its text is not on the record (a redaction removes it, #2656 done-when)
     : typeof row.producedPost === 'string' && row.producedPost ? "a reply was posted; its text isn't on the record (it may have been redacted)"
@@ -73,6 +91,13 @@ export function chatView({ rows = [], posts = {}, agent = {} } = {}) {
   const ordered = (Array.isArray(rows) ? rows : []).filter(isTurnRow)
     .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
   const turns = ordered.map((r) => chatTurn(r, posts, agent));
+  // #2660 review — a line the board closed says so on the turn that closed it: the newest failed try of those lines
+  const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
+  for (const r of lastFailedFor(ordered, (id) => get(id)?.state === 'closed')) {
+    const i = ordered.findIndex((o) => o === r || (o.id === r.id && o.at === r.at));
+    const tries = Math.max(...r.closes.map((id) => Number(get(id)?.tries) || 0));
+    if (i >= 0) turns[i] = { ...turns[i], none: `couldn't be answered, tried ${tries} time${tries === 1 ? '' : 's'} (last: ${r.error || 'the call failed'})` };
+  }
   const newest = ordered.at(-1) ?? null;
   const budget = Number.isInteger(agent?.chatBudgetTokens) && agent.chatBudgetTokens > 0 ? agent.chatBudgetTokens : null;
   const mode = budget ? 'conversation' : 'fresh-page';

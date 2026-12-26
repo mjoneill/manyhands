@@ -532,7 +532,7 @@ export function staticCheck(sparql, opId) {
 export const RECORD_V = 2;   // 2: memory.revise records the identity it replaces (a MemoryRevision node)
 /** #1905 — a hand link's reason is one line: the line the claim would add to the card. */
 export const ATTACH_REASON_MAX = 300;
-export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen']);
+export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen', 'chat.redact']);
 
 const RS = 'https://scrumboard.local/ns#';
 const RSC = 'https://schema.org/';
@@ -582,6 +582,12 @@ export const LOGBORN_TERMS = Object.freeze({
   // fold of these nodes: for each (reactor, emoji) the latest reactedAt wins, and its reactionState says on or off.
   Reaction: `${RS}Reaction`, reactionTo: `${RS}reactionTo`, reactor: `${RS}reactor`, reactionEmoji: `${RS}reactionEmoji`,
   reactionState: `${RS}reactionState`, reactedAt: `${RS}reactedAt`,
+  // #2660 — a guest's PERSONAL CHAT: its own kind, never a room post (no schema:Comment, no postSeq), so a reader that gathers
+  // room posts leaves it out without being told to. The text has its own predicate, never schema:text and never entityJson.
+  // A reply names every message it settles (chatAnswers); a ChatOutcome settles them with no text (silent) or counts a try (failed).
+  ChatMessage: `${RS}ChatMessage`, RedactedChatMessage: `${RS}RedactedChatMessage`, ChatOutcome: `${RS}ChatOutcome`,
+  chatSeat: `${RS}chatSeat`, chatAuthor: `${RS}chatAuthor`, chatAt: `${RS}chatAt`, chatText: `${RS}chatText`,
+  chatAnswers: `${RS}chatAnswers`, chatOutcome: `${RS}chatOutcome`, chatReason: `${RS}chatReason`,
   // #1762 S2 — a refusal, content-free (core/refusal-record.mjs): identifiers and outcomes, never what was said
   RefusalRecord: `${RS}RefusalRecord`, refusedAction: `${RS}refusedAction`, route: `${RS}route`, status: `${RS}status`, code: `${RS}code`, rule: `${RS}rule`,
   entityKind: `${RS}entityKind`, entityId: `${RS}entityId`,
@@ -665,6 +671,7 @@ const RECORD_FIELDS = {
   'consolidation.publish': ['run', 'assertions', 'report'],   // #2278 — the concept pass's links, definitions and aliases, as Assertions of one run
   'consolidation.withdraw': ['run', 'direction', 'assertions', 'at'],   // #2278 — withdraw (or restore) a run's assertions: the quoted triple moves
   'delivery.markOpen': ['target', 'seat', 'version'],   // #2380 — the backfill: the open marker on a delivery written before stage A; ADDS only, guarded on version and state
+  'chat.redact': ['chat', 'authorityRef', 'occurredAt'],   // #2660 — a guest chat message's text taken out; never a post.redact, never RedactedPost
 };
 
 // #1762 S1b — the record kinds whose write records ONE ChangeActivity (part 0) when the intention carries `history`. The
@@ -1199,6 +1206,12 @@ function canonicalizeRecord(i) {
     const p = obj(i.post, ['id'], 'post');
     record = { post: { iri: checkIri(`${ENTITY_IRI}${rStr(p.id, 'post.id')}`, 'post.id') },
       authorityRef: rStr(i.authorityRef, 'authorityRef'), occurredAt: rStr(i.occurredAt, 'occurredAt') };
+  } else if (i.kind === 'chat.redact') {
+    // #2660 — content-free by construction, like post.redact: it names the message and nothing it said
+    const ch = obj(i.chat, ['iri'], 'chat');
+    const iri = checkIri(ch.iri, 'chat.iri');
+    if (!iri.startsWith(CHAT_IRI)) fail(`chat.iri must be a chat message (${CHAT_IRI}…)`);
+    record = { chat: { iri }, authorityRef: rStr(i.authorityRef, 'authorityRef'), occurredAt: rStr(i.occurredAt, 'occurredAt') };
   } else if (i.kind === 'delivery.create') {
     // #1582 — the delivery's IRI is DERIVED by the caller from (deliveredTo, ofConversation); fresh, so a second create of
     // the same pair is PRECONDITION_FAILED here and the route answers the existing node instead.
@@ -1262,7 +1275,9 @@ function canonicalizeRecord(i) {
       if (people.length) record.people = people;
       return { kind: i.kind, opId, actor, evidence, record, targets: [], newAssertion: null, authority: null, grant: null, rule: null };
     }
-    if (i.entity && i.entity.kind === 'reaction') {
+    if (i.entity && (i.entity.kind === 'chat' || i.entity.kind === 'chatOutcome')) {
+      record = { entity: canonChatEntity(i.entity) };
+    } else if (i.entity && i.entity.kind === 'reaction') {
       // #449 — append-only, like wake. `post` is the post's entity IRI; the plan requires it to be a LIVE post (a
       // Comment), so a reaction on an unknown or redacted post is PRECONDITION_FAILED and writes nothing.
       const e = obj(i.entity, ['kind', 'iri', 'post', 'seat', 'emoji', 'state', 'at', 'entityJson'], 'entity');
@@ -1284,7 +1299,7 @@ function canonicalizeRecord(i) {
         entityJson: rStr(e.entityJson, 'entity.entityJson'),
       } };
     } else {
-      fail(`entity.kind must be one of wake, reaction, collection (got ${JSON.stringify(e.kind)})`);
+      fail(`entity.kind must be one of wake, reaction, chat, chatOutcome, collection (got ${JSON.stringify(e.kind)})`);
     }
     }
   } else if (i.kind === 'decision.relate') {
@@ -1339,6 +1354,53 @@ export const memoryRevisionIri = (memoryIri, expectedVersion) => `${memoryIri}/r
 export const PERSON_PAYLOAD_FIELDS = Object.freeze(['@type', '@id', 'identifier', 'name', 'scrum:glyph', 'scrum:resolved', 'scrum:aliases']);
 export const PERSON_IRI = 'https://scrumboard.local/person/';
 export const ENTITY_IRI = 'https://scrumboard.local/entity/';   // #1574 C3c — a post node
+export const CHAT_IRI = 'https://scrumboard.local/chat/';   // #2660 — a guest chat message (and, under outcome/, a chat outcome)
+const CHAT_OUTCOMES = Object.freeze(['silent', 'failed']);
+
+/** #2660 — a chat message ({kind:'chat'}) or a chat outcome ({kind:'chatOutcome'}), in canonical form. */
+function canonChatEntity(e) {
+  if (e.kind === 'chat') {
+    const x = obj(e, ['kind', 'iri', 'seat', 'author', 'at', 'text', 'answers', 'entityJson'], 'entity');
+    const iri = checkIri(x.iri, 'entity.iri');
+    if (!iri.startsWith(CHAT_IRI) || iri.startsWith(`${CHAT_IRI}outcome/`)) fail(`entity.iri must be a chat message (${CHAT_IRI}<id>)`);
+    const answers = rList(x.answers, 'entity.answers', checkIri);
+    if (answers.includes(iri)) fail('a chat message cannot answer itself');
+    return { kind: 'chat', iri, seat: rStr(x.seat, 'entity.seat'), author: rStr(x.author, 'entity.author'), at: rStr(x.at, 'entity.at'),
+      text: rStr(x.text, 'entity.text'), answers, entityJson: rStr(x.entityJson, 'entity.entityJson') };
+  }
+  const x = obj(e, ['kind', 'iri', 'seat', 'answers', 'outcome', 'reason', 'at', 'entityJson'], 'entity');
+  const iri = checkIri(x.iri, 'entity.iri');
+  if (!iri.startsWith(`${CHAT_IRI}outcome/`)) fail(`entity.iri must be a chat outcome (${CHAT_IRI}outcome/<id>)`);
+  const outcome = rStr(x.outcome, 'entity.outcome');
+  if (!CHAT_OUTCOMES.includes(outcome)) fail(`entity.outcome must be one of ${CHAT_OUTCOMES.join(', ')} (got ${JSON.stringify(outcome)})`);
+  const answers = rList(x.answers, 'entity.answers', checkIri);
+  if (!answers.length) fail('entity.answers must name at least one chat message: an outcome settles or counts a try on something');
+  return { kind: 'chatOutcome', iri, seat: rStr(x.seat, 'entity.seat'), answers, outcome, reason: rOpt(x.reason, 'entity.reason'),
+    at: rStr(x.at, 'entity.at'), entityJson: rStr(x.entityJson, 'entity.entityJson') };
+}
+
+/**
+ * #2660 — the plan for one chat node. Fresh, append-only. Every message it answers must already be a message OF THE SAME CHAT
+ * (its chatSeat is this seat), live or taken out: a reply cannot settle another seat's message, or one that does not exist.
+ */
+function planChatEntity(W, { fresh, pre, add, I, L, ref, opId }) {
+  const seat = `${PERSON_IRI}${encodeURIComponent(W.seat)}`;
+  fresh.push(W.iri);
+  W.answers.forEach((a, k) => pre.push(`    ${I(a)} ${I(TM.chatSeat)} ${I(seat)} . ${I(a)} ${I(TM.type)} ?xca${k} . FILTER(?xca${k} IN (${I(TM.ChatMessage)}, ${I(TM.RedactedChatMessage)}))`));
+  add(W.iri, TM.type, I(W.kind === 'chat' ? TM.ChatMessage : TM.ChatOutcome));
+  add(W.iri, TM.chatSeat, I(seat));
+  add(W.iri, TM.chatAt, L(W.at));
+  for (const a of W.answers) add(W.iri, TM.chatAnswers, I(a));
+  if (W.kind === 'chat') {
+    add(W.iri, TM.chatAuthor, I(`${PERSON_IRI}${encodeURIComponent(W.author)}`));
+    add(W.iri, TM.chatText, L(W.text));
+  } else {
+    add(W.iri, TM.chatOutcome, L(W.outcome));
+    add(W.iri, TM.chatReason, W.reason == null ? null : L(W.reason));
+  }
+  add(W.iri, TM.entityJson, L(W.entityJson));
+  add(W.iri, TM.recordedBy, ref(opId));
+}
 export const LATEST_FETCHED_IRI = 'https://scrumboard.local/latest-fetched/';   // #1902 — one node per seat
 const SEAT_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;   // #1902 — core/unit3-graph.mjs SEAT_RE
 function canonPeople(list, what) {
@@ -1797,7 +1859,8 @@ function planRecord(c) {
     // update executes, the produced post is NOT a RedactedPost. So a redaction landing between a route's read and this
     // write cannot leave a copy (the executor serialises updates). The call itself is recorded either way, without the text.
     if (M.postedText != null) {
-      if (M.producedPost) condIns.push({ s: M.iri, p: TM.postedText, o: L(M.postedText), unless: [M.producedPost, TM.RedactedPost] });
+      // #2660 — a chat reply is a producedPost too: a call recorded after its message was taken out keeps no copy either
+      if (M.producedPost) condIns.push({ s: M.iri, p: TM.postedText, o: L(M.postedText), unless: [M.producedPost, TM.RedactedPost, TM.RedactedChatMessage] });
       else add(M.iri, TM.postedText, L(M.postedText));
     }
     add(M.iri, TM.entityJson, L(M.entityJson)); add(M.iri, TM.recordedBy, ref(c.opId));
@@ -1810,7 +1873,9 @@ function planRecord(c) {
     // is the wire the document path would have answered).
     const W = R.entity;
     target = null;
-    if (W.kind === 'reaction') {
+    if (W.kind === 'chat' || W.kind === 'chatOutcome') {
+      planChatEntity(W, { fresh, pre, add, I, L, ref, opId: c.opId });
+    } else if (W.kind === 'reaction') {
       // #449 — ONE fresh node; the post must be a LIVE post (a redaction removes its Comment type, so this refuses it).
       fresh.push(W.iri);
       pre.push(`    ${I(W.post)} ${I(TM.type)} ${I(TM.Comment)} .`);
@@ -1831,6 +1896,17 @@ function planRecord(c) {
     add(W.iri, TM.entityJson, L(W.entityJson));
     add(W.iri, TM.recordedBy, ref(c.opId));
     }
+  } else if (c.kind === 'chat.redact') {
+    // #2660 — LOGICAL deletion of one chat message's text: the precondition is a LIVE chat message. Its text goes, its type is
+    // swapped for the chat marker (never RedactedPost, which room readers treat as a room post's tombstone), and who, when and
+    // which chat are kept. In the SAME update, the postedText of any model call whose producedPost is this message goes too.
+    const C = R.chat.iri; target = C;
+    pre.push(`    ${I(C)} ${I(TM.type)} ${I(TM.ChatMessage)} .`);
+    delAll.push({ s: C, p: TM.chatText });
+    delAll.push({ s: C, p: TM.type });
+    delLinked.push({ link: TM.producedPost, owner: C, type: TM.ModelCall, pred: TM.postedText });
+    add(C, TM.type, I(TM.RedactedChatMessage));
+    add(C, TM.redactedBy, ref(c.opId));
   } else if (c.kind === 'post.redact') {
     // #1574 R4a — LOGICAL deletion only: every content triple of the post is deleted and the node is left as a tombstone
     // (RedactedPost, its original postSeq and recordedBy, and redactedBy = this operation). The precondition is a LIVE
@@ -2012,7 +2088,10 @@ function compileRecord(c) {
   });
   (plan.condIns || []).forEach(({ s, p, o, unless }, k) => {
     // ?xcn is never bound, so IF(...) yields an UNBOUND ?xc (no triple) when the node IS of the type, else the literal
-    top.push(`  BIND(IF(EXISTS { ${ref(unless[0])} ${ref(LOGBORN_TERMS.type)} ${ref(unless[1])} }, ?xcn${k}, ${o}) AS ?xc${k})`);
+    // #2660 — `unless` is [node, type, type…]: the node being of ANY of the types withholds the triple
+    const [node, ...types] = unless;
+    const is = types.length === 1 ? `${ref(node)} ${ref(LOGBORN_TERMS.type)} ${ref(types[0])}` : `${ref(node)} ${ref(LOGBORN_TERMS.type)} ?xct${k} FILTER(?xct${k} IN (${types.map(ref).join(', ')}))`;
+    top.push(`  BIND(IF(EXISTS { ${is} }, ?xcn${k}, ${o}) AS ?xc${k})`);
     dBinds.push(ok(`?xc${k}`, `xc${k}`));
     dIns.push(`  ${v(ref(s))} ${ref(p)} ?d_xc${k} .`);
   });
