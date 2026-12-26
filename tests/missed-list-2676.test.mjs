@@ -31,7 +31,16 @@
  *       oldest first, with no age cut; each line names the blocker and says how to open the card; the seat key is the
  *       runner's, and one that is not a plain key is refused before any query.
  *
- * NOT COVERED, by name: the "asks nobody has answered" filter, the page naming the lookup (done-when 4).
+ *   M9  THE ASKS: targeted reads from the asks window (a person's posts, @-mentions, posts in a talk with the seat) and the open
+ *       blockers, oldest first; not the seat's own posts, not a talk between others; each line says why it is an ask and what
+ *       became of it (waiting, never reached you, not sent as a delivery), skips a leading name and greeting, says whether
+ *       anyone else answered is not checked rather than guessing, and the list says what dates it covered and how to ask for
+ *       older ones (`before`: the seven days before it).
+ *
+ *   M10 ASKS A PAGE AT A TIME: 20, oldest first, the ones the seat answered taken out as they are read; `after` gives the next
+ *       page; a delivery is read only for the asks that fill the page.
+ *
+ * NOT COVERED, by name: whether someone else answered an ask since, the page naming the lookup (done-when 4).
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,7 +61,8 @@ const spy = (answer) => {
   const mk = (verb, impl) => async (...a) => { calls.push([verb, ...a]); return impl ? impl(...a) : { ok: true }; };
   return { calls, get: mk('get', answer), post: mk('post'), put: mk('put'), del: mk('del'), patch: mk('patch') };
 };
-const writes = (s) => s.calls.filter((c) => c[0] !== 'get');
+// a graph query is a read the board takes as a POST (its body is the query); every other non-GET would be a write
+const writes = (s) => s.calls.filter((c) => c[0] !== 'get' && !(c[0] === 'post' && c[1] === '/api/graph'));
 const at = (m) => new Date(Date.parse('2026-12-26T16:00:00.000Z') - m * 60_000).toISOString();
 const row = (id, m, extra = {}) => ({ id, createdAt: at(m), author: 'ada', body: `post ${id}`, attachedTo: null, ...extra });
 
@@ -60,7 +70,7 @@ test('M1 the catalog has `missed_list`, every argument optional, and no grant a 
   const t = BOARD_TOOLS.find((x) => x.function.name === 'missed_list');
   assert.ok(t, 'missed_list is in the catalog');
   const p = t.function.parameters;
-  assert.deepEqual(Object.keys(p.properties).sort(), ['author', 'before', 'id', 'kind']);
+  assert.deepEqual(Object.keys(p.properties).sort(), ['after', 'author', 'before', 'id', 'kind']);
   assert.deepEqual(p.required ?? [], [], 'nothing is required: no arguments lists the newest page');
   assert.match(t.function.description, /private/i, 'it says it never opens a private chat or talk');
   assert.equal(new Set(names(BOARD_TOOLS)).size, BOARD_TOOLS.length, 'no duplicate tool names');
@@ -238,6 +248,101 @@ test('M8 open blockers that name this seat: one graph read, a line each naming t
   await assert.rejects(() => makeExecutor({ get: s.get, post: s.post, by: 'p ip"> }', missed: WINDOW })('missed_list', { kind: 'blockers' }), /seat/i);
   assert.equal(s.calls.length, n, 'a seat key that is not a plain key is never spliced into a query');
   await assert.rejects(() => makeExecutor({ get: s.get, post: async () => { throw new Error('POST /api/graph → 503'); }, by: 'pip', missed: WINDOW })('missed_list', { kind: 'blockers' }), /503/, 'unreadable is an error, never "no blockers"');
+});
+
+test('M9 the asks: what is addressed to this seat (a person\'s post, an @-mention, a talk with it, an open blocker), oldest first, each with what became of it', async () => {
+  const ASKS = '2026-12-19T17:00:00.000Z';
+  const posts = {
+    person: { id: 'h1', createdAt: '2026-12-25T09:00:00.000Z', author: 'ada', body: 'pip, could you check the export?', attachedTo: null },
+    mention: { id: 'm1', createdAt: '2026-12-24T09:00:00.000Z', author: 'bo', body: '@pip   hi pip,  what did the run say?', attachedTo: 'card-x', mentions: ['pip'] },
+    talk: { id: 't1', createdAt: '2026-12-26T09:00:00.000Z', author: 'bo', body: 'in our talk: next step?', conversation: '00000000-0000-4000-8000-000000000001' },
+    own: { id: 'o1', createdAt: '2026-12-25T10:00:00.000Z', author: 'pip', body: 'my own', mentions: ['pip'] },
+    talkOthers: { id: 't2', createdAt: '2026-12-25T11:00:00.000Z', author: 'ada', body: 'pip is great', conversation: '00000000-0000-4000-8000-000000000002' },
+    spoken: { id: 's1', createdAt: '2026-12-23T09:00:00.000Z', author: 'bo', body: 'A note first.\n\n**Pip,** if that is enough for you, this is the call.' },
+    named: { id: 'n1', createdAt: '2026-12-23T10:00:00.000Z', author: 'bo', body: 'what pip said earlier was right' },
+    label: { id: 'l1', createdAt: '2026-12-23T11:00:00.000Z', author: 'bo', body: '- **Pip:** desk is fine' },
+  };
+  const deliveries = {
+    h1: [{ to: 'pip', conversation: 'h1', state: 'failed', events: [{ state: 'claimed' }, { state: 'failed' }, { state: 'claimed' }, { state: 'failed' }, { state: 'claimed' }, { state: 'failed' }] }],
+    m1: [{ to: 'pip', conversation: 'm1', state: 'offered', events: [{ state: 'offered' }] }],
+    t1: [],
+  };
+  const s = spy((p) => {
+    const u = new URL(p, 'http://x');
+    if (u.pathname === '/api/roster') return { seats: { ada: { kind: 'human' }, bo: {}, pip: {} } };
+    if (u.pathname === '/api/talks') return { talks: [{ id: talkIds['talk-pip'], with: 'pip' }, { id: talkIds['talk-bo'], with: 'bo' }] };
+    if (u.pathname === '/api/deliveries') return { deliveries: deliveries[u.searchParams.get('conversation')] ?? [], count: 0 };
+    if (u.pathname === '/api/conversations') {
+      if (u.searchParams.get('mentions_me') === 'pip') return [posts.mention, posts.own, posts.talkOthers];
+      if (u.searchParams.get('author') === 'ada') return [posts.person, posts.talkOthers];
+      if (u.searchParams.get('q') === 'pip') return [posts.spoken, posts.named, posts.label, posts.own];
+      return [];
+    }
+    if (u.pathname === '/api/conversations/t1') return posts.talk;
+    throw new Error(`GET ${p} → 404`);
+  });
+  s.post = async (...a) => {
+    s.calls.push(['post', ...a]);
+    if (/scrum:conversation/.test(a[1].query)) return { rows: [{ p: 'entity:t1' }] };   // the graph finds the talk's post ids
+    return { rows: [{ card: '41', kind: 'witness', note: 'Is it better?', openedAt: '2026-12-20T00:00:00.000Z' }] };
+  };
+  const talkIds = { 'talk-pip': '00000000-0000-4000-8000-000000000001', 'talk-bo': '00000000-0000-4000-8000-000000000002' };
+  const execute = makeExecutor({ get: s.get, post: s.post, by: 'pip', missed: { since: WINDOW.since, asksSince: ASKS } });
+  const out = await execute('missed_list', { kind: 'asks' });
+  for (const c of s.calls.filter((c) => c[0] === 'get' && new URL(c[1], 'http://x').pathname === '/api/conversations')) {
+    assert.equal(new URL(c[1], 'http://x').searchParams.get('since'), ASKS, `every post read starts at the asks window: ${c[1]}`);
+  }
+  assert.ok(s.calls.some((c) => String(c[1]).includes('mentions_me=pip')) && s.calls.some((c) => String(c[1]).includes('author=ada')), 'targeted reads: mentions, and each person');
+  assert.ok(!s.calls.some((c) => String(c[1]).includes('author=bo')), 'a seat that is not a person is not read by author');
+  const tq = s.calls.find((c) => c[0] === 'post' && /scrum:conversation/.test(c[2].query));
+  assert.ok(tq, 'posts in a talk with the seat are found in the graph, not by the route\'s slow talk filter');
+  assert.match(tq[2].query, /talk\/00000000-0000-4000-8000-000000000001>/); assert.doesNotMatch(tq[2].query, /0000000000002/, 'only talks with this seat');
+  assert.ok(!s.calls.some((c) => { const u = new URL(String(c[1]), 'http://x'); return u.pathname === '/api/conversations' && u.searchParams.has('conversation'); }), 'never the route\'s talk filter');
+  assert.deepEqual(out.items.map((x) => x.id), ['#41', 's1', 'm1', 'h1', 't1'], 'oldest first; spoken to by name is an ask; only named, a label, its own post and a talk between others are not');
+  assert.ok(s.calls.some((c) => new URL(String(c[1]), 'http://x').searchParams.get('q') === 'pip'), 'the posts naming the seat come from the board\'s word search');
+  const by = Object.fromEntries(out.items.map((x) => [x.id, x]));
+  assert.equal(by.h1.why, 'from a person'); assert.equal(by.m1.why, 'mentions you'); assert.equal(by.s1.why, 'spoke to you by name'); assert.equal(by.t1.why, 'in a talk with you'); assert.equal(by['#41'].why, 'open blocker');
+  assert.equal(by.h1.status, 'never reached you', 'failed with no tries left: the delivery code\'s own test');
+  assert.equal(by.m1.status, 'waiting'); assert.equal(by.t1.status, 'not sent to you as a delivery');
+  assert.equal(by.m1.about, 'what did the run say?', 'a leading name and greeting are skipped');
+  assert.equal(by.h1.answeredSince, 'not checked', 'whether someone else answered is said, never guessed');
+  assert.equal(out.window.since, ASKS);
+  assert.match(out.note, /Asks since 2026-12-19T17:00:00\.000Z: 5 shown\./); assert.match(out.note, /missed_list.*"asks".*before.*2026-12-19T17:00:00\.000Z/, 'how to ask for older ones');
+  const empty = await makeExecutor({ get: async (p) => (p.startsWith('/api/roster') ? { seats: {} } : p.startsWith('/api/talks') ? { talks: [] } : []), post: async () => ({ rows: [] }), by: 'pip', missed: { since: WINDOW.since, asksSince: ASKS } })('missed_list', { kind: 'asks' });
+  assert.deepEqual(empty.items, []); assert.match(empty.note, /Asks since 2026-12-19T17:00:00\.000Z: none\. For older ones/, 'an empty list says what it covered');
+  const older = spy(() => []); older.post = async () => ({ rows: [] });
+  await makeExecutor({ get: async (p) => { older.calls.push(['get', p]); return p.startsWith('/api/roster') ? { seats: { ada: { kind: 'human' } } } : p.startsWith('/api/talks') ? { talks: [] } : []; }, post: older.post, by: 'pip', missed: { since: WINDOW.since, asksSince: ASKS } })('missed_list', { kind: 'asks', before: ASKS });
+  const oq = new URL(older.calls.find((c) => String(c[1]).includes('mentions_me'))[1], 'http://x').searchParams;
+  assert.equal(oq.get('before'), ASKS); assert.equal(oq.get('since'), '2026-12-12T17:00:00.000Z', 'older asks: the seven days before `before`');
+  assert.deepEqual(writes(s), []);
+});
+
+test('M10 asks come 20 a page, oldest first; `after` gives the next page; a delivery is read only for what fills the page', async () => {
+  const ASKS = '2026-12-19T00:00:00.000Z';
+  const many = Array.from({ length: 25 }, (_, i) => ({ id: `a${String(i).padStart(2, '0')}`, createdAt: new Date(Date.parse('2026-12-20T00:00:00.000Z') + i * 3600_000).toISOString(), author: 'ada', body: `ask ${i}` }));
+  const answered = new Set(['a03']);   // the seat answered this one: it is not an ask left open
+  const s = spy((p) => {
+    const u = new URL(p, 'http://x');
+    if (u.pathname === '/api/roster') return { seats: { ada: { kind: 'human' } } };
+    if (u.pathname === '/api/talks') return { talks: [] };
+    if (u.pathname === '/api/deliveries') { const c = u.searchParams.get('conversation'); return { deliveries: [{ to: 'pip', conversation: c, state: answered.has(c) ? 'published' : 'offered', events: [] }] }; }
+    if (u.pathname === '/api/conversations') return u.searchParams.get('author') === 'ada' ? many.slice().reverse() : [];
+    throw new Error(`GET ${p} → 404`);
+  });
+  s.post = async () => ({ rows: [] });
+  const execute = makeExecutor({ get: s.get, post: s.post, by: 'pip', missed: { since: WINDOW.since, asksSince: ASKS } });
+  const first = await execute('missed_list', { kind: 'asks' });
+  assert.equal(first.items.length, 20);
+  assert.deepEqual(first.items.map((x) => x.id), many.filter((m) => !answered.has(m.id)).slice(0, 20).map((m) => m.id), 'oldest first, the answered one taken out');
+  assert.equal(first.more, true); assert.deepEqual(first.next, { after: first.items.at(-1).at });
+  assert.match(first.note, /20 shown/); assert.match(first.note, /kind "asks" and after "2026-12-20T20:00:00\.000Z"/, 'the note says how to see the rest, with the time filled in');
+  const deliveryReads = s.calls.filter((c) => String(c[1]).startsWith('/api/deliveries')).length;
+  assert.equal(deliveryReads, 21, 'a delivery read for each ask that filled the page (and the one answered), not for all 25');
+  const second = await execute('missed_list', { kind: 'asks', after: first.next.after });
+  assert.deepEqual(second.items.map((x) => x.id), ['a21', 'a22', 'a23', 'a24']);
+  assert.equal(second.more, false); assert.equal(second.next, null);
+  await assert.rejects(() => execute('missed_list', { kind: 'asks', after: 'yesterday' }), /after/i);
+  assert.deepEqual(writes(s), []);
 });
 
 test('M6 it only reads, whatever it is asked', async () => {

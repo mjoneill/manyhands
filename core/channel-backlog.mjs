@@ -32,6 +32,36 @@ export function isAskOf(post, seatKey, who = {}) {
   return names.some((nm) => new RegExp(`(^|[^A-Za-z0-9_])@?${esc(nm.trim())}(?![A-Za-z0-9_])`, 'i').test(post.body));
 }
 
+/**
+ * #2676 — ONE DEFINITION OF AN ASK, for the page's lines, its counts and the lookup alike. Three groups:
+ *   'addressed'  a mention the board resolved, a post in a talk WITH the seat, anything a person (a human) wrote;
+ *   'spoken'     the seat's name (key, name or alias) opening a paragraph and followed by a comma, bold or not, @ or not:
+ *                how the room speaks to a guest without the @ ("Name, if that's enough for you…"). A label ("**Name:**") is not;
+ *   'named'      the name as a whole word anywhere else: the room talking ABOUT the seat. Never called an ask.
+ * An ask is the first two. `who` = { names, humans: Set of person keys, talks: Map talk id → the seat it is with }.
+ * Unlike isAskOf (which ranks a #2688 batch), a talk between other seats, or one nobody can place, is not this seat's.
+ */
+export function askTier(post, seatKey, who = {}) {
+  if (!post || !seatKey) return null;
+  const me = String(seatKey).toLowerCase();
+  if (String(post.author ?? '').toLowerCase() === me) return null;
+  if (typeof post.conversation === 'string' && post.conversation) {
+    const w = who.talks instanceof Map ? who.talks.get(post.conversation) : undefined;
+    if (String(w ?? '').toLowerCase() !== me) return null;
+    return 'addressed';
+  }
+  if (Array.isArray(post.mentions) && post.mentions.some((k) => String(k).toLowerCase() === me)) return 'addressed';
+  if (who.humans instanceof Set && typeof post.author === 'string' && who.humans.has(post.author.toLowerCase())) return 'addressed';
+  if (typeof post.body !== 'string') return null;
+  const names = [seatKey, ...(Array.isArray(who.names) ? who.names : [])].filter((x) => typeof x === 'string' && x.trim()).map((x) => esc(x.trim()));
+  if (!names.length) return null;
+  const alt = names.join('|');
+  if (new RegExp(`(^|\\n)[ \\t]*(?:\\*\\*)?@?(?:${alt})(?:\\*\\*)?[ \\t]*,`, 'i').test(post.body)) return 'spoken';
+  if (new RegExp(`(^|[^A-Za-z0-9_])@?(?:${alt})(?![A-Za-z0-9_])`, 'i').test(post.body)) return 'named';
+  return null;
+}
+export const isAsk = (post, seatKey, who) => { const t = askTier(post, seatKey, who); return t === 'addressed' || t === 'spoken'; };
+
 const oldestFirst = (a, b) => String(a.post?.createdAt ?? '').localeCompare(String(b.post?.createdAt ?? ''));
 /** items: [{ delivery, post }] → { shown, waiting, settled }, each oldest first. */
 export function planBacklog(items, seatKey, batch = CHANNEL_BATCH_DEFAULT, who = {}) {
