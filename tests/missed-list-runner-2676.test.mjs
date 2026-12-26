@@ -9,6 +9,9 @@
  *   R2  SEAM, TWO GAPS (gap, wake, gap, wake), with more asks than fit a quarter of the page: the first page lists some
  *       and counts the rest, and its turn records which; the second page lists none of those again and lists some that
  *       did not fit the first time (each page works through the list instead of repeating it).
+ *   R3  SEAM, A GUEST THAT READS THE WHOLE ROOM (a batch of 5): after a finished turn, an ask its page listed has its
+ *       delivery settled as `listed`, so the next batch never hands it over in full; an ask that did not fit stays open
+ *       and is what the next batch shows. A turn that did not finish (the model failed) settles nothing as listed.
  *
  * Synthetic seats only (ada is human, pip is a guest agent).
  */
@@ -92,12 +95,13 @@ test('R1 SEAM: the real runner gives a granted missed_list the window from the s
 });
 
 // a model that answers at once, keeping what it was shown
-function plainVendor() {
+function plainVendor({ fail = false } = {}) {
   const prompts = [];
   const srv = http.createServer((req, res) => {
     let raw = ''; req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       const body = JSON.parse(raw); prompts.push(body.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n'));
+      if (fail) { res.statusCode = 500; res.end('{"error":"down"}'); return; }
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'PIP-HERE' }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 5 } }));
     });
@@ -108,7 +112,7 @@ const listedOn = (prompt) => {
   const from = prompt.indexOf('Asked of you while you were away');
   if (from < 0) return null;
   const block = prompt.slice(from, prompt.indexOf('\n\n', from) > 0 ? prompt.indexOf('\n\n', from) : undefined);
-  return [...block.matchAll(/^- \S+ ada ([0-9a-f-]{36}):/gm)].map((m) => m[1]);
+  return [...block.matchAll(/^- \S+ \w+ ([0-9a-f-]{36}):/gm)].map((m) => m[1]);
 };
 
 test('R2 SEAM, two gaps: the second page lists none of the asks the first one listed, and lists some that did not fit', { timeout: 120000 }, async () => {
@@ -144,5 +148,70 @@ test('R2 SEAM, two gaps: the second page lists none of the asks the first one li
     const firstGap = new Set((await api(srv.baseUrl, 'GET', '/api/conversations?author=ada&limit=200')).body.filter((p) => /@pip first-/.test(p.body)).map((p) => p.id));
     assert.ok(second.some((id) => firstGap.has(id) && !first.includes(id)), 'and some that did not fit the first time get their line now');
     assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).asksSwitchedOn, 'the runner noted the switch-on day');
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(rosterFile, { force: true }); }
+});
+
+test('R3 SEAM, a guest that reads the whole room: a listed ask is settled `listed` and never handed in full again; one that did not fit stays open', { timeout: 150000 }, async () => {
+  const rosterFile = path.join(os.tmpdir(), `mlr3-2676-roster-${process.pid}.json`);
+  fs.writeFileSync(rosterFile, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0', kind: 'human' }, bo: { name: 'Bo', glyph: 'b', color: '#7c7cc4' }, gizmo: { name: 'Gizmo', glyph: 'g', color: '#c4a07c' } } }));
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_ROSTER_FILE: rosterFile } });
+  const v = await plainVendor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ml-runner3-2676-'));
+  const env = { SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: path.join(dir, 'gizmo.state.json'), SCRUM_CHANNEL_BATCH: '5' };
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'gizmo', prompt: 'Be brief.', model, residency: 'resident', by: 'ada', deliveryMode: 'channel', everyMinutes: 1 })).status, 201);
+    const g = await api(srv.baseUrl, 'PATCH', '/api/agents/gizmo', { toolGrants: ['missed_list'], chatBudgetTokens: 8000, by: 'ada' });
+    assert.equal(g.status, 200, g.text);
+    const pad = 'a question long enough to take a real line on the page, with its context, the card it is about and what is needed';
+    const byText = new Map();
+    for (let i = 0; i < 50; i++) {
+      const m = (await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `@gizmo ask-${i}: ${pad}` })).body;
+      byText.set(m.id, `ask-${i}:`);
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: m.id, source: 'fanout', by: 'board' })).status, 201);
+    }
+    for (let i = 0; i < 30; i++) {
+      const m = (await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'bo', body: `room chatter ${i}` })).body;
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: m.id, source: 'fanout', by: 'board' })).status, 201);
+    }
+    const r1 = await runOnce(env, 'gizmo');
+    assert.equal(r1.code, 0, r1.err + r1.out);
+    const listed = listedOn(v.prompts.at(-1)) ?? [];
+    assert.ok(listed.length > 0 && listed.length < 45, `the page listed some of the waiting asks and not all (${listed.length}): ${r1.out.slice(-600)}`);
+    const all = (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo')).body.deliveries;
+    const last = new Map(all.map((d) => [d.conversation, `${d.events.at(-1).state}/${d.events.at(-1).reason ?? ''}`]));
+    for (const id of listed) assert.equal(last.get(id), 'declined/listed', `${byText.get(id)} was listed: settled as listed`);
+    const stillOpen = (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo&open=1')).body.deliveries.map((d) => d.conversation);
+    assert.ok(stillOpen.length > 0 && stillOpen.every((id) => byText.has(id) && !listed.includes(id)), 'what did not fit stays open, and only that');
+    const r2 = await runOnce(env, 'gizmo');
+    assert.equal(r2.code, 0, r2.err + r2.out);
+    const second = v.prompts.at(-1);
+    for (const id of listed) assert.ok(!second.includes(byText.get(id) + ' '), `${byText.get(id)} is not handed in full again`);
+    assert.ok(stillOpen.some((id) => second.includes(byText.get(id) + ' ')), 'the next batch shows asks that did not fit');
+  } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(rosterFile, { force: true }); }
+});
+
+test('R3b a turn that did not finish settles nothing as listed', { timeout: 120000 }, async () => {
+  const rosterFile = path.join(os.tmpdir(), `mlr3b-2676-roster-${process.pid}.json`);
+  fs.writeFileSync(rosterFile, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0', kind: 'human' }, bo: { name: 'Bo', glyph: 'b', color: '#7c7cc4' }, gizmo: { name: 'Gizmo', glyph: 'g', color: '#c4a07c' } } }));
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_ROSTER_FILE: rosterFile } });
+  const v = await plainVendor({ fail: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ml-runner3b-2676-'));
+  try {
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'gizmo', prompt: 'Be brief.', model, residency: 'resident', by: 'ada', deliveryMode: 'channel', everyMinutes: 1 })).status, 201);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/gizmo', { toolGrants: ['missed_list'], chatBudgetTokens: 8000, by: 'ada' })).status, 200);
+    for (let i = 0; i < 20; i++) {
+      const m = (await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `@gizmo ask-${i}` })).body;
+      await api(srv.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: m.id, source: 'fanout', by: 'board' });
+    }
+    for (let i = 0; i < 30; i++) {
+      const m = (await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'bo', body: `room chatter ${i}` })).body;
+      await api(srv.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: m.id, source: 'fanout', by: 'board' });
+    }
+    await runOnce({ SCRUM_BOARD_URL: srv.baseUrl, SCRUM_GUEST_STATE_FILE: path.join(dir, 'gizmo.state.json'), SCRUM_CHANNEL_BATCH: '5' }, 'gizmo');
+    assert.ok((listedOn(v.prompts.at(-1)) ?? []).length > 0, 'the page did list asks');
+    const all = (await api(srv.baseUrl, 'GET', '/api/deliveries?to=gizmo')).body.deliveries;
+    assert.equal(all.filter((d) => d.events.some((e) => e.reason === 'listed')).length, 0, 'none settled as listed');
   } finally { await v.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(rosterFile, { force: true }); }
 });

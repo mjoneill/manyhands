@@ -492,6 +492,7 @@ let contextReadAt = null;   // #2653
 const channelMode = agent.deliveryMode === 'channel' && !opt('--once-id');
 let claimed = [];
 let settledIds = new Set(); let summarized = null; const prefetched = new Map();   // #2688
+let waitingDeliveries = [];   // #2676 — asks #2688 left open: one the page lists is settled `listed` after a finished turn
 if (channelMode && !wakes.length) {
   let openList = [];
   try {
@@ -570,6 +571,7 @@ if (channelMode && !wakes.length) {
       settledIds = new Set(plan.settled.map((x) => x.delivery.id));
       summarized = plan.settled.length ? { count: plan.settled.length, from: plan.settled[0].post.createdAt ?? null, to: plan.settled.at(-1).post.createdAt ?? null } : null;
       console.log(`[#2688] ${agent.seatKey}: ${openList.length} open, over the batch of ${batch}: ${plan.shown.length} shown, ${plan.waiting.length} asks left open, ${plan.settled.length} settled with a count`);
+      waitingDeliveries = plan.waiting.map((x) => x.delivery);
       openList = [...plan.shown, ...plan.settled].map((x) => x.delivery);
     }
     const claims = await deliverySteps(openList.map((d) => ({ id: d.id, state: 'runner-claimed' })));
@@ -858,6 +860,20 @@ if (wake.kind === 'channel' && !dry) {
   const recorded = await deliverySteps([...wake.deliveries.map((id) => ({ id, ...outcome })), ...(wake.settledDeliveries ?? []).map((id) => ({ id, ...settled }))]);
   for (const x of recorded) {
     if (!(x.status >= 200 && x.status < 300)) console.error(`[#1346] ${agent.seatKey}: delivery ${x.id} outcome ${outcome.state} NOT recorded → ${x.status}${x.body?.error ? ` (${x.body.error})` : ''}`);
+  }
+}
+// #2676 — AN ASK THAT GOT ITS LINE IS DONE. A guest that reads the whole room has the asks #2688 left open as open
+// deliveries; one this page listed is settled `listed` once the turn has finished (its record says ok), so a later batch
+// never hands it over in full. The same turn's record names the same ids (wake.asksListed). One that did not fit stays open.
+{
+  const listedNow = new Set(Array.isArray(r?.ledger?.wake?.asksListed) ? r.ledger.wake.asksListed : []);
+  const toSettle = !dry && r?.ledger?.ok === true ? waitingDeliveries.filter((d) => listedNow.has(d.conversation)) : [];
+  if (toSettle.length) {
+    const claimedL = await deliverySteps(toSettle.map((d) => ({ id: d.id, state: 'runner-claimed' })));
+    const mine = toSettle.filter((_, i) => claimedL[i]?.status === 201);
+    const settledL = await deliverySteps(mine.map((d) => ({ id: d.id, state: 'declined', reason: 'listed' })));
+    const bad = settledL.filter((x) => !(x.status >= 200 && x.status < 300)).length + (toSettle.length - mine.length);
+    console.log(`[#2676] ${agent.seatKey}: ${mine.length - settledL.filter((x) => !(x.status >= 200 && x.status < 300)).length} listed ask(s) settled as listed${bad ? `; ${bad} not settled (left open)` : ''}`);
   }
 }
 // #2660 — what became of a chat wake's lines. A reply already settled them (it names them). The seat's own NO_REPLY settles

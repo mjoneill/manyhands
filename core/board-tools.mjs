@@ -519,7 +519,9 @@ export async function readMissedAsks({ get, post, by, missed, callsPage = 200 },
         : mine.some((x) => x.state === 'failed') ? 'never reached you'
         // #2676 review — settled as "summarized" means the turn only COUNTED it; anything else settled means it was shown
         : mine.every((x) => (Array.isArray(x.events) ? x.events : []).some((e) => e?.reason === 'summarized') || x.reason === 'summarized')
-          ? 'counted on an earlier turn, not shown' : 'shown on an earlier turn';
+          ? 'counted on an earlier turn, not shown'
+          : mine.every((x) => (Array.isArray(x.events) ? x.events : []).some((e) => e?.reason === 'listed') || x.reason === 'listed')
+            ? 'listed on an earlier turn' : 'shown on an earlier turn';
       // a finished turn's own record wins over the delivery's (a guest that wakes on mentions has deliveries nobody updates)
       const status = shownIds.has(r.id) ? 'shown on an earlier turn' : listedIds.has(r.id) ? 'listed on an earlier turn'
         : turnsComplete || fromDelivery === 'shown on an earlier turn' ? fromDelivery : `${fromDelivery}; couldn't check whether you were shown this`;
