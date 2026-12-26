@@ -235,3 +235,27 @@ test('#2688 P10 SEAM — the real runner holds at the limit, uses nothing up, an
     assert.ok(after.some((p) => p.body === 'Back, and I read it.'), 'the answer');
   } finally { await v.stop(); await srv.stop(); fs.rmSync(sdir, { recursive: true, force: true }); }
 });
+
+// ── P11, the chat page ──────────────────────────────────────────────────────
+import { planHoldFromCall } from '../core/plan-hold.mjs';
+import { seatStatus } from '../core/seat-chat-view.mjs';
+
+test('#2688 P11 the guest\'s chat page says it is on hold, until around when, and that messages there wait', () => {
+  // the shape of a real refused row on the live board (12-26 08:29Z), with the provider's words made generic
+  const row = { ok: false, at: '2026-12-26T08:29:25.893Z', error: `model provider refused (429): rate limited — provider said: ${LIMIT}` };
+  const t = Date.parse(row.at);
+  assert.deepEqual(planHoldFromCall(row, t + 5 * 60_000), { resetAround: new Date(t + 40 * HOUR).toISOString() });
+  const s = seatStatus({ lastCall: row, now: t + 5 * 60_000, fmt: (x) => `<${x}>` });
+  assert.equal(s.state, 'on-hold');
+  assert.match(s.text, /^On hold until around </);
+  assert.match(s.text, /Messages here wait and none is lost/);
+  // the step plus a tick has passed with no newer row: the runner stopped, so no hold is claimed
+  assert.equal(planHoldFromCall(row, t + HOUR + 11 * 60_000), null);
+  assert.equal(seatStatus({ lastCall: row, now: t + 2 * HOUR }).state, 'idle');
+  // a working turn outranks the hold; a call that worked, or a plain busy refusal, is no hold
+  assert.equal(seatStatus({ lastCall: row, now: t, deliveries: [{ state: 'turn-started' }] }).state, 'working');
+  assert.equal(planHoldFromCall({ ...row, ok: true }, t), null);
+  assert.equal(planHoldFromCall({ ...row, error: 'model provider refused (429): rate limited — provider said: Too many requests' }, t), null);
+  const unknown = seatStatus({ lastCall: { ...row, error: 'model provider refused (429): rate limited — provider said: Monthly usage limit reached' }, now: t });
+  assert.match(unknown.text, /not known when it ends/);
+});

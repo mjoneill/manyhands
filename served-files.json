@@ -23,6 +23,7 @@
   "/core/leaving-guard.mjs",
   "/core/line-diff.mjs",
   "/core/nav.mjs",
+  "/core/plan-hold.mjs",
   "/core/reaction-palette.mjs",
   "/core/reactions-view.mjs",
   "/core/reading-attach.mjs",

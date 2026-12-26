@@ -1067,7 +1067,7 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError, h
   const cause = { channel: 'a room post reached me', assignment: 'a card assigned to me woke me', schedule: 'my scheduled check-in woke me' }[wake?.kind];
   // #2688 — a used-up plan is a hold: said once, with when it may come back, and that nothing sent meanwhile is lost
   const body = hold
-    ? `⏸ ${name}: my model plan is used up (${why}), so I'm on hold. ${hold.resetAround ? `It resets around ${aroundText(hold.resetAround)}` : 'I don\'t know when it resets'}; I try again every hour. Messages to me wait, and none is lost. I'll post once when my calls work again.`
+    ? `⏸ ${name}: my model plan is used up, so I'm on hold. ${hold.resetAround ? `It resets around ${aroundText(hold.resetAround)}` : 'I don\'t know when it resets'}; I try again every hour. Messages to me wait, and none is lost. I'll post once when my calls work again.`
     : cause
     ? `⚠️ ${name}: ${cause} but my model call failed${secs} (${why}) — no answer this time.${EPISODE_CLAUSE}`
     : `⚠️ ${name}: I was named but my model call failed${secs} (${why}) — no answer this time; name me again to retry.${EPISODE_CLAUSE}`;

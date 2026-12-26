@@ -53,3 +53,19 @@ export function planHoldActive(episode, nowMs = Date.now()) {
   const t = Date.parse(episode?.holdUntil ?? '');
   return Number.isFinite(t) && t > nowMs && t - nowMs <= PLAN_HOLD_STEP_MS;
 }
+
+// #2688 done-when 6 — the guest's own chat page says it is on hold. The page already reads the seat's model-call rows, and
+// a refused call's row keeps the provider's words (`error`) and its time (`at`), so the page reads the hold from the NEWEST
+// row with the same rule the runner used. A hold is shown while its step plus one runner tick has not passed: the next try
+// writes a newer row, so a seat whose runner stopped stops showing a hold within the hour.
+const SHOW_GRACE_MS = 10 * 60 * 1000;
+/** The hold a model-call row says the seat is in, or null: { resetAround } (null when the reset is unknown). */
+export function planHoldFromCall(row, nowMs = Date.now()) {
+  if (!row || row.ok !== false || typeof row.error !== 'string') return null;
+  const m = /refused \((\d{3})\)/.exec(row.error);
+  const at = Date.parse(row.at ?? '');
+  if (!m || !Number.isFinite(at)) return null;
+  const hold = planHoldFromError({ code: 'REFUSED', status: Number(m[1]), message: row.error }, at);
+  if (!hold || nowMs > Date.parse(hold.until) + SHOW_GRACE_MS) return null;
+  return { resetAround: hold.resetAround };
+}

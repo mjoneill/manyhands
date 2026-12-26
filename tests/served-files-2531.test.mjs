@@ -35,8 +35,9 @@ test('#2531 S1 served-files.json is exactly what the page walk rebuilds — a ne
   for (const extra of EXTRA) assert.ok(built.includes(`/${extra}`), `${extra} is on the list`);
   const coreFiles = built.filter((p) => p.startsWith('/core/'));
   // #2656: seat-chat.html adds itself and three core files (its view, its render, and guest-chat.mjs, which the view imports)
-  assert.equal(coreFiles.length, 33, 'the walk finds the 33 core files the pages load, not all of core/');
-  assert.equal(built.length, 43, '8 pages + 33 core files + tests.js + robots.txt');
+  // #2688: and plan-hold.mjs, which the view imports to say the seat is on hold
+  assert.equal(coreFiles.length, 34, 'the walk finds the 34 core files the pages load, not all of core/');
+  assert.equal(built.length, 44, '8 pages + 34 core files + tests.js + robots.txt');
   assert.ok(built.includes('/robots.txt'), '#588 crawler control stays served as a named extra');
 });
 

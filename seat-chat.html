@@ -172,13 +172,13 @@
     return added;
   }
 
-  async function status(newestAt) {
+  async function status(newestAt, lastCall = null) {
     try {
       // only the deliveries in a turn (a few bytes), and only the posts that mention this seat
       const d = await getJSON(`/api/deliveries?to=${encodeURIComponent(seat)}&inTurn=1`);
       const recent = newestAt ? await getJSON(`/api/conversations?since=${encodeURIComponent(newestAt)}&mentions_me=${encodeURIComponent(seat)}&limit=20`) : [];
       const list = Array.isArray(recent) ? recent : (recent?.conversations ?? []);
-      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat), newestAt, fmt: fmtTime });
+      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat), newestAt, fmt: fmtTime, lastCall });   // #2688 — lastCall: a hold
     } catch (e) { return { state: 'unknown', text: `what ${seat} is doing now could not be read` }; }
   }
 
@@ -291,7 +291,8 @@
 
   async function statusTick() {
     if (document.visibilityState === 'hidden') return;
-    const s = await status([...rows.values()].map((r) => r.at).sort().at(-1) ?? null);
+    const newest = [...rows.values()].sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1) ?? null;
+    const s = await status(newest?.at ?? null, newest);
     $('status').textContent = s.text; $('status').dataset.state = s.state;
   }
 

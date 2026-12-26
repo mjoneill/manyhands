@@ -11,6 +11,7 @@
  */
 
 import { isTurn, lastFailedFor } from './guest-chat.mjs';
+import { planHoldFromCall } from './plan-hold.mjs';   // #2688
 
 const isTurnRow = (r) => r && typeof r === 'object' && typeof r.at === 'string';
 
@@ -145,10 +146,13 @@ export function viewLine(name, view, mode, { fmt = (t) => t } = {}) {
 }
 
 /** What the seat is doing now, from what the board holds: an open delivery, or a mention newer than its newest record. */
-export function seatStatus({ deliveries = [], mentions = [], newestAt = null, fmt = (t) => t } = {}) {
+export function seatStatus({ deliveries = [], mentions = [], newestAt = null, fmt = (t) => t, lastCall = null, now = Date.now() } = {}) {
   const open = (Array.isArray(deliveries) ? deliveries : []).filter((d) => ['claimed', 'turn-started'].includes(d?.state));
   if (open.some((d) => d.state === 'turn-started')) return { state: 'working', text: 'working: its model is answering' };
   if (open.length) return { state: 'starting', text: 'starting a turn' };
+  // #2688 — the model plan is used up: say so, and that what is written here waits (the newest call's row says it)
+  const hold = planHoldFromCall(lastCall, now);
+  if (hold) return { state: 'on-hold', text: `${hold.resetAround ? `On hold until around ${fmt(hold.resetAround)}` : 'On hold, and it is not known when it ends'}: the model plan is used up. Messages here wait and none is lost.` };
   const waiting = (Array.isArray(mentions) ? mentions : []).filter((m) => typeof m?.createdAt === 'string' && (!newestAt || m.createdAt > newestAt));
   if (waiting.length) return { state: 'waiting', text: `${waiting.length} message${waiting.length === 1 ? '' : 's'} waiting since ${fmt(waiting.map((m) => m.createdAt).sort()[0])}` };
   return { state: 'idle', text: 'idle' };
