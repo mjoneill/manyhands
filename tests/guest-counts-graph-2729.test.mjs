@@ -62,7 +62,7 @@ const deliveryIntention = (id, conversation, offeredAt) => ({
 });
 const stepIntention = (id, at, reason) => ({
   kind: 'delivery.step', opId: op(`dlv-step-${id}`), actor: ACTOR,
-  target: { iri: `https://scrumboard.local/delivery/${id}`, expectedVersion: '1', openFor: null },
+  target: { iri: `https://scrumboard.local/delivery/${id}`, expectedVersion: '1', openFor: null, inTurnFor: null },
   step: { iri: stepIri(`https://scrumboard.local/delivery/${id}`, 2), index: '2', state: 'failed', at, source: 'runner', creator: 'quill', reason },
 });
 
@@ -172,15 +172,19 @@ test('#2729 G4 a stale message closing in the window is found; another reason an
 const PY = process.env.GRAPH_EXECUTOR_PYTHON || path.join(PROJECT_DIR, 'graph-executor', '.venv', 'bin', 'python');
 const HAVE_PY = fs.existsSync(PY) && spawnSync(PY, ['-c', 'import pyoxigraph'], { stdio: 'ignore' }).status === 0;
 const SKIP = HAVE_PY ? false : `UNAVAILABLE: no python with pyoxigraph at ${PY} (a skip is not a pass)`;
-let proc, client;
+let proc, client, storeDir;
 before(async () => {
   if (SKIP) return;
-  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-graph-'));
+  const store = storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-graph-'));
   let port;
   ({ proc, port } = await spawnExecutor(['--store', store, '--port', '0', '--dataset-id', 'gc-2729-graph', '--create', '--exit-on-stdin-eof'], { stdin: 'pipe' }));
   client = createGraphClient({ baseUrl: `http://127.0.0.1:${port}`, expectedDatasetId: 'gc-2729-graph' });
 });
-after(() => { proc?.kill('SIGKILL'); });
+after(async () => {
+  // the executor is gone BEFORE its store folder is removed, or it could write into the folder again
+  if (proc && proc.exitCode === null && proc.signalCode === null) { const gone = new Promise((r) => proc.once('exit', r)); proc.kill('SIGKILL'); await gone; }
+  if (storeDir) fs.rmSync(storeDir, { recursive: true, force: true });
+});
 
 test('#2729 G5 through the client and a real executor: the compiled write lands and the aggregate reads it back', { skip: SKIP, timeout: 240000 }, async () => {
   assert.equal((await client.update(callIntention({ id: 'g5-hit', at: AT(2), counters: { notesNotKept: 2, failedLookups: 1, failedWake: 1 } }))).outcome, 'APPLIED');
