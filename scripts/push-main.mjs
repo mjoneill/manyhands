@@ -2,7 +2,7 @@
 /**
  * push-main.mjs — #2331: one command does the manyhands push to main.
  *
- *   node scripts/push-main.mjs <sha|branch> [--repo <dir>] [--remote origin] [--partial] [--json]
+ *   node scripts/push-main.mjs <sha|branch> [--repo <dir>] [--remote origin] [--partial] [--dry-run] [--json]
  *
  * It replaces a hand sequence that went wrong twice on 2026-12-10: a partial range reached main (a red test without
  * its fix, ~30 s), and a `HEAD:main` refspec the pre-push gate could not scan. It does ONLY what the gate cannot:
@@ -24,6 +24,13 @@
  *
  * It does NOT repeat the gate's checks (names, attribution trailers, credentials). The gate runs on every push and is
  * the authority; a second copy of its rules here would be a rule that can drift from it. Never --no-verify.
+ *
+ * #2544 — an option it doesn't know, an option missing its value, or a second target stops it before it does anything
+ * (exit 2). On 12-22 an unknown `--dry-run` was ignored and the push went to main. `--dry-run` is now a real rehearsal:
+ * every step above runs, the pre-push gate included (through `git push --dry-run`, which runs the hook with the same
+ * named ref), and nothing is pushed, fetched afterwards or moved locally.
+ * #2383 — a refused push shows git's output from the gate's banner down, in full. The gate prints its findings first
+ * and its escape-hatch text last, so the old 12-line tail showed exactly the wrong part.
  *
  * Exit: 0 pushed, or nothing to push · 2 refused before pushing · 3 the push was refused · 4 could not measure.
  */
@@ -71,9 +78,9 @@ function mainWorktree(git) {
   return null;
 }
 
-export function pushMain({ target, repo, remote = 'origin', partial = false }) {
+export function pushMain({ target, repo, remote = 'origin', partial = false, dryRun = false }) {
   const git = makeGit(repo);
-  const res = { target, pushed: false, count: 0, range: [], onMain: 'unknown', newMain: null };
+  const res = { target, pushed: false, count: 0, range: [], onMain: 'unknown', newMain: null, ...(dryRun ? { dryRun: true } : {}) };
   const refuse = (code, why) => ({ ...res, code, why });
 
   if (!tryGit(git, 'fetch', '-q', remote, `+refs/heads/main:refs/remotes/${remote}/main`).ok) {
@@ -129,22 +136,22 @@ export function pushMain({ target, repo, remote = 'origin', partial = false }) {
   git('branch', '-f', temp, res.target);
   let push;
   try {
-    push = spawnSync('git', ['-C', repo, 'push', remote, `refs/heads/${temp}:refs/heads/main`], { encoding: 'utf8' });
+    push = spawnSync('git', ['-C', repo, 'push', ...(dryRun ? ['--dry-run'] : []), remote, `refs/heads/${temp}:refs/heads/main`], { encoding: 'utf8' });
   } finally {
     tryGit(git, 'branch', '-D', temp);
   }
   if (push.status !== 0) {
-    const words = `${push.stderr || ''}${push.stdout || ''}`.trim().split('\n').slice(-12).join('\n');
-    return refuse(3, `the push was refused, and local main was not moved:\n${words}`);
+    return refuse(3, `the push was refused, and local main was not moved:\n${refusalWords(`${push.stderr || ''}${push.stdout || ''}`)}`);
   }
-  res.pushed = true;
-  // #2543 — whoever lands a lockfile change makes its package copy (scripts/deps-link.mjs --make), so the next worktree
-  // only links. Said here, on the receipt of the push that carried the change; this tool installs nothing itself.
-  res.lockfileChanged = lockfileChanged(repo, up, res.target);
   // The gate's own verdict, so a witness reads it directly. The first push with this tool (0e8745e7) swallowed it,
   // which left "the gate accepted" as an inference from the push succeeding.
   const said = `${push.stderr || ''}`.split('\n').map((l) => l.trim()).filter((l) => /gate/i.test(l));
   res.gate = said.length ? said.slice(-3).join(' | ') : 'no gate output (is the pre-push hook installed?)';
+  if (dryRun) return { ...res, code: 0, why: `dry run: nothing was pushed, and local main was not moved` };
+  res.pushed = true;
+  // #2543 — whoever lands a lockfile change makes its package copy (scripts/deps-link.mjs --make), so the next worktree
+  // only links. Said here, on the receipt of the push that carried the change; this tool installs nothing itself.
+  res.lockfileChanged = lockfileChanged(repo, up, res.target);
 
   tryGit(git, 'fetch', '-q', remote, `+refs/heads/main:refs/remotes/${remote}/main`);
   res.newMain = git('rev-parse', upstream);
@@ -178,31 +185,59 @@ export function lockfileChanged(repo, from, to) {
   return r.status === 1 ? true : r.status === 0 ? false : null;
 }
 
+/**
+ * #2383 — what to show of a refused push: from the first gate banner ("push refused by …") to the end, in full, because
+ * the gate prints its findings straight after the banner and its escape-hatch text last. With no banner (git's own
+ * refusals, a hook that printed something else) the whole output, which is short.
+ */
+export function refusalWords(text) {
+  const lines = String(text).trim().split('\n');
+  const at = lines.findIndex((l) => /push refused by/i.test(l));
+  return (at > 0 ? lines.slice(at) : lines).join('\n');
+}
+
 export function humanLine(r) {
   if (r.code !== 0) return `push-main refused (${r.code}): ${r.why}`;
+  if (r.dryRun && r.count > 0) {
+    return `dry run: would push ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)} (nothing was pushed, and local main was not moved)\n  gate: ${r.gate}${r.inventory ? `\n  inventory: ${r.inventory.summary}` : ''}${r.leaks ? `\n  leaks: ${r.leaks.summary}` : ''}`;
+  }
   if (!r.pushed) return r.why;
   const as = r.onMain.startsWith?.('as:') ? ` as ${short(r.onMain.slice(3))}` : '';
   return `pushed ${r.count} commit${r.count === 1 ? '' : 's'} ${short(r.range[0])}..${short(r.target)}; main is now ${short(r.newMain)}; ${r.onMain === 'yes' || as ? `on main${as}` : `read-back: ${r.onMain}`}${r.why ? ` (${r.why})` : ''}\n  gate: ${r.gate}${r.inventory ? `\n  inventory: ${r.inventory.summary}` : ''}${r.leaks ? `\n  leaks: ${r.leaks.summary}` : ''}${r.lockfileChanged === true ? '\n  package-lock.json changed: make its package copy now: node scripts/deps-link.mjs --make (#2543), in a checkout of the new main' : r.lockfileChanged === null ? '\n  package-lock.json: could not tell whether this push changed it; if it did, run node scripts/deps-link.mjs --make (#2543)' : ''}`;
 }
 
-function parseArgs(argv) {
-  const o = { json: false, partial: false, repo: path.resolve(HERE, '..'), remote: 'origin' };
+const USAGE = 'usage: push-main.mjs <sha|branch> [--repo <dir>] [--remote <name>] [--partial] [--dry-run] [--json]';
+const FLAGS = { '--json': 'json', '--partial': 'partial', '--dry-run': 'dryRun' };
+const VALUED = { '--repo': 'repo', '--remote': 'remote' };
+
+/**
+ * #2544 — the whole argument list is read before anything runs, and anything it doesn't know is an error: an unknown
+ * option (a near miss like `--dryrun` included), an option with no value or with another option as its value, a second
+ * target. Returns { error } for those, so the caller stops before the first fetch.
+ */
+export function parseArgs(argv) {
+  const o = { json: false, partial: false, dryRun: false, repo: path.resolve(HERE, '..'), remote: 'origin' };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--json') o.json = true;
-    else if (a === '--partial') o.partial = true;
-    else if (a === '--repo') o.repo = path.resolve(argv[++i]);
-    else if (a === '--remote') o.remote = argv[++i];
+    if (FLAGS[a]) o[FLAGS[a]] = true;
+    else if (VALUED[a]) {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('-')) return { ...o, error: `${a} needs a value${v === undefined ? '' : `, and ${v} is an option`}` };
+      o[VALUED[a]] = VALUED[a] === 'repo' ? path.resolve(v) : v;
+      i++;
+    } else if (a.startsWith('-')) return { ...o, error: `${a} is not an option this tool knows` };
     else rest.push(a);
   }
+  if (rest.length > 1) return { ...o, error: `one target only, and this was given ${rest.length}: ${rest.join(' ')}` };
   o.target = rest[0];
   return o;
 }
 
 if (isMain(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
-  if (!o.target) { process.stderr.write('usage: push-main.mjs <sha|branch> [--repo dir] [--partial] [--json]\n'); process.exit(4); }
+  if (o.error) { process.stderr.write(`push-main refused (2): ${o.error}. Nothing was pushed.\n${USAGE}\n`); process.exit(2); }
+  if (!o.target) { process.stderr.write(`${USAGE}\n`); process.exit(4); }
   const r = pushMain(o);
   process.stdout.write((o.json ? JSON.stringify(r) : humanLine(r)) + '\n');
   process.exit(r.code);
