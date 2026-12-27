@@ -9,6 +9,9 @@
  *       would list it); CONTROL: its marked neighbour is, and the plain list shows both
  *   R2  TIMING: on a seat with 3,000 closed deliveries and 3 in a turn, the marker read is at least 5× cheaper than the
  *       old latest-step read of the same rows on the same store, and both return the same 3 deliveries
+ *   R3  a marker LEFT BEHIND (a closed delivery that still carries one, e.g. after a rollback) lists nothing: the server's
+ *       isInTurnDelivery filter after the read holds, on the plain inTurn read AND on the paged one; CONTROL: the real
+ *       in-turn delivery is listed on both
  *
  * Synthetic content. No pyoxigraph: SKIPPED, and a skip is NOT a pass.
  */
@@ -108,4 +111,41 @@ test('R2 TIMING: with 3,000 closed deliveries and 3 in a turn, the marker read i
     assert.equal(now.rows.length, IN_TURN, 'and those are the 3 in a turn');
     assert.ok(now.best * 5 <= old.best, `the marker read (${now.best.toFixed(1)} ms) is at least 5× cheaper than the old read (${old.best.toFixed(1)} ms)`);
   } finally { await killExecutor(exec); rmStore(store); }
+});
+
+test('R3 a leftover marker on a CLOSED delivery is not listed, on the plain and the paged in-turn read; CONTROL: the real in-turn one is', { skip: SKIP, timeout: 300000 }, async () => {
+  const dsid = `itr-l-${process.pid}-${++rq}`;
+  const store = tmpStore('itr-left-');
+  let exec = await startExecutor({ store, datasetId: dsid, create: true });
+  const board = makeBoardFixture({ conversations: [post('p1', 1), post('p2', 2)], postSeqEpoch: '71111111-2222-4333-8444-555555555555', nextPostSeq: 3 });
+  const env = (url) => ({ SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: url, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1' });
+  let rest = await startRestServer({ board, env: env(exec.baseUrl) });
+  const ids = [];
+  try {
+    for (const p of ['p1', 'p2']) {
+      const d = await api(rest.baseUrl, 'POST', '/api/deliveries', { to: 'gizmo', conversation: p, source: 'fanout', by: 'board' }); assert.equal(d.status, 201); ids.push(d.body.id);
+      const c = await api(rest.baseUrl, 'POST', `/api/deliveries/${encodeURIComponent(d.body.id)}/events`, { by: 'gizmo', source: 'guest-runner', state: 'runner-claimed', requestId: `itr-l-claim-${p}-${process.pid}` });
+      assert.equal(c.status, 201, `claim ${p}: ${c.status} ${c.text.slice(0, 160)}`);
+    }
+    // p1's turn ends: its marker is removed by the writer, as stage A does
+    for (const [state, rid] of [['turn-started', 'ts'], ['published', 'pub']]) {
+      const e = await api(rest.baseUrl, 'POST', `/api/deliveries/${encodeURIComponent(ids[0])}/events`, { by: 'gizmo', source: 'guest-runner', state, requestId: `itr-l-${rid}-${process.pid}` });
+      assert.equal(e.status, 201, `${state}: ${e.status} ${e.text.slice(0, 160)}`);
+    }
+  } finally { await rest.stop(); await killExecutor(exec); }
+  // put a marker BACK on the closed delivery in the stopped store: what a rollback past stage A could leave behind
+  const plant = spawnSync(PY, ['-c', `import sys, pyoxigraph as ox
+s = ox.Store(sys.argv[1])
+s.update('INSERT DATA { <${ids[0]}> <${IN_TURN_FOR}> "gizmo" }')
+s.flush()`, store], { encoding: 'utf8' });
+  assert.equal(plant.status, 0, plant.stderr);
+  exec = await startExecutor({ store, datasetId: dsid });
+  rest = await startRestServer({ board, env: env(exec.baseUrl) });
+  try {
+    for (const route of ['/api/deliveries?to=gizmo&inTurn=1', '/api/deliveries?to=gizmo&inTurn=1&limit=10']) {
+      const r = await api(rest.baseUrl, 'GET', route);
+      assert.equal(r.status, 200, `${route}: ${r.status}`);
+      assert.deepEqual(r.body.deliveries.map((x) => x.id), [ids[1]], `${route}: only the delivery really in a turn`);
+    }
+  } finally { await rest.stop(); await killExecutor(exec); rmStore(store); }
 });
