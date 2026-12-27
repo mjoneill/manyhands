@@ -1151,6 +1151,13 @@ function projectModelCall(store, e) {
   if (Array.isArray(e['scrum:toolHops'])) add(nn(S + 'toolHops'), num(hops.length));
   if (Array.isArray(e['scrum:toolHops'])) add(nn(S + 'toolRowsReturned'), num(hops.reduce((t, h) => t + (Number(h?.rowCount) || 0), 0)));
   if (e['scrum:modelCalls'] != null && Number.isFinite(Number(e['scrum:modelCalls']))) add(nn(S + 'modelCalls'), num(e['scrum:modelCalls']));
+  // #2729 slice 2 — THE NUMBERS THE SAVE COUNTED: notes the wake tried to keep and could not, lookups that failed,
+  // and whether the wake itself failed (0/1). Emitted ALWAYS when the row carries them, zero included, for the same
+  // reason as the hop counts above: a zero nobody can filter on is a zero nobody finds. A row written before the
+  // numbers existed carries none and emits none — absence, never a confident zero.
+  if (e['scrum:notesNotKept'] != null && Number.isFinite(Number(e['scrum:notesNotKept']))) add(nn(S + 'notesNotKept'), num(e['scrum:notesNotKept']));
+  if (e['scrum:failedLookups'] != null && Number.isFinite(Number(e['scrum:failedLookups']))) add(nn(S + 'failedLookups'), num(e['scrum:failedLookups']));
+  if (e['scrum:failedWake'] != null && Number.isFinite(Number(e['scrum:failedWake']))) add(nn(S + 'failedWake'), num(e['scrum:failedWake']));
   if (e['scrum:stoppedBecause'] != null) add(nn(S + 'stoppedBecause'), lit(String(e['scrum:stoppedBecause'])));
   // #1246 — WHICH WAKES CLAIMED A LOOKUP THEY DID NOT MAKE. The count is
   // emitted ALWAYS, including zero, for the reason directly above: a flag

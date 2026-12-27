@@ -1,6 +1,7 @@
 [
   "/commons.html",
   "/core/budget-stop.mjs",
+  "/core/call-count.mjs",
   "/core/card-content-key.mjs",
   "/core/card-sheet.css",
   "/core/card-sheet.mjs",
@@ -18,6 +19,7 @@
   "/core/editor.mjs",
   "/core/emoji-names.mjs",
   "/core/guest-chat.mjs",
+  "/core/guest-counts.mjs",
   "/core/header.css",
   "/core/header.mjs",
   "/core/identity.mjs",

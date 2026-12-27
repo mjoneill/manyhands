@@ -236,6 +236,8 @@ export const GRAPH_VOCABULARY = new Set([
   // actually called, how far it went and how much came back.
   'scrum:toolGranted', 'scrum:toolCalled', 'scrum:toolHops', 'scrum:toolRowsReturned',
   'scrum:modelCalls', 'scrum:stoppedBecause',
+  // #2729 slice 2 — the numbers counted as a call row is saved: notes not kept, failed lookups, failed wake (0/1)
+  'scrum:notesNotKept', 'scrum:failedLookups', 'scrum:failedWake',
   // #1246 — the contradiction between what a wake claimed and what it called.
   'scrum:unbackedLookupClaims', 'scrum:claimedLookup',
   'scrum:memoryRefused',   // #1441

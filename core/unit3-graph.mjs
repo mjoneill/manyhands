@@ -306,3 +306,94 @@ export function modelCallFromRow(r) {
   if (!e || typeof e !== 'object') return null;
   return { ...e, '@id': val(r.c), 'scrum:postedText': r.t ? val(r.t) : null, 'scrum:requestId': e['scrum:requestId'] ?? (r.r ? val(r.r) : null) };
 }
+
+// ---------------------------------------------------------------- #2729 slice 2 — the compact counts aggregate
+//
+// The guest page's numbers must not cost a read of the whole ledger: `modelCallsQuery` above parses every row's
+// `scrum:entityJson` in the bookkeeping graph, and a delivery list reconstructs every step. This is the OTHER read —
+// ONE indexed SELECT per half, returning only what the counts are made of: the call's IRI, when it was called, and
+// the three numbers the save counted. No entityJson, no note text, no arguments, no reasons, no reply. The reads lead
+// with the seat and the window (as modelCallsQuery's page does, #2693), so the population is the seat's 24-hour slice,
+// not every call or delivery on the board.
+
+/**
+ * #2729 slice 2 — ONE seat's call numbers over [since, now], as an indexed, compact aggregate. Each row is the call's
+ * IRI, its `calledAt`, and `?n ?l ?w` — the three numbers the save counted. The pattern leads with the seat and the
+ * time (`?c scrum:agent "<seat>" ; scrum:calledAt ?at`) and checks NO type: on the live board the seat-first time slice
+ * took 0.19 s for a day (464 rows, 62 KB), where the whole-entityJson ledger read parses every row. The three
+ * OPTIONALs are the whole point of "older rows lacking counters": a row written before the numbers existed matches on
+ * (agent, calledAt) and comes back with the counters UNBOUND, so it is COUNTED SEPARATELY by the reader, never read as
+ * a clean zero. `agent` is the literal seat key the compiler writes. Rows: ?c ?at ?n ?l ?w.
+ */
+export function callCountsQuery({ agent, since } = {}) {
+  const pat = [];
+  if (agent) pat.push(`${t('agent')} ${lit(agent)}`);
+  pat.push(`${t('calledAt')} ?at`);
+  const win = since ? ` FILTER(?at >= ${lit(since)})` : '';
+  return `SELECT ?c ?at ?n ?l ?w WHERE { ?c ${pat.join(' ; ')} .${win}`
+    + ` OPTIONAL { ?c ${t('notesNotKept')} ?n } OPTIONAL { ?c ${t('failedLookups')} ?l } OPTIONAL { ?c ${t('failedWake')} ?w } }`;
+}
+
+/**
+ * #2729 slice 2 — THE SEATS WITH CALL RECORDS in the window, so the attention report includes a guest whose residency
+ * does not say "guest" (every agent row reads `resident` today). Rows: ?agent, the literal seat key.
+ */
+export function callAgentsQuery({ since } = {}) {
+  const win = since ? `FILTER(?at >= ${lit(since)})` : '';
+  return `SELECT DISTINCT ?agent WHERE { ?c ${t('agent')} ?agent ; ${t('calledAt')} ?at . ${win} }`;
+}
+
+const intOrNull = (b) => {
+  if (b == null) return null;
+  const n = Number(val(b));
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * One `callCountsQuery` row → the compact call shape guest-counts reads: `{ id, at, notesNotKept, failedLookups,
+ * failedWake }`, each number `null` when the row predates it (the OPTIONAL saw no such triple). Null when the row has
+ * no readable time — the window is a time, and a row without one cannot be in it.
+ */
+export function callCountFromRow(r) {
+  const at = val(r.at);
+  if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) return null;
+  return { id: val(r.c) ?? null, at, notesNotKept: intOrNull(r.n), failedLookups: intOrNull(r.l), failedWake: intOrNull(r.w) };
+}
+
+/**
+ * #2729 slice 2 — the MESSAGES left unanswered when a wake stopped without finishing: the closings directly, not a
+ * delivery list (that list read times out on the live board, #1776). A step with `scrum:reason "stale"` in the window
+ * names its delivery; the delivery names the seat. ONE row per stale step, its own time. `to` binds the seat as the
+ * literal the compiler writes; without it, every seat, with `?to` returned (the report reads them together). Only the
+ * seat, the delivery IRI and the time leave. Rows: ?to ?d ?at.
+ */
+export function staleMessageQuery({ to, since } = {}) {
+  const filters = [to ? `FILTER(?to = ${lit(to)})` : '', since ? `FILTER(?at >= ${lit(since)})` : ''].filter(Boolean);
+  const tail = filters.length ? ` ${filters.join(' ')}` : '';
+  return `SELECT ?to ?d ?at WHERE { ?s ${t('reason')} "stale" ; ${t('stepOf')} ?d ; ${t('at')} ?at .`
+    + ` ?d ${t('deliveredTo')} ?to .${tail} }`;
+}
+
+/**
+ * One `staleMessageQuery` row → the compact message shape: `{ to, id, at }`. Null when the delivery or its time is
+ * missing — a malformed row must not invent one.
+ */
+export function staleMessageFromRow(r) {
+  const id = val(r.d), at = val(r.at);
+  return (typeof id === 'string' && typeof at === 'string' && !Number.isNaN(Date.parse(at))) ? { to: val(r.to) ?? null, id, at } : null;
+}
+
+/**
+ * #2729 slice 2 — the stale closings GROUPED BY DELIVERY: a delivery with more than one stale step in the window is ONE
+ * message being answered, never two. Each value is the `{ id, events:[…] }` shape guest-counts reads (the newest event
+ * wins there). The query returns one row per stale step, so the fold is here.
+ */
+export function staleMessagesByDelivery(rows) {
+  const byId = new Map();
+  for (const r of rows.map(staleMessageFromRow).filter(Boolean)) {
+    const d = byId.get(r.id) ?? { id: r.id, events: [] };
+    d.events.push({ state: 'failed', reason: 'stale', at: r.at });
+    byId.set(r.id, d);
+  }
+  return [...byId.values()];
+}

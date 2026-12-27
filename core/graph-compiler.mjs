@@ -575,6 +575,9 @@ export const LOGBORN_TERMS = Object.freeze({
   at: `${RS}at`, attempt: `${RS}attempt`, reason: `${RS}reason`, traceId: `${RS}traceId`, ofModelCall: `${RS}ofModelCall`, creator: `${RS}creator`,
   ModelCall: `${RS}ModelCall`, agent: `${RS}agent`, model: `${RS}model`, calledAt: `${RS}calledAt`, cost: `${RS}cost`,
   producedPost: `${RS}producedPost`, postedText: `${RS}postedText`, requestId: `${RS}requestId`, entityJson: `${RS}entityJson`,
+  // #2729 slice 2 — the numbers a model-call row carries: notes the wake could not keep, lookups that failed, and
+  // whether the wake failed (0/1). Counted at save time; these names are the graph's, declared with the other ModelCall terms.
+  notesNotKept: `${RS}notesNotKept`, failedLookups: `${RS}failedLookups`, failedWake: `${RS}failedWake`,
   // #1624 — the small-kinds entity.put primitive. Wake is the first projection; later kinds
   // add a row here AND a canonicalizeRecord/planRecord block. Wakes mint a node + edges that
   // mirror the replica's existing projectWake (graph-replica.mjs), so a reader of either store
@@ -1256,13 +1259,23 @@ function canonicalizeRecord(i) {
     if (BigInt(step.index) !== BigInt(target.expectedVersion) + 1n) fail('step.index must be target.expectedVersion + 1');
     record = { target, step };
   } else if (i.kind === 'modelcall.create') {
-    const m = obj(i.call, ['iri', 'agent', 'model', 'calledAt', 'cost', 'producedPost', 'postedText', 'requestId', 'entityJson'], 'call');
-    record = { call: {
+    const m = obj(i.call, ['iri', 'agent', 'model', 'calledAt', 'cost', 'producedPost', 'postedText', 'requestId', 'entityJson',
+      // #2729 slice 2 — the numbers counted as the row is saved. OPTIONAL: a row written before they existed, or a direct
+      // caller that does not count, carries none and writes none. A present zero is a real zero and IS written.
+      'notesNotKept', 'failedLookups', 'failedWake'], 'call');
+    const call = {
       iri: checkIri(m.iri, 'call.iri'), agent: rStr(m.agent, 'call.agent'), model: rOpt(m.model, 'call.model'),
       calledAt: rStr(m.calledAt, 'call.calledAt'), cost: rStr(m.cost, 'call.cost'),
       producedPost: rOptIri(m.producedPost, 'call.producedPost'), postedText: rOpt(m.postedText, 'call.postedText'),
       requestId: rStr(m.requestId, 'call.requestId'), entityJson: rStr(m.entityJson, 'call.entityJson'),
-    } };
+    };
+    // #2729 slice 2 — LEFT OUT OF THE CANONICAL RECORD WHEN ABSENT, so a request from before the numbers existed, resent
+    // with the same requestId, canonicalises to exactly the old record and keeps its digest. A present zero is a real
+    // zero and IS kept (and, below, written as its own triple).
+    if (m.notesNotKept != null) call.notesNotKept = rCount(m.notesNotKept, 'call.notesNotKept');
+    if (m.failedLookups != null) call.failedLookups = rCount(m.failedLookups, 'call.failedLookups');
+    if (m.failedWake != null) call.failedWake = rCount(m.failedWake, 'call.failedWake');
+    record = { call };
   } else if (i.kind === 'refusal.record') {
     record = { refusal: canonRefusal(i.refusal, opId) };
   } else if (i.kind === 'card.write') {
@@ -1880,6 +1893,12 @@ function planRecord(c) {
     fresh.push(M.iri);
     add(M.iri, TM.type, I(TM.ModelCall)); add(M.iri, TM.agent, L(M.agent)); add(M.iri, TM.model, M.model == null ? null : L(M.model));
     add(M.iri, TM.calledAt, L(M.calledAt)); add(M.iri, TM.cost, L(M.cost)); add(M.iri, TM.requestId, L(M.requestId));
+    // #2729 slice 2 — THE NUMBERS THE SAVE COUNTED, their own DOMAIN triples so the guest page's aggregate reads them
+    // without the whole entityJson (one compact query over ids, times and three numbers). A zero is written per the
+    // `add` rule (non-null → "0"); a number never counted is ABSENCE (no triple), never a confident zero.
+    add(M.iri, TM.notesNotKept, M.notesNotKept == null ? null : L(M.notesNotKept));
+    add(M.iri, TM.failedLookups, M.failedLookups == null ? null : L(M.failedLookups));
+    add(M.iri, TM.failedWake, M.failedWake == null ? null : L(M.failedWake));
     add(M.iri, TM.producedPost, M.producedPost && I(M.producedPost));
     // #1582 point 6 — THE REDACTION GUARD IS IN THIS UPDATE, not the route's: postedText is inserted only if, when this
     // update executes, the produced post is NOT a RedactedPost. So a redaction landing between a route's read and this

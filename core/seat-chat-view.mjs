@@ -12,6 +12,7 @@
 
 import { isTurn, lastFailedFor } from './guest-chat.mjs';
 import { planHoldFromCall } from './plan-hold.mjs';   // #2688
+import { classifyNotes } from './call-count.mjs';   // #2729 slice 2 — the one note classifier, shared with the save-time count
 
 const isTurnRow = (r) => r && typeof r === 'object' && typeof r.at === 'string';
 
@@ -42,38 +43,17 @@ export function chatLineLabel(m, name) {
 }
 
 /**
- * #2729 — THE NOTES A WAKE TRIED TO KEEP AND COULD NOT, read from the call record. Two shapes live on the row:
- *   `memoryRefused`  a line the #1240 guard refused (rows written before #2511 began KEEPING AND MARKING such
- *                    lines): `{ line, reason }`. A refused line was NOT stored, so it is shown as an unkept note;
- *   `memoryWritten`  one entry per REMEMBER line, and on the wire a failed save is the STRINGIFIED `{ error }`
- *                    object the runner pushed when the write threw. Any other entry is a KEPT id — including an
- *                    id that happens to read like a note with the unchecked mark; only an object carrying `error`
- *                    is a failure (the same rule core/model-call-row.mjs refusalsSince uses).
- * Missing text or reason is left null here; the page says "not recorded" rather than guessing.
+ * #2729 — THE NOTES A WAKE TRIED TO KEEP AND COULD NOT, read from the call record. The classification (which entries
+ * are unkept, and why) lives in core/call-count.mjs, so the save-time count and this detail cannot disagree. Kept
+ * ids are classified, never listed.
  */
 export function notesOf(row) {
-  const unkept = [];
-  for (const m of (Array.isArray(row?.memoryRefused) ? row.memoryRefused : [])) {
-    if (!m || typeof m !== 'object') continue;
-    unkept.push({ why: 'refused', text: (typeof m.line === 'string' && m.line) || null, reason: (typeof m.reason === 'string' && m.reason) || null });
-  }
-  const kept = [];
-  for (const m of (Array.isArray(row?.memoryWritten) ? row.memoryWritten : [])) {
-    const failure = saveFailure(m);
-    if (failure) unkept.push({ why: 'save-failed', text: null, reason: failure });
-    else kept.push(savedId(m));
-  }
-  return { unkept, kept };
+  return classifyNotes(row);
 }
 
-/** The error a saved-memory entry carries, or null when the entry is a kept id. */
-export function saveFailure(m) {
-  if (typeof m === 'string') {
-    try { const o = JSON.parse(m); return o && typeof o === 'object' && !Array.isArray(o) && o.error ? String(o.error) : null; } catch { return null; }
-  }
-  return m && typeof m === 'object' && !Array.isArray(m) && m.error ? String(m.error) : null;
-}
-const savedId = (m) => (typeof m === 'string' ? m : (m && typeof m === 'object' && m.id != null ? String(m.id) : 'not recorded'));
+// #2729 — the save-failure rule is part of the shared classification; re-exported so a reader of this module keeps
+// the name it always had (and the slice-1 tests import it here).
+export { saveFailure } from './call-count.mjs';
 
 const WITHHELD_STATE_FAILED = new Set(['retain-failed', 'clear-failed']);
 

@@ -179,6 +179,9 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:withheldStateOutcome': 'scrum:withheldStateOutcome',
   'scrum:withheldHanded': 'memory.withheldHanded',
   'scrum:modelCalls': 'scrum:modelCalls', 'scrum:stoppedBecause': 'scrum:stoppedBecause',
+  // #2729 slice 2 — the three numbers a model-call row carries, counted as it is saved (server.js modelCallEntityFrom):
+  // notes the wake tried to keep and could not, lookups that failed, and whether the wake itself failed (0/1).
+  'scrum:notesNotKept': 'scrum:notesNotKept', 'scrum:failedLookups': 'scrum:failedLookups', 'scrum:failedWake': 'scrum:failedWake',
   'scrum:budgetPerDay': 'scrum:budgetPerDay',
   'scrum:residency': 'scrum:residency',
   'scrum:state': 'scrum:state',

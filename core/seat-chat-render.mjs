@@ -4,6 +4,7 @@
  * `doc` is the document (handed in, so a test can pass one that refuses HTML).
  */
 import { viewLine, unkeptNoteLine, heldLine } from './seat-chat-view.mjs';
+import { countRows } from './guest-counts.mjs';   // #2729 slice 2 — the counts at the top of the page
 
 const fmtNum = (n) => (Number.isFinite(n) ? n.toLocaleString('en-US') : 'not recorded');
 const fmtMs = (ms) => (Number.isFinite(ms) ? (ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s` : `${ms} ms`) : 'not recorded');
@@ -101,5 +102,28 @@ export function renderGauge(doc, view, { name = 'the seat' } = {}) {
       : `budget ${fmtNum(f.budget)} tokens; the newest wake did not record its size`));
   }
   box.append(el(doc, 'p', 'sc-seeback', viewLine(name, view.view, view.mode, { fmt: fmtTime })));
+  return box;
+}
+
+/**
+ * #2729 slice 2 — THE COUNTS AT THE TOP OF THE PAGE. One line per number, and — for each wake kind that is non-zero —
+ * ONE link to its newest matching turn. Numbers and times only: no note's words, no argument, no reason, no reply.
+ * `onLink(id, kind)` is handed the turn's id; the page loads older turns until it is found (or says it couldn't be).
+ */
+export function renderCounts(doc, counts, { onLink = null } = {}) {
+  const box = el(doc, 'div', 'sc-counts');
+  for (const row of countRows(counts)) {
+    const p = el(doc, 'p', `sc-count-line sc-count-${row.kind}`);
+    p.append(el(doc, 'span', 'sc-count-text', row.text));
+    if (row.link?.id) {
+      const a = el(doc, 'a', 'sc-count-link', `newest ${fmtTime(row.link.at)}`);
+      a.setAttribute('href', `#${row.link.id}`);
+      a.dataset.turn = row.link.id;
+      a.dataset.kind = row.kind;
+      if (typeof onLink === 'function') a.onclick = (e) => { if (e && typeof e.preventDefault === 'function') e.preventDefault(); onLink(row.link.id, row.kind); };
+      p.append(a);
+    }
+    box.append(p);
+  }
   return box;
 }

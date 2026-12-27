@@ -30,6 +30,10 @@
   .sc-bar > i { display:block; height:100%; background:var(--violet); }
   .sc-barlabel { font-size:.78rem; color:var(--muted); margin-top:6px; font-variant-numeric:tabular-nums; }
   .sc-seeback { margin:8px 0 0; font-size:.9rem; }
+  /* #2729 slice 2 — the counts at the top: one line per number, a link per wake kind to its newest matching turn. */
+  .sc-counts { margin:6px 0 2px; }
+  .sc-count-line { margin:2px 0; font-size:.82rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .sc-count-link { margin-left:8px; color:var(--link); }
   #err { color:var(--ember); font-family:var(--mono); font-size:.85rem; white-space:pre-wrap; }
   #older { display:block; margin:0 auto 12px; background:none; border:1px solid var(--line); color:var(--link); border-radius:99px; padding:4px 14px; font-size:.8rem; cursor:pointer; }
   #older[hidden] { display:none; }
@@ -86,6 +90,7 @@
   <h1 id="title">Chat</h1>
   <p class="sub"><span id="mode"></span> · <span class="status" id="status" data-state="idle">reading…</span></p>
   <div id="gauge"></div>
+  <div id="counts" class="sc-counts-top"></div>
   </div>
   <p id="err"></p>
   <button id="older" type="button" hidden>show older turns</button>
@@ -108,7 +113,8 @@
   import { mountTopNav } from './core/header.mjs';
   import { chatView, seatStatus, chatLineLabel } from './core/seat-chat-view.mjs';
   import { stoppedStatus } from './core/budget-stop.mjs';   // #2696
-  import { renderTurn, renderGauge, fmtTime } from './core/seat-chat-render.mjs';
+  import { renderTurn, renderGauge, renderCounts, fmtTime } from './core/seat-chat-render.mjs';
+  import { unreadableCounts, NOT_FOUND } from './core/guest-counts.mjs';   // #2729 slice 2
   import { renderChatMarkdown } from './core/render.mjs';
   import { visibleInterval } from './core/visible-interval.mjs';
   // The room's own renderer: it escapes everything first, then adds bold, italics, lists and card links (core/render.mjs).
@@ -119,12 +125,13 @@
 
   const seat = new URLSearchParams(location.search).get('seat') || '';
   // New turns are a quick read every 5 s; what the seat is doing now is two small reads every 30 s.
-  const PAGE = 20, POLL_MS = 5000, STATUS_MS = 30000;
+  const PAGE = 20, POLL_MS = 5000, STATUS_MS = 30000, COUNT_MS = 60000;
   const nodes = new Map();   // turn id → { node, key }: a turn already drawn is kept, so an open "details" stays open
   const $ = (id) => document.getElementById(id);
   const rows = new Map();     // call id → row
   const posts = new Map();    // post id → post (or a tombstone)
   let agent = null; let oldestAt = null; let noMoreOlder = false; let lastError = null;
+  let counts = null;   // #2729 slice 2 — the numbers under the bar (or an unreadable block)
 
   async function getJSON(p) { const r = await fetch(p); if (!r.ok) throw new Error(`${p} answered ${r.status}`); return r.json(); }
 
@@ -287,6 +294,35 @@
     $('err').textContent = `${seat}'s record could not be read: ${e?.message || e}. What is shown below (if anything) may be out of date.`;
   }
 
+  // ── #2729 slice 2 — THE COUNTS. Read from the board (numbers, ids and times only); a read that fails says
+  // "couldn't be read", never a zero. Each wake kind links to its newest matching turn, loaded if it is older than
+  // the page, or said not to be found.
+  function drawCounts() { $('counts').replaceChildren(renderCounts(document, counts, { onLink: goToTurn })); }
+  async function readCounts() {
+    try {
+      const j = await getJSON(`/api/seats/${encodeURIComponent(seat)}/counts`);
+      counts = j?.counts ?? unreadableCounts();
+    } catch { counts = unreadableCounts(); }
+    if (!counts.wakes) counts = unreadableCounts();
+    drawCounts();
+  }
+  // #2729 slice 2 — look ONLY inside the list of turns: a counts link carries `data-turn` too and comes first on the
+  // page, so a whole-document search would find the link and scroll to itself instead of the turn it names.
+  const findTurn = (id) => [...$('turns').querySelectorAll('[data-turn]')].find((n) => n.dataset.turn === id) ?? null;
+  async function goToTurn(id) {
+    let node = findTurn(id);
+    // the newest matching turn may be older than the page has loaded: page back until it is found or none are left
+    for (let i = 0; !node && !noMoreOlder && i < 20; i++) {
+      if (!oldestAt) break;
+      const h = document.body.scrollHeight;
+      try { await loadPage({ before: oldestAt }); render({ keepBottom: false }); window.scrollTo(0, window.scrollY + document.body.scrollHeight - h); }
+      catch (e) { showError(e); break; }
+      node = findTurn(id);
+    }
+    if (node) { node.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+    $('err').textContent = `The turn for that count ${NOT_FOUND} on the record.`;
+  }
+
   let ticking = false;   // one tick at a time: a long catch-up is never raced by the next one
   async function tick() {
     if (document.visibilityState === 'hidden' || ticking) return;
@@ -320,12 +356,14 @@
       await loadPage();
       render({ keepBottom: false });
       await readWaiting();
+      readCounts();   // #2729 slice 2 — read on open; it never holds up the turns below
       window.scrollTo(0, document.body.scrollHeight);   // opens on the newest turn
     } catch (e) { showError(e); render({ keepBottom: false }); }
     tick();
     statusTick();
     visibleInterval(tick, POLL_MS);
     visibleInterval(statusTick, STATUS_MS);
+    visibleInterval(readCounts, COUNT_MS);   // #2729 slice 2 — the counts, once a minute, only while the tab is visible
   }
 
   $('older').addEventListener('click', async () => {

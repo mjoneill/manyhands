@@ -58,6 +58,8 @@ import {
 } from './core/logborn-unit.mjs';
 import { createSmallkindsUnit, wakeCreateIntention, wakeIri, REACTION_PALETTE, reactionIntention, reactionIri } from './core/smallkinds-unit.mjs';   // #1624, #449
 import { createChatUnit, chatMessageIntention, chatOutcomeIntention, isChatId, chatIri, CHAT_BODY_MAX, CHAT_REPLY_MAX } from './core/chat-unit.mjs';   // #2660
+import { countsOf as callCountsOf } from './core/call-count.mjs';   // #2729 slice 2 — the numbers a call row carries
+import { guestCounts, COUNT_WINDOW_MS } from './core/guest-counts.mjs';   // #2729 slice 2 — a guest's counts
 import { REACTION_BATCH_MAX, normalizeReactionEmoji, topEmoji, TOP_DAYS, TOP_DAYS_MAX } from './core/reaction-palette.mjs';   // #449, #2026
 import { BOARD_TOOLS } from './core/board-tools.mjs';
 import { resolveAttachedTo } from './core/attached-to.mjs'; // #761
@@ -6457,6 +6459,11 @@ const modelCallToWire = (e) => ({
   // accepts a field and returns it changed is a record nobody can rely on.
   toolsGranted: e['scrum:toolsGranted'] ?? [], toolHops: e['scrum:toolHops'] ?? [],
   modelCalls: e['scrum:modelCalls'] ?? null, stoppedBecause: e['scrum:stoppedBecause'] ?? null,
+  // #2729 slice 2 — the numbers counted as the row was saved (notes not kept, failed lookups, failed wake 0/1).
+  // A row written before they existed carries NONE: null, never 0 — an uncounted wake is not a clean one.
+  notesNotKept: Number.isInteger(e['scrum:notesNotKept']) ? e['scrum:notesNotKept'] : null,
+  failedLookups: Number.isInteger(e['scrum:failedLookups']) ? e['scrum:failedLookups'] : null,
+  failedWake: Number.isInteger(e['scrum:failedWake']) ? e['scrum:failedWake'] : null,
   postedText: e['scrum:postedText'] ?? null,
   // #1246 — the contradiction between the post and the row, on the row.
   unbackedLookupClaims: e['scrum:unbackedLookupClaims'] ?? [],
@@ -6708,6 +6715,16 @@ function modelCallEntityFrom(body) {
     })(),
     text: typeof body.error === 'string' ? body.error.slice(0, 2000) : '',
   };
+  // #2729 slice 2 — THE NUMBERS, COUNTED ONCE AS THE ROW IS SAVED. Classified by the SAME rule the detail uses
+  // (core/call-count.mjs classifyNotes → core/seat-chat-view.mjs notesOf), so the count and the line under a turn
+  // cannot disagree. Stored always, zero included: a zero nobody can filter on is a zero nobody finds (#1246's rule).
+  const counts = callCountsOf({
+    memoryRefused: entity['scrum:memoryRefused'], memoryWritten: entity['scrum:memoryWritten'],
+    toolHops: entity['scrum:toolHops'], ok: body.ok,
+  });
+  entity['scrum:notesNotKept'] = counts.notesNotKept;
+  entity['scrum:failedLookups'] = counts.failedLookups;
+  entity['scrum:failedWake'] = counts.failedWake;
   return { entity, by };
 }
 // #2672 — a call record's `chat.told`, validated to the exact shape toldOf() writes, or null. Every string is bounded;
@@ -7150,6 +7167,10 @@ async function graphCreateModelCall(rid, built, declaredCost) {
   const r = await ANNOUNCE_EXECUTOR.update({
     kind: 'modelcall.create', opId: U3.modelCallOp(agent, rid), actor: graphActor(by),
     call: { iri, agent, model: row['scrum:model'] ?? null, calledAt: row['scrum:calledAt'], cost: String(row['scrum:cost']),
+      // #2729 slice 2 — the numbers counted at save (modelCallEntityFrom). Written as their own triples by the compiler,
+      // zero included, so the guest page's aggregate reads them WITHOUT the entityJson. Absent only for a row that never
+      // counted them: rCount(null) → null → no triple (absence, never a zero).
+      notesNotKept: row['scrum:notesNotKept'], failedLookups: row['scrum:failedLookups'], failedWake: row['scrum:failedWake'],
       producedPost: ppIri, postedText: storeText, requestId: rid, entityJson: JSON.stringify({ ...row, 'scrum:postedText': null }) },
   });
   if (r.outcome === 'APPLIED' || r.outcome === 'PRECONDITION_FAILED' || r.reason === 'intent-collision') {
@@ -7994,6 +8015,51 @@ function seatHasKey(seat) {
   const now = Date.now();
   return (c.seats.get(seat)?.credentials ?? []).some((x) => (x.scope === 'act' || x.scope === 'admin') && !(x.revokedAt && Date.parse(x.revokedAt) <= now) && !(x.expiresAt && Date.parse(x.expiresAt) <= now));
 }
+/**
+ * #2729 slice 2 — ONE GUEST'S NUMBERS over the fixed 24-hour window: notes not kept, failed lookups, failed wakes,
+ * and the messages that were being answered when a wake died. Read-only, and numbers, ids and times only. A read
+ * that fails says so ("couldn't be read"), never zero — a wake whose numbers could not be read is not a clean one.
+ */
+async function seatCounts(seat, { now = Date.now(), reader = POSTS_BULK_READER || ANNOUNCE_EXECUTOR } = {}) {
+  // The window's edge is floored to the minute: two reads a moment apart (the page's endpoint and the attention
+  // report) then name the SAME fixed window and return the same numbers, which is what "both places agree" means.
+  const clock = Math.floor(now / 60_000) * 60_000;
+  const since = new Date(clock - COUNT_WINDOW_MS).toISOString();
+  if (!DELIVERIES_UNIT || !ANNOUNCE_EXECUTOR || !reader) {
+    // The document path: the ledger is the board file, and this server runs no delivery store, so no message was
+    // ever queued here to count. Only numbers, ids and times leave the board; a read that throws is an unreadable
+    // call read, never a confident zero.
+    try {
+      const calls = modelCallsOf(readBoard()).filter((c) => c['scrum:agent'] === seat).map((c) => ({
+        id: c['@id'] ?? null, at: c['scrum:calledAt'] ?? null,
+        notesNotKept: c['scrum:notesNotKept'] ?? null, failedLookups: c['scrum:failedLookups'] ?? null, failedWake: c['scrum:failedWake'] ?? null,
+      }));
+      return guestCounts({ calls, deliveries: [], now: clock });
+    } catch (e) { return guestCounts({ callsUnreadable: true, now: clock }); }
+  }
+  // TWO compact, INDEXED SELECTs in parallel — the read the brief asks for. The call half reads only the call IRI, its
+  // time and the three numbers the save counted (U3.callCountsQuery), NOT the whole entityJson the ledger read parses;
+  // the message half asks for the stale closings directly (U3.staleMessageQuery), never the delivery list that times out
+  // (#1776). A read that fails is UNAVAILABLE for its own half ("couldn't be read", never a zero the board did not
+  // measure) and never stops the other. Numbers, ids and times only: no note words, arguments, reasons or reply text.
+  const read = async (sparql) => { try { return await reader.query(sparql); } catch (e) { return { ok: false, reason: e?.message ?? String(e) }; } };
+  const [cr, mr] = await Promise.all([
+    read(U3.callCountsQuery({ agent: seat, since })),
+    read(U3.staleMessageQuery({ to: seat, since })),
+  ]);
+  const calls = cr.ok ? cr.rows.map(U3.callCountFromRow).filter(Boolean) : [];
+  const deliveries = mr.ok ? U3.staleMessagesByDelivery(mr.rows) : [];   // one message per delivery, even with two stale steps
+  return guestCounts({ calls, deliveries, callsUnreadable: !cr.ok, deliveriesUnreadable: !mr.ok, now: clock });
+}
+async function handleSeatCounts(req, res, seat) {
+  try {
+    const counts = await seatCounts(seat);
+    sendJSON(res, 200, { seat, at: new Date().toISOString(), counts });
+  } catch (e) {
+    console.error(`GET /api/seats/${seat}/counts:`, e.message);
+    if (!res.headersSent) sendJSON(res, 500, { error: e.message });
+  }
+}
 async function attentionReport() {
   const R = POSTS_BULK_READER || ANNOUNCE_EXECUTOR;
   const sel = async (sparql) => { const q = await R.query(sparql); if (!q.ok) throw Object.assign(new Error(q.reason || 'unreadable'), { unavailable: true }); return q.rows; };
@@ -8052,6 +8118,25 @@ async function attentionReport() {
       ...(waitingBy.has(k) ? { waiting: waitingBy.get(k) } : {}),   // #2154
     };
   });
+  // #2729 slice 2 — the counts at the top of a guest's page, by the SAME rule and window: numbers, ids and times only,
+  // no note words, arguments, reasons or reply text. The seats are the ones WITH CALL RECORDS in the window, never a
+  // residency filter: every agent row reads `resident` today, so filtering on `residency: guest` left out the very
+  // seats this block is for. A read that fails says "couldn't be read", and every other field of the report still returns.
+  const countsClock = Math.floor(now / 60_000) * 60_000;
+  const countsSince = new Date(countsClock - COUNT_WINDOW_MS).toISOString();
+  let countsSeats;
+  try { countsSeats = new Set((await sel(U3.callAgentsQuery({ since: countsSince }))).map((r) => v(r, 'agent')).filter(Boolean)); }
+  catch (e) {
+    // The discovery read failed: do not drop the block, ask every seat and let each say "couldn't be read".
+    console.error('#2729 the seats with call records could not be read:', e?.message ?? e);
+    countsSeats = new Set(Object.keys(out));
+  }
+  await Promise.all([...countsSeats].filter((k) => out[k]).map(async (k) => {
+    // A counts read that somehow throws must not take the report with it: the half that failed says "couldn't be read",
+    // and every other field of the attention report still returns (the review's "attention otherwise intact").
+    try { out[k].counts = await seatCounts(k, { now, reader: R }); }
+    catch (e) { console.error(`#2729 counts for ${k} could not be read:`, e?.message ?? e); out[k].counts = guestCounts({ callsUnreadable: true, deliveriesUnreadable: true, now }); }
+  }));
   return {
     at: new Date(now).toISOString(), observingSince,
     window: observingSince ? 'rows offered since observingSince, when this board began recording retrievals' : 'the seat inbox reconciler is not running here: rows offered in the last 24 hours',
@@ -17657,6 +17742,7 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/board$/,                fn: (req, res) => handleGetBoard(req, res) },
   { method: 'GET',    re: /^\/api\/seats\/state$/,          fn: (req, res) => handleSeatStates(req, res) },
   { method: 'GET',    re: /^\/api\/seats\/attention$/,      fn: (req, res) => handleSeatsAttention(req, res) },   // #1902
+  { method: 'GET',    re: /^\/api\/seats\/([^/]+)\/counts$/, fn: (req, res, m) => handleSeatCounts(req, res, decodeURIComponent(m[1])) },   // #2729 slice 2
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/fetched$/, fn: (req, res, m) => handleSeatFetched(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/waiting$/, fn: (req, res, m) => handleSeatWaiting(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleGetSeatChat(req, res, decodeURIComponent(m[1])) },   // #2660

@@ -331,5 +331,7 @@
   "tests/seat-chat-box-2660.test.mjs",
   "tests/model-calls-window-2693.test.mjs",
   "tests/asks-listed-2676.test.mjs",
-  "tests/missed-list-2676.test.mjs"
+  "tests/missed-list-2676.test.mjs",
+  "tests/guest-counts-api-2729.test.mjs",
+  "tests/guest-counts-graph-2729.test.mjs"
 ]
