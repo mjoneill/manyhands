@@ -6640,8 +6640,14 @@ function modelCallEntityFrom(body) {
       // writes. A list that is not exactly that shape is dropped whole, never stored half-formed or with a field it does
       // not name (a refused request's text must never ride in under another key).
       const told = toldListOf(c.told);
+      // #2714 — what the newest turn lost to fit the page: a post id and character counts only, never text
+      const sh = c.shortened && typeof c.shortened === 'object' ? c.shortened : null;
+      const shortened = sh ? {
+        ...(sh.post && typeof sh.post.id === 'string' ? { post: { id: sh.post.id.slice(0, 200), kept: n(sh.post.kept), of: n(sh.post.of) } } : {}),
+        ...(sh.reply && typeof sh.reply === 'object' ? { reply: { kept: n(sh.reply.kept), of: n(sh.reply.of) } } : {}),
+      } : null;
       return { state: c.state === 'read' || c.state === 'unreadable' ? c.state : null, shown: n(c.shown), dropped: n(c.dropped), tokens: n(c.tokens), historyBudget: n(c.historyBudget), pageTokens: n(c.pageTokens), cut,
-        ...(told ? { told } : {}) };
+        ...(told ? { told } : {}), ...(shortened && Object.keys(shortened).length ? { shortened } : {}) };
     })(),
     text: typeof body.error === 'string' ? body.error.slice(0, 2000) : '',
   };

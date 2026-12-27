@@ -300,6 +300,45 @@ export function wakeUnit(row, posts, { now = null } = {}) {
   return { key: { id: row.id ?? null, at: row.at ?? null }, messages, tokens: messages.reduce((n, m) => n + estimateTokens(m.content) + (m.tool_calls ? estimateTokens(m.tool_calls) : 0), 0) };
 }
 
+/**
+ * #2714 — one turn made to fit `budget`, or null when even a shortened turn cannot (a budget smaller than the notes). The
+ * longest message that reached the seat is cut first, in place, with a note naming the post and what was left out, and the
+ * lookup that opens it when the seat has one (`lookup`, a tool name; a private chat line has none). The seat's own reply is
+ * kept whole when it fits; when it does not, it is cut the same way. `shortened` says what was cut, for the call record.
+ */
+const CUT_NOTE_RESERVE = 80;   // tokens kept for the notes themselves
+function cutText(text, keepChars, note) { return `${String(text).slice(0, Math.max(0, keepChars))}${note}`; }
+export function shortenedUnit(row, posts, { budget, now = null, lookup = null } = {}) {
+  const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
+  const isChat = row?.wake?.kind === 'chat';
+  const ids = row.settled && Array.isArray(row.closes) ? row.closes : wakeMessageIds(row);
+  const longest = ids.map((id) => get(id)).filter((p) => p && !p.redacted && typeof p.body === 'string').sort((a, b) => b.body.length - a.body.length)[0] ?? null;
+  const full = wakeUnit(row, posts, { now });
+  if (full.tokens <= budget) return full;
+  const over = full.tokens - budget + CUT_NOTE_RESERVE;
+  const shortened = {};
+  let unitRow = row; let unitPosts = posts;
+  if (longest) {
+    const keep = Math.max(0, longest.body.length - over * 4);
+    const how = lookup && !isChat ? ` Open it whole with ${lookup} {"id": "${longest.id}"} if you need it.` : ' The board still keeps it.';
+    const note = `\n\n[The board: the rest of this message was cut to fit your page: ${(longest.body.length - keep).toLocaleString('en-US')} of its ${longest.body.length.toLocaleString('en-US')} characters, post ${longest.id}.${how}]`;
+    const map = new Map(posts instanceof Map ? posts : Object.entries(posts ?? {}));
+    map.set(longest.id, { ...longest, body: cutText(longest.body, keep, note) });
+    unitPosts = map;
+    shortened.post = { id: longest.id, kept: keep, of: longest.body.length };
+  }
+  let unit = wakeUnit(unitRow, unitPosts, { now });
+  if (unit.tokens > budget && typeof row.postedText === 'string' && row.postedText) {
+    const rest = unit.tokens - budget + CUT_NOTE_RESERVE;
+    const keep = Math.max(0, row.postedText.length - rest * 4);
+    unitRow = { ...row, postedText: cutText(row.postedText, keep, `\n\n[The board: the rest of your reply was cut to fit this page: ${(row.postedText.length - keep).toLocaleString('en-US')} of its ${row.postedText.length.toLocaleString('en-US')} characters.]`) };
+    unit = wakeUnit(unitRow, unitPosts, { now });
+    shortened.reply = { kept: keep, of: row.postedText.length };
+  }
+  if (unit.tokens > budget) return null;
+  return { ...unit, shortened };
+}
+
 /** The call records that become turns, oldest first, after the cut and the fresh start. */
 export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTurn } = {}) {
   const after = [cut?.at, freshFrom].filter((t) => typeof t === 'string' && t).sort().at(-1) ?? null;
@@ -319,7 +358,7 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
  * @param {number} o.budgetTokens what the conversation may take
  * @returns {{ messages: object[], cut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
-export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null }) {
+export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null }) {
   // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
@@ -331,7 +370,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent, ...room];
   let picked = turnRows(all, { cut, freshFrom, keep: () => true });
   let units = picked.map((r) => wakeUnit(r, posts, { now }));
-  let next = cut ?? null; let dropped = 0;
+  let next = cut ?? null; let dropped = 0; let shortened = null;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
   const budget = Math.max(0, Number(budgetTokens) || 0);
   // No room at all (the fixed parts of the page took the budget): nothing is shown and NOTHING IS CUT, because a cut is
@@ -345,7 +384,15 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
     const half = Math.floor(budget / 2);
     // The newest wake is kept if it fits the whole budget on its own: one long reply must not empty the conversation.
     while (units.length > 1 && total(units) > half) { next = units[0].key; units = units.slice(1); picked = picked.slice(1); dropped += 1; }
-    if (units.length === 1 && units[0].tokens > budget) { next = units[0].key; units = []; picked = []; dropped += 1; }
+    // #2714 — the newest turn is ALWAYS shown. One long message used to empty the page (12-27: a 10,866-character essay and
+    // the seat's own review of it were both left off, and its next answer was "I'd need to see the document"). It is
+    // shortened instead: the longest message that reached the seat, then (only if that is not enough) the seat's reply.
+    // A shortened turn is not dropped: the cut does not move for it.
+    if (units.length === 1 && units[0].tokens > budget) {
+      const short = shortenedUnit(picked[0], posts, { budget, now, lookup });
+      if (short) { units = [short]; shortened = short.shortened; }
+      else { next = units[0].key; units = []; picked = []; dropped += 1; }
+    }
   }
   const lastHidden = next?.at ?? null;
   // A fresh start is said from the setting, not inferred from the rows: the runner reads only rows after it (review).
@@ -370,7 +417,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   }
   // #2705 — the posts the shown turns carry, so "what is new" does not repeat one as news
   const shownIds = [...new Set(picked.flatMap((r) => (r.settled && Array.isArray(r.closes) ? r.closes : wakeMessageIds(r))))];
-  return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units), shownIds };
+  return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units), shownIds, ...(shortened ? { shortened } : {}) };
 }
 
 /**
