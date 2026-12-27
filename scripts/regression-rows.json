@@ -240,6 +240,38 @@
           "at": "2026-12-27T07:56:24.741Z"
         }
       }
+    },
+    {
+      "file": "tests/done-gate-2382.test.mjs",
+      "rows": [
+        "#2488 unit: a mover that recorded the only check is told the mover recorded it, not that nobody else did"
+      ],
+      "cards": {
+        "#2488 unit: a mover that recorded the only check is told the mover recorded it, not that nobody else did": 2488
+      },
+      "proven": {
+        "#2488 unit: a mover that recorded the only check is told the mover recorded it, not that nobody else did": {
+          "red": "78d32cd185cc3f9160566a01962628f9ad487092",
+          "green": "1c010b60cb4248868a7976098704428cbb32bc44",
+          "at": "2026-12-27T11:43:00.861Z"
+        }
+      }
+    },
+    {
+      "file": "tests/memory-provenance.test.mjs",
+      "rows": [
+        "#1240 guard 3, live (#2511): the poisoning wake's note is kept MARKED, never as a plain fact"
+      ],
+      "cards": {
+        "#1240 guard 3, live (#2511): the poisoning wake's note is kept MARKED, never as a plain fact": 2511
+      },
+      "proven": {
+        "#1240 guard 3, live (#2511): the poisoning wake's note is kept MARKED, never as a plain fact": {
+          "red": "a90494de9050a16b5b388b362634cb3cf107fc57",
+          "green": "310d32046fb3381e4350014d29260994a708bd68",
+          "at": "2026-12-27T11:43:11.229Z"
+        }
+      }
     }
   ]
 }
