@@ -320,6 +320,22 @@
           "at": "2026-12-27T14:49:23.701Z"
         }
       }
+    },
+    {
+      "file": "tests/deploy-exit-settle-2745.test.mjs",
+      "rows": [
+        "#2745 S1 deploy.sh on_exit: exit 4, plan mcp=0, board running the sha → the claimed run is succeeded; CONTROL running another sha → unknown"
+      ],
+      "cards": {
+        "#2745 S1 deploy.sh on_exit: exit 4, plan mcp=0, board running the sha → the claimed run is succeeded; CONTROL running another sha → unknown": 2745
+      },
+      "proven": {
+        "#2745 S1 deploy.sh on_exit: exit 4, plan mcp=0, board running the sha → the claimed run is succeeded; CONTROL running another sha → unknown": {
+          "red": "f9ee2334f7dca26cbc027bd183277d85b5e0a81b",
+          "green": "533d96dd48aacc0c05523fb4b6b52cc848c9af03",
+          "at": "2026-12-27T18:10:08.993Z"
+        }
+      }
     }
   ]
 }
