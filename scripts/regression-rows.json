@@ -224,6 +224,22 @@
           "at": "2026-12-23T07:11:50.109Z"
         }
       }
+    },
+    {
+      "file": "tests/deploy-watch-served-1510.test.mjs",
+      "rows": [
+        "#1510 a deploy that lands BETWEEN page load and the first poll still shows the banner (the baseline is the sha the page was served with)"
+      ],
+      "cards": {
+        "#1510 a deploy that lands BETWEEN page load and the first poll still shows the banner (the baseline is the sha the page was served with)": 1510
+      },
+      "proven": {
+        "#1510 a deploy that lands BETWEEN page load and the first poll still shows the banner (the baseline is the sha the page was served with)": {
+          "red": "3264413c709f562f64db041562028ff76b99a195",
+          "green": "5a64ef4c70087093d73fcb625c4cd202f17eccbf",
+          "at": "2026-12-27T07:56:24.741Z"
+        }
+      }
     }
   ]
 }
