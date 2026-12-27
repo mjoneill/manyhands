@@ -220,10 +220,13 @@ export function parseArgs(argv) {
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (FLAGS[a]) o[FLAGS[a]] = true;
-    else if (VALUED[a]) {
+    // review: own keys only, so a stray `constructor` or `__proto__` is not a known option inherited from Object
+    if (Object.hasOwn(FLAGS, a)) o[FLAGS[a]] = true;
+    else if (Object.hasOwn(VALUED, a)) {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('-')) return { ...o, error: `${a} needs a value${v === undefined ? '' : `, and ${v} is an option`}` };
+      // review: `--repo "$UNSET"` arrives as an empty value, and path.resolve('') is the current folder
+      if (!v.trim()) return { ...o, error: `${a} needs a value, and it was given an empty one` };
       o[VALUED[a]] = VALUED[a] === 'repo' ? path.resolve(v) : v;
       i++;
     } else if (a.startsWith('-')) return { ...o, error: `${a} is not an option this tool knows` };

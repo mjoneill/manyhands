@@ -63,9 +63,9 @@ const localMain = (f) => git(f.local, 'rev-parse', 'refs/heads/main');
 const hookRan = (f) => existsSync(f.ran);
 const tempBranches = (f) => git(f.local, 'for-each-ref', '--format=%(refname)', 'refs/heads/push-main/');
 // exactly the argv given: `{repo}` stands for the fixture's clone, `{sha}` for its series tip
-function cli(f, argv) {
+function cli(f, argv, { cwd = f.root } = {}) {
   const args = argv.map((a) => a.replace('{repo}', f.local).replace('{sha}', f.second));
-  const r = spawnSync(process.execPath, [CLI, ...args], { env: ENV, encoding: 'utf8', cwd: f.root });
+  const r = spawnSync(process.execPath, [CLI, ...args], { env: ENV, encoding: 'utf8', cwd });
   let json = null; try { json = JSON.parse(r.stdout); } catch { /* human output */ }
   return { code: r.status, out: `${r.stdout}${r.stderr}`, json };
 }
@@ -113,11 +113,27 @@ test('#2544 O2 an option missing its value, or given another option as its value
   }
 });
 
-test('#2544 O3 two targets exit 2 and touch nothing', () => {
-  const f = fixture();
-  const r = cli(f, ['{sha}', 'main', '--repo', '{repo}']);
-  assert.equal(r.code, 2, r.out);
-  assertNothingHappened(f, r, 'two targets');
+test('#2544 O3 two targets exit 2 and touch nothing, a word that is also a built-in object name included', () => {
+  // review: a lookup table that reads inherited keys took `constructor` or `__proto__` as a known option and ignored it
+  for (const second of ['main', 'constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty']) {
+    const f = fixture();
+    const r = cli(f, ['{sha}', '--repo', '{repo}', second]);
+    assert.equal(r.code, 2, `${second} → ${r.code}\n${r.out}`);
+    assert.match(r.out, /one target only/, `${second}: refused as a second target`);
+    assertNothingHappened(f, r, `second target ${second}`);
+  }
+});
+
+test('#2544 O4 an empty value is refused like a missing one, even run inside a clone the push could reach', () => {
+  // review: `--repo "$UNSET"` arrives as "" and path.resolve('') is the current folder, so run from inside the clone
+  // it pushed from there. From anywhere else it would fail at the fetch, which is why cwd is the clone here.
+  for (const argv of [['{sha}', '--repo', ''], ['{sha}', '--repo', '  '], ['{sha}', '--remote', '', '--repo', '{repo}']]) {
+    const f = fixture();
+    const r = cli(f, argv, { cwd: f.local });
+    assert.equal(r.code, 2, `${JSON.stringify(argv)} → ${r.code}\n${r.out}`);
+    assert.match(r.out, /needs a value, and it was given an empty one/);
+    assertNothingHappened(f, r, JSON.stringify(argv));
+  }
 });
 
 // ── #2544: --dry-run is a real rehearsal ──────────────────────────────────────────────────────────────────────────────
