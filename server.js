@@ -36,6 +36,7 @@ import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';   // #2723 — the fanout watch's plist names its state file
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isOpenDelivery, isInTurnDelivery, classifyDeliveries } from './core/delivery.mjs';   // #1346; classifyDeliveries: #1902's report
@@ -9739,6 +9740,55 @@ const _checkReuse = makeCheckReuse();
 // health served after two checks, not one).
 const _yield = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
 
+/**
+ * #2723 (#1229's second half) — the fanout watch's current state, from the file it writes each tick: whether the floor
+ * alarm is open or closed, since when, how deep, and how many repeats it held back. Read fresh on every /api/checks,
+ * because the file changes with no board write (the checks cache is keyed on board writes).
+ *
+ * Where the file is: SCRUM_FANOUT_STATE when REST has it; otherwise the watch's own launchd plist names it (the same
+ * read cutover-586.sh makes); otherwise the watch script's default. A file that is missing or not JSON is `unknown`,
+ * with why: never `closed`, because a watch that never ran and a quiet room must not look alike.
+ */
+const FANOUT_STATE_DEFAULT = '/tmp/scrum-fanout-watch.state';
+let _fanoutStatePath = null;   // { path, from, at } — the plist read is cached for a minute
+function fanoutStatePath() {
+  if (process.env.SCRUM_FANOUT_STATE) return { path: process.env.SCRUM_FANOUT_STATE, from: 'env' };
+  if (_fanoutStatePath && Date.now() - _fanoutStatePath.at < 60_000) return _fanoutStatePath;
+  let found = null;
+  const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.scrumboard.fanoutwatch.plist');
+  try {
+    if (fs.existsSync(plist)) {
+      const v = execFileSync('plutil', ['-extract', 'EnvironmentVariables.SCRUM_FANOUT_STATE', 'raw', '-o', '-', plist], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).trim();
+      if (v) found = { path: v, from: 'plist' };
+    }
+  } catch { /* no such key, or no plutil: the default */ }
+  _fanoutStatePath = { ...(found || { path: FANOUT_STATE_DEFAULT, from: 'default' }), at: Date.now() };
+  return _fanoutStatePath;
+}
+function fanoutWatchState() {
+  const { path: file, from } = fanoutStatePath();
+  const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+  let raw, mtime;
+  try { raw = fs.readFileSync(file, 'utf8'); mtime = fs.statSync(file).mtimeMs; }
+  catch (e) { return { alarm: 'unknown', why: e.code === 'ENOENT' ? `no state file (the watch has not written one; path from ${from})` : `could not read the state file: ${e.code || e.message}`, stateFrom: from }; }
+  let st;
+  try { st = JSON.parse(raw); } catch { return { alarm: 'unknown', why: 'the state file is not JSON', stateFrom: from, stateWrittenAt: iso(mtime) }; }
+  if (!st || typeof st !== 'object') return { alarm: 'unknown', why: 'the state file is not an object', stateFrom: from, stateWrittenAt: iso(mtime) };
+  const open = st.belowFloor === true;
+  return {
+    alarm: open ? 'open' : 'closed',
+    // open: since it went below; closed: since it last came back (null if this file has never seen it below)
+    since: open ? iso(st.belowFloorSince) : iso(st.floorRecoveredAt),
+    depth: open ? (st.floorDepth ?? null) : null,
+    floor: Number.isFinite(st.floor) ? st.floor : null,
+    announced: open ? st.floorAnnounced !== false : null,
+    heldBackRepeats: open ? (st.floorHeld ?? 0) : 0,
+    maintenanceSuppressed: st.maintenanceSuppressed ? { at: iso(st.maintenanceSuppressed.at), by: st.maintenanceSuppressed.by ?? null } : null,
+    stateWrittenAt: iso(mtime),   // a watch that stopped shows as an old write, not as a quiet room
+    stateFrom: from,
+  };
+}
+
 async function handleChecks(req, res) {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -9760,6 +9810,7 @@ async function handleChecks(req, res) {
     sendJSON(res, 200, {
       ...payload,
       servedFrom,
+      fanoutWatch: fanoutWatchState(),   // #2723 — read fresh, not from the cached pass
       ageMs: Math.max(0, Date.now() - Date.parse(payload.evaluatedAt)),
       cacheMs: CHECKS_CACHE_MS,
     });

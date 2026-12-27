@@ -317,8 +317,10 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
   // Was this band ever announced (entry, deeper, or held-flap post)? A state
   // written before this field existed falls back to the old entry-time rule.
   const bandAnnounced = st.floorAnnounced ?? (st.floorEntryAt != null && st.floorEntryAt >= (st.belowFloorSince ?? 0));
+  st.floor = floor;   // #2723 — the floor this state was judged against, so a reader of the file needs no other source
   if (fl < floor) {
     const floorSig = `floor:${fl}`;
+    let floorPosted = false;   // #2723
     // Depth is tracked in state, not read off the muted signatures: those
     // expire with the cooldown, and a collapse that deepens six hours in must
     // still post (the first cut missed exactly that).
@@ -366,12 +368,17 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
       if (!wasBelow) { st.floorEntryAt = now; st.floorEntryDepth = fl; }
       st.floorDepth = fl;
       st.floorAnnounced = true;
+      floorPosted = true;
     }
     if (!wasBelow) {
       st.belowFloor = true; st.belowFloorSince = now;
       if (st.floorDepth == null || flap) st.floorDepth = fl;
       if (flap || suppressedByMaintenance) st.floorAnnounced = false;
+      st.floorHeld = 0;
     }
+    // #2723 — each tick below the floor that posts nothing is a repeat held back (a maintenance-suppressed entry too):
+    // counted, so /api/checks can say how many, and "quiet" is never read as "nothing to say"
+    if (!floorPosted) st.floorHeld = (st.floorHeld ?? 0) + 1;
     st.warned = true;
   } else if (wasBelow) {
     // Recovery: one post, naming how long it was below — and only if the room
@@ -390,7 +397,7 @@ export function decide({ receivers, sessions, floor, cooldownMs, now, state, sta
         + `(floor: ${floor}); it was below for ${mins} min.${stillCut} (#1229)`;
     }
     st.belowFloor = false; st.belowFloorSince = null; st.floorDepth = null; delete st.maintenanceSuppressed;
-    st.floorRecoveredAt = now; delete st.floorAnnounced;
+    st.floorRecoveredAt = now; delete st.floorAnnounced; delete st.floorHeld;   // #2723
     for (const k of Object.keys(st.sigTimes)) if (k.startsWith('floor:')) delete st.sigTimes[k];
   }
 
