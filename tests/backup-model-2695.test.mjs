@@ -214,3 +214,22 @@ test('K5 THE REAL RUNNER: a used-up plan, and the backup answers the same messag
     assert.ok(!st.failureEpisode?.holdUntil, 'and no hold: the backup answered');
   } finally { await own.stop(); await spare.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('K6 A BACKUP THAT IS GONE (410) is said once and never tried again while the record names it (#838)', async () => {
+  let ep = null; const posts = []; const calls = [];
+  const once = () => guestOnce({
+    agent: AGENT, wake: WAKE, now: () => new Date(NOW).toISOString(),
+    callModel: async (spec) => { calls.push(spec.model); if (spec.model === 'own-model') throw PLAN_GONE(); throw new ModelRefusedError(410, 'gone', '{}', { retire: spec.model }); },
+    post: async (p) => { posts.push(p); return { id: 'x' }; },
+    ledgerSink: async () => ({ id: 'r' }), ledgerFile: path.join(os.tmpdir(), `k6-2695-${process.pid}-${Math.random()}.jsonl`),
+    backupEpisode: ep, onBackupEpisode: async (e) => { ep = e; }, onFailureEpisode: async () => {},
+  });
+  await once();
+  assert.deepEqual(calls, ['own-model', 'spare-model']);
+  assert.equal(posts.filter((p) => /^⛔ pip: my backup model \(spare-m\) is gone/u.test(p.body)).length, 1);
+  assert.deepEqual(ep, { gone: 'spare-model' });
+  calls.length = 0; posts.length = 0;
+  await once();
+  assert.deepEqual(calls, ['own-model'], 'the gone backup is not tried again');
+  assert.equal(posts.filter((p) => /is gone/.test(p.body)).length, 0, 'and not said again');
+});

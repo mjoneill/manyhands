@@ -1504,9 +1504,10 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // #2695 — THE BACKUP MODEL. A failure that is a used-up plan or credit, or a provider that is down (backupDecision), is
   // answered by the backup in the same wake; the refused try of the seat's own model is on the record as its own row.
   // While on the backup, the own model is tried at most once an hour, or once its provider's stated time has passed.
-  const backupSpec = agent.backupModel && !agent.backupModel.gone && agent.backupModel.spec?.model ? agent.backupModel.spec : null;
+  // #838 — a backup its provider has said is gone (410) is not tried again while the record still names that same model
+  const backupSpec = agent.backupModel && !agent.backupModel.gone && agent.backupModel.spec?.model && backupEpisode?.gone !== agent.backupModel.spec.model ? agent.backupModel.spec : null;
   const callNowMs = Date.parse(String(now())) || Date.now();
-  let calledSpec = (backupSpec && backupEpisode && !primaryDue(backupEpisode, callNowMs)) ? backupSpec : agent.model;
+  let calledSpec = (backupSpec && backupEpisode?.since && !primaryDue(backupEpisode, callNowMs)) ? backupSpec : agent.model;
   let switched = null;   // { why, resetAround } when this wake moved to the backup
   let primaryTried = calledSpec === agent.model;
   const useSpec = (spec) => { calledSpec = spec; base.model = spec.model; base.protocol = spec.protocol; base.provider = spec.baseUrl || null; if (spec !== agent.model) base.backupFor = agent.model.model; };
@@ -1555,6 +1556,11 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       ...(Array.isArray(e?.hops) ? { toolHops: e.hops, modelCalls: e.modelCalls ?? null } : {}) };
     await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
     onError(`[#1201] model call failed for ${agent.seatKey}; NO post made: ${row.error}`);
+    // #2695 / #838 — the backup itself is gone for good: said once, and never tried again until the record names another
+    if (backupSpec && calledSpec === backupSpec && e?.retire) {
+      try { await post({ author: agent.seatKey, body: `⛔ ${agent.name || agent.seatKey}: my backup model (${backupSpec.modelKey || backupSpec.model}) is gone: its provider says it no longer exists. I won't use it again; someone can set another backup.` }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the gone-backup line was not posted (${x?.message ?? x})`); }
+      if (onBackupEpisode) { try { await onBackupEpisode({ gone: backupSpec.model }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the gone backup was not recorded (${x?.message ?? x})`); } }
+    }
     // #1420 — the failure is not an answer, but it is SAID. 2026-09-19 15:37Z:
     // a resident woke on a job, the call died `fetch failed` after 7.7 min, the
     // wake was marked answered (rightly — #1254, no retry-forever) and nobody
@@ -1581,12 +1587,12 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   if (backupSpec) {
     const nowIso = new Date(callNowMs).toISOString();
     let ep = backupEpisode;
-    if (switched && !backupEpisode) {
+    if (switched && !backupEpisode?.since) {
       ep = { since: nowIso, why: switched.why, backupModel: backupSpec.modelKey || backupSpec.model, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? null };
       try { await post({ author: agent.seatKey, body: toBackupLine(agent, agent.model, backupSpec, switched.why) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup line was not posted (${x?.message ?? x})`); }
     } else if (switched) {
       ep = { ...backupEpisode, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? backupEpisode.resetAround ?? null };
-    } else if (primaryTried && backupEpisode) {
+    } else if (primaryTried && backupEpisode?.since) {
       ep = null;
       try { await post({ author: agent.seatKey, body: backFromBackupLine(agent, agent.model, backupEpisode, nowIso) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the back-again line was not posted (${x?.message ?? x})`); }
     }
