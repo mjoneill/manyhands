@@ -5726,6 +5726,33 @@ function modelSpecOf(m) {
   if (headers) spec.headers = headers;
   return JSON.parse(JSON.stringify(spec));
 }
+/**
+ * #2722 — the agent's own model as it runs: for an agent that uses a registered model, that model's RECORD, read now,
+ * as its backup already is (#2695). The copy stored on the agent when the model was chosen is used only for the agent's
+ * own sampling settings, which stay its own. Moving a model (PATCH /api/models/:key) used to change the record and not
+ * the copies, so the page named the new model while the agent called the old address.
+ *
+ * A record that is gone, or can't be read, leaves the agent on its copy, and `record` says so and which address that
+ * is, so the row can tell someone instead of the agent quietly calling an old address. An inline agent: { spec: copy }.
+ * Returns { spec, record: null | { key, state: 'follows' | 'gone' | 'unreadable', why? } }.
+ */
+function ownModelOf(data, e) {
+  const copy = e['scrum:modelSpec'] ?? null;
+  const id = e['scrum:usesModel'];
+  if (!id) return { spec: copy, record: null };
+  const stillCalls = copy?.baseUrl ? `, so it still calls ${copy.baseUrl}, the address it was given when the model was chosen` : ', so it still calls the address it was given when the model was chosen';
+  const m = modelsOf(data).find((x) => x && x['@id'] === id);
+  if (!m) return { spec: copy, record: { key: null, state: 'gone', why: `its registered model was taken out of the registry${stillCalls}` } };
+  const key = m['scrum:modelKey'] ?? null;
+  let live;
+  try { live = modelSpecOf(m); } catch { return { spec: copy, record: { key, state: 'unreadable', why: `its registered model ${key} can't be read (its stored settings are not valid)${stillCalls}` } }; }
+  // the sampling block is wholly the agent's (#1258: a write replaces it, {} clears it), so it is taken as stored, never
+  // merged with the record's: the ceiling copied at bind time is part of it, and a seat that removed it keeps it removed
+  const { sampling: _recordSampling, ...rest } = live;
+  const own = copy && typeof copy === 'object' && copy.sampling && typeof copy.sampling === 'object' ? copy.sampling : null;
+  const spec = own ? { ...rest, sampling: { ...own } } : rest;
+  return { spec, record: { key, state: 'follows' } };
+}
 /** #2716 — the backup a write would leave the agent with, checked against its own model: { id } or { error }. */
 function resolveBackupFor(data, ownSpec, ownId, backupKey) {
   const key = typeof backupKey === 'string' ? backupKey.trim().toLowerCase() : '';
@@ -5748,7 +5775,7 @@ function backupModelWire(data, e) {
   // #2716 review — the place rule, read where the backup is READ: a registered model's address can be moved after it was
   // chosen (PATCH /api/models/:key), so the wire answers for the pair as it stands now. A refused pair has no spec, so the
   // runner cannot call it, and the settings page shows the reason; the two read the same answer.
-  const refused = backupPlaceError(e['scrum:modelSpec'] ?? null, spec, m['scrum:modelKey']);
+  const refused = backupPlaceError(ownModelOf(data, e).spec, spec, m['scrum:modelKey']);   // #2722 — against the own model as it runs
   if (refused) return { key: m['scrum:modelKey'], refused };
   return { key: m['scrum:modelKey'], spec };
 }
@@ -5974,8 +6001,9 @@ function agentToWire(data, e) {
   // without taking down the listing: invalid headers are omitted from the
   // returned spec and the record carries its own headersError (guest-once
   // refuses to wake a seat whose wire record says this, so the call still fails).
-  const rawModelSpec = e['scrum:modelSpec'] ?? null;
-  let model = rawModelSpec;
+  const own = ownModelOf(data, e);   // #2722 — a registered model is read from its record; its headers are already checked
+  const rawModelSpec = own.record?.state === 'follows' ? null : (e['scrum:modelSpec'] ?? null);
+  let model = own.record?.state === 'follows' ? own.spec : rawModelSpec;
   let headersError = null;
   if (rawModelSpec && typeof rawModelSpec === 'object' && rawModelSpec.headers !== undefined) {
     const parsed = parseModelHeaders(rawModelSpec.headers);
@@ -5992,7 +6020,8 @@ function agentToWire(data, e) {
   }
   return {
     id: e['@id'], seatKey: e['scrum:seatKey'], name: e.name ?? e['scrum:seatKey'], emoji: e['scrum:emoji'] ?? null,
-    model, modelId: e['scrum:model'] ?? null, usesModel: e['scrum:usesModel'] ?? null,
+    model, modelId: (own.record?.state === 'follows' ? own.spec?.model : null) ?? e['scrum:model'] ?? null, usesModel: e['scrum:usesModel'] ?? null,
+    modelRecord: own.record,   // #2722 — whether the agent follows its registered model, and if not, why and what it calls
     ...(headersError ? { headersError } : {}),
     contextPolicy: e['scrum:contextPolicy'] ?? 'thread', toolGrants: e['scrum:toolGrant'] ?? [],
     budgetPerDay: e['scrum:budgetPerDay'] ?? null, residency: e['scrum:residency'] ?? 'guest', state: e['scrum:state'] ?? 'invited',
@@ -6240,7 +6269,8 @@ async function handleAgentConstraints(req, res, seat) {
     const r = await roleSectionForSeat(seat);
     role = r.role ? { value: { key: r.role.key, name: r.role.name, definedBy: r.role.definedBy ?? null, version: r.role.version ?? 1 }, source: 'board', section: r.section } : { value: null, source: 'board', section: '' };
   } catch (e) { role = { value: null, source: 'unset', section: '', unreadable: String(e?.message ?? e) }; }
-  const out = agentConstraints(node, { model, promptVersions, modelCallsToday, claims, since: sinceIso });
+  // #2722 — "what governs it now" reads the model as it runs, not the copy made when it was chosen
+  const out = agentConstraints({ ...node, 'scrum:modelSpec': ownModelOf(data, node).spec }, { model, promptVersions, modelCallsToday, claims, since: sinceIso });
   out.constraints.role = role;
   sendJSON(res, 200, out);
 }
@@ -6375,7 +6405,7 @@ async function handlePatchAgent(req, res, seat) {
         if (body.backupModelKey === null) updated['scrum:backupModel'] = null;
         else {
           // after modelKey above, so a change of both in one write is judged as written
-          const b = resolveBackupFor(data, updated['scrum:modelSpec'] ?? null, updated['scrum:usesModel'] ?? null, body.backupModelKey);
+          const b = resolveBackupFor(data, ownModelOf(data, updated).spec, updated['scrum:usesModel'] ?? null, body.backupModelKey);   // #2722
           if (b.error) return { status: 400, wire: { error: b.error } };
           updated['scrum:backupModel'] = b.id;
         }
@@ -6383,7 +6413,7 @@ async function handlePatchAgent(req, res, seat) {
         // #2716 — the other door: the agent's own model moves to this machine while a backup elsewhere is still set
         const bm = modelsOf(data).find((x) => x && x['@id'] === updated['scrum:backupModel']);
         let bspec = null; try { bspec = bm ? modelSpecOf(bm) : null; } catch { bspec = null; }
-        const place = backupPlaceError(updated['scrum:modelSpec'] ?? null, bspec, bm ? bm['scrum:modelKey'] : null);
+        const place = backupPlaceError(ownModelOf(data, updated).spec, bspec, bm ? bm['scrum:modelKey'] : null);   // #2722
         if (place) return { status: 400, wire: { error: `${place} (Or set backupModelKey to null in the same change.)` } };
       }
       // #2660 — the chat box: true or false. Off (the default) refuses a new line to the seat; it never hides what was written.

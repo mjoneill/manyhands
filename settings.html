@@ -1199,6 +1199,13 @@ async function showAnswering(row, a) {
     el.hidden = false;
   } catch { /* a read that fails shows nothing, never a guess */ }
 }
+// #2722 — an agent follows its registered model's record. When that record is gone or can't be read, the agent is still
+// calling the address it was given when the model was chosen: the row says so, instead of naming a model it isn't using.
+function modelRecordLine(a) {
+  const r = a.modelRecord;
+  const show = r && r.state !== 'follows';
+  return `<p class="msg err" data-agent-model-record${show ? '' : ' hidden'}>${show ? `⚠ Its model: ${esc(r.why || 'its registered model is not usable')}.` : ''}</p>`;
+}
 function agentRow(a) {
   const row = document.createElement('div'); row.className = 'agent-row'; row.setAttribute('data-agent-seat', a.seatKey); row.id = 'agent-' + a.seatKey;
   const grants = new Set(a.toolGrants || []);
@@ -1207,6 +1214,7 @@ function agentRow(a) {
   const sampling = (a.model && a.model.sampling && typeof a.model.sampling === 'object') ? a.model.sampling : {};
   const modelLabel = registeredKey ? `${esc(registeredKey)} (registered)` : `${esc(a.modelId || '?')} (inline)`;
   row.innerHTML = `<div class="agent-head"><strong>${a.emoji ? esc(a.emoji) + ' ' : ''}${esc(a.name)}</strong> <code>${esc(a.seatKey)}</code> <span class="badge state-${esc(a.state)}">${esc(a.state)}</span>${a.conflict ? ` <span class="badge state-retired" title="${esc(a.conflict.reason)}: &quot;${esc(a.conflict.phrase)}&quot; since ${esc(when(a.conflict.since))}" data-agent-conflict>⚠ prompt cancels grants</span>` : ''} <span class="meta">${modelLabel} · ${esc(a.residency)} · ${esc(a.contextPolicy)} · prompt v${a.prompt ? a.prompt.version : '?'} (${a.promptVersions} version${a.promptVersions === 1 ? '' : 's'}) · grants ${grants.size} · <a href="/seat-chat.html?seat=${encodeURIComponent(a.seatKey)}" data-agent-chat>chat →</a>${a.maxHops != null ? ` · hops ≤ ${a.maxHops}` : ''}${a.thinking != null ? ` · thinking ${a.thinking ? 'on' : 'off'}` : ''}${a.participationClause ? ' · told when to speak' : ''}${a.budgetPerDay != null ? ` · budget ${a.budgetPerDay}/day` : ''}</span></div>
+    ${modelRecordLine(a)}
     <p class="prompt-peek" data-agent-prompt-peek title="the first line of the prompt; open the editor below to read or change all of it"><span class="lbl">prompt v${a.prompt ? a.prompt.version : '?'}</span>${a.prompt && a.prompt.body ? esc(peek(a.prompt.body)) : '<em>no prompt yet</em>'}</p>
     <details data-agent-constraints><summary>🔍 What governs it now — every value in effect, and which layer set it</summary><div data-agent-constraints-body class="hint">open to read</div></details>
     <details data-agent-editor><summary>✏️ Edit prompt, grants &amp; settings</summary>

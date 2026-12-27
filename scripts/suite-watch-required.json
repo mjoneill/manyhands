@@ -336,5 +336,6 @@
   "tests/guest-counts-graph-2729.test.mjs",
   "tests/extract-backup-extractor-2713.test.mjs",
   "tests/delivery-outcome-kept-2475.test.mjs",
-  "tests/credit-hold-2744.test.mjs"
+  "tests/credit-hold-2744.test.mjs",
+  "tests/model-follows-record-2722.test.mjs"
 ]
