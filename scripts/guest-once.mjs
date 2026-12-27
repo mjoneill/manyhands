@@ -27,6 +27,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { callModel } from '../core/model-adapter.mjs';
 import { deliveryStaleMs, isStaleDelivery } from '../core/delivery.mjs';   // #1346
+import { keepOutcomes, afterWrite, keptIds, markInFlight, recoverInFlight, notRecoveredLine, ENDED_REASON, NOT_RECOVERED_REASON } from '../core/delivery-outcome-keep.mjs';   // #2475
 import { rowToBoard, refusalsSince } from '../core/model-call-row.mjs';
 import { handBackFromState, defaultWithheldStatePath } from '../core/withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { defaultWithheldLogPath } from '../core/withheld-log.mjs';   // #1952 — bounded local record of every withheld reply
@@ -543,6 +544,21 @@ const channelMode = agent.deliveryMode === 'channel' && !opt('--once-id');
 let claimed = [];
 let settledIds = new Set(); let summarized = null; const prefetched = new Map();   // #2688
 let waitingDeliveries = [];   // #2676 — asks #2688 left open: one the page lists is settled `listed` after a finished turn
+// #2475 — FIRST, any outcome a previous wake could not record: the seat answered, the board did not take the write. It is
+// written now, with its own requestId, so the seat is never woken again for a post it has answered.
+async function writeKept(label) {
+  const k = state.keptOutcomes ?? [];
+  if (dry || !k.length) return;
+  const results = await deliverySteps(k.map((x) => x.entry));
+  const w = afterWrite(state, results);
+  state = w.state;
+  try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2475] ${agent.seatKey}: could not save the kept outcomes: ${e.message}`); }
+  for (const x of w.written) console.log(`[#2475] ${agent.seatKey}: delivery ${x.id}: the outcome ${label} is recorded now (${x.status})`);
+  for (const x of w.refused) console.error(`[#2475] ${agent.seatKey}: delivery ${x.id}: the board refused the kept outcome (${x.status}); not sent again`);
+  for (const x of w.expired) console.error(`[#2475] ${agent.seatKey}: delivery ${x.id}: kept outcome older than a day, dropped (${x.status ?? 'not sent'})`);
+  for (const x of w.kept) console.error(`[#2475] ${agent.seatKey}: delivery ${x.entry.id}: outcome ${x.entry.state} still NOT recorded (${results.find((r) => r.id === x.entry.id)?.status ?? '?'}); kept for the next wake`);
+}
+await writeKept('a previous wake kept');
 if (channelMode && !wakes.length) {
   let openList = [];
   try {
@@ -564,12 +580,33 @@ if (channelMode && !wakes.length) {
     // The sweep has its OWN try: a refused sweep read must not cost the open drain below (it did, before #2380). The attempt
     // is recorded whether or not the read worked, so a seat whose list keeps failing pays for it once per interval, not
     // once per tick; a stuck delivery cannot be swept while the read fails anyway.
+    // #2475 — the previous wake left an in-flight mark, so it ended without an outcome for what it claimed. Each one still
+    // in a turn is handed out again now (first time) or given up with one line in the room (second time), on THIS wake,
+    // not after the stale window. A list that cannot be read keeps the mark for the next wake; the sweep stays the backstop.
+    if (!dry && state.inFlight?.ids?.length) {
+      try {
+        const inTurn = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}&inTurn=1`)).deliveries ?? [];
+        const { again, giveUp } = recoverInFlight(state, inTurn);
+        const steps = [...again.map((d) => ({ id: d.id, state: 'failed', reason: ENDED_REASON, note: 'the wake that held it ended without an outcome; handed out again' })),
+          ...giveUp.map((d) => ({ id: d.id, state: 'failed', reason: NOT_RECOVERED_REASON, note: 'the wake that held it ended without an outcome, twice' }))];
+        const res = await deliverySteps(steps);
+        for (const [i, d] of [...again, ...giveUp].entries()) console.log(`[#2475] ${agent.seatKey}: delivery ${d.id} was left in a turn by a wake that ended without an outcome — ${i < again.length ? 'handed out again' : 'given up'} (${res[i]?.status})`);
+        for (const [i, d] of giveUp.entries()) {
+          if (!(res[again.length + i]?.status >= 200 && res[again.length + i]?.status < 300)) continue;
+          try { await post({ author: agent.seatKey, body: notRecoveredLine(agent.name || agent.seatKey, d.conversation) }); }
+          catch (e) { console.error(`[#2475] ${agent.seatKey}: the line about post ${d.conversation} was not posted: ${e.message}`); }
+        }
+        const { inFlight: _gone, ...rest } = state; state = rest;
+        writeStateAtomic(stateFile, state);
+      } catch (e) { console.error(`[#2475] ${agent.seatKey}: the in-turn list could not be read (${e.message}); the previous wake's deliveries are looked at next wake`); }
+    }
     const sweepMs = Number(process.env.SCRUM_DELIVERY_SWEEP_MS) > 0 ? Number(process.env.SCRUM_DELIVERY_SWEEP_MS) : staleMs;
     const lastSweep = Date.parse(state.staleSweepAt ?? '') || 0;
     if (Date.now() - lastSweep >= sweepMs) {
       try {
         const mine = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}&inTurn=1`)).deliveries ?? [];
-        const stale = mine.filter((x) => isStaleDelivery(x, { staleMs }));
+        const answered = keptIds(state);   // #2475 — answered, its outcome not yet recorded: never handed out again
+        const stale = mine.filter((x) => isStaleDelivery(x, { staleMs }) && !answered.has(x.id));
         const staleResults = await deliverySteps(stale.map((d) => ({ id: d.id, state: 'failed', reason: 'stale', note: `no outcome ${Math.round(staleMs / 1000)}s after ${d.state}` })));
         for (const [i, d] of stale.entries()) console.log(`[#1346] ${agent.seatKey}: delivery ${d.id} was ${d.state} past the stale window — marked failed (${staleResults[i]?.status}); reclaimable`);
       } catch (e) { console.error(`[#2380] ${agent.seatKey}: the stale sweep could not read the delivery list (${e.message}); next sweep in ${Math.round(sweepMs / 1000)}s, the open drain goes ahead`); }
@@ -658,6 +695,9 @@ if (channelMode && !wakes.length) {
       const conversation = talks.size === 1 ? [...talks][0] : null;
       wakes = [{ kind: 'channel', id: `channel:${newest?.id ?? new Date().toISOString()}`, createdAt: newest?.createdAt ?? new Date().toISOString(), author: null, body: '', posts, messageIds: posts.map((m) => m.id), deliveries: claimed.filter((d) => !settledIds.has(d.id)).map((d) => d.id), settledDeliveries: claimed.filter((d) => settledIds.has(d.id)).map((d) => d.id), ...(summarized ? { summarized } : {}), attachedTo, conversation }];
       await deliverySteps(claimed.map((d) => ({ id: d.id, state: 'turn-started' })));
+      // #2475 — what this wake holds, until its outcome is saved: a wake that ends first leaves this for the next one
+      state = markInFlight(state, claimed.map((d) => d.id));
+      try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2475] ${agent.seatKey}: could not mark the wake in flight: ${e.message}`); }
     }
   }
 }
@@ -934,10 +974,18 @@ const r = await guestOnce({
 if (wake.kind === 'channel' && !dry) {
   const outcome = deliveryOutcome(r, wake.deliveries);   // #1372 — batch-ambiguous + modelCall
   const settled = settledOutcome(outcome);   // #2688 — the posts counted, not shown
-  const recorded = await deliverySteps([...wake.deliveries.map((id) => ({ id, ...outcome })), ...(wake.settledDeliveries ?? []).map((id) => ({ id, ...settled }))]);
+  // #2475 — saved BEFORE the write, so an outcome the board does not take is written by the next wake, never lost
+  const kept = keepOutcomes(state, [...wake.deliveries.map((id) => ({ id, ...outcome })), ...(wake.settledDeliveries ?? []).map((id) => ({ id, ...settled }))]);
+  state = kept.state;
+  try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2475] ${agent.seatKey}: could not save the outcome before writing it: ${e.message}`); }
+  const recorded = await deliverySteps(kept.entries);
   for (const x of recorded) {
     if (!(x.status >= 200 && x.status < 300)) console.error(`[#1346] ${agent.seatKey}: delivery ${x.id} outcome ${outcome.state} NOT recorded → ${x.status}${x.body?.error ? ` (${x.body.error})` : ''}`);
   }
+  const w = afterWrite(state, recorded);
+  state = w.state;
+  try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2475] ${agent.seatKey}: could not update the kept outcomes: ${e.message}`); }
+  if (w.kept.length) console.error(`[#2475] ${agent.seatKey}: ${w.kept.length} outcome(s) kept for the next wake`);
 }
 // #2676 — AN ASK THAT GOT ITS LINE IS DONE. A guest that reads the whole room has the asks #2688 left open as open
 // deliveries; one this page listed is settled `listed` once the turn has finished (its record says ok), so a later batch
