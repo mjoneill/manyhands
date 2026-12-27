@@ -272,6 +272,7 @@ const JobState = Annotation.Root({
   runId: Annotation(), performedUsing: Annotation(),
   proposals: Annotation(), items: Annotation(), rejected: Annotation(), counters: Annotation(), repairs: Annotation(), outcome: Annotation(),
   title: Annotation(), synopsis: Annotation(), stopReason: Annotation(), finished: Annotation(), windows: Annotation(), gaps: Annotation(), calls: Annotation(),
+  readers: Annotation(),   // #2742: the model keys that answered this run's calls, when a backup-aware client says so
   result: Annotation(),
 });
 
@@ -300,8 +301,9 @@ export const systemPrompt = (prompt, registry) => SYSTEM_PROMPT(prompt, registry
 
 export function createExtractor({ graphClient, runs, model, registry, actor = 'extractor', chain = 'kx-slice1', now = () => new Date().toISOString(), windowChars = WINDOW_CHARS, maxCalls = MAX_CALLS,
   windowConcurrency = 1, backoffMs = RATE_LIMIT_BACKOFF_MS, reasoning = null, gapMaxCalls = GAP_MAX_CALLS, gapMinChars = GAP_MIN_CHARS,
-  partMaxAssertions = PART_MAX_ASSERTIONS, partBudgetBytes = null } = {}) {
+  partMaxAssertions = PART_MAX_ASSERTIONS, partBudgetBytes = null, modelIri = () => null, log = (line) => console.error(line) } = {}) {
   for (const [k, v] of Object.entries({ graphClient, runs, model, registry })) if (!v) throw new Error(`createExtractor needs ${k}`);
+  if (typeof modelIri !== 'function') throw new Error('createExtractor: modelIri must be a function from a model key to its registry node (or null)');
   if (!Number.isInteger(windowChars) || windowChars < 1) throw new Error(`createExtractor: windowChars must be a positive integer, got ${JSON.stringify(windowChars)}`);
   if (!Number.isInteger(windowConcurrency) || windowConcurrency < 1) throw new Error(`createExtractor: windowConcurrency must be a positive integer, got ${JSON.stringify(windowConcurrency)}`);
   if (!Number.isInteger(backoffMs) || backoffMs < 0) throw new Error(`createExtractor: backoffMs must be a whole number of milliseconds, got ${JSON.stringify(backoffMs)}`);
@@ -348,7 +350,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       kind: 'extraction.publish', opId: id, actor: actorIri,
       run, source: { ...sourceRecord, ...described }, assertions, rejected: rej,
       report: { iri: `${run}/extraction`, outcome: report.outcome, proposals: report.proposals ?? 0, spanInventions: report.spanInventions,
-        providerFailures: report.providerFailures, published: assertions.length, at: report.at ?? now() },
+        providerFailures: report.providerFailures, published: assertions.length, at: report.at ?? now(),
+        ...(Array.isArray(report.models) && report.models.length ? { models: report.models } : {}) },
     };
   }
 
@@ -401,6 +404,9 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
 
   async function extract(st) {
     const { source, modelKey, prompt } = st;
+    // #2742: a backup-aware client logs each call (#2713). Read from THIS node's calls, so the answer is checkpointed with the
+    // claims it produced: a resumed publish in another process (whose log is empty) still knows who read them
+    const callMark = Array.isArray(model?.calls) ? model.calls.length : null;
     const counters = { spanInventions: 0, providerFailures: 0 };
     // #1862: model calls spent re-asking for a verbatim span (kept OUT of the R6 counters: a cost, not a score). #2297: counted as
     // asked (calls made), fixed (the repaired span then validated) and notAsked (a mismatch the limit left no call for)
@@ -548,7 +554,8 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     const verdict = verdicts.find((v) => v.finished === false) ?? verdicts[0] ?? {};
     return { proposals: proposed.length, items, rejected, counters, repairs, outcome, title, synopsis, stopReason: verdict.stopReason ?? null,
       finished: typeof verdict.finished === 'boolean' ? verdict.finished : null, windows: { total: windows.length, failed: failedWindows, retried: retriedWindows, synopsis: synopsisFrom }, gaps,
-      calls: { made, limit: maxCalls, unreadWindows, stopped: stopped ? `stopped at the call limit (${maxCalls})` : null } };
+      calls: { made, limit: maxCalls, unreadWindows, stopped: stopped ? `stopped at the call limit (${maxCalls})` : null },
+      readers: callMark === null ? null : modelsOfCalls(model.calls.slice(callMark)).answered };
   }
 
   /**
@@ -658,6 +665,23 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
       + `nodes to be exactly its ${whole.assertions.length} assertions and ${whole.rejected.length} rejections (pending: the next tick resumes it)`);
   }
 
+  /**
+   * #2742 — the registered model nodes the run's report links to (scrum:usesModel): only when some other model than the
+   * configured one answered (the backup read all or part of it). A run its configured model read alone is recorded as
+   * before, its procedure version naming it. A reader with no registry node is left out and said so: a missing name is
+   * better than a wrong one.
+   */
+  const readBy = (st) => {
+    if (!Array.isArray(st.readers) || !st.readers.some((k) => k !== st.modelKey)) return {};
+    const iris = [];
+    for (const k of st.readers) {
+      const iri = modelIri(k);
+      if (typeof iri === 'string' && iri) iris.push(iri);
+      else log(`#2742: run ${st.runId} was read by ${k}, which has no registry node to link to; the report leaves it out`);
+    }
+    return iris.length ? { models: [...new Set(iris)] } : {};
+  };
+
   async function publish(st) {
     // 51171 finding 1: a death AFTER the write (the run record blipped) must not re-publish — the fresh report
     // precondition would refuse it forever. If the graph already holds this run's report, finish the record instead.
@@ -670,7 +694,7 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     if (prior) return finishRecord(prior);
     const intention = await intentionFor({
       source: st.source, run: st.runId, items: st.items, rejected: st.rejected, title: st.title ?? null, synopsis: st.synopsis ?? null,
-      report: { outcome: st.outcome, proposals: st.proposals, ...st.counters, at: now() },
+      report: { outcome: st.outcome, proposals: st.proposals, ...st.counters, at: now(), ...readBy(st) },
     });
     // #2396: a run that fits one update is written exactly as before; a larger one in parts, its report last
     const budget = await budgetBytes();

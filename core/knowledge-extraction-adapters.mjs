@@ -124,6 +124,16 @@ export function extractApiKeyEnv(env = process.env) {
 }
 
 /**
+ * #2742 — key → registered model node, from the records this run uses (the /api/models entries, each with its `id`).
+ * A key with no record, or a record with no `id`, answers null: the report then leaves that reader out rather than guess.
+ */
+export function modelIriFor(records) {
+  const byKey = new Map();
+  for (const m of records ?? []) if (m && typeof m.key === 'string' && typeof m.id === 'string' && /^https?:\/\//.test(m.id)) byKey.set(m.key, m.id);
+  return (key) => byKey.get(key) ?? null;
+}
+
+/**
  * #2713 — the BACKUP model, read from the environment by NAME only: `SCRUM_EXTRACT_BACKUP_MODEL_KEY` (a registry key; unset
  * = no backup, as before) and `SCRUM_EXTRACT_BACKUP_API_KEY_ENV` (the variable that holds ITS key; default
  * OPENROUTER_API_KEY). `null` when no backup is set. A backup equal to the first choice is refused: it could never help.

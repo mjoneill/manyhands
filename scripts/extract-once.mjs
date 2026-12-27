@@ -70,7 +70,7 @@ import '../core/private-umask.mjs';   // #2531 slice C — first, so files this 
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor, extractorRegistry, DEFAULT_PROMPT } from '../core/knowledge-extraction.mjs';
-import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord, extractBackupConfig } from '../core/knowledge-extraction-adapters.mjs';
+import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord, extractBackupConfig, modelIriFor } from '../core/knowledge-extraction-adapters.mjs';
 import { createBackupModel, fileEpisodes } from '../core/extract-backup-model.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
 import { DEFAULT_TEACHING_AUDIENCE, teachingAudienceText } from '../core/extract-command.mjs';
@@ -151,7 +151,9 @@ async function main() {
     episodes: fileEpisodes(fs, `${STATE_FILE}.backup-episode.json`),
     log: (line) => console.error(line),
   }) : first;
-  const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR, windowConcurrency: extractWindowConcurrency(), reasoning: extractReasoning() });   // #2273, #2276
+  // #2742: a run the backup read links its report to the registered model node that answered (the record's `id`)
+  const modelIri = modelIriFor([entry, backupEntry]);
+  const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR, windowConcurrency: extractWindowConcurrency(), modelIri, reasoning: extractReasoning() });   // #2273, #2276
   // #2256: every kind of link is read through ONE chain, built in core/knowledge-extraction-sources.mjs, the one place the
   // bench (scripts/extract-bench.mjs) builds it too, so the bench measures what the service reads.
   const fetchSource = createSourceFetcher({ allowHttp: ALLOW_HTTP, allowPrivate: ALLOW_PRIVATE, ytdlp: process.env.SCRUM_EXTRACT_YTDLP || 'yt-dlp' });

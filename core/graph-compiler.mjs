@@ -573,7 +573,7 @@ export const LOGBORN_TERMS = Object.freeze({
   openFor: `${RS}openFor`,   // #2380 — on a delivery node exactly while the drain would take it (isOpenDelivery); value = its seat
   inTurnFor: `${RS}inTurnFor`,   // #1776 — on a delivery node exactly while its latest step is in a turn (IN_TURN_STATES); value = its seat
   at: `${RS}at`, attempt: `${RS}attempt`, reason: `${RS}reason`, traceId: `${RS}traceId`, ofModelCall: `${RS}ofModelCall`, creator: `${RS}creator`,
-  ModelCall: `${RS}ModelCall`, agent: `${RS}agent`, model: `${RS}model`, calledAt: `${RS}calledAt`, cost: `${RS}cost`,
+  ModelCall: `${RS}ModelCall`, agent: `${RS}agent`, model: `${RS}model`, usesModel: `${RS}usesModel`, calledAt: `${RS}calledAt`, cost: `${RS}cost`,
   producedPost: `${RS}producedPost`, postedText: `${RS}postedText`, requestId: `${RS}requestId`, entityJson: `${RS}entityJson`,
   // #2729 slice 2 — the numbers a model-call row carries: notes the wake could not keep, lookups that failed, and
   // whether the wake failed (0/1). Counted at save time; these names are the graph's, declared with the other ModelCall terms.
@@ -731,6 +731,14 @@ export function recLit(s) {
   return `"${out}"`;
 }
 
+/** #2742 — the registered model nodes that read a run (optional): a short list of distinct IRIs. */
+const reportModels = (m) => {
+  if (m === undefined) return [];
+  if (!Array.isArray(m) || m.length === 0 || m.length > 8) fail('report.models must be a list of 1 to 8 model nodes');
+  const iris = m.map((k, i) => checkIri(k, `report.models[${i}]`));
+  if (new Set(iris).size !== iris.length) fail('report.models lists a model twice');
+  return iris;
+};
 const obj = (o, allowed, what) => {
   if (!o || typeof o !== 'object' || Array.isArray(o)) fail(`${what} must be an object`);
   for (const k of Object.keys(o)) if (!allowed.includes(k)) fail(`unknown field ${what}.${k}`);
@@ -993,10 +1001,10 @@ function canonicalizeRecord(i) {
       if (source.name != null || source.abstract != null) fail('an extraction.part never names the source: only the run\'s finalising extraction.publish may (R10b)');
       record = { run, source, assertions, rejected, part: String(part), parts: String(parts), at: rStr(i.at, 'at') };
     } else {
-      const rp = obj(i.report, ['iri', 'outcome', 'proposals', 'spanInventions', 'providerFailures', 'published', 'at'], 'report');
+      const rp = obj(i.report, ['iri', 'outcome', 'proposals', 'spanInventions', 'providerFailures', 'published', 'at', 'models'], 'report');
       const report = { iri: checkIri(rp.iri, 'report.iri'), outcome: rStr(rp.outcome, 'report.outcome'), proposals: num(rp.proposals, 'report.proposals'),
         spanInventions: num(rp.spanInventions, 'report.spanInventions'), providerFailures: num(rp.providerFailures, 'report.providerFailures'),
-        published: num(rp.published, 'report.published'), at: rStr(rp.at, 'report.at') };
+        published: num(rp.published, 'report.published'), at: rStr(rp.at, 'report.at'), models: reportModels(rp.models) };
       if (!['complete', 'partial', 'failed'].includes(report.outcome)) fail('report.outcome must be complete, partial or failed');
       if (report.outcome === 'complete' && report.published === '0') fail('a run that published nothing is never complete');
       if (i.promote == null) {
@@ -1598,6 +1606,7 @@ function planRecord(c) {
       add(P.iri, TM.type, I(TM.ExtractionReport)); add(P.iri, TM.ofRun, I(X.run)); add(P.iri, TM.outcome, L(P.outcome));
       add(P.iri, TM.proposals, L(P.proposals)); add(P.iri, TM.spanInventions, L(P.spanInventions)); add(P.iri, TM.providerFailures, L(P.providerFailures));
       add(P.iri, TM.publishedCount, L(P.published)); add(P.iri, TM.at, L(P.at)); add(P.iri, TM.recordedBy, ref(c.opId));
+      for (const m of P.models ?? []) add(P.iri, TM.usesModel, I(m));   // #2742: the registered model that read it, when the backup did
     }
   } else if (c.kind === 'consolidation.publish') {
     // #2278 — every assertion and the report are fresh; the quoted triple rides rdf:reifies exactly as extraction's does
