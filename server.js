@@ -9746,9 +9746,15 @@ const _yield = async () => { await new Promise((r) => setImmediate(r)); await ne
  * because the file changes with no board write (the checks cache is keyed on board writes).
  *
  * Where the file is: SCRUM_FANOUT_STATE when REST has it; otherwise the watch's own launchd plist names it (the same
- * read cutover-586.sh makes); otherwise the watch script's default. A file that is missing or not JSON is `unknown`,
- * with why: never `closed`, because a watch that never ran and a quiet room must not look alike.
+ * read cutover-586.sh makes); otherwise the watch script's default. A file that is missing, not JSON, or holds no
+ * reading is `unknown`, with why: never `closed`, because a watch that never ran and a quiet room must not look alike.
+ *
+ * Review of 4f2d1c1c: the watch exits WITHOUT writing when MCP's status can't be read, so with MCP down (when nobody
+ * can hear) its last good reading stays, and a watch that stopped altogether looks the same. A reading older than three
+ * ticks (15 min; SCRUM_FANOUT_STALE_MS) is therefore `unknown`, saying when it was written and why that can be, with
+ * the old reading beside it as `lastKnown`.
  */
+const FANOUT_STALE_MS = () => Number(process.env.SCRUM_FANOUT_STALE_MS) || 15 * 60_000;
 const FANOUT_STATE_DEFAULT = '/tmp/scrum-fanout-watch.state';
 let _fanoutStatePath = null;   // { path, from, at } — the plist read is cached for a minute
 function fanoutStatePath() {
@@ -9773,20 +9779,29 @@ function fanoutWatchState() {
   catch (e) { return { alarm: 'unknown', why: e.code === 'ENOENT' ? `no state file (the watch has not written one; path from ${from})` : `could not read the state file: ${e.code || e.message}`, stateFrom: from }; }
   let st;
   try { st = JSON.parse(raw); } catch { return { alarm: 'unknown', why: 'the state file is not JSON', stateFrom: from, stateWrittenAt: iso(mtime) }; }
-  if (!st || typeof st !== 'object') return { alarm: 'unknown', why: 'the state file is not an object', stateFrom: from, stateWrittenAt: iso(mtime) };
+  // the watch writes its reading (`r`, the stream count) every tick it writes at all: without one there is no reading
+  if (!st || typeof st !== 'object' || !Number.isFinite(st.r)) return { alarm: 'unknown', why: 'the state file holds no reading', stateFrom: from, stateWrittenAt: iso(mtime) };
   const open = st.belowFloor === true;
-  return {
+  const reading = {
     alarm: open ? 'open' : 'closed',
     // open: since it went below; closed: since it last came back (null if this file has never seen it below)
     since: open ? iso(st.belowFloorSince) : iso(st.floorRecoveredAt),
-    depth: open ? (st.floorDepth ?? null) : null,
+    seatsListening: open ? (st.floorDepth ?? null) : null,   // the lowest count seen in this band (review: was `depth`)
     floor: Number.isFinite(st.floor) ? st.floor : null,
     announced: open ? st.floorAnnounced !== false : null,
-    heldBackRepeats: open ? (st.floorHeld ?? 0) : 0,
+    // null when the file is from before the count (one tick after the deploy): unknown, not zero
+    heldBackRepeats: open ? (Number.isFinite(st.floorHeld) ? st.floorHeld : null) : 0,
     maintenanceSuppressed: st.maintenanceSuppressed ? { at: iso(st.maintenanceSuppressed.at), by: st.maintenanceSuppressed.by ?? null } : null,
-    stateWrittenAt: iso(mtime),   // a watch that stopped shows as an old write, not as a quiet room
-    stateFrom: from,
   };
+  if (Date.now() - mtime > FANOUT_STALE_MS()) {
+    return {
+      alarm: 'unknown',
+      why: `the watch last wrote at ${iso(mtime)}, more than ${Math.round(FANOUT_STALE_MS() / 60_000)} min ago: it is not running, or it can't reach MCP's status (it writes nothing then)`,
+      lastKnown: { alarm: reading.alarm, since: reading.since },
+      stateWrittenAt: iso(mtime), stateFrom: from,
+    };
+  }
+  return { ...reading, stateWrittenAt: iso(mtime), stateFrom: from };
 }
 
 async function handleChecks(req, res) {

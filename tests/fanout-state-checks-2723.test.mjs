@@ -10,7 +10,11 @@
  *   W2  SEAM — the real fanout-watch.mjs ticks into a state file, and one read of /api/checks gives the state: open,
  *       since when, how deep, how many repeats were held back; after recovery, closed and since when. The test flips
  *       the state and reads it back.
- *   W3  a state file that is missing or not JSON reads as unknown, with why: never as closed
+ *   W3  a state file that is missing, not JSON, or holds no reading ({}) reads as unknown, with why: never as closed
+ *   W4  (review of 4f2d1c1c) SEAM — MCP down: the real watch, a dead status port, writes nothing, so its last reading
+ *       is old. Older than three ticks (15 min) is unknown, saying when it last wrote and why that can be, with the old
+ *       reading beside it as lastKnown. Control: a file one tick old still reads closed.
+ *   W5  (review) a file written by the watch before this change, while below the floor, has no count: null, not 0
  */
 import './helpers/isolate-maintenance.mjs';   // #2176 — never the live maintenance declaration
 import { test } from 'node:test';
@@ -79,7 +83,7 @@ test('#2723 W2 SEAM — one read of /api/checks gives the watch\'s state: open, 
     const open = await watchOf(srv);
     assert.equal(open.alarm, 'open');
     assert.ok(Date.parse(open.since) >= t0 - 1000 && Date.parse(open.since) <= Date.now(), `since when: ${open.since}`);
-    assert.equal(open.depth, 1);
+    assert.equal(open.seatsListening, 1, 'the seats still listening (renamed from depth in review)');
     assert.equal(open.floor, 3);
     assert.equal(open.heldBackRepeats, 2, 'two repeats held back');
     assert.equal(typeof open.stateWrittenAt, 'string', 'when the watch last wrote it, so a stopped watch shows');
@@ -103,5 +107,47 @@ test('#2723 W3 a missing or unreadable state file is unknown, with why — never
     fs.writeFileSync(stateFile, '{ not json');
     w = await watchOf(srv);
     assert.equal(w.alarm, 'unknown'); assert.match(w.why, /JSON|parse|read/i);
+    fs.writeFileSync(stateFile, '{}');
+    w = await watchOf(srv);
+    assert.equal(w.alarm, 'unknown', '{} holds no reading'); assert.match(w.why, /no reading/i);
+  } finally { await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+async function deadTick(stateFile) {
+  return run(process.execPath, [SCRIPT], { env: { ...process.env, SCRUM_STATUS_URL: 'http://127.0.0.1:9/channel/status', SCRUM_POST_URL: 'http://127.0.0.1:9/api/conversations', SCRUM_FANOUT_STATE: stateFile, SCRUM_FANOUT_DRYRUN: '1' } }).catch((e) => e);
+}
+
+test('#2723 W4 SEAM — MCP down: a reading older than three ticks is unknown, with the old one beside it; one tick old is still closed', { timeout: 90000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fw2723s-'));
+  const stateFile = path.join(dir, 'watch.state');
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_FANOUT_STATE: stateFile } });
+  try {
+    await tick(stateFile, 5);
+    const age = (min) => { const t = (Date.now() - min * 60_000) / 1000; fs.utimesSync(stateFile, t, t); };
+    // control: the watch ran a tick ago and MCP is down now; one tick old is still a reading
+    age(5);
+    await deadTick(stateFile);
+    assert.equal((await watchOf(srv)).alarm, 'closed', 'one tick old still reads closed');
+    // three hours old, MCP still down: the watch wrote nothing
+    age(180);
+    const before = fs.statSync(stateFile).mtimeMs;
+    await deadTick(stateFile);
+    assert.equal(fs.statSync(stateFile).mtimeMs, before, 'the real watch writes nothing when MCP cannot be reached');
+    const w = await watchOf(srv);
+    assert.equal(w.alarm, 'unknown');
+    assert.match(w.why, /last wrote/i); assert.match(w.why, /not running|can.t reach|cannot reach/i);
+    assert.equal(w.lastKnown?.alarm, 'closed', 'the old reading, under its own name');
+  } finally { await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2723 W5 a file from before the count, written below the floor, says the count is not known: null, not 0', { timeout: 60000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fw2723n-'));
+  const stateFile = path.join(dir, 'watch.state');
+  fs.writeFileSync(stateFile, JSON.stringify({ r: 1, s: 12, belowFloor: true, belowFloorSince: Date.now() - 60_000, floorDepth: 1, floorAnnounced: true }));
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_FANOUT_STATE: stateFile } });
+  try {
+    const w = await watchOf(srv);
+    assert.equal(w.alarm, 'open');
+    assert.equal(w.heldBackRepeats, null);
   } finally { await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
