@@ -31,6 +31,11 @@
  *   C11 transient 408/429/5xx retries with the same stable jobId/requestId, then recovers once with no re-fetch.
  *   C12 retries exhaust across restarts at MAX_CARD_TRIES, drop state, post the result once, then stay quiet.
  *   C13/C14 pre-slice-2 pending jobs with no stored mode finish via both resume paths without a card.
+ * #2296 slice 3 — an attached file is named by its own cleaned name:
+ *   S1  safeFileName keeps a normal name, falls back to the id, cleans a hostile name short, and keeps marks (NFC first).
+ *   S2  the started message, the finished message and the card title all show the cleaned name.
+ *   S3  a hostile name is cleaned in the room; it and its raw text reach neither the model request nor the temp path.
+ *   S4  two files with one name in a post are told apart by their ids.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,7 +43,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createIntake, jobIdFor, BOOKS, MAX_CARD_TRIES, MAX_FILE_BYTES, MAX_TEXT_BYTES } from '../core/knowledge-extraction-intake.mjs';
+import { createIntake, jobIdFor, BOOKS, MAX_CARD_TRIES, MAX_FILE_BYTES, MAX_TEXT_BYTES, safeFileName, MAX_FILE_NAME_CHARS } from '../core/knowledge-extraction-intake.mjs';
 import { parseExtractCommand, VALID_FORMS, DEFAULT_TEACHING_AUDIENCE, VISUAL_ITEMS, VISUAL_ITEMS_TEXT, validForms } from '../core/extract-command.mjs';
 import { cardRequestIdFor, researchCardPayload } from '../core/extraction-card.mjs';
 import { createAnnouncer, finishBody } from '../core/knowledge-extraction-report.mjs';
@@ -945,7 +950,7 @@ const leftovers = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('
 const TALK = '# Call notes\n\nThe team agreed to keep the weekly review short.\nA second speaker said the backlog needs ordering before planning.\n';
 const md = (id = 'a1.md', name = 'call notes (private).md', bytes = TALK) => ({ meta: { id, name, mime: 'text/markdown', size: Buffer.byteLength(bytes) }, bytes });
 
-test('F1 /extract with an attached .md and no link: the file is read once, from our own attachment route, and nothing names the file', async () => {
+test('F1 /extract with an attached .md and no link: the file is read once, from our own attachment route, and the reply names it by its cleaned name', async () => {
   const before = leftovers();
   const ctx = await setup();
   try {
@@ -962,7 +967,7 @@ test('F1 /extract with an attached .md and no link: the file is read once, from 
     assert.match(JSON.stringify(ran.source.blocks), /weekly review short/);
     assert.equal(t.notices.filter((n) => /not-read|nothing/.test(n.kind)).length, 0, JSON.stringify(t.notices));
     assert.equal(ctx.fetched.length, 0, 'no web fetch');
-    for (const b of posted) assert.ok(!b.includes('call notes') && !b.includes('private'), `no file name echoed: ${b}`);
+    for (const b of posted) assert.ok(b.includes('`call notes (private).md`'), `the reply names the file by its cleaned name: ${b}`);
     assert.ok(posted.some((b) => /extraction/i.test(b)), `a start/finish report: ${JSON.stringify(posted)}`);
     assert.deepEqual(leftovers().filter((n) => !before.includes(n)), [], 'the downloaded copy is removed');
   } finally { await ctx.srv.stop(); }
@@ -985,7 +990,7 @@ test('F2 the same file asked for again is not run again', async () => {
 
 const fileUrn = (bytes = TALK) => `urn:sha256:${crypto.createHash('sha256').update(bytes).digest('hex')}`;
 
-test('F3 a teach-mode /extract on a file makes one Planned research card for that file, in the one result post, and names no file', async () => {
+test('F3 a teach-mode /extract on a file makes one Planned research card for that file, in the one result post, and names it by its cleaned name', async () => {
   const ctx = await setup();
   try {
     const { srv, posted, board, state } = ctx;
@@ -995,7 +1000,7 @@ test('F3 a teach-mode /extract on a file makes one Planned research card for tha
     assert.equal(ctx.extractor.shared.runs, 1);
     const cards = await allCards(srv.baseUrl);
     assert.equal(cards.length, 1, 'one card');
-    const label = `Markdown file \`a1.md\`, attached to post ${p.id}`;
+    const label = `Markdown file \`call notes (private).md\`, attached to post ${p.id}`;
     assert.ok(cards[0].title.includes(label), `the title says which file: ${cards[0].title}`);
     assert.ok(cards[0].description.includes(`Source: ${label}`), cards[0].description);
     assert.ok(!/Source link/.test(cards[0].description), 'a file has no link to give');
@@ -1010,7 +1015,7 @@ test('F3 a teach-mode /extract on a file makes one Planned research card for tha
     assert.match(posted[1], /^✅ extraction finished/);
     assert.ok(posted[1].includes(`research card: #${card.shortId}`), posted[1]);
     assert.ok(posted[1].includes(label), `the result says which file: ${posted[1]}`);
-    for (const b of [...posted, card.title, card.description]) assert.ok(!b.includes('call notes') && !b.includes('private'), `no file name: ${b}`);
+    for (const b of [...posted, card.title, card.description]) assert.ok(b.includes('call notes (private).md'), `the cleaned name is shown: ${b}`);
     assert.ok(!posted.some((b) => /haven't made the card/i.test(b)), 'the old "not yet" reply is gone');
     assert.equal(state().pendingCards ?? undefined, undefined, 'no pending card work remains');
   } finally { await ctx.srv.stop(); }
@@ -1035,7 +1040,7 @@ test('F3b the same file attached again under another id: no second run, the same
     assert.equal(again.length, 1, `one reply: ${JSON.stringify(again)}`);
     assert.ok(again[0].includes(`research card: #${first.shortId}`) && /existing card reused/.test(again[0]), again[0]);
     assert.match(again[0], /reused the successful run .*no new fetch or extraction/, 'says the file was not read again');
-    assert.ok(again[0].includes(`\`a2.md\`, attached to post ${p2.id}`), `names the attachment just posted: ${again[0]}`);
+    assert.ok(again[0].includes(`\`call notes (private).md\`, attached to post ${p2.id}`), `names the attachment just posted: ${again[0]}`);
   } finally { await ctx.srv.stop(); }
 });
 
@@ -1050,14 +1055,14 @@ test('F3f two different files in one post: two cards, each named for its own att
     assert.equal(ctx.extractor.shared.runs, 2);
     const cards = await allCards(srv.baseUrl);
     assert.equal(cards.length, 2, 'two cards');
-    const byId = (id) => cards.find((c) => c.title.includes(`\`${id}\``));
-    const ca = byId('a1.md'); const cb = byId('b2.txt');
+    const byName = (name) => cards.find((c) => c.title.includes(`\`${name}\``));
+    const ca = byName('call notes (private).md'); const cb = byName('other.txt');
     assert.ok(ca && cb && ca.id !== cb.id, cards.map((c) => c.title).join(' | '));
-    assert.ok(ca.title.includes(`Markdown file \`a1.md\`, attached to post ${p.id}`) && cb.title.includes(`text file \`b2.txt\`, attached to post ${p.id}`));
+    assert.ok(ca.title.includes(`Markdown file \`call notes (private).md\`, attached to post ${p.id}`) && cb.title.includes(`text file \`other.txt\`, attached to post ${p.id}`));
     assert.ok(ca.description.includes(fileUrn(a.bytes)) && cb.description.includes(fileUrn(b.bytes)));
     const results = posted.filter((x) => /extraction finished/.test(x));
     assert.equal(results.length, 2, JSON.stringify(posted));
-    const ra = results.find((x) => x.includes('`a1.md`')); const rb = results.find((x) => x.includes('`b2.txt`'));
+    const ra = results.find((x) => x.includes('`call notes (private).md`')); const rb = results.find((x) => x.includes('`other.txt`'));
     assert.ok(ra.includes(`research card: #${ca.shortId}`), ra);
     assert.ok(rb.includes(`research card: #${cb.shortId}`), rb);
   } finally { await ctx.srv.stop(); }
@@ -1332,5 +1337,104 @@ test('R8 after a re-run saved the file, a plain /extract on it says it was alrea
     assert.ok(!/nothing was saved/i.test(said), said);
     assert.match(said, /already read this file/i);
     assert.equal(ctx.extractor.shared.runs, 2);
+  } finally { await ctx.srv.stop(); }
+});
+
+// #2296 slice 3 — an attached file is named by its OWN cleaned name, never by its raw poster text; the id still fetches it,
+// names its temp copy and keys its job.
+test('S1 safeFileName: a normal name is kept, a missing or numberless name falls back to the id, and a hostile name is cleaned short', () => {
+  assert.equal(safeFileName({ id: 'a1.md', name: 'reading notes (draft).md' }), 'reading notes (draft).md');
+  assert.equal(safeFileName({ id: 'a1.md' }), 'a1.md', 'a missing name falls back to the id');
+  assert.equal(safeFileName({ id: 'a1.md', name: 42 }), 'a1.md', 'a non-string name falls back to the id');
+  assert.equal(safeFileName({ id: 'a1.md', name: '@@@' }), 'a1.md', 'a name with no letter or digit falls back to the id');
+  assert.equal(safeFileName({ id: 'a1.md', name: '../../etc/report.md' }), 'report.md', 'only the part after the last separator is kept');
+  assert.equal(safeFileName({ id: 'a1.md', name: '  a   b  .md ' }), 'a b .md', 'space runs collapse and the ends trim');
+  const raw = `../@ada#12\`\n\u0007 ${'x'.repeat(300)}.md`;
+  const got = safeFileName({ id: 'h1.md', name: raw });
+  assert.ok(got.length <= MAX_FILE_NAME_CHARS, `at most ${MAX_FILE_NAME_CHARS} characters: ${got.length}`);
+  assert.ok(got.endsWith('.md'), `the file extension is kept: ${got}`);
+  assert.ok(!got.includes('@') && !got.includes('#') && !got.includes('`') && !/[\n\r\u0007]/.test(got), `no raw characters survive: ${JSON.stringify(got)}`);
+  // #2296 slice 3 — NFC first composes a decomposed letter, and keeping combining marks leaves a mark-heavy script whole.
+  assert.equal(safeFileName({ id: 'a1.md', name: 'résumé.md'.normalize('NFD') }), 'résumé.md', 'a decomposed name comes out composed');
+  assert.equal(safeFileName({ id: 'h1.md', name: 'हिन्दी नोट.md' }), 'हिन्दी नोट.md', 'a script that writes its vowels as marks is kept whole');
+  assert.equal(safeFileName({ id: 'c1.md', name: '\u0301\u0302\u0303' }), 'c1.md', 'a name of combining marks only has no letter or digit, so it falls back to the id');
+});
+
+test('S2 an attached file is named by its cleaned name in the started message, the finished message and the card title', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board, state } = ctx;
+    const NAME = 'synthetic reading notes (draft).md';
+    board.files.set('n1.md', Buffer.from(TALK));
+    await post(srv.baseUrl, 'owner', '/extract', [{ id: 'n1.md', name: NAME, mime: 'text/markdown', size: Buffer.byteLength(TALK) }]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 1, 'one run');
+    const [card] = await allCards(srv.baseUrl);
+    assert.ok(card, 'one card');
+    const shown = `\`${NAME}\``;
+    const start = posted.find((b) => /extraction started/.test(b));
+    const finish = posted.find((b) => /extraction finished/.test(b));
+    assert.ok(start && start.includes(shown), `the started message names the file: ${start}`);
+    assert.ok(finish && finish.includes(shown), `the finished message names the file: ${finish}`);
+    assert.ok(card.title.includes(shown), `the card title names the file: ${card.title}`);
+    assert.ok(!card.title.includes('`n1.md`'), 'the displayed name is the cleaned name, not the id');
+    assert.equal(t.files[0].attachment, 'n1.md', 'the summary still keys the file by its id');
+    assert.equal(state().pendingCards ?? undefined, undefined);
+  } finally { await ctx.srv.stop(); }
+});
+
+test('S3 a hostile attachment name is cleaned in the room, and neither it nor its raw text reaches the model request or the temp path', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    const RAW = `../@ada#12\`\n\u0007 ${'x'.repeat(300)}`;
+    const attachment = { id: 'h1.md', name: `${RAW} secrets.md`, mime: 'text/markdown', size: Buffer.byteLength(TALK) };
+    board.files.set('h1.md', Buffer.from(TALK));
+    // the temp copy is removed after the run, so it is captured while extractor.run is running
+    const before = new Set(fs.readdirSync(os.tmpdir()));
+    const seenTemps = [];
+    const baseRun = ctx.extractor.run.bind(ctx.extractor);
+    ctx.extractor.run = async (args) => {
+      for (const d of fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('extract-attachment-') && !before.has(n))) {
+        for (const entry of fs.readdirSync(path.join(os.tmpdir(), d))) seenTemps.push(entry);
+      }
+      return baseRun(args);
+    };
+    await post(srv.baseUrl, 'owner', '/extract', [attachment]);
+    await ctx.makeIntake().tick();
+    const cleaned = safeFileName(attachment);
+    const ran = [...ctx.extractor.states.values()][0];
+    assert.ok(ran, 'the file was read');
+    const request = JSON.stringify(ran.source);
+    assert.ok(!request.includes(cleaned), `the cleaned name is not sent to the model: ${request.slice(0, 160)}`);
+    assert.ok(!request.includes('@ada') && !request.includes('#12'), 'no raw name text in the model request');
+    assert.deepEqual(seenTemps, ['h1.md'], 'the temp copy is named by the id, never by the name');
+    assert.ok(posted.some((b) => b.includes(`\`${cleaned}\``)), `the room shows the cleaned name: ${JSON.stringify(posted)}`);
+    assert.ok(!posted.some((b) => b.includes('@ada') || b.includes('#12')), 'the raw name never reaches the room');
+  } finally { await ctx.srv.stop(); }
+});
+
+test('S4 two attached files with the same name in one post are told apart by their ids', async () => {
+  const ctx = await setup();
+  try {
+    const { srv, posted, board } = ctx;
+    const NAME = 'shared name.md';
+    const one = 'The first file is about the weekly review and how it is kept short.\n';
+    const two = 'The second file is about release notes and their audience.\n';
+    board.files.set('a1.md', Buffer.from(one)); board.files.set('b2.md', Buffer.from(two));
+    await post(srv.baseUrl, 'owner', '/extract', [
+      { id: 'a1.md', name: NAME, mime: 'text/markdown', size: Buffer.byteLength(one) },
+      { id: 'b2.md', name: NAME, mime: 'text/markdown', size: Buffer.byteLength(two) },
+    ]);
+    const t = await ctx.makeIntake().tick();
+    assert.equal(ctx.extractor.shared.runs, 2, JSON.stringify(t.files));
+    const cards = await allCards(srv.baseUrl);
+    assert.equal(cards.length, 2, 'two cards, one per file');
+    const titles = cards.map((c) => c.title).join(' | ');
+    assert.ok(cards.some((c) => c.title.includes('`shared name.md` (a1.md)')), titles);
+    assert.ok(cards.some((c) => c.title.includes('`shared name.md` (b2.md)')), titles);
+    const starts = posted.filter((b) => /extraction started/.test(b));
+    assert.ok(starts.some((b) => b.includes('`shared name.md` (a1.md)')), JSON.stringify(starts));
+    assert.ok(starts.some((b) => b.includes('`shared name.md` (b2.md)')), JSON.stringify(starts));
   } finally { await ctx.srv.stop(); }
 });

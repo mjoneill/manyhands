@@ -55,12 +55,48 @@ export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** A text file, and any file's converted text, is held to the limit a fetched page has (review: 20 MB of text is ~1,700 paid calls). */
 export const MAX_TEXT_BYTES = DEFAULT_MAX_BYTES;
 const TEXT_KINDS = new Set(['.md', '.txt']);
-/** #2296 — how a reply and a card name an attached file: its kind, never the poster's file name. */
+/** #2296 slice 3 — how a reply and a card name an attached file: its kind and its cleaned name (safeFileName), never the raw poster text. */
 const KIND_NAMES = { '.md': 'Markdown file', '.txt': 'text file', '.pdf': 'PDF', '.docx': 'Word file' };
 const FILE_RETRY_HOW = 'put a 📚 on the post to try again: it resumes from the checkpoint';
 const ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;   // a plain file name, as the board issues them: never a path
 /** The attachments a file job can read: a plain id whose extension is one of FILE_KINDS. */
 const readableOf = (atts) => (Array.isArray(atts) ? atts : []).filter((a) => ATTACHMENT_ID_RE.test(String(a?.id ?? '')) && FILE_KINDS.includes(path.extname(String(a.id)).toLowerCase()));
+/** #2296 slice 3 — the most characters of an attached file's name that are ever shown. */
+export const MAX_FILE_NAME_CHARS = 100;
+/** Keep letters, digits and combining marks of any language, spaces, and . _ - ( ) ; every other character becomes _ (#2296 slice 3). */
+const NAME_KEEP_RE = /[^\p{L}\p{M}\p{N} ._()\-]/gu;
+/**
+ * #2296 slice 3 — a display name for an attached file, made safe to repeat in the room and on a card. The attachment's
+ * own `name` (what the poster called it) is first normalized to NFC, then kept only from after the last / or \, every
+ * character that is not a letter, digit or combining mark (any language), a space, or . _ - ( ) becomes _, runs of spaces
+ * become one, and the ends are trimmed; at most MAX_FILE_NAME_CHARS characters are kept, with the file extension
+ * preserved. Normalizing first means a decomposed letter (a plain letter plus its combining mark) comes out composed
+ * instead of with the mark replaced by _; keeping combining marks (\\p{M}) means a script that writes its vowels as
+ * marks is not damaged. A missing or non-string name, or one left with no letter or digit, falls back to the attachment
+ * id. This is DISPLAY text only: fetching, the temp file's path, the job id, the card's key and what is sent to the
+ * model still use the id, never this (#2296 slice 3, item 3).
+ */
+export function safeFileName(attachment) {
+  const id = attachment?.id == null ? '' : String(attachment.id);
+  const raw = attachment?.name;
+  if (typeof raw !== 'string') return id;
+  const tail = String(raw).normalize('NFC').split(/[/\\]/).pop() ?? '';
+  let name = tail.replace(NAME_KEEP_RE, '_').replace(/ +/g, ' ').trim();
+  if (name.length > MAX_FILE_NAME_CHARS) {
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? name.slice(dot) : '';   // keep the extension: everything from the last dot that is not the first character
+    name = ext.length >= MAX_FILE_NAME_CHARS ? cutAt(name, MAX_FILE_NAME_CHARS)
+      : cutAt(name.slice(0, name.length - ext.length), MAX_FILE_NAME_CHARS - ext.length).replace(/ +$/, '') + ext;
+  }
+  return /[\p{L}\p{N}]/u.test(name) ? name : id;
+}
+/** The first `max` UTF-16 units of `s`, never ending in a lone high surrogate (a split astral character). */
+function cutAt(s, max) {
+  let out = s.slice(0, max);
+  const last = out.charCodeAt(out.length - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) out = out.slice(0, -1);
+  return out;
+}
 export const MAX_RESUME_ATTEMPTS = 3;
 /** #2396 — how many given-up jobs the state file remembers under `dropped`, newest last. */
 export const MAX_DROPPED = 50;
@@ -576,7 +612,8 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
      * #2296 slice 2 — a sharer's /extract on attached files: each one goes through the same file job a named file does
      * (core/knowledge-extraction-file.mjs: the job id from its bytes, so asking again costs nothing; the PDF converted in its
      * sandbox). It is fetched from our own board's attachment route into a private folder that is removed after the run.
-     * A reply names the attachment by its id, never by the poster's file name. The graph gets what the file says.
+     * A reply names the attachment by its own cleaned name (safeFileName), never by the raw poster text; the id still
+     * fetches it, names its temp file and keys its job. The graph gets what the file says.
      * #2296 slice 3 — a teach/visual ask gets what a link gets: one Planned research card, through the same card work (so a
      * card POST that fails in transit is retried next tick, and a refusal is said once). The card is keyed on the file's
      * BYTES (urn:sha256), so the same file attached again under another id replays the same card. Its finish report is held
@@ -586,13 +623,18 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
       const mode = ask.mode;
       const teach = mode === 'teach' || mode === 'visual';
       let saved = false, already = false;
+      // #2296 slice 3 — the display label for each file: its cleaned name in backticks, or, when two files in THIS post
+      // share that cleaned name, the id too so the two are still told apart (item 4). The id is only for display here.
+      const nameCounts = new Map();
+      for (const a of readable) { const n = safeFileName(a); nameCounts.set(n, (nameCounts.get(n) ?? 0) + 1); }
+      const nameLabel = (a) => { const n = safeFileName(a); return nameCounts.get(n) > 1 ? `\`${n}\` (${String(a.id)})` : `\`${n}\``; };
       const say = async (kind, reason, how = 'notice') => {
         await tell({ kind: how, url: null, postId: post.id, reason, forms: FORMS, kindDetail: kind });
         notices.push({ postId: post.id, reason, kind });
       };
       for (const a of readable) {
         const id = String(a.id);
-        const label = `attachment ${id}`;
+        const label = nameLabel(a);
         const cap = TEXT_KINDS.has(path.extname(id).toLowerCase()) ? MAX_TEXT_BYTES : MAX_FILE_BYTES;
         const mb = (n) => `${Math.round((n / 1e6) * 10) / 10} MB`;
         if (Number(a.size) > cap) { await say('file-too-big', `${label} is too big to read: ${mb(Number(a.size))}, and the limit for this kind is ${mb(cap)}.`); continue; }
@@ -617,7 +659,7 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           let told = false;
           let held = null;   // a teach ask's finish report: posted once, by the card work, with the card in it
           const runOnce = (jobSuffix = '') => extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn: post.id, link, now,
-            retryHow: FILE_RETRY_HOW, maxTextBytes: MAX_TEXT_BYTES, jobSuffix,
+            retryHow: FILE_RETRY_HOW, maxTextBytes: MAX_TEXT_BYTES, jobSuffix, labelName: label,
             report: async (e) => { told = true; if (teach && e?.kind === 'finish') { held = e; return; } await tell(e); } });
           let r;
           try {
@@ -652,9 +694,9 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
               result = { ...v, runId: r.runId, outcome: ok ? r.outcome : r.skipped.slice('known: '.length),
                 published: Array.isArray(v.published) ? v.published : [], rejected: Array.isArray(v.rejected) ? v.rejected : [] };
             }
-            // the card is KEYED on the bytes (the same file under another id replays it) and NAMED for this attachment, so the
-            // result, a refusal and a later retry all say which file they are about (review 4da89ee2)
-            const named = `${KIND_NAMES[path.extname(id).toLowerCase()] ?? 'file'} \`${id}\`, attached to post ${post.id}`;
+            // the card is KEYED on the bytes (the same file under another id replays it) and NAMED for this attachment by
+            // its cleaned name, so the result, a refusal and a later retry all say which file they are about (#2296 slice 3)
+            const named = `${KIND_NAMES[path.extname(id).toLowerCase()] ?? 'file'} ${nameLabel(a)}, attached to post ${post.id}`;
             const work = { ...makeCardWork({ baseId: r.jobId.replace(/\.r\d+$/, ''), url: named, runId: r.runId, outcome: result.outcome, result, ask, reused: !ok }),
               cardRequestId: cardRequestIdFor(urn), file: { urn }, ...(held?.links ? { links: held.links } : {}) };
             held = null;
@@ -838,9 +880,10 @@ export function createIntake({ boardUrl, token = null, stateFile, sourcesDir, fe
           continue;
         }
         // #2296 slice 1 — a sharer asked: what it cannot read is said, once, never skipped in silence (12-24: an attached
-        // markdown file was passed over with no word). Intake reads https links only. A file's name is the poster's text,
-        // so only the fact of a file is said, never its name. The commit feed carries no attachments (post-discovery.mjs
-        // shape), so the post itself is read once here. A read that fails is UNKNOWN, never "no file" (review on #2296).
+        // markdown file was passed over with no word). Intake reads https links only. A file that is NOT read keeps only
+        // the fact of a file, never its name; when it IS read, slice 3 names it by its cleaned name (safeFileName). The
+        // commit feed carries no attachments (post-discovery.mjs shape), so the post itself is read once here. A read that
+        // fails is UNKNOWN, never "no file" (review on #2296).
         let atts = Array.isArray(post.attachments) ? post.attachments : null;
         if (atts === null) {
           try {

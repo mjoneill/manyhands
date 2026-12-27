@@ -32,7 +32,7 @@ export function provenanceLabel(provenance) {
 export function researchCardPayload({ url, runId, mode, command, provenance, actor = 'extractor', requestId, teachingAudience = DEFAULT_TEACHING_AUDIENCE, file = null }) {
   const visual = mode === 'visual';
   const who = teachingAudienceText(teachingAudience);
-  // #2296 — an attached file has no link to open: `url` is its label (kind, attachment id, post), and the card says what
+  // #2296 — an attached file has no link to open: `url` is its label (kind, cleaned name, post), and the card says what
   // the file's bytes are and where the saved text is read
   const source = file?.urn
     ? [`Source: ${url}`, `File contents: ${file.urn}`, `Saved text: ${readingPath(runId)}`]

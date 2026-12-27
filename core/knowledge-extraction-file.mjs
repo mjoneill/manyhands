@@ -253,9 +253,10 @@ const RETRY_HOW = 'run the same file again to resume';
 
 // #2296 slice 2 review: an attached file is asked for by someone who cannot run a script, so the caller may say how THEY try
 // again (`retryHow`), cap the converted text (`maxTextBytes`: a 3 MB page is the link limit, and a PDF must not get around it),
-// and name a re-run of a FAILED job (`jobSuffix` ".rN", as a link's re-run is named).
+// name a re-run of a FAILED job (`jobSuffix` ".rN", as a link's re-run is named), and give the DISPLAY label for the
+// reports (`labelName`: a cleaned attachment name, #2296 slice 3) — the label is never a path, a job id or a model input.
 export async function extractFile({ file, extractor, sourcesDir, modelKey, prompt, askedIn, exec, report = null, link = null, now = () => new Date().toISOString(),
-  retryHow = RETRY_HOW, maxTextBytes = null, jobSuffix = '' }) {
+  retryHow = RETRY_HOW, maxTextBytes = null, jobSuffix = '', labelName = null }) {
   for (const [k, v] of Object.entries({ file, extractor, sourcesDir, modelKey, askedIn })) if (!v) throw new Error(`extractFile needs ${k}`);
   if (typeof prompt !== 'string') throw new Error('extractFile needs the prompt text');
   const converted = convertFile(file, exec ? { exec } : {});   // refuses an unsupported format BEFORE any state read or model call
@@ -275,7 +276,9 @@ export async function extractFile({ file, extractor, sourcesDir, modelKey, promp
     if (typeof report !== 'function') return;
     try { const r = await report(e); if (r && r.ok === false) reportErrors += 1; } catch { reportErrors += 1; }
   };
-  const label = `${path.basename(file)} (urn:sha256:${original})`;
+  // #2296 slice 3 — the reports name the file by its own cleaned name when the caller gave one (`labelName`), else by
+  // the file's path basename as before. Still appends the original bytes' hash; the name never becomes a path or a key.
+  const label = `${typeof labelName === 'string' && labelName ? labelName : path.basename(file)} (urn:sha256:${original})`;
   const finish = async (r, blocks) => {
     // a paged format's claims name their page; a .docx has none of its own, so its claims carry only their block
     // #1961: a .docx claim names its SECTION (heading path and paragraph) when the kept text has headings
