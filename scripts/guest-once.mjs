@@ -412,7 +412,12 @@ if (opt('--once-id')) wakes = messages.filter((m) => m.id === opt('--once-id')).
 // What the seat has already said lives in this state file (`budgetStop`), so the room hears one line when it stops and one
 // when it starts again, never one a run. Everything sent to the seat stays open: nothing is claimed, no cursor moves.
 // On the run that starts again, the seat's next page is told it was stopped (`budgetNotice`, cleared once a turn has it).
-if (agent.budgetPerDay != null && !opt('--once-id')) {
+// #2696 review — read only when it matters: a wake is waiting (a mention here; a chat line or a delivery where those are
+// read), or the seat is already stopped and may start again. An idle run reads nothing (a day's calls were 10.9 MB).
+let budgetGated = false;
+async function budgetGate() {
+  if (budgetGated || agent.budgetPerDay == null || opt('--once-id')) return;
+  budgetGated = true;
   const nowIso = new Date().toISOString();
   const check = await budgetCheck({ agent, spentToday });
   const step = budgetStopStep({ prior: state.budgetStop ?? null, check, nowIso });
@@ -438,6 +443,7 @@ if (agent.budgetPerDay != null && !opt('--once-id')) {
     process.exit(0);
   }
 }
+if (state.budgetStop || wakes.length) await budgetGate();
 function channelMode0() { return agent.deliveryMode === 'channel'; }
 
 // #2660 — A LINE IN THE SEAT'S OWN CHAT COMES FIRST: someone wrote to it from its page, and it is woken with no @mention.
@@ -450,6 +456,7 @@ async function chatWake() {
   const open = await read('?unanswered=1&limit=20');
   const lines = Array.isArray(open?.messages) ? open.messages : [];
   if (!lines.length) return null;
+  await budgetGate();   // #2696 — a line is waiting: a stopped seat says so once and stops here
   const budget = await budgetCheck({ agent, spentToday });
   if (!budget.allowed) { console.log(`[#2660] ${agent.seatKey}: ${lines.length} chat line(s) waiting, left for later — ${budget.reason}`); return null; }
   // "sent before your last reply arrived": a line older than the seat's newest reply was written while it was answering
@@ -566,6 +573,7 @@ if (channelMode && !wakes.length) {
     // The budget is read BEFORE any claim. A breached budget must leave the
     // deliveries open and unclaimed — a claim-then-halt every tick would burn
     // an attempt a minute and turn the record into noise.
+    await budgetGate();   // #2696 — deliveries are waiting: a stopped seat says so once and stops here
     const budget = await budgetCheck({ agent, spentToday });
     if (!budget.allowed) {
       console.log(`[#1346] ${agent.seatKey}: ${openList.length} deliver${openList.length === 1 ? 'y' : 'ies'} open, left unclaimed — ${budget.reason}${budget.spent != null ? ` (spent ${budget.spent} of ${budget.budget})` : ''}`);
@@ -772,6 +780,7 @@ const asksWindowOf = () => (asksWindowRead ??= (async () => {
 })());
 const missedFor = () => ({ since: missedSince({ state, fallback: sinceIso }), asksSince: async () => (await asksWindowOf()).since });
 let handedReactions = null;   // #2029 — what this wake was handed, for the checkpoint below
+await budgetGate();   // #2696 — any other wake (an assignment, a schedule) is checked the same way, once
 const r = await guestOnce({
   // #1631 — a mention's reply is made durable BEFORE its POST: the exact payload and a requestId derived from the mention
   // go into the state file's outbox (atomic), so a run killed after or during the POST re-sends THIS payload (drained

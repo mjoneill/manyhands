@@ -42,7 +42,8 @@ test('B1 THE RULE: one line when it stops, none on the next run, one when it sta
   assert.equal(again.next.since, t(0), 'and keeps when it stopped');
   const back = budgetStopStep({ prior: again.next, check: OK, nowIso: t(60) });
   assert.equal(back.next, null, 'running again');
-  assert.match(back.line, /running again/);
+  assert.match(back.line, /running again \(stopped for 1 hour: today's limit was used up\)/, 'how long, in words, not raw times');
+  assert.ok(!/\d{4}-\d\d-\d\dT/.test(back.line), 'no raw timestamps');
   assert.deepEqual({ from: back.notice.from, to: back.notice.to, reason: back.notice.reason }, { from: t(0), to: t(60), reason: 'limit' });
   // spending that can't be read: the first run says nothing, the second says it
   const u1 = budgetStopStep({ prior: null, check: UNREAD, nowIso: t(0) });
@@ -56,8 +57,8 @@ test('B1 THE RULE: one line when it stops, none on the next run, one when it sta
 });
 
 test('B2 TWO REASONS, TWO WORDINGS', () => {
-  assert.match(stopLine('limit', 5), /today's limit of \$5 is used up/);
-  assert.match(stopLine('unreadable', 5), /I can't read what I've spent/);
+  assert.match(stopLine('limit', 5, '2026-12-26T21:04:00.000Z'), /today's limit of \$5 is used up\. I'll start again at midnight UTC, in 2 hours 56 minutes, or sooner if the limit is raised\./);
+  assert.match(stopLine('unreadable', 5), /I can't read what I've spent.*I check again every minute/);
   for (const r of ['limit', 'unreadable']) {
     const l = stopLine(r, 5);
     assert.match(l, /stay waiting/, 'it says what happens to waiting messages');
@@ -66,9 +67,9 @@ test('B2 TWO REASONS, TWO WORDINGS', () => {
 });
 
 test('B3 THE CHAT PAGE says why it is stopped, where it would only say "waiting"', () => {
-  const lim = stoppedStatus({ budgetPerDay: 5, spent: 5.2, calls: 40 });
-  assert.match(lim.text, /today's limit of \$5 is used up/);
-  assert.match(stoppedStatus({ budgetPerDay: 5, unreadable: true }).text, /can't be read/);
+  const lim = stoppedStatus({ budgetPerDay: 5, spent: 5.2, calls: 40, now: '2026-12-26T23:30:00.000Z' });
+  assert.match(lim.text, /today's limit of \$5 is used up\. It starts again at midnight UTC, in 30 minutes/);
+  assert.match(stoppedStatus({ budgetPerDay: 5, unreadable: true }).text, /can't be read.*checks again every minute/);
   assert.equal(stoppedStatus({ budgetPerDay: 5, spent: 1, calls: 3 }), null, 'within the limit: not stopped');
   assert.equal(stoppedStatus({ budgetPerDay: null, spent: 9, calls: 3 }), null, 'no limit: not stopped');
   const waiting = [{ createdAt: '2026-12-26T21:00:00Z', author: 'ada' }];
@@ -189,3 +190,35 @@ for (const pathKind of ['mention', 'channel', 'chat']) {
     } finally { await v.stop(); await srv.stop(); if (exec) await killExecutor(exec); if (store) fs.rmSync(store, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 }
+
+// #2696 review (12-27): the check ran before the runner knew whether anything was waiting, so a quiet seat read the day's
+// calls every minute (10.9 MB for one guest by the end of a day). It reads them only when something waits, or when the
+// seat is stopped and may start again.
+test('B6 AN IDLE RUN READS NO SPENDING: nothing waiting, no read of the day\'s calls; a stopped seat still checks', { timeout: 60000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const seen = [];
+  const px = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    const chunks = []; req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      const r = await fetch(new URL(req.url, srv.baseUrl), { method: req.method, headers: { 'content-type': req.headers['content-type'] || 'application/json' }, body: chunks.length ? Buffer.concat(chunks) : undefined });
+      res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json' }); res.end(Buffer.from(await r.arrayBuffer()));
+    });
+  });
+  await new Promise((r) => px.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-stop-2696-idle-'));
+  try {
+    assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model: { model: 'fake', protocol: 'openai-completions', baseUrl: 'http://127.0.0.1:9' }, residency: 'guest', by: 'ada' })).status, 201);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { budgetPerDay: 5, by: 'ada' })).status, 200);
+    const env = { SCRUM_BOARD_URL: `http://127.0.0.1:${px.address().port}`, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    const spendReads = () => seen.filter((l) => /^GET \/api\/model-calls\?agent=pip&since=/.test(l)).length;
+    let r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(spendReads(), 0, `an idle run reads no spending: ${seen.filter((l) => /model-calls/.test(l)).join(' | ')}`);
+    // a seat already stopped checks on an idle run, so it can start again
+    fs.writeFileSync(env.SCRUM_GUEST_STATE_FILE, JSON.stringify({ budgetStop: { since: new Date().toISOString(), reason: 'limit', said: true, misses: 0, budget: 5 } }));
+    r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(spendReads(), 1, 'a stopped seat checks once');
+    const posts = (await api(srv.baseUrl, 'GET', '/api/conversations?limit=20')).body ?? [];
+    assert.ok(posts.some((p) => p.author === 'pip' && /^▶ I'm running again/.test(p.body)), 'and, within its limit, says it is running again');
+  } finally { await new Promise((r) => px.close(r)); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
