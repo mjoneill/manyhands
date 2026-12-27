@@ -272,6 +272,38 @@
           "at": "2026-12-27T11:43:11.229Z"
         }
       }
+    },
+    {
+      "file": "tests/plan-hold-2688.test.mjs",
+      "rows": [
+        "#2688 P3 a plain 429, or any other status, is not a hold (today's short retry stands)"
+      ],
+      "cards": {
+        "#2688 P3 a plain 429, or any other status, is not a hold (today's short retry stands)": 2744
+      },
+      "proven": {
+        "#2688 P3 a plain 429, or any other status, is not a hold (today's short retry stands)": {
+          "red": "7c402ec5735a5cbb323460ee7984c520bfc53cd0",
+          "green": "c84b906bb2d94e0bd569222dcc6bf39d3614e068",
+          "at": "2026-12-27T14:15:04.336Z"
+        }
+      }
+    },
+    {
+      "file": "tests/delivery-outcome-kept-2475.test.mjs",
+      "rows": [
+        "#2475 K7 a hold, then one dead wake: handed out again, not given up"
+      ],
+      "cards": {
+        "#2475 K7 a hold, then one dead wake: handed out again, not given up": 2475
+      },
+      "proven": {
+        "#2475 K7 a hold, then one dead wake: handed out again, not given up": {
+          "red": "014e992420769040f2dfcc94621655577f04a3ad",
+          "green": "7c402ec5735a5cbb323460ee7984c520bfc53cd0",
+          "at": "2026-12-27T14:15:18.124Z"
+        }
+      }
     }
   ]
 }
