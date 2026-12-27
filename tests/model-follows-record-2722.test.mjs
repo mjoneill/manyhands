@@ -20,7 +20,7 @@
  *   M6  (review of 7202c28d) the room's address warning (#2530) on an agent's model switch compares the addresses it
  *       really calls: a switch from a moved record back to the copy's old address is said, and one that changes
  *       nothing real is not.
- *   M7  (review of 7202c28d) moving a model names the agents that follow it; nothing when none does.
+ *   M7  (review of 7202c28d) moving a model names the agents that follow it, not a retired one; nothing when none does.
  *   Made-up agents and models throughout (done-when 4).
  */
 import { test } from 'node:test';
@@ -210,13 +210,15 @@ test('#2722 M7 moving a model names the agents that follow it; nothing when none
     for (const m of [{ key: 'used', model: 'u-1', baseUrl: 'https://u.invalid/v1' }, { key: 'unused', model: 'n-1', baseUrl: 'https://n.invalid/v1' }]) {
       assert.equal((await api(srv.baseUrl, 'POST', '/api/models', { ...m, protocol: 'openai-completions', by: 'ada' })).status, 201);
     }
-    for (const seat of ['pip', 'bo']) assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: seat, prompt: `You are ${seat}.`, modelKey: 'used', by: 'ada' })).status, 201);
+    for (const seat of ['pip', 'bo', 'old']) assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: seat, prompt: `You are ${seat}.`, modelKey: 'used', by: 'ada' })).status, 201);
+    const retire = await api(srv.baseUrl, 'PATCH', '/api/agents/old', { by: 'ada', state: 'retired' }); assert.equal(retire.status, 200, retire.text);   // review of 59cc4b76
     assert.equal((await api(srv.baseUrl, 'PATCH', '/api/models/used', { by: 'ada', baseUrl: 'https://u2.invalid/v1' })).status, 200);
     assert.equal((await api(srv.baseUrl, 'PATCH', '/api/models/unused', { by: 'ada', baseUrl: 'https://n2.invalid/v1' })).status, 200);
     const posts = await said(srv, 2);
     const used = posts.find((p) => /model "used"/.test(p.body)); const unused = posts.find((p) => /model "unused"/.test(p.body));
     assert.ok(used && unused, JSON.stringify(posts.map((p) => p.body)));
     assert.match(used.body, /Used by (pip and bo|bo and pip): their next call goes there/);
+    assert.doesNotMatch(used.body, /\bold\b/, 'a retired agent makes no calls, so it is not named');
     assert.doesNotMatch(unused.body, /Used by/, 'nothing when no agent uses it');
   } finally { await srv.stop(); }
 });

@@ -5906,7 +5906,8 @@ async function handlePatchModel(req, res, key) {
       data.models = modelsOf(data).map((x) => (x['@id'] === m['@id'] ? updated : x));
       writeBoard(data, [modelEvent('update', updated, by)]);
       // #2530; #2722 review — a moved record moves every agent that follows it: name them
-      const usedBy = agentsOf(data).filter((a) => a && a['scrum:usesModel'] === m['@id']).map((a) => a['scrum:seatKey']).filter(Boolean);
+      // (not a retired one: it makes no calls — review of 59cc4b76)
+      const usedBy = agentsOf(data).filter((a) => a && a['scrum:usesModel'] === m['@id'] && a['scrum:state'] !== 'retired').map((a) => a['scrum:seatKey']).filter(Boolean);
       announceModelAddressChange(`model ${JSON.stringify(key)}`, m, updated, by, usedBy);
       return { status: 200, wire: modelToWire(updated) };
     });
