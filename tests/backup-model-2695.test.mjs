@@ -88,17 +88,17 @@ test('K3 THE RECORD: a backup from the registered models, never the seat\'s own;
 });
 
 // ── K4: the wake ───────────────────────────────────────────────────────────────────────────────────────────────────────
-const OWN = { model: 'own-model', protocol: 'openai-completions', modelKey: 'own-m' };
+const OWN = { model: 'own-model', protocol: 'openai-completions', modelKey: 'own-m', sampling: { temperature: 0.2 } };
 const SPARE = { model: 'spare-model', protocol: 'openai-completions', modelKey: 'spare-m' };
 const AGENT = { seatKey: 'pip', name: 'pip', residency: 'guest', toolGrants: [], model: OWN, backupModel: { key: 'spare-m', spec: SPARE } };
 const WAKE = { kind: 'mention', id: 'm1', author: 'ada', body: '@pip hello?', createdAt: '2026-12-26T07:12:00Z' };
 function harness({ own, agent = AGENT, episode = null, at = NOW } = {}) {
   const calls = []; const rows = []; const posts = []; const eps = [];
   const out = {
-    calls, rows, posts, eps,
+    calls, rows, posts, eps, temps: [],
     run: () => guestOnce({
       agent, wake: WAKE, now: () => new Date(at).toISOString(),
-      callModel: async (spec) => { calls.push(spec.model); if (spec.model === 'own-model') { const r = own(); if (r instanceof Error) throw r; return r; } return { text: 'SPARE-ANSWER', stopReason: 'stop', usage: { promptTokens: 5, completionTokens: 3 } }; },
+      callModel: async (spec, _m, opts) => { calls.push(spec.model); out.temps.push(opts?.temperature); if (spec.model === 'own-model') { const r = own(); if (r instanceof Error) throw r; return r; } return { text: 'SPARE-ANSWER', stopReason: 'stop', usage: { promptTokens: 5, completionTokens: 3 } }; },
       post: async (p) => { posts.push(p); return { id: `p${posts.length}` }; },
       ledgerSink: async (row) => { rows.push(row); return { id: `r${rows.length}` }; }, ledgerFile: path.join(os.tmpdir(), `k4-2695-${process.pid}-${Math.random()}.jsonl`),
       backupEpisode: episode, onBackupEpisode: async (ep) => { eps.push(ep); },
@@ -116,6 +116,7 @@ test('K4 THE WAKE: moved once, answered by the backup, back once; a refused key 
   let r = await h.run();
   assert.equal(r.posted, true, 'the message is still answered');
   assert.deepEqual(h.calls, ['own-model', 'spare-model']);
+  assert.deepEqual(h.temps, [0.2, 0.2], 'the seat\'s own sampling rides on the backup too (#1258)');
   assert.deepEqual(h.rows.map((x) => [x.model, x.ok]), [['own-model', false], ['spare-model', true]], 'the refused try and the answer, each naming its model');
   assert.ok(h.posts.some((p) => p.body === 'SPARE-ANSWER'));
   assert.equal(roomLines(h.posts).length, 1);

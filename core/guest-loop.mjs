@@ -1500,6 +1500,9 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // conversation), across tool hops, retries and the narration retry — ONLY
   // when the model explicitly opted in as OpenCode Go. Other providers never
   // receive the session option at all.
+  // #1258 — sampling is the SEAT's behaviour (its temperature rides on agent.model.sampling), so the backup gets it too; the
+  // backup's own registered defaults (maxTokens) sit underneath
+  const samplingFor = (spec) => (spec === agent.model ? (agent.model.sampling || {}) : { ...(spec.sampling || {}), ...(agent.model.sampling || {}) });
   const sessionFor = (spec) => { const ws = isOpencodeGoModel(spec) ? opencodeSessionId({ seatKey: agent.seatKey, wake }) : null; return ws ? { session: ws } : {}; };
   // #2695 — THE BACKUP MODEL. A failure that is a used-up plan or credit, or a provider that is down (backupDecision), is
   // answered by the backup in the same wake; the refused try of the seat's own model is on the record as its own row.
@@ -1522,7 +1525,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
         agent: calledSpec, messages, tools, execute, callModel,
         ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
         desk: (agent.toolGrants || []).includes('desk_rewrite'),
-        opts: { ...sessionOpt, ...(calledSpec.sampling || {}), ...thinkingOpt },
+        opts: { ...sessionOpt, ...samplingFor(calledSpec), ...thinkingOpt },
       });
       // #1294 — CARRY THE LOOP'S USAGE. This line said `usage: null`, so even
       // once runToolLoop summed it the ledger would still record nothing:
@@ -1533,7 +1536,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       // predicate the publish gate uses, so the row and the room agree.
       if (finalTurn === 'answered' && textHasStandaloneSentinel(loop.text)) finalTurn = 'declined';
     } else {
-      result = await callModel(calledSpec, messages, { ...sessionOpt, ...(calledSpec.sampling || {}), ...thinkingOpt });
+      result = await callModel(calledSpec, messages, { ...sessionOpt, ...samplingFor(calledSpec), ...thinkingOpt });
     }
     break;
    } catch (e) {
@@ -1632,7 +1635,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
             { role: 'user', content: performOrDeclineNudge(announced.phrase) }],
           ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
           desk: (agent.toolGrants || []).includes('desk_rewrite'),
-          opts: { ...sessionFor(calledSpec), ...(calledSpec.sampling || {}), ...thinkingOpt },
+          opts: { ...sessionFor(calledSpec), ...samplingFor(calledSpec), ...thinkingOpt },
         });
         modelCalls += again.modelCalls;
         if (again.hops.length) {
