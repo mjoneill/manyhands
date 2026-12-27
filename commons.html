@@ -34,6 +34,9 @@
   /* #1409 — a seat chip's second affordance: open a talk with that seat */
   .mind .mind-talk { display: none; margin-left: 6px; font-size: 11px; cursor: pointer; opacity: .8; }
   .mind:hover .mind-talk, .mind:focus-within .mind-talk { display: inline; }
+  /* #2706 — a seat with a chat page shows its door all the time: the owner could not find it behind a hover */
+  .mind .mind-chat { margin-left: 6px; font-size: 11px; opacity: .85; color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
+  .mind .mind-chat:hover, .mind .mind-chat:focus-visible { opacity: 1; }
 </style>
 <link rel="stylesheet" href="./core/editor.css"><!-- #1367 -->
 <link rel="stylesheet" href="./core/constraints-view.css"><!-- #1350 what governs an agent -->
@@ -164,6 +167,7 @@
     import { mountTopNav } from './core/header.mjs';
     import { renderChatMarkdown } from './core/render.mjs';
     import { roster, identityOf, presenceLevel, constellationOrder } from './core/identity.mjs';
+    import { soloSendNote } from './core/solo-note.mjs';   // #2706
     mountTopNav(document, 'commons'); // #303-2 shared nav
 
     // Presence constellation — the room as light. Each mind (the human + agents,
@@ -275,9 +279,17 @@
       // click a mind → listen to just their voice (toggle); solo state syncs
       // the chips via the view's onSolo callback below.
       chip.addEventListener('click', () => { if (view) view.solo(view.soloed === m.key ? null : m.key); });
+      // #2706 — a seat the board runs (an agent) has a chat page (#2656), and that is what the owner reached for: the pill's
+      // button opens it. "Talk" stays for the other seats. A click on the rest of the pill still filters the room.
+      if (m.agent === true) {
+        const chatBtn = document.createElement('a'); chatBtn.className = 'mind-chat';
+        chatBtn.href = `seat-chat.html?seat=${encodeURIComponent(m.key)}`;
+        chatBtn.textContent = '💬 chat'; chatBtn.title = `Open ${m.name}'s chat`; chatBtn.dataset.seat = m.key;
+        chatBtn.addEventListener('click', (e) => e.stopPropagation());
+        chip.append(chatBtn);
+      } else if (m.key !== 'wiki' && m.key !== 'board') {
       // #1409 — the second affordance the owner assumed a name had: open a
       // talk WITH this seat. Same door as the header, seat preselected.
-      if (m.key !== 'wiki' && m.key !== 'board') {
         const talkBtn = document.createElement('button'); talkBtn.type = 'button'; talkBtn.className = 'mind-talk';
         talkBtn.textContent = '🗣 talk'; talkBtn.title = `Open a talk with ${m.name}`; talkBtn.dataset.seat = m.key;
         talkBtn.addEventListener('click', (e) => { e.stopPropagation(); window.openTalkDoor?.(m.key); });
@@ -341,6 +353,20 @@
     }
 
     // reflect the soloed mind on the constellation (active chip + dim the rest).
+    // #2706 — who gets a message sent while one seat is soloed, from how that seat is really woken: an agent's wake rules come
+    // from the board (its constraints), every other seat's from the roster. Unreadable rules are said, never guessed.
+    async function soloNote(key) {
+      const m = MINDS.find((x) => x.key === key) || null;
+      let constraints = null;
+      if (m && m.agent === true) {
+        try {
+          const r = await fetch(`/api/agents/${encodeURIComponent(key)}/constraints`, { cache: 'no-store' });
+          const j = r.ok ? await r.json() : null;
+          constraints = j && j.constraints ? j.constraints : null;
+        } catch (_) { constraints = null; }
+      }
+      return soloSendNote({ key, name: m ? m.name : key, seat: m, constraints });
+    }
     function reflectSolo(key) {
       _soloKey = key;
       constellationEl.classList.toggle('has-solo', !!key);
@@ -1124,6 +1150,7 @@
         cardPostsInFull,                 // #2427 — remembered "show card posts in full" switch
         onMessages: (msgs) => { _lastMessages = msgs; updateConstellation(msgs); anchorToPlace(); }, // presence pulse · #517 arrive where the reader was
         onSolo: reflectSolo,             // presence — sync the constellation to the soloed mind
+        soloNote,                        // #2706 — who gets a message sent while one seat is soloed
         // #536: the feed gets the window (an empty, unfocused composer folds to one line).
         compactComposer: true,
       });

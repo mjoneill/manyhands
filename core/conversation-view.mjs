@@ -204,6 +204,7 @@ export function mountConversationView(opts = {}) {
     cardPostsInFull = false,   // #2427 — render card-attached posts in full instead of pointers (room-level toggle)
     onMessages,        // presence — called with the full message list after each load/poll (constellation feed)
     onSolo,            // presence — called with the soloed author key (or null) whenever it changes
+    soloNote = null,   // #2706 — (key) => Promise<{ text, chatHref } | null>: who gets a message sent while soloed (core/solo-note.mjs)
     // #1368 — GROOMING. A card's thread the PO answers in, on the record.
     poSeat = null,     // seat key holding the Product Owner role (roster roles.po, read not hardcoded); its posts are badged
     groom = false,     // open with the composer focused and the PO mentioned, unless a draft is already there
@@ -255,6 +256,10 @@ export function mountConversationView(opts = {}) {
   let searchAbort = null;   // #2616 — the request in flight, cancelled when a newer search starts
   let searchOldest = false; // #2616 — show the oldest matches instead of the newest
   let authorSolo = null; // presence — "listen to one mind": solo an author's voice
+  // #2706 — the posts sent from this view while soloed: they stay in the solo (marked "to the room"), so a send never vanishes
+  let sentInSolo = new Set();
+  let soloStick = false;   // #2706 — a fresh solo opens at the newest post; cleared once the reader scrolls or loads older
+  const soloNotes = new Map();   // #2706 — key -> the note's promise, so a re-render never asks again
   // #1931 — a solo ASKS THE BOARD, as #1010 made the search box do. It used to filter the loaded window (50) and hide "load older",
   // so a seat whose last post was further back read "Nothing from them yet": a board-wide negative from a window check.
   // `soloState` is null (no solo) · 'pending' · 'done' · 'failed', and the count line says exactly which.
@@ -298,6 +303,26 @@ export function mountConversationView(opts = {}) {
   const form = buildForm();
   if (readOnly) form.hidden = true;   // #1409 — present for the API's sake (dataset.talk etc.), never shown
   root.append(toolbar, feed, form);
+  // #2706 — a solo follows the newest post until the READER scrolls away, and again once they are back at the bottom.
+  // Review 1: a scroll the reader did not make (the "who gets it" line appearing) read as "not at the bottom" and stopped
+  // the following. Review 2: telling the reader by input kind pulled a find-in-page jump back down, and a list that got
+  // shorter with no scroll event stayed short. So the rule is by SIZE: the list's height and content height are kept each
+  // time the view follows. A scroll away from the bottom with both unchanged is the reader, and the following stops. A
+  // scroll with either changed was the page moving, and the view follows again. A change of the list's own height with no
+  // scroll at all is caught by a ResizeObserver.
+  let followedAt = null;   // { box, content } when the view last followed
+  const followNow = () => { feed.scrollTop = feed.scrollHeight; followedAt = { box: feed.clientHeight, content: feed.scrollHeight }; };
+  const sizeChanged = () => !followedAt || followedAt.box !== feed.clientHeight || followedAt.content !== feed.scrollHeight;
+  feed.addEventListener('scroll', () => {
+    if (!authorSolo) return;
+    if (atBottom()) { soloStick = true; followedAt = { box: feed.clientHeight, content: feed.scrollHeight }; return; }
+    if (!soloStick) return;
+    if (sizeChanged()) followNow();   // the page moved, not the reader
+    else soloStick = false;           // the reader moved: keep their place
+  });
+  if (typeof doc.defaultView?.ResizeObserver === 'function') {
+    new doc.defaultView.ResizeObserver(() => { if (authorSolo && soloStick && sizeChanged()) followNow(); }).observe(feed);
+  }
 
   search.addEventListener('input', () => {
     query = search.value.trim().toLowerCase();
@@ -449,6 +474,8 @@ export function mountConversationView(opts = {}) {
     meta.append(author);
     // #1368 — the PO's answers are MARKED, so a reader can tell a ruling-grade
     // answer from a passing remark without knowing who holds the role today.
+    // #2706 — a post sent from a solo is shown in it, marked: it went to the whole room, not to the seat being listened to
+    if (authorSolo && sentInSolo.has(c.id)) { const t = el('span', 'cv-to-room', 'to the room'); t.title = 'This went to the whole room. The seat you are listening to sees it only if it reads the room or you mentioned it.'; meta.append(t); }
     if (poSeat && c.author === poSeat) { const b = el('span', 'cv-po-badge', 'PO'); b.title = `${poSeat} holds the Product Owner role (roster)`; meta.append(b); }
     if (c.createdAt) {
       const ts = el('span', 'cv-msg-ts', formatTs(c.createdAt));
@@ -653,7 +680,7 @@ export function mountConversationView(opts = {}) {
     // #1931 — while soloed, the board's answer joins the window (the window carries live posts the answer predates).
     let out = authorSolo && soloState === 'done' ? mergeMessages(soloRows, messages) : messages;
     // presence — soloing a mind filters the room to that author's voice.
-    if (authorSolo) out = out.filter((c) => identityOf(c.author).key === authorSolo);
+    if (authorSolo) out = out.filter((c) => identityOf(c.author).key === authorSolo || sentInSolo.has(c.id));
     if (talk && talk.id) out = out.filter((c) => c.conversation === talk.id);   // #1401
     if (query) out = out.filter((c) =>
       (typeof c.body === 'string' && c.body.toLowerCase().includes(query)) ||
@@ -773,6 +800,19 @@ export function mountConversationView(opts = {}) {
       clear.addEventListener('click', () => solo(null));
       banner.append(clear);
       feed.appendChild(banner);
+      // #2706 — where a message sent from here goes, and whether this seat will see it
+      if (soloNote) {
+        const note = el('div', 'cv-solo-note');
+        const key = authorSolo;
+        if (!soloNotes.has(key)) soloNotes.set(key, Promise.resolve().then(() => soloNote(key)).catch(() => null));
+        soloNotes.get(key).then((n) => {
+          if (!n || key !== authorSolo || !note.isConnected) return;
+          note.append(doc.createTextNode(n.text));
+          if (n.chatHref) { const a = el('a', 'cv-solo-chat', `open ${who.name || key}'s chat →`); a.href = n.chatHref; note.append(doc.createTextNode(' '), a); }
+          if (soloStick) followNow();   // the line changed the list's size: keep the newest post in view
+        });
+        feed.appendChild(note);
+      }
       feed.appendChild(soloCountLine(who.name || authorSolo));
     }
     const vis = visibleMessages();
@@ -783,8 +823,10 @@ export function mountConversationView(opts = {}) {
     } else {
       for (const c of vis) { feed.appendChild(messageNode(c)); renderedIds.add(c.id); }
     }
-    // Stick to the newest only when unfiltered (a search/solo wants to stay put).
-    if (!query && !authorSolo) feed.scrollTop = feed.scrollHeight;
+    // Stick to the newest when unfiltered, and when a solo has just opened (#2706: it opened at the oldest, and the owner had to
+    // scroll to find the conversation). A search, and a solo the reader has scrolled in, stay put.
+    if (!query && authorSolo && soloStick) followNow();
+    else if (!query && !authorSolo) feed.scrollTop = feed.scrollHeight;
     updateOlderBtn();
   }
 
@@ -792,6 +834,7 @@ export function mountConversationView(opts = {}) {
   // constellation can mark the active light.
   function solo(key) {
     authorSolo = key || null;
+    sentInSolo = new Set(); soloStick = !!authorSolo;
     soloRows = []; soloTotal = null; soloState = authorSolo ? 'pending' : null;
     const seq = ++soloSeq;
     renderAll();
@@ -1228,6 +1271,7 @@ export function mountConversationView(opts = {}) {
   // #1931 — the soloed seat's posts older than the oldest of theirs we hold.
   async function loadOlderSolo() {
     const key = authorSolo; const seq = soloSeq;
+    soloStick = false;   // #2706 — the reader went looking back: keep their place
     const oldest = soloRows.length ? soloRows[0].createdAt : null;
     if (!oldest) return;
     olderBtn.disabled = true;
@@ -1329,6 +1373,8 @@ export function mountConversationView(opts = {}) {
         body: JSON.stringify(payload),
       });
       if (!res.ok) return false;
+      // #2706 — a post sent while soloed stays in the solo, so the sender sees it; any other filter is untouched
+      if (authorSolo) { try { const j = await res.clone().json(); if (j && j.id) { sentInSolo.add(j.id); soloStick = true; } } catch (_) { /* no id: it shows in the room */ } }
       await load();
       return true;
     } catch (_) { return false; }
