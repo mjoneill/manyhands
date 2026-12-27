@@ -16,7 +16,6 @@
 import { createHash } from 'node:crypto';
 import { LOGBORN_TERMS as TM } from './graph-compiler.mjs';
 import { BK } from './graph-vocab.mjs';
-import { IN_TURN_STATES } from './delivery.mjs';
 
 // Chosen once, NEVER changed: a different namespace derives a different id for the same pair.
 export const DELIVERY_NAMESPACE = 'd301e56c-6e8a-45e0-a348-a63ab5295c8e';
@@ -113,19 +112,21 @@ function deliverySelector({ to, conversation, open, inTurn, recentSince, ids } =
   // isOpenDelivery holds), in place of joining every delivery of the seat to its latest step: that join's cost grew with
   // the seat's whole history (~7 s at the executor for a seat with ~36,000 deliveries, measured 2026-12-15). With a seat
   // the marker IS the narrowing (its value is the seat); without one, any marker will do.
+  // #1776 stage B — `inTurn` reads the same way: `scrum:inTurnFor "<seat>"`, the marker stage A writes with every step
+  // (present exactly while the latest step is in a turn), in place of the latest-step join, which cost 1.5–1.6 s a call
+  // on the live board (2026-12-27 07:58Z) for MCP's resident counts and the runner's stale sweep.
+  const seat = to
+    ? [...(open ? [`${t('openFor')} ${lit(to)}`] : []), ...(inTurn ? [`${t('inTurnFor')} ${lit(to)}`] : []), ...(open || inTurn ? [] : [`${t('deliveredTo')} ${lit(to)}`])]
+    : [...(open ? [`${t('openFor')} ?xof`] : []), ...(inTurn ? [`${t('inTurnFor')} ?xitf`] : [])];
   const narrowing = [
     ...(conversation ? [`${t('ofConversation')} <${ENTITY_PREFIX}${conversation}>`] : []),
-    ...(to ? [open ? `${t('openFor')} ${lit(to)}` : `${t('deliveredTo')} ${lit(to)}`] : (open ? [`${t('openFor')} ?xof`] : [])),
+    ...seat,
     `<${RDF_TYPE}> ${t('Delivery')}`,
   ];
   return `${pin}?d ${narrowing.join(' ; ')} .`
     // #1582 hotfix 2: `recentSince` keeps deliveries that are still ACTIVE (latest step not published or declined) OR were
     // offered at/after that instant. A seat's whole history is ~9,600 deliveries / 435k rows; the callers that list without
     // `open` (MCP inbox counts, the direct tick, the runner) only ever use active or recent ones.
-    // #2380 — `inTurn` keeps only deliveries whose LATEST step is in a turn: the stale sweep's whole population. The old
-    // sweep read the default list, whose "active" half keeps every closed failure forever (live 2026-12-16T14:40Z: 656
-    // deliveries / 624,591 B / 7.19 s for one seat, all closed, none in a turn).
-    + (inTurn ? ` GRAPH ${BK} { ?d <urn:ex:ver> ?xiv } ?xis ${t('stepOf')} ?d ; ${t('stepIndex')} ?xiv ; ${t('state')} ?xist . FILTER(?xist IN (${IN_TURN_STATES.map(lit).join(', ')}))` : '')
     + (recentSince ? ` GRAPH ${BK} { ?d <urn:ex:ver> ?xrv } ?d ${t('offeredAt')} ?xro . ?xrs ${t('stepOf')} ?d ; ${t('stepIndex')} ?xrv ; ${t('state')} ?xrst . FILTER(!(?xrst IN ("published", "declined")) || ?xro >= ${lit(recentSince)})` : '');
 }
 
