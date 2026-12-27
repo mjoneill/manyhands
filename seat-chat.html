@@ -50,11 +50,16 @@
   .sc-hop-args { overflow-wrap:anywhere; min-width:0; }
   .sc-hop-failed .sc-hop-rows { color:var(--ember); }
   .sc-thought { margin-left:12%; font-size:.75rem; color:var(--muted); font-style:italic; }
+  /* #2729 — the notes the wake tried to keep and could not (with their reason), and a reply held back. */
+  ul.sc-notes { list-style:none; margin:4px 0 0 12%; padding:0; display:flex; flex-direction:column; gap:2px; }
+  .sc-note { font-size:.75rem; color:var(--muted); overflow-wrap:anywhere; min-width:0; }
+  .sc-note-unkept { color:var(--ember); }
+  .sc-held { margin-top:4px; font-size:.75rem; color:var(--ember); overflow-wrap:anywhere; }
   details.sc-meta { margin-top:6px; font-size:.75rem; color:var(--muted); }
   details.sc-meta summary { cursor:pointer; }
   details.sc-meta dl { display:grid; grid-template-columns:max-content 1fr; gap:2px 12px; margin:6px 0 0; font-variant-numeric:tabular-nums; }
   details.sc-meta dd { margin:0; font-family:var(--mono); overflow-wrap:anywhere; }
-  @media (max-width: 520px) { .sc-asked { margin-right:0; } .sc-reply, ol.sc-hops, .sc-thought { margin-left:0; } }
+  @media (max-width: 520px) { .sc-asked { margin-right:0; } .sc-reply, ol.sc-hops, .sc-thought, ul.sc-notes { margin-left:0; } }
   /* #2660 — the box: what is waiting, then where to type, kept at the bottom of the screen while you read. */
   .sc-box { position:sticky; bottom:env(safe-area-inset-bottom, 0px); z-index:5; background:var(--bg); border-top:1px solid var(--line); padding:10px 0 12px; margin-top:16px; }
   ol.sc-waiting { list-style:none; margin:0 0 8px; padding:0; display:flex; flex-direction:column; gap:6px; max-height:30vh; overflow-y:auto; }

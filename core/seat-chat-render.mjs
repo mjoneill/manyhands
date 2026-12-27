@@ -3,7 +3,7 @@
  * reply goes in through textContent: nothing from the board is ever parsed as HTML, so a hostile post is shown, not run.
  * `doc` is the document (handed in, so a test can pass one that refuses HTML).
  */
-import { viewLine } from './seat-chat-view.mjs';
+import { viewLine, unkeptNoteLine, heldLine } from './seat-chat-view.mjs';
 
 const fmtNum = (n) => (Number.isFinite(n) ? n.toLocaleString('en-US') : 'not recorded');
 const fmtMs = (ms) => (Number.isFinite(ms) ? (ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s` : `${ms} ms`) : 'not recorded');
@@ -48,7 +48,7 @@ export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nam
     for (const h of turn.hops) {
       const row = el(doc, 'li', `sc-hop${h.ok ? '' : ' sc-hop-failed'}`);
       row.append(el(doc, 'code', null, h.name), el(doc, 'span', 'sc-hop-args', argsText(h.asked)),
-        el(doc, 'span', 'sc-hop-rows', h.ok ? `${h.rows} row${h.rows === 1 ? '' : 's'}` : 'failed'));
+        el(doc, 'span', 'sc-hop-rows', h.ok ? `${h.rows} row${h.rows === 1 ? '' : 's'}` : (h.error ? `failed: ${h.error}` : 'failed')));
       ol.append(row);
     }
     li.append(ol);
@@ -58,6 +58,8 @@ export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nam
   const rh = el(doc, 'div', 'sc-head');
   rh.append(el(doc, 'span', 'sc-who', name), el(doc, 'span', 'sc-when', fmtTime(turn.at)));
   reply.append(rh, turn.reply ? body(turn.reply.text) : el(doc, 'div', 'sc-body', turn.none));
+  // #2729 — a reply whose withheld state could not be kept (stored or cleared).
+  if (turn.held) reply.append(el(doc, 'div', 'sc-held', heldLine(turn.held)));
   const det = el(doc, 'details', 'sc-meta');
   det.append(el(doc, 'summary', null, 'details'));
   const m = turn.meta;
@@ -75,6 +77,12 @@ export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nam
   det.append(dl);
   reply.append(det);
   li.append(reply);
+  // #2729 — the notes this wake tried to keep and could not, under its own turn: what went wrong and its reason.
+  if (turn.notes && turn.notes.unkept.length) {
+    const ul = el(doc, 'ul', 'sc-notes');
+    for (const n of turn.notes.unkept) ul.append(el(doc, 'li', `sc-note sc-note-unkept${n.why === 'save-failed' ? ' sc-note-save' : ''}`, unkeptNoteLine(n)));
+    li.append(ul);
+  }
   return li;
 }
 

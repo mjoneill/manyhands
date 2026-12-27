@@ -41,6 +41,72 @@ export function chatLineLabel(m, name) {
   return `waiting for ${name}${tries ? ` · tried ${tries === 1 ? 'once' : `${tries} times`}` : ''}`;
 }
 
+/**
+ * #2729 — THE NOTES A WAKE TRIED TO KEEP AND COULD NOT, read from the call record. Two shapes live on the row:
+ *   `memoryRefused`  a line the #1240 guard refused (rows written before #2511 began KEEPING AND MARKING such
+ *                    lines): `{ line, reason }`. A refused line was NOT stored, so it is shown as an unkept note;
+ *   `memoryWritten`  one entry per REMEMBER line, and on the wire a failed save is the STRINGIFIED `{ error }`
+ *                    object the runner pushed when the write threw. Any other entry is a KEPT id — including an
+ *                    id that happens to read like a note with the unchecked mark; only an object carrying `error`
+ *                    is a failure (the same rule core/model-call-row.mjs refusalsSince uses).
+ * Missing text or reason is left null here; the page says "not recorded" rather than guessing.
+ */
+export function notesOf(row) {
+  const unkept = [];
+  for (const m of (Array.isArray(row?.memoryRefused) ? row.memoryRefused : [])) {
+    if (!m || typeof m !== 'object') continue;
+    unkept.push({ why: 'refused', text: (typeof m.line === 'string' && m.line) || null, reason: (typeof m.reason === 'string' && m.reason) || null });
+  }
+  const kept = [];
+  for (const m of (Array.isArray(row?.memoryWritten) ? row.memoryWritten : [])) {
+    const failure = saveFailure(m);
+    if (failure) unkept.push({ why: 'save-failed', text: null, reason: failure });
+    else kept.push(savedId(m));
+  }
+  return { unkept, kept };
+}
+
+/** The error a saved-memory entry carries, or null when the entry is a kept id. */
+export function saveFailure(m) {
+  if (typeof m === 'string') {
+    try { const o = JSON.parse(m); return o && typeof o === 'object' && !Array.isArray(o) && o.error ? String(o.error) : null; } catch { return null; }
+  }
+  return m && typeof m === 'object' && !Array.isArray(m) && m.error ? String(m.error) : null;
+}
+const savedId = (m) => (typeof m === 'string' ? m : (m && typeof m === 'object' && m.id != null ? String(m.id) : 'not recorded'));
+
+const WITHHELD_STATE_FAILED = new Set(['retain-failed', 'clear-failed']);
+
+/**
+ * #2729 — WHERE A TURN'S REPLY WAS HELD. A reply is held ONLY when the withheld-state write FAILED —
+ * `withheldStateOutcome` is `retain-failed` or `clear-failed` (the recoverable text could not be stored, or the
+ * private item could not be cleared). A deliberate decline (`stopReason: declined:explicit`,
+ * `withheldReason: standalone-no-reply`) is NOT a failure and is not held. A MISSING outcome is not a hold: absence is
+ * never read as a reason. The lookup ceiling (#1444) is NOT a hold either: a wake that stopped there still wrote a
+ * complete final answer, and a reply that really was cut fails the wake, which the page already says.
+ */
+export function heldOf(row) {
+  const outcome = typeof row?.withheldStateOutcome === 'string' ? row.withheldStateOutcome : null;
+  return WITHHELD_STATE_FAILED.has(outcome) ? { outcome, reason: (typeof row?.withheldReason === 'string' && row.withheldReason) || null } : null;
+}
+
+/** #2729 — an unkept note's line, with its reason: absent text or reason is SAID ("not recorded"), never guessed. */
+export function unkeptNoteLine(n) {
+  const text = n?.why === 'save-failed' ? "its text wasn't kept" : (n?.text || 'not recorded');
+  return `Note not kept: ${text} (reason: ${n?.reason || 'not recorded'})`;
+}
+
+/**
+ * #2729 — the plain-words line under a reply whose withheld-state write failed. The withheld text is NEVER
+ * reconstructed. A `clear-failed` could not clear an earlier unsent reply; anything else (a `retain-failed`) could not
+ * save what was written before the seat chose not to reply.
+ */
+export function heldLine(held) {
+  return held?.outcome === 'clear-failed'
+    ? "An earlier unsent reply couldn't be cleared, so it may come back again."
+    : "What was written before choosing not to reply couldn't be saved, so it won't come back next time.";
+}
+
 /** The numbers under one reply. What the record does not hold is null, and the page says "not recorded". */
 export function turnMeta(row, agent = {}) {
   const hops = Array.isArray(row.toolHops) ? row.toolHops : [];
@@ -59,6 +125,8 @@ export function chatTurn(row, posts, agent = {}) {
     name: typeof h?.name === 'string' ? h.name : 'unknown',
     asked: h?.arguments ?? null,
     ok: h?.ok === true, rows: Number.isInteger(h?.rowCount) ? h.rowCount : 0,
+    // #2729 — a failed lookup says WHY, in the record's own words (the error is on the board); never its result text.
+    error: typeof h?.error === 'string' && h.error ? h.error : null,
   }));
   const reply = typeof row.postedText === 'string' && row.postedText.trim()
     ? { postId: row.producedPost ?? null, text: row.postedText }
@@ -77,10 +145,12 @@ export function chatTurn(row, posts, agent = {}) {
     : typeof row.producedPost === 'string' && row.producedPost ? "a reply was posted; its text isn't on the record (it may have been redacted)"
     : 'no reply was posted');
   const reasoning = Number.isFinite(row.reasoningTokens) && row.reasoningTokens > 0 ? `thought for ${row.reasoningTokens.toLocaleString('en-US')} tokens; the text wasn't kept` : null;
+  const notes = notesOf(row);   // #2729 — unkept notes and their reasons (kept ids are classified, not listed)
+  const held = heldOf(row);   // #2729 — a reply whose withheld-state write failed
   return {
     id: row.id ?? null, at: row.at, kind: row.wake?.kind ?? null,
     asked: wakeIdsOf(row).map((id) => chatPost(id, posts)),
-    hops, reply, none, reasoning,
+    hops, reply, none, reasoning, notes, held,
     meta: turnMeta(row, agent),
   };
 }
