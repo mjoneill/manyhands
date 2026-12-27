@@ -1113,7 +1113,10 @@ async function showAnswering(row, a) {
     const last = (out.calls || []).find((c) => c.ok !== false && c.model);
     if (!last) { el.textContent = 'No call has been answered yet.'; el.hidden = false; return; }
     const keyOf = (id) => (MODELS.find((m) => m.model === id) || {}).key || id;
-    const onBackup = last.model === a.backupModel.spec.model && last.model !== (a.model && a.model.model);
+    const ownId = a.model && a.model.model;
+    // review of 9777331c — the call records only the model id, so when both use the same id the page cannot tell them apart
+    if (a.backupModel.spec.model === ownId) { el.textContent = `Last answer ${when(last.at)} came from ${last.model}, which is the id of both its own model and its backup, so this page can't tell which one answered.`; el.hidden = false; return; }
+    const onBackup = last.model === a.backupModel.spec.model;
     el.textContent = onBackup
       ? `Answering now: its backup, ${keyOf(last.model)} (last answer ${when(last.at)}). It goes back to its own model when that works again.`
       : `Answering now: its own model, ${keyOf(last.model)} (last answer ${when(last.at)}).`;

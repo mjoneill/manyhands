@@ -15,6 +15,7 @@
  * the provider's own stated time has passed. The episode lives in the seat's state file (`backupEpisode`).
  */
 import { planHoldFromError, statedWaitMs } from './plan-hold.mjs';
+import { DEFAULT_OLLAMA_URL } from './model-adapter.mjs';   // #2716 review — a model with no address is called there
 
 export const BUSY_LINE_MS = 10 * 60 * 1000;
 export const PRIMARY_RETRY_MS = 60 * 60 * 1000;
@@ -71,11 +72,11 @@ export function backFromBackupLine(agent, primary, episode, nowIso) {
 // An agent whose own model runs on this machine keeps its conversations here, so it is never given a backup that runs
 // elsewhere (a backup is used exactly when the own model fails, which is when the conversation would quietly leave).
 const LOCAL_HOST = (h) => h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(h) || h === '0.0.0.0';
-/** Does this model spec run on this machine? A local address, or a local engine (ollama) with no address of its own. */
+/** Does this model spec run on this machine? Its address is local. A spec with no address is called at the adapter's
+ * default (`agent.baseUrl || DEFAULT_OLLAMA_URL`, every protocol), so it is judged by that address (review of 9777331c). */
 export function runsOnThisMachine(spec) {
   if (!spec || typeof spec !== 'object') return false;
-  const url = typeof spec.baseUrl === 'string' && spec.baseUrl.trim() ? spec.baseUrl.trim() : null;
-  if (!url) return /^ollama/i.test(String(spec.protocol || ''));   // the local engine's default address; any other protocol with no address is a hosted default
+  const url = typeof spec.baseUrl === 'string' && spec.baseUrl.trim() ? spec.baseUrl.trim() : DEFAULT_OLLAMA_URL;
   let host;
   try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
   return LOCAL_HOST(host);

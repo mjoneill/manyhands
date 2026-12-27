@@ -39,6 +39,8 @@ test('U0 which models run on this machine: a local address or a local engine, ne
   assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: 'http://127.0.0.1:8080/v1' }), true);
   assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: 'http://[::1]:8080/v1' }), true);
   assert.equal(runsOnThisMachine({ protocol: 'ollama-native' }), true, 'an engine with no address is the local default');
+  assert.equal(runsOnThisMachine({ protocol: 'mlx', model: 'x' }), true, 'review: ANY protocol with no address is called at the local default');
+  assert.equal(runsOnThisMachine({ protocol: 'openai-completions', model: 'x' }), true, 'review: the adapter has no hosted default');
   assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: 'https://far-a.invalid/v1' }), false);
   assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: 'https://localhost.far.invalid/v1' }), false, 'a name that only starts like localhost is remote');
   assert.equal(runsOnThisMachine({ protocol: 'ollama-native', baseUrl: 'https://ollama.far.invalid' }), false, 'a local engine on a remote address is remote');
@@ -84,6 +86,9 @@ test('U2 an agent on this machine is never given a backup elsewhere: refused in 
     assert.equal((await agentOf(base, 'away')).model?.model, 'far-a-1', 'still on its own model');
     r = await api(base, 'PATCH', '/api/agents/away', { by: 'ada', modelKey: 'near-a', backupModelKey: null });
     assert.equal(r.status, 200, `moving home and dropping the backup in one write is fine: ${r.text}`);
+    // review of 9777331c: an MLX agent with no address runs here (the adapter's default), so no remote backup
+    r = await api(base, 'POST', '/api/agents', { seatKey: 'mlx', prompt: 'You are mlx.', model: { model: 'mlx-1', protocol: 'mlx' }, backupModelKey: 'far-a', by: 'ada' });
+    assert.equal(r.status, 400, r.text); assert.match(r.text, /runs on this machine/);
     // a remote agent may have a local backup: nothing leaves the machine that was not already leaving
     assert.equal((await create(base, 'mixed', 'far-a', { backupModelKey: 'near-a' })).status, 201);
   } finally { await srv.stop(); }
@@ -135,5 +140,13 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     const deadline = Date.now() + 5000; let made;
     while (Date.now() < deadline && !(made = await agentOf(base, 'newbie'))) await new Promise((r) => setTimeout(r, 100));
     assert.equal(made?.backupModel?.key, 'far-b', 'created from the page with its backup');
+    // review of 9777331c: the same model id under two keys — the page says it cannot tell, never "its own model"
+    assert.equal((await api(base, 'POST', '/api/models', { key: 'far-a-twin', model: 'far-a-1', protocol: 'openai-completions', baseUrl: 'https://twin.invalid/v1', by: 'ada' })).status, 201);
+    assert.equal((await create(base, 'twin', 'far-a', { backupModelKey: 'far-a-twin' })).status, 201);
+    assert.ok((await api(base, 'POST', '/api/model-calls', { by: 'twin', agent: 'twin', model: 'far-a-1', protocol: 'openai-completions', ok: true, tokensIn: 1, tokensOut: 1, latencyMs: 5 })).status < 300);
+    await page.goto(`${base}/settings.html#agent-twin`, { waitUntil: 'networkidle0' });
+    await page.waitForFunction((sel) => { const e = document.querySelector(sel); return e && !e.hidden; }, { timeout: 5000 }, `${row('twin')} [data-agent-answering]`);
+    const twin = await page.$eval(`${row('twin')} [data-agent-answering]`, (e) => e.textContent);
+    assert.match(twin, /can't tell/, twin); assert.doesNotMatch(twin, /its own model, /);
   });
 });
