@@ -49,6 +49,7 @@ test('WR1 THE SURFACE: on the list, self-scoped, and no grant means no tool', ()
   assert.equal(props.by, undefined, 'no by parameter');
   assert.deepEqual(props.kind.enum, ['witness', 'review'], 'only the two kinds a witness may clear');
   assert.match(t.function.description, /permission/i, 'the words say what it will not do');
+  assert.match(t.function.description, /recorded builder/i, 'the words say a card with no recorded builder cannot take the move');
   assert.deepEqual(toolsFor({}).map((x) => x.function.name), [], 'no grants, no tools');
   assert.ok(!toolsFor({ toolGrants: ['card_get', 'link_decide'] }).some((x) => x.function.name === 'witness_record'), 'an ungranted seat does not see it');
   assert.deepEqual(toolsFor({ toolGrants: ['witness_record'] }).map((x) => x.function.name), ['witness_record']);
@@ -139,6 +140,21 @@ test('WR4 END TO END: recordedBy is the guest and the card is Done; the gate ref
     assert.equal(w.status, 'cleared');
     assert.equal(w.recordedBy, 'gizmo', 'the record names the guest, stamped by the server from the bound seat');
     assert.equal(w.object, SHA);
+
+    // #2488 — a card with NO recorded builder: a witness_record that clears and tries to move in one write is
+    // refused by the gate in the new words, and nothing at all is written.
+    const u = (await call(s.baseUrl, 'POST', '/api/cards', { title: 'no recorded builder yet', type: 'feature', createdBy: 'ada' })).json.shortId;
+    const opened = await call(s.baseUrl, 'PATCH', `/api/cards/${u}`, { column: 'in-progress', blockersUpsert: [{ anyoneBut: 'ada', kind: 'witness', status: 'open', note: 'see it run' }], by: 'gizmo' });
+    assert.equal(opened.status, 200, opened.text.slice(0, 300));
+    const beforeU = (await call(s.baseUrl, 'GET', `/api/cards/${u}`)).json;
+    assert.equal(beforeU.claimedBy ?? null, null, 'precondition: no builder is on record');
+    await assert.rejects(() => ex('witness_record', { card: u, kind: 'witness', object: SHA, moveToDone: true }),
+      /recorded by gizmo/, 'the gate names the mover that recorded the check');
+    const afterU = (await call(s.baseUrl, 'GET', `/api/cards/${u}`)).json;
+    assert.notEqual(afterU.column, 'done', 'not Done');
+    assert.equal(afterU.version, beforeU.version, 'nothing was written: the version stands');
+    assert.deepEqual(afterU.blockers, beforeU.blockers, 'and the blocker is unchanged');
+    assert.equal(afterU.blockers.find((b) => b.kind === 'witness').status, 'open', 'still open');
 
     const m = await mk('built by gizmo', 'gizmo');
     await assert.rejects(() => ex('witness_record', { card: m, kind: 'witness', object: SHA, moveToDone: true }),

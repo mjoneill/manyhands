@@ -49,17 +49,23 @@ function buildersOf(card) {
   ].filter((s) => typeof s === 'string' && s));
 }
 
-function hasRecordedDemonstration(card, ctx) {
-  const builders = buildersOf(card);
+// #2488 — the cleared review/witness checks that carry an object, shared by hasRecordedDemonstration and
+// demonstration() so the "would this count" filter is written once.
+function clearedDemonstrations(card) {
   // #2596 — a check withdrawn with a reason was not passed, even if an old record carries an object.
   const isWithdrawnNote = (b) => typeof b?.note === 'string' && /^\s*withdrawn\b/i.test(b.note);
-  const cleared = (Array.isArray(card?.blockers) ? card.blockers : [])
+  return (Array.isArray(card?.blockers) ? card.blockers : [])
     .filter((b) => b && typeof b === 'object'
       && (b.kind === 'review' || b.kind === 'witness')
       && b.status === 'cleared'
       && !isWithdrawnNote(b)
       && b.object !== undefined && b.object !== null
       && typeof b.recordedBy === 'string' && b.recordedBy);
+}
+
+function hasRecordedDemonstration(card, ctx) {
+  const builders = buildersOf(card);
+  const cleared = clearedDemonstrations(card);
   return cleared.some((b) => {
     if (builders.size) return !builders.has(b.recordedBy) && b.recordedBy !== b.anyoneBut;
     // No builder on record: do not refuse on the unknown alone, but the mover
@@ -90,15 +96,28 @@ function demonstration(card, ctx = {}) {
   // server writes this record only on a `/goal` card, only by a human seat, and only with the move (server.js).
   if (!hasRecordedDemonstration(card, ctx) && !escaped && !isWithdrawnGoal(card)) {
     const builders = buildersOf(card);
-    missing.push({
-      check: 'demonstration',
-      why: 'No recorded non-builder demonstration: nobody other than the builder has cleared a witness/review '
-        + 'blocker with an object for this card.'
-        + (builders.size ? '' : ' Builder unknown: no claim is recorded on this card, so the recorder must at least differ from the mover.'),
-      remedy: 'A seat that is not a builder clears a kind: witness or review blocker with `object` (a full sha or '
-        + 'card shortId) in the same write that moves the card — or record why no demonstration is needed as '
-        + '`doneWithout: { demonstration: "<reason>" }`.',
-    });
+    // #2488 — a check IS on the card, but the mover recorded it and no builder is on record, so the only
+    // fault is the mover recording it: say that instead of claiming nobody but the builder cleared one.
+    const moverRecorded = !builders.size
+      && clearedDemonstrations(card).some((b) => b.recordedBy === ctx?.by && b.recordedBy !== b.anyoneBut);
+    if (moverRecorded) {
+      missing.push({
+        check: 'demonstration',
+        why: `The check on this card was recorded by ${ctx.by}, and no builder is recorded, so ${ctx.by} can't also move it to Done.`,
+        remedy: 'This write changed nothing. If the check isn\'t on the card yet, record it without the move. '
+          + 'Then ask a second seat to move the card.',
+      });
+    } else {
+      missing.push({
+        check: 'demonstration',
+        why: 'No recorded non-builder demonstration: nobody other than the builder has cleared a witness/review '
+          + 'blocker with an object for this card.'
+          + (builders.size ? '' : ' Builder unknown: no claim is recorded on this card, so the recorder must at least differ from the mover.'),
+        remedy: 'A seat that is not a builder clears a kind: witness or review blocker with `object` (a full sha or '
+          + 'card shortId) in the same write that moves the card — or record why no demonstration is needed as '
+          + '`doneWithout: { demonstration: "<reason>" }`.',
+      });
+    }
   }
   return missing;
 }

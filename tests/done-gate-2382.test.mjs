@@ -162,12 +162,19 @@ test('#2382 same-write clear + Done passes; the gate sees the composed blockers'
 test('#2382 an unclaimed card refuses a mover who records the sighting herself; another seat can record it', async () => {
   const s = await startRestServer({ board: board() });
   try {
+    const before = await api(s.baseUrl, 'GET', '/api/cards/1');
     const self = await patchWithVersion(s.baseUrl, 1, {
       blockers: [{ anyHuman: true, kind: 'witness', status: 'cleared', object: 'd'.repeat(40) }],
       column: 'done', by: 'ada',
     });
     assert.equal(self.status, 409, JSON.stringify(self.body));
-    assert.match(JSON.stringify(self.body), /Builder unknown/, 'the refusal names the unknown builder');
+    // #2488 — a check IS on the card, recorded by the mover: the refusal says so, never that nobody but the builder cleared one.
+    assert.match(JSON.stringify(self.body), /recorded by ada/, 'the refusal names the seat that recorded it');
+    assert.doesNotMatch(JSON.stringify(self.body), /nobody other than the builder/, 'the old words are gone');
+    const after = await api(s.baseUrl, 'GET', '/api/cards/1');
+    assert.equal(after.body.column, before.body.column, 'the refused move left the column');
+    assert.deepEqual(after.body.blockers, before.body.blockers, 'and the blockers');
+    assert.equal(after.body.version, before.body.version, 'and the version');
     // a different seat records the sighting, so the mover may be another seat
     await patchWithVersion(s.baseUrl, 1, {
       blockers: [{ anyHuman: true, kind: 'witness', status: 'cleared', object: 'e'.repeat(40) }], by: 'bo',
@@ -223,4 +230,26 @@ test('#2382 unit: combined refusal lists all checks; kinded-only keeps the old c
     doneWithout: { demonstration: 'unit fixture' } }, { by: 'bo' });
   assert.equal(k.code, 'DONE_HELD_BY_BLOCKER');
   assert.match(k.message, /still waiting on any human \(decision\)/);
+});
+
+// #2488 — when the mover recorded the only check and no builder is on record, the refusal names the seat and the real reason.
+test('#2488 unit: a mover that recorded the only check is told the mover recorded it, not that nobody else did', () => {
+  const card = {
+    blockers: [{ anyHuman: true, kind: 'witness', status: 'cleared', object: 'd'.repeat(40), recordedBy: 'ada' }],
+  };
+  const r = doneGateRefusal(card, { by: 'ada' });
+  assert.equal(r.code, 'DONE_HELD');
+  const demo = r.missing.find((m) => m.check === 'demonstration');
+  assert.match(demo.why, /recorded by ada/, 'the item names the seat that recorded the check');
+  assert.match(demo.why, /no builder is recorded/, 'and says why the same seat cannot move it');
+  assert.match(demo.remedy, /record it without the move/, 'the remedy is to record without the move');
+  assert.doesNotMatch(JSON.stringify(r), /nobody other than the builder/, 'the misleading words are gone');
+});
+
+test('#2488 unit: no cleared check at all keeps the old words, including Builder unknown', () => {
+  const r = doneGateRefusal({ blockers: [{ anyHuman: true, kind: 'witness', status: 'open' }] }, { by: 'ada' });
+  assert.equal(r.code, 'DONE_HELD');
+  const demo = r.missing.find((m) => m.check === 'demonstration');
+  assert.match(demo.why, /nobody other than the builder/, 'the old sentence stands when no check was recorded');
+  assert.match(demo.why, /Builder unknown/, 'and still names the unknown builder');
 });

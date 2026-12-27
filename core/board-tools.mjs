@@ -322,13 +322,15 @@ export const BOARD_TOOLS = Object.freeze([
       // #2456 - a non-builder witness RECORDS what she saw: one narrow write, decided by the PO (decision 7b94f008) under
       // the owner's /goal. The same class as link_decide: no seat parameter, the recorder is the wake's own seat. Only a
       // witness or review blocker; permission and decision are refused by name, so this is never the hand that says yes
-      // to a deploy. The Done move goes through the server's unchanged gate.
+      // to a deploy. The Done move goes through the server's unchanged gate. #2488 - the gate refuses the move on a card
+      // with no recorded builder when the mover recorded the check, so the words say so.
       name: 'witness_record',
       description: 'Record that you checked something on a card: clear ONE open witness or review blocker, naming the object you checked, '
         + 'and if you choose, move the card to Done in the same write. '
         + 'card is the card number. kind is "witness" (you saw it work) or "review" (you read it). '
         + 'object is REQUIRED: what you checked, either a full 40-character commit sha or a card number. note is one optional line. '
         + 'Set moveToDone to true to move the card to Done with the same write; the board\'s Done gate still applies, and refuses a seat that built the card. '
+        + 'It works only on a card with a recorded builder: on a card with none, record without the move, and a second seat moves the card. '
         + 'If the card has two open blockers of that kind, give index: the position of the one you mean in the card\'s blockers list, counting from 0. '
         + 'It will NOT clear a permission or a decision blocker, and only clears a blocker that waits on you or on anyone but someone else. '
         + 'It is recorded under YOUR own seat; you cannot record for another seat.',
@@ -339,7 +341,7 @@ export const BOARD_TOOLS = Object.freeze([
           kind: { type: 'string', enum: ['witness', 'review'], description: 'witness = you saw it work; review = you read it' },
           object: { type: 'string', description: 'what you checked: a full 40-character commit sha, or a card number' },
           note: { type: 'string', description: 'optional: one line on what you saw' },
-          moveToDone: { type: 'boolean', description: 'true = also move the card to Done in the same write' },
+          moveToDone: { type: 'boolean', description: 'true = also move the card to Done in the same write; it works only on a card with a recorded builder, so on a card with none record without it and a second seat moves the card' },
           index: { type: 'integer', description: 'only when the card has two open blockers of this kind: the one you mean, counting from 0' },
         },
         required: ['card', 'kind', 'object'],
