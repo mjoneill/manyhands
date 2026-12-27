@@ -304,6 +304,22 @@
           "at": "2026-12-27T14:15:18.124Z"
         }
       }
+    },
+    {
+      "file": "tests/model-follows-record-2722.test.mjs",
+      "rows": [
+        "#2722 M1 moving a registered model reaches the agent that uses it; its own sampling stays; an inline agent is untouched"
+      ],
+      "cards": {
+        "#2722 M1 moving a registered model reaches the agent that uses it; its own sampling stays; an inline agent is untouched": 2722
+      },
+      "proven": {
+        "#2722 M1 moving a registered model reaches the agent that uses it; its own sampling stays; an inline agent is untouched": {
+          "red": "39cef547dce754772cd7e071c1898a772abaf823",
+          "green": "7202c28dcf66cff85d45c8a669b9fe3e631c3b59",
+          "at": "2026-12-27T14:49:23.701Z"
+        }
+      }
     }
   ]
 }
