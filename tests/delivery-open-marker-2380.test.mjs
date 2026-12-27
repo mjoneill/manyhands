@@ -157,8 +157,9 @@ test('M8 a step that does not say whether the delivery stays open is REFUSED, ne
   await bareExecutor(async (g) => {
     const { iri, intention } = importOf(5, [['offered']]);
     assert.equal((await g.update(intention)).outcome, 'APPLIED');
+    // #1776: every step also says whether it is in a turn (a runner-claimed one is, for gizmo)
     const stepOf = (target) => ({ kind: 'delivery.step', opId: `urn:ex:op/delivery/om-import-5/req/claim-${++rq}`, actor: 'https://scrumboard.local/person/gizmo',
-      target, step: { iri: `${iri}/step/2`, index: '2', state: 'runner-claimed', at: iso(1), source: 'guest-runner', creator: 'gizmo' } });
+      target: { inTurnFor: 'gizmo', ...target }, step: { iri: `${iri}/step/2`, index: '2', state: 'runner-claimed', at: iso(1), source: 'guest-runner', creator: 'gizmo' } });
     const silent = await g.update(stepOf({ iri, expectedVersion: '1' }));
     assert.equal(silent.outcome, 'REJECTED', `no openFor: refused (${JSON.stringify(silent)})`);
     assert.match(String(silent.reason), /openFor/, 'and the refusal names the field');
@@ -174,7 +175,7 @@ test('M9 a step can only mark the delivery open for ITS OWN seat: a verdict nami
     const { iri, intention } = importOf(6, [['offered'], ['runner-claimed'], ['failed']]);
     assert.equal((await g.update(intention)).outcome, 'APPLIED');
     const stepWith = (openFor) => ({ kind: 'delivery.step', opId: `urn:ex:op/delivery/om-import-6/req/claim-${++rq}`, actor: 'https://scrumboard.local/person/gizmo',
-      target: { iri, expectedVersion: '3', openFor }, step: { iri: `${iri}/step/4`, index: '4', state: 'failed', at: iso(1), source: 'guest-runner', creator: 'gizmo' } });
+      target: { iri, expectedVersion: '3', openFor, inTurnFor: null }, step: { iri: `${iri}/step/4`, index: '4', state: 'failed', at: iso(1), source: 'guest-runner', creator: 'gizmo' } });
     const wrong = await g.update(stepWith('ada'));
     assert.notEqual(wrong.outcome, 'APPLIED', `a marker for another seat is never written (${JSON.stringify(wrong)})`);
     assert.deepEqual(await markOf(g, iri), ['gizmo'], 'the delivery keeps its own seat\'s marker');

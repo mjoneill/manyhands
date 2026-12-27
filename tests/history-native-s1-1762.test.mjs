@@ -121,6 +121,8 @@ const NOT_HISTORY = ['person.import', 'post.import', 'delivery.import', 'origin.
   // #2380: delivery.markOpen is the open-marker BACKFILL, a migration of derived state onto rows written before the marker
   // existed; it changes no card, column or collection, so there is no ChangeActivity to describe
   'delivery.markOpen',
+  // #1776: delivery.markInTurn is the in-turn marker's backfill, the same kind of migration as markOpen
+  'delivery.markInTurn',
   // #2396: extraction.part is one part of a large run's publish, its claims PENDING until the run's finalising publish; it is
   // the run's own record as extraction.publish is, and changes no card, column or collection
   'extraction.part',

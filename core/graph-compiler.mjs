@@ -33,7 +33,8 @@ import { EX, NS, RECEIPT_PREDICATES, MARKER_SUBJECT, MARKER_PREDICATES, LG, LG_N
 import { reserveOpId as _reserveOpId, canonReservationBatch as _canonReservationBatch, reserveDigestBody as _reserveDigestBody, canonAnnouncementDraft } from './postseq-reserve.mjs';
 import { announcePostId, opIdFor as announceOpIdFor, postCreateIntention as announcePostCreateIntention } from './announce-outbox.mjs';
 import { CRI, cardNames, jsonDigest, namesListOf } from './card-ref-index.mjs';   // #1744 — the derived card reference index
-import { isOpenDelivery } from './delivery.mjs';   // #2380 — the open marker is the drain rule, computed in ONE place
+import { isOpenDelivery, IN_TURN_STATES } from './delivery.mjs';   // #2380 — the open marker is the drain rule, computed in ONE place
+const IN_TURN = new Set(IN_TURN_STATES);   // #1776 — the in-turn marker's rule: the latest step's state, nothing else
 import { sameWords } from './passage-match.mjs';   // #2589 — the writer holds a statement span to the exact same source words
 
 export const DIGEST_V = 1;
@@ -532,7 +533,7 @@ export function staticCheck(sparql, opId) {
 export const RECORD_V = 2;   // 2: memory.revise records the identity it replaces (a MemoryRevision node)
 /** #1905 — a hand link's reason is one line: the line the claim would add to the card. */
 export const ATTACH_REASON_MAX = 300;
-export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen', 'chat.redact']);
+export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen', 'delivery.markInTurn', 'chat.redact']);
 
 const RS = 'https://scrumboard.local/ns#';
 const RSC = 'https://schema.org/';
@@ -570,6 +571,7 @@ export const LOGBORN_TERMS = Object.freeze({
   Delivery: `${RS}Delivery`, DeliveryStep: `${RS}DeliveryStep`, deliveredTo: `${RS}deliveredTo`, ofConversation: `${RS}ofConversation`,
   source: `${RS}source`, offeredAt: `${RS}offeredAt`, stepOf: `${RS}stepOf`, stepIndex: `${RS}stepIndex`, state: `${RS}state`,
   openFor: `${RS}openFor`,   // #2380 — on a delivery node exactly while the drain would take it (isOpenDelivery); value = its seat
+  inTurnFor: `${RS}inTurnFor`,   // #1776 — on a delivery node exactly while its latest step is in a turn (IN_TURN_STATES); value = its seat
   at: `${RS}at`, attempt: `${RS}attempt`, reason: `${RS}reason`, traceId: `${RS}traceId`, ofModelCall: `${RS}ofModelCall`, creator: `${RS}creator`,
   ModelCall: `${RS}ModelCall`, agent: `${RS}agent`, model: `${RS}model`, calledAt: `${RS}calledAt`, cost: `${RS}cost`,
   producedPost: `${RS}producedPost`, postedText: `${RS}postedText`, requestId: `${RS}requestId`, entityJson: `${RS}entityJson`,
@@ -671,6 +673,7 @@ const RECORD_FIELDS = {
   'consolidation.publish': ['run', 'assertions', 'report'],   // #2278 — the concept pass's links, definitions and aliases, as Assertions of one run
   'consolidation.withdraw': ['run', 'direction', 'assertions', 'at'],   // #2278 — withdraw (or restore) a run's assertions: the quoted triple moves
   'delivery.markOpen': ['target', 'seat', 'version'],   // #2380 — the backfill: the open marker on a delivery written before stage A; ADDS only, guarded on version and state
+  'delivery.markInTurn': ['target', 'seat', 'version'],   // #1776 — the backfill: the in-turn marker on a delivery written before stage A; ADDS only, guarded on version and state
   'chat.redact': ['chat', 'authorityRef', 'occurredAt'],   // #2660 — a guest chat message's text taken out; never a post.redact, never RedactedPost
 };
 
@@ -1130,8 +1133,8 @@ function canonicalizeRecord(i) {
     if (!SEAT_KEY_RE.test(seat)) fail('seat must be a seat key');
     if (actor !== `urn:ex:seat/${seat}`) fail(`actor must be the seat's own (urn:ex:seat/${seat}): a mark is the seat's act`);
     record = { target, seat, at: rStr(i.at, 'at') };
-  } else if (i.kind === 'delivery.markOpen') {
-    // #2380 — the backfill's one write. `version` is the delivery's version as the backfill READ it: the mark applies only if
+  } else if (i.kind === 'delivery.markOpen' || i.kind === 'delivery.markInTurn') {
+    // #2380 (open) and #1776 (in turn) — the backfill's one write. `version` is the delivery's version as the backfill READ it: the mark applies only if
     // the node is still at that version, so a step that lands between the read and this write makes it PRECONDITION_FAILED.
     const target = checkIri(i.target, 'target');
     if (!/^https:\/\/scrumboard\.local\/delivery\/[A-Za-z0-9-]{1,64}$/.test(target)) fail('target must be a delivery IRI');
@@ -1235,14 +1238,21 @@ function canonicalizeRecord(i) {
     } };
   } else if (i.kind === 'delivery.step') {
     // #1582 — the same expected-version guard as memory.revise: a step written against a stale read is PRECONDITION_FAILED.
-    const t = obj(i.target, ['iri', 'expectedVersion', 'openFor'], 'target');
+    const t = obj(i.target, ['iri', 'expectedVersion', 'openFor', 'inTurnFor'], 'target');
     // #2380 — REQUIRED, a seat key or null: whether the delivery is open AFTER this step (isOpenDelivery on the caller's
     // post-step record). Required, not defaulted: a step that said nothing would leave the marker as it was, and a marker
     // that outlives the step it describes is the drift this field exists to prevent.
     if (!('openFor' in t)) fail('target.openFor is required (the seat while the delivery stays open after this step, else null)');
+    // #1776 — REQUIRED likewise: the seat while the delivery is in a turn after this step, else null. It must agree with the
+    // step's own state (a turn state ⇔ a seat), so a verdict that contradicts the step is refused, never written.
+    if (!('inTurnFor' in t)) fail('target.inTurnFor is required (the seat while the delivery is in a turn after this step, else null)');
     const target = { iri: checkIri(t.iri, 'target.iri'), expectedVersion: intLit(t.expectedVersion, 'target.expectedVersion'),
-      openFor: t.openFor === null ? null : rStr(t.openFor, 'target.openFor') };
+      openFor: t.openFor === null ? null : rStr(t.openFor, 'target.openFor'),
+      inTurnFor: t.inTurnFor === null ? null : rStr(t.inTurnFor, 'target.inTurnFor') };
     const step = canonStep(i.step, 'step');
+    if (IN_TURN.has(step.state) !== (target.inTurnFor !== null)) {
+      fail(`target.inTurnFor must be ${IN_TURN.has(step.state) ? 'the delivery\'s seat' : 'null'} for a ${JSON.stringify(step.state)} step`);
+    }
     if (BigInt(step.index) !== BigInt(target.expectedVersion) + 1n) fail('step.index must be target.expectedVersion + 1');
     record = { target, step };
   } else if (i.kind === 'modelcall.create') {
@@ -1728,6 +1738,15 @@ function planRecord(c) {
       `    ?xms ${I(TM.stepOf)} ${I(D)} ; ${I(TM.stepIndex)} ?xmi ; ${I(TM.state)} ?xmst . FILTER(?xmi = ${R.version} && ?xmst IN ("offered", "queued", "failed"))`,
       `    FILTER NOT EXISTS { ${I(D)} ${I(TM.openFor)} ?xmo }`);
     add(D, TM.openFor, L(R.seat));
+  } else if (c.kind === 'delivery.markInTurn') {
+    // #1776 — the same shape for the in-turn marker: guarded on the version the backfill read, a latest step in a turn at
+    // that index, and no marker yet. ADDS only; no version bump and no step.
+    const D = R.target; target = null;
+    pre.push(`    ${I(D)} ${I(TM.type)} ${I(TM.Delivery)} ; ${I(TM.deliveredTo)} ${L(R.seat)} .`,
+      `    GRAPH ${BK} { ${I(D)} ${I(TM.ver)} ?xtv . }`, `    FILTER(?xtv = ${R.version})`,
+      `    ?xts ${I(TM.stepOf)} ${I(D)} ; ${I(TM.stepIndex)} ?xti ; ${I(TM.state)} ?xtst . FILTER(?xti = ${R.version} && ?xtst IN (${IN_TURN_STATES.map((x) => JSON.stringify(x)).join(', ')}))`,
+      `    FILTER NOT EXISTS { ${I(D)} ${I(TM.inTurnFor)} ?xto }`);
+    add(D, TM.inTurnFor, L(R.seat));
   } else if (c.kind === 'seat.latestFetched') {
     // #1902 — one node per seat, its values REPLACED, and only upward: an equal or lower sequence is PRECONDITION_FAILED.
     const N = R.node; target = null;
@@ -1797,6 +1816,7 @@ function planRecord(c) {
     // #2380 — an imported delivery carries the marker its history earns, by the same rule as a live one
     const wire = { state: X.steps.at(-1).state, events: X.steps.map((x) => ({ state: x.state, ...(x.reason != null ? { reason: x.reason } : {}) })) };
     if (isOpenDelivery(wire)) add(D, TM.openFor, L(X.deliveredTo));
+    if (IN_TURN.has(X.steps.at(-1).state)) add(D, TM.inTurnFor, L(X.deliveredTo));   // #1776 — by the same rule as a live step
     for (const S of X.steps) {
       fresh.push(S.iri);
       add(S.iri, TM.type, I(TM.DeliveryStep)); add(S.iri, TM.stepOf, I(D)); add(S.iri, TM.stepIndex, S.index);
@@ -1826,6 +1846,12 @@ function planRecord(c) {
         // the verdict can only name the delivery's own seat: a wrong-seat marker is impossible, not merely unlikely
         pre.push(`    ${I(D)} ${I(TM.deliveredTo)} ${L(R.target.openFor)} .`);
         add(D, TM.openFor, L(R.target.openFor));
+      }
+      // #1776 — the in-turn marker, replaced the same way and guarded the same way
+      delAll.push({ s: D, p: TM.inTurnFor });
+      if (R.target.inTurnFor != null) {
+        pre.push(`    ${I(D)} ${I(TM.deliveredTo)} ${L(R.target.inTurnFor)} .`);
+        add(D, TM.inTurnFor, L(R.target.inTurnFor));
       }
       pre.push(`    ${I(D)} ${I(TM.type)} ${I(TM.Delivery)} .`, `    GRAPH ${BK} { ${I(D)} ${I(TM.ver)} ?xv . }`, `    FILTER(?xv = ${R.target.expectedVersion})`);   // #1638
       verGuard = D;

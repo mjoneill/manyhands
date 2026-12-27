@@ -307,6 +307,8 @@
   "tests/delivery-open-marker-backfill-2380.test.mjs",
   "tests/delivery-open-reader-2380.test.mjs",
   "tests/delivery-inturn-read-2380.test.mjs",
+  "tests/delivery-inturn-marker-1776.test.mjs",
+  "tests/delivery-inturn-marker-backfill-1776.test.mjs",
   "tests/knowledge-extraction-go-entry-2395.test.mjs",
   "tests/knowledge-extraction-run-unread-images-2486.test.mjs",
   "tests/graph-executor-body-limit-2397.test.mjs",

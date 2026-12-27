@@ -7691,9 +7691,11 @@ async function graphDeliveryStep(id, input) {
   const after = { ...cur.entity, 'scrum:hasEvent': [...deliveryEventsOf(cur.entity), ev] };
   const afterWire = deliveryToWire(after);
   const openFor = isOpenDelivery(afterWire) ? afterWire.to : null;
+  // #1776 — whether it is in a turn AFTER this step (its latest state); the compiler refuses a verdict that disagrees
+  const inTurnFor = isInTurnDelivery(afterWire) ? afterWire.to : null;
   const r = await ANNOUNCE_EXECUTOR.update({
     kind: 'delivery.step', opId, actor: graphActor(input.by),
-    target: { iri, expectedVersion: String(cur.ver), openFor },
+    target: { iri, expectedVersion: String(cur.ver), openFor, inTurnFor },
     step: { iri: U3.stepIri(iri, index), index: String(index), state: ev['scrum:state'], at: ev['scrum:at'], source: ev['scrum:source'], creator: ev.creator,
       ...(ev['scrum:attempt'] != null ? { attempt: ev['scrum:attempt'] } : {}), ...(ev['scrum:reason'] != null ? { reason: ev['scrum:reason'] } : {}),
       ...(ev.text != null ? { text: ev.text } : {}), ...(ev['scrum:traceId'] != null ? { traceId: ev['scrum:traceId'] } : {}),
