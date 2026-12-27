@@ -68,7 +68,9 @@ jobs:
     name: server suite
     runs-on: ubuntu-latest
     # #1690 — the executor-backed tests now run here instead of skipping; the trial took 17 min against 20.
-    timeout-minutes: 45
+    # #1793 step 4 (approved 12-27): green runs take 30 to 43 minutes, and a slow runner cut two of them off at 45
+    # with nothing failing (12-24, 12-27). 60 is the stopgap; splitting the suite is the fix.
+    timeout-minutes: 60
     steps:
       # #1690 — test the PR HEAD, not GitHub's merge ref, so the receipt's sha can be verified against the tree that
       # was tested. That is the tree that lands ONLY if the head is rebased onto current main and main fast-forwards
