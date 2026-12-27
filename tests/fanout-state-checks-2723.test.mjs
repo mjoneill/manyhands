@@ -83,7 +83,7 @@ test('#2723 W2 SEAM — one read of /api/checks gives the watch\'s state: open, 
     const open = await watchOf(srv);
     assert.equal(open.alarm, 'open');
     assert.ok(Date.parse(open.since) >= t0 - 1000 && Date.parse(open.since) <= Date.now(), `since when: ${open.since}`);
-    assert.equal(open.seatsListening, 1, 'the seats still listening (renamed from depth in review)');
+    assert.equal(open.fewestListening, 1, 'the fewest seats listening since the alarm opened (renamed in review)');
     assert.equal(open.floor, 3);
     assert.equal(open.heldBackRepeats, 2, 'two repeats held back');
     assert.equal(typeof open.stateWrittenAt, 'string', 'when the watch last wrote it, so a stopped watch shows');

@@ -9786,7 +9786,7 @@ function fanoutWatchState() {
     alarm: open ? 'open' : 'closed',
     // open: since it went below; closed: since it last came back (null if this file has never seen it below)
     since: open ? iso(st.belowFloorSince) : iso(st.floorRecoveredAt),
-    seatsListening: open ? (st.floorDepth ?? null) : null,   // the lowest count seen in this band (review: was `depth`)
+    fewestListening: open ? (st.floorDepth ?? null) : null,   // the lowest count seen in this band (review: was `depth`)
     floor: Number.isFinite(st.floor) ? st.floor : null,
     announced: open ? st.floorAnnounced !== false : null,
     // null when the file is from before the count (one tick after the deploy): unknown, not zero
