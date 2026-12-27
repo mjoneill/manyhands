@@ -37,6 +37,13 @@ export function plainFailure(err) {
   return code ? `the call failed (${code})` : 'the call failed';
 }
 
+/**
+ * The words for any failure, the first model's or the backup's: the rule's own when it names one ("its credit is used up",
+ * "its plan is used up", "its provider could not be reached"), plain words otherwise. Review of 673121f6: the backup's
+ * failures read "it refused (402)" and "it was too busy" while the first model's said what was wrong.
+ */
+const wordsFor = (err, t) => { const d = backupDecision(err, t); return d.use ? d.why : plainFailure(err); };
+
 /** A non-200 answer, in the shape the rule reads: the status, and the provider's own words where the adapter kept them. */
 const refusalOf = (r) => Object.assign(new Error(`http ${r.status}`), { code: 'REFUSED', status: r.status, body: typeof r.errorText === 'string' ? r.errorText : '' });
 
@@ -55,16 +62,17 @@ export function createBackupModel({ primary, backup, episodes = null, now = () =
   /** every call this client made: `{ key, ok, why }`; `ok` = an HTTP 200 came back from that model */
   const calls = [];
 
-  async function viaBackup(body) {
+  async function viaBackup(body, t) {
     let r;
-    try { r = await backup.model.send(body); } catch (e) { calls.push({ key: backup.key, ok: false, why: plainFailure(e) }); throw e; }
-    calls.push(r?.status === 200 ? { key: backup.key, ok: true } : { key: backup.key, ok: false, why: plainFailure(refusalOf(r ?? { status: 0 })) });
+    try { r = await backup.model.send(body); } catch (e) { calls.push({ key: backup.key, ok: false, why: wordsFor(e, t) }); throw e; }
+    calls.push(r?.status === 200 ? { key: backup.key, ok: true } : { key: backup.key, ok: false, why: wordsFor(refusalOf(r ?? { status: 0 }), t) });
     return r;
   }
 
   async function send(body) {
     const t = now();
-    if (episode && !primaryDue(episode, t)) return viaBackup(body);
+    // not asked inside the hour: the call log still says why, so a later run's post names both models (review of 673121f6)
+    if (episode && !primaryDue(episode, t)) { calls.push({ key: primary.key, ok: false, why: episode.why, notAsked: true }); return viaBackup(body, t); }
     if (episode) { episode = { ...episode, lastPrimaryTryAt: new Date(t).toISOString() }; save(); }
     let r = null; let err = null;
     try { r = await primary.model.send(body); } catch (e) { err = e; }
@@ -80,7 +88,7 @@ export function createBackupModel({ primary, backup, episodes = null, now = () =
     if (!episode) log(`#2713: ${primary.key} is out (${d.why}); reading on ${backup.key}`);
     episode = { since: episode?.since ?? new Date(t).toISOString(), why: d.why, resetAround: d.resetAround ?? null, lastPrimaryTryAt: new Date(t).toISOString() };
     save();
-    return viaBackup(body);
+    return viaBackup(body, t);
   }
 
   return { send, calls, primaryKey: primary.key, backupKey: backup.key, onBackup: () => episode !== null };

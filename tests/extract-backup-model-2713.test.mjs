@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createBackupModel, modelsOfCalls, fileEpisodes } from '../core/extract-backup-model.mjs';
+import { modelsLine } from '../core/knowledge-extraction-report.mjs';
 import { createOpenRouterModel } from '../core/knowledge-extraction-adapters.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -172,4 +173,28 @@ test('#2713 B10 extract-once refuses a backup with no key, or one that is the fi
     assert.equal(ok.status, 1, `expected the board read to fail with 1, got ${ok.status}: ${ok.stderr}`);
     assert.doesNotMatch(ok.stderr, /is not set|same model/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#2713 B11 the backup\'s failures are told in the rule\'s words: credit used up, plan used up, provider not reached', async () => {
+  const plan429 = { status: 429, json: null, errorText: 'Monthly usage limit reached. Your plan resets in 2d 1h.' };
+  const offline = Object.assign(new Error('fetch failed'), { cause: { code: 'ENOTFOUND' } });
+  for (const [step, want] of [[plan402, 'its credit is used up'], [plan429, 'its plan is used up'], [offline, 'its provider could not be reached'], [{ status: 401, json: null, errorText: 'no' }, 'it refused the key (401)']]) {
+    const m = createBackupModel({ primary: { key: 'go', model: scripted([plan402]) }, backup: { key: 'or', model: scripted([step]) } });
+    try { await m.send({}); } catch { /* the offline backup throws, as the adapter does */ }
+    assert.deepEqual(modelsOfCalls(m.calls).failed, [{ key: 'go', why: 'its credit is used up' }, { key: 'or', why: want }]);
+  }
+});
+
+test('#2713 B12 a second run inside the hour, the first model not asked: both failing still names both', async () => {
+  let t = Date.parse('2026-12-27T13:00:00Z');
+  const go = scripted([plan402]);
+  const m = createBackupModel({ primary: { key: 'go', model: go }, backup: { key: 'or', model: scripted([plan402]) }, now: () => t });
+  await m.send({ run: 1 });
+  t += 20 * 60_000;
+  const mark = m.calls.length;
+  await m.send({ run: 2 });
+  assert.equal(go.bodies.length, 1, 'the first model was asked again inside the hour');
+  const second = modelsOfCalls(m.calls.slice(mark));
+  assert.deepEqual(second, { answered: [], failed: [{ key: 'go', why: 'its credit is used up' }, { key: 'or', why: 'its credit is used up' }] });
+  assert.equal(modelsLine(second), 'no model answered. Both failed: go: its credit is used up; or: its credit is used up.');
 });
