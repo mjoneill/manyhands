@@ -5905,7 +5905,9 @@ async function handlePatchModel(req, res, key) {
       const updated = { ...m, ...patch, dateModified: new Date().toISOString() };
       data.models = modelsOf(data).map((x) => (x['@id'] === m['@id'] ? updated : x));
       writeBoard(data, [modelEvent('update', updated, by)]);
-      announceModelAddressChange(`model ${JSON.stringify(key)}`, m, updated, by);   // #2530
+      // #2530; #2722 review — a moved record moves every agent that follows it: name them
+      const usedBy = agentsOf(data).filter((a) => a && a['scrum:usesModel'] === m['@id']).map((a) => a['scrum:seatKey']).filter(Boolean);
+      announceModelAddressChange(`model ${JSON.stringify(key)}`, m, updated, by, usedBy);
       return { status: 200, wire: modelToWire(updated) };
     });
     sendJSON(res, result.status, result.wire);
@@ -5924,7 +5926,7 @@ async function handlePatchModel(req, res, key) {
  * who would otherwise learn of it only when a call was refused, or worse, was not. Best-effort after the write.
  * `before`/`after` are a model record (scrum:baseUrl / scrum:apiKeyRef) or an agent's model spec (baseUrl / apiKeyRef).
  */
-function announceModelAddressChange(what, before, after, by) {
+function announceModelAddressChange(what, before, after, by, usedBy = []) {
   const get = (o, k) => o?.[`scrum:${k}`] ?? o?.[k] ?? null;
   const changes = [];
   for (const [k, label] of [['baseUrl', 'address'], ['apiKeyRef', 'key name']]) {
@@ -5932,7 +5934,9 @@ function announceModelAddressChange(what, before, after, by) {
     if ((a ?? null) !== (b ?? null)) changes.push(`its ${label} from ${a ? `\`${a}\`` : 'none'} to ${b ? `\`${b}\`` : 'none'}`);
   }
   if (!changes.length) return;
-  const body = `🔁 ${by} changed ${what}: ${changes.join(', and ')}. A call goes out only if this machine's model address list allows it. (#2530)`;
+  const names = usedBy.length <= 1 ? usedBy.join('') : `${usedBy.slice(0, -1).join(', ')} and ${usedBy.at(-1)}`;
+  const followers = usedBy.length ? ` Used by ${names}: ${usedBy.length === 1 ? 'its' : 'their'} next call goes there.` : '';   // #2722
+  const body = `🔁 ${by} changed ${what}: ${changes.join(', and ')}.${followers} A call goes out only if this machine's model address list allows it. (#2530)`;
   postAsBoardAfterWrite({ author: 'board', body: inertHandles(body) }, '#2530 model address change');
 }
 
@@ -6433,7 +6437,10 @@ async function handlePatchAgent(req, res, seat) {
       const warning = reconcilePromptGrants(data, updated, updated.dateModified); // #1242
       data.agents = agentsOf(data).map((a) => (a['@id'] === agent['@id'] ? updated : a));
       writeBoard(data, [agentEvent('update', updated, by), ...releasedEvents]);
-      announceModelAddressChange(`${seat}'s model`, agent['scrum:modelSpec'] || {}, updated['scrum:modelSpec'] || {}, by);   // #2530
+      // #2530; #2722 review — the addresses it really calls, before and after: a registered model is read from its record,
+      // so comparing the stored copies would miss a real move (record moved, then a switch to the copy's old address)
+      // and warn about one that isn't
+      announceModelAddressChange(`${seat}'s model`, ownModelOf(data, agent).spec || {}, ownModelOf(data, updated).spec || {}, by);
       if (agentPub) raisePostSeqMark(agentPub.nextMark);   // only after the write succeeded
       return { status: 200, wire: withWarning({ ...agentToWire(data, updated), released: releasedCards.map((c) => c.shortId) }, warning) };
     });

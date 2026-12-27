@@ -17,6 +17,10 @@
  *   M4  (done-when 3) a registered model that is gone, or can't be read: the agent's row says so, and which address it
  *       is still calling.
  *   M5  (done-when 3) the settings page shows that line in the agent's row.
+ *   M6  (review of 7202c28d) the room's address warning (#2530) on an agent's model switch compares the addresses it
+ *       really calls: a switch from a moved record back to the copy's old address is said, and one that changes
+ *       nothing real is not.
+ *   M7  (review of 7202c28d) moving a model names the agents that follow it; nothing when none does.
  *   Made-up agents and models throughout (done-when 4).
  */
 import { test } from 'node:test';
@@ -167,4 +171,52 @@ test('#2722 M2 SEAM — the real runner calls the model\'s NEW address on its ne
     const posts = (await api(srv.baseUrl, 'GET', '/api/conversations?limit=500')).body;
     assert.ok((Array.isArray(posts) ? posts : posts.conversations).some((p) => p.author === 'gizmo' && p.body === 'from the new address'));
   } finally { await oldV.stop(); await newV.stop(); await srv.stop(); fs.rmSync(sdir, { recursive: true, force: true }); }
+});
+
+// ── M6/M7: what the room is told ────────────────────────────────────────────
+async function said(srv, n) {
+  const read = async () => ((await api(srv.baseUrl, 'GET', '/api/conversations?limit=500')).body || []).filter((p) => p.author === 'board' && /#2530/.test(p.body || ''));
+  const end = Date.now() + 3000; while (Date.now() < end && (await read()).length < n) await new Promise((r) => setTimeout(r, 30));
+  await new Promise((r) => setTimeout(r, 150));
+  return read();
+}
+
+test('#2722 M6 the address warning on an agent\'s model switch compares the addresses it really calls', async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  try {
+    for (const m of [{ key: 'm-a', model: 'a-1', baseUrl: 'https://x.invalid/v1' }, { key: 'm-b', model: 'b-1', baseUrl: 'https://x.invalid/v1' }, { key: 'm-c', model: 'c-1', baseUrl: 'https://y.invalid/v1' }]) {
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/models', { ...m, protocol: 'openai-completions', by: 'ada' })).status, 201);
+    }
+    for (const seat of ['pip', 'bo']) assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: seat, prompt: `You are ${seat}.`, modelKey: 'm-a', by: 'ada' })).status, 201);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/models/m-a', { by: 'ada', baseUrl: 'https://y.invalid/v1' })).status, 200);   // both now call y; their copies say x
+    const base = (await said(srv, 1)).length;
+    // missed case: pip really goes from y to x, while its copies read x to x
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/pip', { by: 'ada', modelKey: 'm-b' })).status, 200);
+    const afterB = await said(srv, base + 1);
+    const line = afterB.find((p) => /pip's model/.test(p.body));
+    assert.ok(line, `a real move from y to x is said: ${JSON.stringify(afterB.map((p) => p.body))}`);
+    assert.match(line.body, /from `https:\/\/y\.invalid\/v1` to `https:\/\/x\.invalid\/v1`/);
+    // false warning: bo really calls y, and m-c is at y, so nothing real changes, while its copies read x to y
+    const n2 = afterB.length;
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/agents/bo', { by: 'ada', modelKey: 'm-c' })).status, 200);
+    const n3 = await said(srv, n2 + 1);
+    assert.equal(n3.length, n2, `a switch between two models at the same real address says nothing: ${JSON.stringify(n3.slice(n2).map((p) => p.body))}`);
+  } finally { await srv.stop(); }
+});
+
+test('#2722 M7 moving a model names the agents that follow it; nothing when none does', async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  try {
+    for (const m of [{ key: 'used', model: 'u-1', baseUrl: 'https://u.invalid/v1' }, { key: 'unused', model: 'n-1', baseUrl: 'https://n.invalid/v1' }]) {
+      assert.equal((await api(srv.baseUrl, 'POST', '/api/models', { ...m, protocol: 'openai-completions', by: 'ada' })).status, 201);
+    }
+    for (const seat of ['pip', 'bo']) assert.equal((await api(srv.baseUrl, 'POST', '/api/agents', { seatKey: seat, prompt: `You are ${seat}.`, modelKey: 'used', by: 'ada' })).status, 201);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/models/used', { by: 'ada', baseUrl: 'https://u2.invalid/v1' })).status, 200);
+    assert.equal((await api(srv.baseUrl, 'PATCH', '/api/models/unused', { by: 'ada', baseUrl: 'https://n2.invalid/v1' })).status, 200);
+    const posts = await said(srv, 2);
+    const used = posts.find((p) => /model "used"/.test(p.body)); const unused = posts.find((p) => /model "unused"/.test(p.body));
+    assert.ok(used && unused, JSON.stringify(posts.map((p) => p.body)));
+    assert.match(used.body, /Used by (pip and bo|bo and pip): their next call goes there/);
+    assert.doesNotMatch(unused.body, /Used by/, 'nothing when no agent uses it');
+  } finally { await srv.stop(); }
 });
