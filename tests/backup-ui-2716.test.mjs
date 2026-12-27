@@ -151,10 +151,19 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     assert.equal((await api(base, 'POST', '/api/models', { key: 'far-a-twin', model: 'far-a-1', protocol: 'openai-completions', baseUrl: 'https://twin.invalid/v1', by: 'ada' })).status, 201);
     assert.equal((await create(base, 'twin', 'far-a', { backupModelKey: 'far-a-twin' })).status, 201);
     assert.ok((await api(base, 'POST', '/api/model-calls', { by: 'twin', agent: 'twin', model: 'far-a-1', protocol: 'openai-completions', ok: true, tokensIn: 1, tokensOut: 1, latencyMs: 5 })).status < 300);
+    await page.goto('about:blank');   // a hash-only change would not reload the page
     await page.goto(`${base}/settings.html#agent-twin`, { waitUntil: 'networkidle0' });
     await page.waitForFunction((sel) => { const e = document.querySelector(sel); return e && !e.hidden; }, { timeout: 5000 }, `${row('twin')} [data-agent-answering]`);
     const twin = await page.$eval(`${row('twin')} [data-agent-answering]`, (e) => e.textContent);
     assert.match(twin, /can't tell/, twin); assert.doesNotMatch(twin, /its own model, /);
+    // review of 60f681d1: a backup chosen while local, its address then moved elsewhere: the row says it is not used, and why
+    assert.equal((await create(base, 'homely', 'near-a', { backupModelKey: 'near-b' })).status, 201);
+    assert.equal((await api(base, 'PATCH', '/api/models/near-b', { by: 'ada', baseUrl: 'https://far-b.invalid/v1' })).status, 200);
+    await page.goto('about:blank');   // a hash-only change would not reload the page
+    await page.goto(`${base}/settings.html#agent-homely`, { waitUntil: 'networkidle0' });
+    await page.waitForFunction((sel) => { const e = document.querySelector(sel); return e && !e.hidden; }, { timeout: 5000 }, `${row('homely')} [data-agent-answering]`);
+    const notUsed = await page.$eval(`${row('homely')} [data-agent-answering]`, (e) => e.textContent);
+    assert.match(notUsed, /near-b is not used/, notUsed); assert.match(notUsed, /runs on this machine/, notUsed);
   });
 });
 
@@ -196,13 +205,14 @@ test('U5 the real runner: a backup moved elsewhere after it was chosen is never 
     assert.equal((await create(base, 'pip', 'own-m', { backupModelKey: 'spare-m', residency: 'guest' })).status, 201, 'chosen while both run here');
     const moved = await api(base, 'PATCH', '/api/models/spare-m', { by: 'ada', baseUrl: `http://${lanIp}:${spare.port}/v1` });
     assert.equal(moved.status, 200, moved.text);
-    assert.equal((await agentOf(base, 'pip')).backupModel?.spec?.baseUrl, `http://${lanIp}:${spare.port}/v1`, 'the agent now reads the moved address');
+    const wire = (await agentOf(base, 'pip')).backupModel;
+    assert.equal(wire?.key, 'spare-m'); assert.equal(wire?.spec, undefined, 'the moved backup is read with no spec, so nothing can call it');
+    assert.match(wire?.refused || '', /runs on this machine/, 'and the wire says why');
     await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip ANYONE' });
     const r = await new Promise((ok) => { const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => (out += c)); p.stderr.on('data', (c) => (out += c)); p.on('close', (code) => ok({ code, out })); });
     assert.equal(r.code, 0, r.out);
     assert.ok(hits.own >= 1, `the own model was tried: ${r.out}`);
     assert.equal(hits.spare, 0, `the moved backup was never called: ${r.out}`);
-    assert.match(r.out, /runs elsewhere/, 'and the runner says why');
     // and the runner's hold rule agrees: with no usable backup the own model's hold is KEPT, so the next run makes no
     // call (a runner that still counted the moved backup would pass over the hold and try the own model every run)
     const ownHits = hits.own;

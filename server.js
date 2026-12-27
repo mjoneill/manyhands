@@ -5741,7 +5741,14 @@ function backupModelWire(data, e) {
   if (!id) return null;
   const m = modelsOf(data).find((x) => x && x['@id'] === id);
   if (!m) return { key: null, gone: true };
-  try { return { key: m['scrum:modelKey'], spec: modelSpecOf(m) }; } catch (err) { return { key: m['scrum:modelKey'], gone: true, error: err.message }; }
+  let spec;
+  try { spec = modelSpecOf(m); } catch (err) { return { key: m['scrum:modelKey'], gone: true, error: err.message }; }
+  // #2716 review — the place rule, read where the backup is READ: a registered model's address can be moved after it was
+  // chosen (PATCH /api/models/:key), so the wire answers for the pair as it stands now. A refused pair has no spec, so the
+  // runner cannot call it, and the settings page shows the reason; the two read the same answer.
+  const refused = backupPlaceError(e['scrum:modelSpec'] ?? null, spec, m['scrum:modelKey']);
+  if (refused) return { key: m['scrum:modelKey'], refused };
+  return { key: m['scrum:modelKey'], spec };
 }
 function modelToWire(e) {
   const { headers, error: headersError } = storedModelHeadersResult(e['scrum:headers'], `model ${JSON.stringify(e['scrum:modelKey'] ?? e['@id'])}`);

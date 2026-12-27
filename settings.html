@@ -1107,7 +1107,10 @@ function backupOptions(a, ownKey) {
 // backup set: one page of its own calls, newest first (#2656), so the read is small.
 async function showAnswering(row, a) {
   const el = row.querySelector('[data-agent-answering]');
-  if (!el || !a.backupModel || !a.backupModel.spec) return;
+  if (!el || !a.backupModel) return;
+  // #2716 review — a backup the place rule refuses now (its address moved after it was chosen) is not used: say so, and why
+  if (a.backupModel.refused) { el.textContent = `Backup ${a.backupModel.key} is not used: ${a.backupModel.refused}`; el.classList.add('err'); el.hidden = false; return; }
+  if (!a.backupModel.spec) return;
   try {
     const out = await fetch(`/api/model-calls?agent=${encodeURIComponent(a.seatKey)}&page=1&limit=10`).then((r) => r.json());
     const last = (out.calls || []).find((c) => c.ok !== false && c.model);
@@ -1116,7 +1119,7 @@ async function showAnswering(row, a) {
     const ownId = a.model && a.model.model;
     // review of 9777331c — the call records only the model id, so when both use the same id the page cannot tell them apart
     if (a.backupModel.spec.model === ownId) { el.textContent = `Last answer ${when(last.at)} came from ${last.model}, which is the id of both its own model and its backup, so this page can't tell which one answered.`; el.hidden = false; return; }
-    const onBackup = last.model === a.backupModel.spec.model;
+    const onBackup = last.model === a.backupModel.spec.model;   // (a refused backup has no spec, and never reaches here)
     el.textContent = onBackup
       ? `Answering now: its backup, ${keyOf(last.model)} (last answer ${when(last.at)}). It goes back to its own model when that works again.`
       : `Answering now: its own model, ${keyOf(last.model)} (last answer ${when(last.at)}).`;
