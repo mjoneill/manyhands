@@ -72,8 +72,9 @@ export function modeLabel(mode) {
   if (mode === 'teach') return 'teach';
   return String(mode ?? '');
 }
-export function startBody({ url, modelKey, jobId, resumed = false, mode = null, command = null, provenance = null }) {
+export function startBody({ url, modelKey, jobId, resumed = false, mode = null, command = null, provenance = null, modelNote = null }) {
   const lines = [`🧪 extraction ${resumed ? 'resuming' : 'started'}: ${url}`, `model ${modelKey} · job ${jobId}${resumed ? ' (from its last checkpoint: the model is not asked again)' : ''} (#1862)`];
+  if (typeof modelNote === 'string' && modelNote) lines.push(modelNote);   // #2713: which model is tried first, and its backup
   if (mode) lines.push(`mode: ${modeLabel(mode)}`);
   if (command !== null && command !== undefined) lines.push(`typed command: ${command}`);
   else if (provenance) lines.push(`requested via: ${provenanceLabel(provenance)}`);
@@ -229,6 +230,8 @@ export function finishBody({ url, result, links = null, chars = null, card = nul
     const finish = typeof result?.stopReason === 'string' ? ` · model finished: ${result.stopReason}` : '';
     lines.push(`${proposals}span repairs ${repairs} · span inventions ${c.spanInventions ?? 0} · provider failures ${c.providerFailures ?? 0}${finish}`);
   }
+  const ml = modelsLine(result?.models);   // #2713
+  if (ml) lines.push(ml);
   // #2291: the pages the first reading left unclaimed, what a second look found, and what it judged empty. Shown only when
   // there was something to look at, so a short source's post is unchanged.
   const g = result?.gaps;
@@ -269,6 +272,21 @@ export function finishBody({ url, result, links = null, chars = null, card = nul
 }
 
 /** `retryHow` says how a retry happens when it is not the tick (a file is resumed only by running it again, #1854). */
+/**
+ * #2713 — the model that actually read the document, from the calls this run made (core/extract-backup-model.mjs), and in
+ * plain words why any model that never answered failed. Nothing for a run whose client keeps no call log.
+ */
+export function modelsLine(models) {
+  if (!models || typeof models !== 'object') return null;
+  const answered = Array.isArray(models.answered) ? models.answered : [];
+  const failed = Array.isArray(models.failed) ? models.failed : [];
+  const why = (f) => `${f.key}: ${f.why}`;
+  if (!answered.length && !failed.length) return null;
+  if (!answered.length) return `no model answered. ${failed.length > 1 ? 'Both failed' : 'It failed'}: ${failed.map(why).join('; ')}.`;
+  const read = `read by ${answered.join(' and ')}`;
+  return failed.length ? `${read} (${failed.map(why).join('; ')})` : read;
+}
+
 export function failBody({ url, reason, retry = false, retryHow = null }) {
   // #2292 — an honest "I can't get this" is not a failure, and sharing it again cannot help: say so, in the owner's own
   // phrasing (12-07), and name the route that works: since #2296, /extract reads an attached file.
@@ -294,7 +312,7 @@ export function noteBody({ reason = '' }) {
 const BODIES = { start: startBody, finish: finishBody, fail: failBody, links: linksBody, 'links-gave-up': linksGaveUpBody, notice: noticeBody, note: noteBody };
 
 /** Wrap a `post(body)` so that reporting never fails a job: every outcome is RETURNED, nothing is thrown. */
-export function createAnnouncer({ post, fullReading = null, fullReadingTimeoutMs = 5000 }) {
+export function createAnnouncer({ post, fullReading = null, fullReadingTimeoutMs = 5000, modelNote = null }) {
   if (typeof post !== 'function') throw new Error('createAnnouncer needs post(body)');
   // #2646 — a finish post asks whether its document has had a full reading. Whatever the check does (throws, hangs, answers
   // junk, or the run has no id), the post still goes out, saying it couldn't tell: the check never holds a report back.
@@ -310,6 +328,7 @@ export function createAnnouncer({ post, fullReading = null, fullReadingTimeoutMs
     const make = BODIES[event?.kind];
     if (!make) return { ok: false, error: `unknown report kind ${JSON.stringify(event?.kind)}` };
     if (event.kind === 'finish' && typeof fullReading === 'function') event = { ...event, fullReading: await askFull(event.result?.runId) };
+    if (event.kind === 'start' && typeof modelNote === 'function') { try { event = { ...event, modelNote: modelNote() }; } catch { /* the post goes out without it */ } }   // #2713
     let body;
     try { body = make(event); } catch (e) { return { ok: false, error: `format: ${e?.message ?? e}` }; }
     try { const r = await post(body); return { ok: true, id: r?.id ?? null }; } catch (e) { return { ok: false, error: String(e?.message ?? e) }; }

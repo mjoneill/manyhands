@@ -124,6 +124,20 @@ export function extractApiKeyEnv(env = process.env) {
 }
 
 /**
+ * #2713 — the BACKUP model, read from the environment by NAME only: `SCRUM_EXTRACT_BACKUP_MODEL_KEY` (a registry key; unset
+ * = no backup, as before) and `SCRUM_EXTRACT_BACKUP_API_KEY_ENV` (the variable that holds ITS key; default
+ * OPENROUTER_API_KEY). `null` when no backup is set. A backup equal to the first choice is refused: it could never help.
+ */
+export function extractBackupConfig(env = process.env, primaryKey = null) {
+  const key = (env?.SCRUM_EXTRACT_BACKUP_MODEL_KEY ?? '').trim();
+  if (!key) return null;
+  if (primaryKey && key === primaryKey) throw new Error('SCRUM_EXTRACT_BACKUP_MODEL_KEY names the same model as SCRUM_EXTRACT_MODEL_KEY; a backup must be another model');
+  const raw = (env?.SCRUM_EXTRACT_BACKUP_API_KEY_ENV ?? '').trim();
+  if (raw && !/^[A-Z][A-Z0-9_]{0,63}$/.test(raw)) throw new Error('SCRUM_EXTRACT_BACKUP_API_KEY_ENV must name an environment variable (capitals, digits and _), not hold a value');
+  return { modelKey: key, keyEnv: raw || 'OPENROUTER_API_KEY' };
+}
+
+/**
  * #2395 — the key must be the one the model record names. A record says which variable holds its key (apiKeyRef); a
  * different variable is a different provider's key, and sending it would hand that key to this record's host. Refused,
  * naming both VARIABLES and never a value. A record with no apiKeyRef keeps the old behaviour.
@@ -200,7 +214,9 @@ export function createOpenRouterModel({ apiKey, apiKeyRef = null, modelAddresses
     let json = null; try { json = text ? JSON.parse(text) : null; } catch { /* not json */ }
     if (res.status !== 200) {
       await ledgerRow({ requestId, by, agent: by, model: id, provider, protocol: 'openai-completions', ...smp, ok: false, error: `http ${res.status}: ${(json?.error?.message ?? text).slice(0, 200)}`, latencyMs, at: now() });
-      return { status: res.status, json: null };
+      // #2713: the provider's own words come back too (bounded), so the backup rule (core/backup-model.mjs) can tell a
+      // used-up plan from a busy minute; they are never posted as they are, only read by that rule
+      return { status: res.status, json: null, errorText: String(json?.error?.message ?? text ?? '').slice(0, 500) };
     }
     const content = json?.choices?.[0]?.message?.content;
     let parsed = null; try { parsed = typeof content === 'string' ? JSON.parse(content) : content ?? null; } catch { parsed = null; }

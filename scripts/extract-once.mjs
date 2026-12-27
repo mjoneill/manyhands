@@ -47,6 +47,11 @@
  *                                 at the head and reads nothing older. Never seed it with "start" (#1837).   (required)
  *   SCRUM_EXTRACT_SOURCES_DIR     where fetched bytes are kept                   (required)
  *   SCRUM_EXTRACT_MODEL_KEY       the registry key of the model to run           (default deepseek-v4-flash, the owner's choice in 49176)
+ *   SCRUM_EXTRACT_BACKUP_MODEL_KEY  #2713: the registry key of a BACKUP model      (unset = no backup). A call the first model's
+ *                                 provider refuses as used up or down is made on it, by #2695's rule (core/backup-model.mjs);
+ *                                 the first model is tried again at most hourly. The episode lives beside the state file.
+ *   SCRUM_EXTRACT_BACKUP_API_KEY_ENV  the variable that holds the BACKUP's key     (default OPENROUTER_API_KEY; must match the
+ *                                 backup record's apiKeyRef, and must be set when a backup is: checked before any call)
  *   SCRUM_EXTRACT_PROMPT          the extraction prompt text                     (default below)
  *   SCRUM_EXTRACT_SHARERS         comma-separated authors whose links become jobs (required: the PO's ruling, 51192 — the owner's
  *                                 shares, not seats' links; the roster cannot tell a person from a seat, so this is configuration)
@@ -65,7 +70,8 @@ import '../core/private-umask.mjs';   // #2531 slice C — first, so files this 
 import fs from 'node:fs';
 import { createGraphClient } from '../core/graph-client.mjs';
 import { createExtractor, extractorRegistry, DEFAULT_PROMPT } from '../core/knowledge-extraction.mjs';
-import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord } from '../core/knowledge-extraction-adapters.mjs';
+import { createRestBoard, createOpenRouterModel, extractTimeoutMs, extractWindowConcurrency, extractReasoning, extractApiKeyEnv, checkKeyForRecord, extractBackupConfig } from '../core/knowledge-extraction-adapters.mjs';
+import { createBackupModel, fileEpisodes } from '../core/extract-backup-model.mjs';
 import { createIntake } from '../core/knowledge-extraction-intake.mjs';
 import { DEFAULT_TEACHING_AUDIENCE, teachingAudienceText } from '../core/extract-command.mjs';
 import { createSourceFetcher } from '../core/knowledge-extraction-sources.mjs';
@@ -94,6 +100,9 @@ const DATASET = need('SCRUM_GRAPH_DATASET_ID');
 const STATE_FILE = need('SCRUM_EXTRACT_STATE_FILE');
 const SOURCES_DIR = need('SCRUM_EXTRACT_SOURCES_DIR');
 const MODEL_KEY = (process.env.SCRUM_EXTRACT_MODEL_KEY || 'deepseek-v4-flash').trim();
+// #2713: the backup and ITS key, both before any network call, like the first key
+let BACKUP; try { BACKUP = extractBackupConfig(process.env, MODEL_KEY); } catch (e) { console.error(`extract-once: ${e.message}`); process.exit(2); }
+const backupApiKey = BACKUP ? need(BACKUP.keyEnv, `The backup model ${BACKUP.modelKey} takes its key from ${BACKUP.keyEnv}; the launchd job loads it from the Keychain (security find-generic-password -s ${BACKUP.keyEnv} -w).`) : null;
 const PROMPT = process.env.SCRUM_EXTRACT_PROMPT || DEFAULT_PROMPT;
 const ALLOW_HTTP = process.env.SCRUM_EXTRACT_ALLOW_HTTP_SOURCES === '1';
 const ALLOW_PRIVATE = process.env.SCRUM_EXTRACT_ALLOW_PRIVATE_SOURCES === '1';
@@ -119,6 +128,14 @@ async function main() {
   if (!entry) { console.error(`extract-once: no registered model with key ${JSON.stringify(MODEL_KEY)} (SCRUM_EXTRACT_MODEL_KEY)`); process.exit(2); }
   if (!entry.model || !entry.baseUrl) { console.error(`extract-once: registry entry ${MODEL_KEY} lacks model or baseUrl`); process.exit(2); }
   try { checkKeyForRecord(KEY_ENV, entry); } catch (e) { console.error(`extract-once: ${e.message}`); process.exit(2); }   // #2395
+  // #2713: the backup's record, checked the same way, so one provider's key never goes to the other's host
+  let backupEntry = null;
+  if (BACKUP) {
+    backupEntry = (Array.isArray(models) ? models : []).find((m) => m.key === BACKUP.modelKey);
+    if (!backupEntry) { console.error(`extract-once: no registered model with key ${JSON.stringify(BACKUP.modelKey)} (SCRUM_EXTRACT_BACKUP_MODEL_KEY)`); process.exit(2); }
+    if (!backupEntry.model || !backupEntry.baseUrl) { console.error(`extract-once: registry entry ${BACKUP.modelKey} lacks model or baseUrl`); process.exit(2); }
+    try { checkKeyForRecord(BACKUP.keyEnv, backupEntry); } catch (e) { console.error(`extract-once: backup: ${e.message.replace('SCRUM_EXTRACT_API_KEY_ENV', 'SCRUM_EXTRACT_BACKUP_API_KEY_ENV')}`); process.exit(2); }
+  }
   // the writer's allow-list: the registered predicates, by name
   const predicates = await getJson('/api/predicates');
   const registry = extractorRegistry(predicates);   // #2278: unscoped predicates only; the consolidation pass's SKOS terms never reach the prompt
@@ -126,7 +143,14 @@ async function main() {
 
   const graphClient = createGraphClient({ baseUrl: EXEC_URL, expectedDatasetId: DATASET, timeoutMs: 30_000, label: 'extractor' });
   const board = createRestBoard({ baseUrl: BOARD, token, by: ACTOR });
-  const model = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, record: entry, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
+  const first = createOpenRouterModel({ apiKey, baseUrl: entry.baseUrl, modelId: entry.model, record: entry, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() });   // #2259
+  // #2713: with a backup, every call goes through #2695's switching rule; without one, the first model alone, as before
+  const model = backupEntry ? createBackupModel({
+    primary: { key: MODEL_KEY, model: first },
+    backup: { key: BACKUP.modelKey, model: createOpenRouterModel({ apiKey: backupApiKey, baseUrl: backupEntry.baseUrl, modelId: backupEntry.model, record: backupEntry, ledger: board, by: ACTOR, timeoutMs: extractTimeoutMs() }) },
+    episodes: fileEpisodes(fs, `${STATE_FILE}.backup-episode.json`),
+    log: (line) => console.error(line),
+  }) : first;
   const extractor = createExtractor({ graphClient, runs: board, model, registry, actor: ACTOR, windowConcurrency: extractWindowConcurrency(), reasoning: extractReasoning() });   // #2273, #2276
   // #2256: every kind of link is read through ONE chain, built in core/knowledge-extraction-sources.mjs, the one place the
   // bench (scripts/extract-bench.mjs) builds it too, so the bench measures what the service reads.
@@ -134,7 +158,9 @@ async function main() {
   // #1862 — each run reports itself in the room: one post when it starts, one when it ends or fails. Never a stream, and
   // a refused post never fails a job (createAnnouncer returns the error; the tick counts it in reportErrors).
   // SCRUM_EXTRACT_REPORTS=0 turns the posts off.
-  const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ fullReading: fullReadingCheck(graphClient), post: async (body) => {   // #2646: the finish post says when only the quick reading is done
+  // #2713: the start post says which model is tried first; the finish post names the one that answered, from its calls
+  const modelNote = backupEntry ? () => (model.onBackup() ? `on the backup, ${BACKUP.modelKey}: ${MODEL_KEY} was out at its last try (tried again hourly)` : `backup: ${BACKUP.modelKey}, if ${MODEL_KEY} is out`) : null;
+  const report = process.env.SCRUM_EXTRACT_REPORTS === '0' ? null : createAnnouncer({ fullReading: fullReadingCheck(graphClient), modelNote, post: async (body) => {   // #2646: the finish post says when only the quick reading is done
     const r = await fetch(`${BOARD}/api/conversations`, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ author: ACTOR, body }), signal: AbortSignal.timeout(30_000) });
     if (r.status !== 201) throw new Error(`POST /api/conversations → ${r.status}`);

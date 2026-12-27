@@ -14,6 +14,12 @@
 
   The key: loaded from the Keychain at launch by the shell line below, into the environment, and nowhere else.
   The item is the same one the board's other OpenRouter job uses:  security find-generic-password -s OPENROUTER_API_KEY -w
+
+  #2713, optional: a BACKUP model for when the first one's provider is out (its plan or credit used up, or down). Add
+    SCRUM_EXTRACT_BACKUP_MODEL_KEY     the backup's registry key
+    SCRUM_EXTRACT_BACKUP_API_KEY_ENV   the variable holding ITS key (default OPENROUTER_API_KEY; must be the record's apiKeyRef)
+  and load that key in the shell line too, the same way, when it is another item:  NAME="$(security find-generic-password -s NAME -w)"
+  Each key goes only to its own model's host. Unset, the extractor runs on the first model alone, as before.
 -->
 <plist version="1.0">
 <dict>

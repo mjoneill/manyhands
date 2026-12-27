@@ -35,6 +35,7 @@ import { blocksOf } from './knowledge-blocks.mjs';
 import { unreadOrNothing } from './knowledge-unread-images.mjs';
 import { OxigraphSaver } from './langgraph-saver.mjs';
 import { compile } from './graph-compiler.mjs';
+import { modelsOfCalls } from './extract-backup-model.mjs';   // #2713
 
 export const ALLOWED_TYPES = Object.freeze(['definition', 'empirical', 'analogy', 'recommendation']);
 export const ZDR_PROVIDER = Object.freeze({ zdr: true, data_collection: 'deny' });
@@ -712,20 +713,32 @@ export function createExtractor({ graphClient, runs, model, registry, actor = 'e
     .compile({ checkpointer: saver });
   const config = (jobId) => ({ configurable: { thread_id: jobId, checkpoint_ns: '' }, durability: 'sync' });
 
+  /**
+   * #2713: which model answered this run's calls, and why each that never answered failed, from a backup-aware client's
+   * call log (core/extract-backup-model.mjs). Read only in this process: a run's posts say what ran, and the per-call ledger
+   * rows are the durable record of it. `{}` for a client that keeps no log, or a run that made no call.
+   */
+  const modelsSince = (mark) => {
+    if (mark === null) return {};
+    const calls = model.calls.slice(mark);
+    return calls.length ? { models: modelsOfCalls(calls) } : {};
+  };
   /** Start a job. Dies where it dies; the checkpoint after each node survives, so `resume` continues it. */
   async function run({ source, modelKey, prompt, jobId = `job-${crypto.randomUUID()}` }) {
     if (!source?.iri || !Array.isArray(source.blocks)) throw new Error('run needs an ingested source');
     if (typeof modelKey !== 'string' || !modelKey) throw new Error('run needs a modelKey: the model is per-run config, never a constant');
     if (typeof prompt !== 'string') throw new Error('run needs the prompt text');
+    const mark = Array.isArray(model?.calls) ? model.calls.length : null;   // #2713: a backup-aware client records each call
     const out = await graph.invoke({ source, modelKey, prompt }, config(jobId));
-    return { ...out.result, jobId };
+    return { ...out.result, jobId, ...modelsSince(mark) };
   }
   /** Continue a job from its last checkpoint: the nodes that finished do not run again. */
   async function resume({ jobId }) {
     if (!jobId) throw new Error('resume needs the jobId');
+    const mark = Array.isArray(model?.calls) ? model.calls.length : null;
     const out = await graph.invoke(null, config(jobId));
     if (!out?.result) throw new Error(`job ${jobId} has no result after resume (did it ever start?)`);
-    return { ...out.result, jobId };
+    return { ...out.result, jobId, ...modelsSince(mark) };
   }
   /** What the saver holds for a job, from any process: the state values as last checkpointed. */
   async function state({ jobId }) {
