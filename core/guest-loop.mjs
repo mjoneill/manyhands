@@ -1086,6 +1086,7 @@ export function shouldMarkAnswered(result) {
   if (!result) return false;
   if (result.halted) return false;
   if (result.held) return false;   // #2688 — the model plan is used up: the mention is answered when it comes back
+  if (result.movedToBackup) return false;   // #2695 review — the backup answers it on the next run
   // #1254 — a DECLINE discharges the wake. Only a drop that was NOT a decline
   // (a real reply that lost its marker) is left owed for another attempt.
   if (result.declined === true) return true;
@@ -1510,6 +1511,9 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // #838 — a backup its provider has said is gone (410) is not tried again while the record still names that same model
   const backupSpec = agent.backupModel && !agent.backupModel.gone && agent.backupModel.spec?.model && backupEpisode?.gone !== agent.backupModel.spec.model ? agent.backupModel.spec : null;
   const callNowMs = Date.parse(String(now())) || Date.now();
+  // #2695 review — an episode is about ONE own model: when the seat has been given another, it is dropped (silently)
+  let staleEpisode = false;
+  if (backupEpisode?.since && backupEpisode.ownModel && backupEpisode.ownModel !== agent.model.model) { backupEpisode = null; staleEpisode = true; }
   let calledSpec = (backupSpec && backupEpisode?.since && !primaryDue(backupEpisode, callNowMs)) ? backupSpec : agent.model;
   let switched = null;   // { why, resetAround } when this wake moved to the backup
   let primaryTried = calledSpec === agent.model;
@@ -1575,6 +1579,20 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // #2169 — but once per failure EPISODE, not once per wake: the same (provider, code) again is withheld and counted.
     const episode = failureNoticeDecision({ prior: failureEpisode, key: failureEpisodeKey({ agent, error: e }), at: now() });
     // #2688 — a used-up plan puts the seat on hold for one step; the step rides the episode, so the recovery line ends both
+    // #2695 review — the seat's own model failed in a way the backup answers, but too late to redo this call (it had spent
+    // tokens, e.g. a plan that ran out after a lookup). No hold: the episode starts now and says so once, the message stays
+    // owed, and the next run is answered by the backup. An open failure episode is closed without a line.
+    const lateMove = backupSpec && calledSpec === agent.model ? backupDecision({ ...e, usage: null }, callNowMs) : { use: false };
+    if (lateMove.use) {
+      const nowIso = new Date(callNowMs).toISOString();
+      if (!backupEpisode?.since) {
+        try { await post({ author: agent.seatKey, body: toBackupLine(agent, agent.model, backupSpec, lateMove.why) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup line was not posted (${x?.message ?? x})`); }
+      }
+      const ep = { ...(backupEpisode?.since ? backupEpisode : { since: nowIso, why: lateMove.why, backupModel: backupSpec.modelKey || backupSpec.model }), ownModel: agent.model.model, lastPrimaryTryAt: nowIso, resetAround: lateMove.resetAround ?? null };
+      if (onBackupEpisode) { try { await onBackupEpisode(ep); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup episode was not recorded (${x?.message ?? x})`); } }
+      if (failureEpisode && onFailureEpisode) { try { await onFailureEpisode(null); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not cleared (${x?.message ?? x})`); } }
+      return { posted: false, reason: 'model-failed', ledger: row, movedToBackup: true };
+    }
     const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
     const { holdUntil: _h, resetAround: _r, ...plainNext } = episode.next;
     const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround } : plainNext;
@@ -1591,19 +1609,21 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     const nowIso = new Date(callNowMs).toISOString();
     let ep = backupEpisode;
     if (switched && !backupEpisode?.since) {
-      ep = { since: nowIso, why: switched.why, backupModel: backupSpec.modelKey || backupSpec.model, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? null };
+      ep = { since: nowIso, why: switched.why, backupModel: backupSpec.modelKey || backupSpec.model, ownModel: agent.model.model, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? null };
       try { await post({ author: agent.seatKey, body: toBackupLine(agent, agent.model, backupSpec, switched.why) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup line was not posted (${x?.message ?? x})`); }
     } else if (switched) {
-      ep = { ...backupEpisode, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? backupEpisode.resetAround ?? null };
+      ep = { ...backupEpisode, ownModel: agent.model.model, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? null };   // a stated time is used once (review)
     } else if (primaryTried && backupEpisode?.since) {
       ep = null;
       try { await post({ author: agent.seatKey, body: backFromBackupLine(agent, agent.model, backupEpisode, nowIso) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the back-again line was not posted (${x?.message ?? x})`); }
     }
-    if (ep !== backupEpisode && onBackupEpisode) { try { await onBackupEpisode(ep); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup episode was not recorded (${x?.message ?? x})`); } }
+    if ((ep !== backupEpisode || staleEpisode) && onBackupEpisode) {   // a stale episode is recorded as dropped (null) when nothing replaced it
+ try { await onBackupEpisode(ep); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup episode was not recorded (${x?.message ?? x})`); } }
   }
   // #2169 — the first call that works after an episode says so, once, and ends the episode.
   if (failureEpisode) {
-    await postRecoveryLine({ agent, prior: failureEpisode, post, onError });
+    // #2695 review — the backup answering is not "my model calls work again": moving to it closes the failure without a line
+    if (!(backupSpec && calledSpec === backupSpec)) await postRecoveryLine({ agent, prior: failureEpisode, post, onError });
     if (onFailureEpisode) { try { await onFailureEpisode(null); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not cleared (${x?.message ?? x})`); } }
   }
   // #1246b — A NARRATED LOOKUP GETS ONE CHANCE TO BECOME A REAL ONE.

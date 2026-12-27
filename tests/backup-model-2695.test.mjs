@@ -82,6 +82,8 @@ test('K3 THE RECORD: a backup from the registered models, never the seat\'s own;
     assert.equal(a.backupModel.key, 'spare-m');
     assert.equal(a.backupModel.spec.model, 'spare-model', 'resolved to a spec the runner can call');
     assert.equal(a.model.model, 'own-model', 'and the own model is untouched');
+    r = await api(base, 'PATCH', '/api/agents/pip', { by: 'ada', modelKey: 'spare-m' });
+    assert.equal(r.status, 400, 'nor the other way round: its backup as its own model (review)'); assert.match(r.text, /backup model/);
     assert.equal((await api(base, 'PATCH', '/api/agents/pip', { by: 'ada', backupModelKey: null })).status, 200);
     assert.equal((await get()).backupModel, null, 'null clears it');
   } finally { await srv.stop(); }
@@ -233,4 +235,79 @@ test('K6 A BACKUP THAT IS GONE (410) is said once and never tried again while th
   await once();
   assert.deepEqual(calls, ['own-model'], 'the gone backup is not tried again');
   assert.equal(posts.filter((p) => /is gone/.test(p.body)).length, 0, 'and not said again');
+});
+
+
+// ── review of 95497a7e (12-27) ──────────────────────────────────────────────────────────────────────────────────────────
+test('R2 A STATED TIME IS USED ONCE: after it passes and the own model still refuses with no new time, back to once an hour', async () => {
+  const ep = { since: new Date(NOW).toISOString(), ownModel: 'own-model', backupModel: 'spare-m', lastPrimaryTryAt: new Date(NOW).toISOString(), resetAround: new Date(NOW + 20 * 60_000).toISOString() };
+  let h = harness({ own: () => refused(429, 'Too many requests'), episode: ep, at: NOW + 21 * 60_000 });
+  await h.run();
+  assert.deepEqual(h.calls, ['own-model', 'spare-model'], 'the time passed: one try');
+  const next = h.eps.at(-1);
+  assert.equal(next.resetAround, null, 'and the passed time is not kept');
+  h = harness({ own: () => { throw new Error('must not be called'); }, episode: next, at: NOW + 22 * 60_000 });
+  await h.run();
+  assert.deepEqual(h.calls, ['spare-model'], 'a minute later: the backup, not the own model again');
+});
+
+test('R3 ONE STORY IN THE ROOM: the backup answering closes an open failure without "works again"', async () => {
+  let failureEp = { provider: 'x', code: '429', since: new Date(NOW - 60_000).toISOString(), withheld: 0 };
+  const posts = [];
+  await guestOnce({
+    agent: AGENT, wake: WAKE, now: () => new Date(NOW).toISOString(),
+    callModel: async (spec) => { if (spec.model === 'own-model') throw PLAN_GONE(); return { text: 'SPARE-ANSWER', stopReason: 'stop', usage: null }; },
+    post: async (p) => { posts.push(p); return { id: 'x' }; },
+    ledgerSink: async () => ({ id: 'r' }), ledgerFile: path.join(os.tmpdir(), `r3-2695-${process.pid}.jsonl`),
+    failureEpisode: failureEp, onFailureEpisode: async (e) => { failureEp = e; }, onBackupEpisode: async () => {},
+  });
+  assert.equal(failureEp, null, 'the failure is closed');
+  assert.ok(!posts.some((p) => /work again/.test(p.body)), `no "works again": ${posts.map((p) => p.body).join(' | ')}`);
+  assert.equal(posts.filter((p) => /^🔀/u.test(p.body)).length, 1);
+});
+
+test('R4 ANOTHER OWN MODEL: an episode about a different own model is dropped, silently', async () => {
+  const ep = { since: new Date(NOW).toISOString(), ownModel: 'older-model', backupModel: 'spare-m', lastPrimaryTryAt: new Date(NOW).toISOString(), resetAround: null };
+  const h = harness({ own: () => ({ text: 'OWN-ANSWER', stopReason: 'stop', usage: null }), episode: ep, at: NOW + 60_000 });
+  await h.run();
+  assert.deepEqual(h.calls, ['own-model'], 'its own (new) model, at once');
+  assert.equal(roomLines(h.posts).length, 0, 'no "back on" a model it never left');
+  assert.equal(h.eps.at(-1), null, 'and the episode is dropped');
+});
+
+test('R1 A PLAN THAT RUNS OUT PARTWAY THROUGH A TURN: no hold; the next run is answered by the backup (the real runner)', { timeout: 90000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [{ id: '1', shortId: 1, title: 'a card', column: 'backlog' }], nextShortId: 2 }) });
+  let ownN = 0;
+  const own = await vendor(() => {
+    ownN += 1;
+    if (ownN === 1) return [200, { choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 't1', type: 'function', function: { name: 'card_get', arguments: '{"id":"1"}' } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 40, completion_tokens: 5 } }];
+    return [429, { error: { message: 'usage limit reached (weekly, resets in 1d 16h)' } }];
+  });
+  const spare = await vendor(() => [200, { choices: [{ message: { role: 'assistant', content: 'SPARE-REPLY' }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } }]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-2695-r1-'));
+  try {
+    const base = srv.baseUrl;
+    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'own-m', model: 'own-model', protocol: 'openai-completions', baseUrl: own.baseUrl })).status, 201);
+    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'spare-m', model: 'spare-model', protocol: 'openai-completions', baseUrl: spare.baseUrl })).status, 201);
+    assert.equal((await api(base, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', modelKey: 'own-m', residency: 'guest', toolGrants: ['card_get'], by: 'ada' })).status, 201);
+    assert.equal((await api(base, 'PATCH', '/api/agents/pip', { by: 'ada', backupModelKey: 'spare-m' })).status, 200);
+    const env = { SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip LOOK-IT-UP' });
+    let r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(spare.calls.length, 0, `the backup is not asked to redo a call that had spent tokens: ${r.out}${r.err}`);
+    let st = JSON.parse(fs.readFileSync(env.SCRUM_GUEST_STATE_FILE, 'utf8'));
+    assert.ok(!st.failureEpisode?.holdUntil, 'no hold');
+    assert.equal(st.backupEpisode?.backupModel, 'spare-m', 'the episode starts');
+    r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(spare.calls.length, 1, `the next run is answered by the backup: ${r.out}${r.err}`);
+    const posts = (await api(base, 'GET', '/api/conversations?limit=50')).body;
+    assert.ok(posts.some((p) => p.author === 'pip' && p.body === 'SPARE-REPLY'), 'the message is answered');
+    assert.equal(posts.filter((p) => p.author === 'pip' && /^🔀/u.test(p.body)).length, 1, 'one line in the room');
+    // a hold open from before the backup was set is passed over too
+    st = JSON.parse(fs.readFileSync(env.SCRUM_GUEST_STATE_FILE, 'utf8'));
+    fs.writeFileSync(env.SCRUM_GUEST_STATE_FILE, JSON.stringify({ ...st, failureEpisode: { provider: 'x', code: '429', since: new Date().toISOString(), withheld: 0, holdUntil: new Date(Date.now() + 30 * 60_000).toISOString() } }));
+    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip STILL-THERE' });
+    r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(spare.calls.length, 2, `an old hold does not stop a seat with a backup: ${r.out}${r.err}`);
+  } finally { await own.stop(); await spare.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

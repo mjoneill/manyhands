@@ -6287,6 +6287,9 @@ async function handlePatchAgent(req, res, seat) {
       if (typeof body.modelKey === 'string') { // #1197
         const registered = findModel(data, body.modelKey.trim().toLowerCase());
         if (!registered) return { status: 400, wire: { error: `modelKey "${body.modelKey}" is not a registered model — POST /api/models first` } };
+        // #2695 review — the seat's own model may not be the model already set as its backup (unless that backup is cleared in the same write)
+        const backupAfter = body.backupModelKey === null ? null : (updated['scrum:backupModel'] ?? null);
+        if (body.backupModelKey === undefined && backupAfter && registered['@id'] === backupAfter) return { status: 400, wire: { error: `modelKey ${JSON.stringify(body.modelKey)} is the seat's backup model; clear or change the backup first (backupModelKey)` } };
         updated['scrum:modelSpec'] = modelSpecOf(registered); updated['scrum:model'] = registered['scrum:model']; updated['scrum:usesModel'] = registered['@id'];
       }
       // #1258 — after model/modelKey, so an explicit sampling block rides a model
