@@ -24,6 +24,7 @@
  *   node scripts/deploy-yes-gate.mjs settle --api URL --run ID --state S --by WHO [--note TEXT]
  *   node scripts/deploy-yes-gate.mjs bootstrap-claim  --api URL --card N --sha <40 hex> --by WHO --clone DIR --serve DIR --claims-dir DIR
  *                                                                                → prints the local claim file
+ *   node scripts/deploy-yes-gate.mjs exit-settle --api URL --run ID --rc N --plan PLAN --sha SHA --by WHO   (#2745)
  *   node scripts/deploy-yes-gate.mjs bootstrap-settle --api URL --claim-file F --state S --by WHO [--note TEXT]
  *
  * BOOTSTRAP (PO ruling, 2026-12-07; the gap in the first shape was found in review): the first deploy carrying the gate
@@ -265,6 +266,38 @@ export async function settleRun({ api, runId, state, by, note, fetchImpl = fetch
   return r.json;
 }
 
+/**
+ * #2745 — how a deploy's yes settles at exit. Exit 0 is succeeded. Exit 4 means "everything restarted except MCP"; when
+ * the deploy's OWN plan said `mcp=0` (MCP's inputs did not change, so it was meant to stay on the older tree) and the
+ * board is running the deployed sha, that is the plan carried out, so it is succeeded too, with a note saying so. Every
+ * other exit, and exit 4 with mcp=1, another running sha, or a plan that cannot be read, is unknown: a person settles it.
+ * Pure: the caller reads /api/version. Returns { state, note }.
+ */
+export function exitSettlement({ rc, plan, running, sha }) {
+  const code = String(rc ?? '');
+  if (code === '0') return { state: 'succeeded', note: null };
+  if (code !== '4') return { state: 'unknown', note: `deploy exited ${code || '(no code)'}` };
+  const mcp = String(plan ?? '').split(/\s+/).filter((t) => t.startsWith('mcp='));
+  if (mcp.length !== 1 || !/^mcp=[01]$/.test(mcp[0])) return { state: 'unknown', note: `exit 4, and the restart plan could not be read (${JSON.stringify(String(plan ?? '').slice(0, 80))})` };
+  if (mcp[0] === 'mcp=1') return { state: 'unknown', note: 'exit 4: the plan said mcp=1, and MCP is still on the older tree' };
+  if (!FULL_SHA.test(String(sha ?? '')) || running !== sha) {
+    return { state: 'unknown', note: `exit 4, plan mcp=0, but /api/version is running ${running || 'nothing readable'}, not the deployed ${sha || '(unknown sha)'}` };
+  }
+  return { state: 'succeeded', note: `exit 4: MCP was left on the older tree, as the plan said (mcp=0); /api/version running ${sha}` };
+}
+
+/** Reads /api/version `running`, then settles the run with exitSettlement's answer. Resolves { id, state, note }. */
+export async function settleAtExit({ api, runId, rc, plan, sha, by, fetchImpl = fetch }) {
+  let running = null;
+  if (String(rc) === '4') {
+    const v = await call(api, 'GET', '/api/version', undefined, fetchImpl).catch(() => null);
+    running = typeof v?.json?.running === 'string' ? v.json.running : null;
+  }
+  const { state, note } = exitSettlement({ rc, plan, running, sha });
+  const r = await settleRun({ api, runId, state, by, ...(note ? { note } : {}), fetchImpl });
+  return { id: r.id, state: r.state, note };
+}
+
 /** "bare sha <full> on card #N, recorded by <who> at <when>": what a bootstrap yes was, so its record stands on its own. */
 const describeBareYes = (sha, card, yes) => `bare sha ${sha} on card #${card}, recorded by ${yes.recordedBy} at ${yes.recordedAt ?? '(no time)'}`;
 
@@ -414,6 +447,11 @@ async function main(argv) {
       process.stdout.write(`${r.id} ${r.state}\n`);
       return 0;
     }
+    if (verb === 'exit-settle') {   // #2745: deploy.sh's on_exit
+      const r = await settleAtExit({ api: need('api'), runId: need('run'), rc: need('rc'), plan: a.plan ?? '', sha: a.sha ?? '', by: need('by') });
+      process.stdout.write(`${r.id} ${r.state}${r.note ? ` — ${r.note}` : ''}\n`);
+      return 0;
+    }
     if (verb === 'bootstrap-claim') {
       const r = await claimBootstrap({ api: need('api'), card: need('card'), sha: need('sha'), by: need('by'), clone: need('clone'), serve: need('serve'), claimsDir: need('claims-dir') });
       process.stderr.write(`✋ bootstrap: the yes is the ${r.describe}; the served tree ${r.served} predates digest asks; claimed locally\n`);
@@ -430,7 +468,7 @@ async function main(argv) {
       process.stdout.write(`${r.id} ${r.state}\n`);
       return 0;
     }
-    process.stderr.write('⛔ usage: deploy-yes-gate.mjs ask|give|claim|settle|bootstrap-claim|bootstrap-settle|settle-checked …\n');
+    process.stderr.write('⛔ usage: deploy-yes-gate.mjs ask|give|claim|settle|exit-settle|bootstrap-claim|bootstrap-settle|settle-checked …\n');
     return 2;
   } catch (e) {
     process.stderr.write(`⛔ ${e.message}\n`);

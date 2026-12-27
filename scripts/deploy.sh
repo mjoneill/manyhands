@@ -118,9 +118,10 @@ on_exit() {
     fi
   fi
   if [ -n "${YES_RUN:-}" ]; then
-    if [ "$rc" = 0 ]; then YES_STATE=succeeded; else YES_STATE=unknown; fi
-    if node "$CLONE/scripts/deploy-yes-gate.mjs" settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --run "$YES_RUN" --state "$YES_STATE" --by "${YES_AS:-${OP_HOLDER:-${USER:-operator}-deploy}}" >/dev/null; then
-      say "✋ yes run $YES_RUN → $YES_STATE"
+    # #2745 — exit 4 whose OWN plan said mcp=0, with the board running this sha, is the plan carried out: succeeded, with a
+    # note. Every other non-zero exit stays unknown. The gate decides (exitSettlement) and reads /api/version itself.
+    if YES_SETTLED="$(node "$CLONE/scripts/deploy-yes-gate.mjs" exit-settle --api "${DEPLOY_BOARD_API:-http://127.0.0.1:3141}" --run "$YES_RUN" --rc "$rc" --plan "${PLAN:-}" --sha "${NEW_SHA:-}" --by "${YES_AS:-${OP_HOLDER:-${USER:-operator}-deploy}}")"; then
+      say "✋ yes run $YES_RUN → ${YES_SETTLED#"$YES_RUN "}"
     else
       say "⚠️ the yes run $YES_RUN is still claimed: settle it by hand once you know what is served"
       say "   node $CLONE/scripts/deploy-yes-gate.mjs settle --api … --run $YES_RUN --state succeeded|failed --by <you> --note '<what you checked>'"
