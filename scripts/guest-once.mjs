@@ -107,6 +107,9 @@ if (seatArg) {
     // entirely: `undefined` lets the loop keep its default, where a `null` would
     // read as "a ceiling of nothing" one layer down.
     ...(a.maxHops == null ? {} : { maxHops: a.maxHops }),
+    // #2695 — the backup model. Same seam: a runner that drops it never uses the backup whatever the board says. The
+    // role's reasoning setting rides on it as on the own model.
+    ...(a.backupModel ? { backupModel: a.backupModel.spec ? { ...a.backupModel, spec: a.thinking == null ? a.backupModel.spec : { ...a.backupModel.spec, thinking: a.thinking } } : a.backupModel } : {}),
     // #1196 — the role's reasoning setting rides to the adapter on the MODEL
     // spec, because that is the object callModel is handed. Left off entirely
     // when the board says nothing, so a model with no such flag is sent none.
@@ -798,6 +801,13 @@ const r = await guestOnce({
   // refusal on the next wake is withheld instead of posted again, and the first success posts one recovery line.
   failureEpisode: state.failureEpisode ?? null,
   stopNotice: stopNoticeText(state.budgetNotice),   // #2696 — told on the next turn after a budget stop
+  // #2695 — on the backup model since when, and when the seat's own model was last tried; in this seat's state file
+  backupEpisode: state.backupEpisode ?? null,
+  onBackupEpisode: dry ? null : async (ep) => {
+    const { backupEpisode: _prev, ...rest } = state;
+    state = ep ? { ...rest, backupEpisode: ep } : rest;
+    writeStateAtomic(stateFile, state);
+  },
   onFailureEpisode: dry ? null : async (ep) => {
     const { failureEpisode: _prev, ...rest } = state;
     state = ep ? { ...rest, failureEpisode: ep } : rest;

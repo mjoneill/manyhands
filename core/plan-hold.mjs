@@ -40,6 +40,12 @@ function durationMs(spec) {
   return seen ? total : NaN;
 }
 
+/** #2695 — how long the provider's own words say to wait, in ms, or null when they name no sensible wait. */
+export function statedWaitMs(error) {
+  const m = AFTER.exec(providerText(error));
+  const ms = m ? durationMs(m[1]) : NaN;
+  return Number.isFinite(ms) && ms > 0 && ms <= RESET_TELL_MAX_MS ? ms : null;
+}
 /** The hold a refusal asks for, or null when it is not a used-up limit. `nowMs` is the time of the refusal. */
 export function planHoldFromError(error, nowMs = Date.now()) {
   if (error?.code !== 'REFUSED') return null;

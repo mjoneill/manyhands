@@ -5723,6 +5723,14 @@ function modelSpecOf(m) {
   if (headers) spec.headers = headers;
   return JSON.parse(JSON.stringify(spec));
 }
+/** #2695 — the seat's backup model on the wire: { key, spec }, { key: null, gone: true } once deregistered, or null. */
+function backupModelWire(data, e) {
+  const id = e['scrum:backupModel'];
+  if (!id) return null;
+  const m = modelsOf(data).find((x) => x && x['@id'] === id);
+  if (!m) return { key: null, gone: true };
+  try { return { key: m['scrum:modelKey'], spec: modelSpecOf(m) }; } catch (err) { return { key: m['scrum:modelKey'], gone: true, error: err.message }; }
+}
 function modelToWire(e) {
   const { headers, error: headersError } = storedModelHeadersResult(e['scrum:headers'], `model ${JSON.stringify(e['scrum:modelKey'] ?? e['@id'])}`);
   return {
@@ -5975,6 +5983,9 @@ function agentToWire(data, e) {
     // chatFreshFrom (#2653): the seat's own fresh start, nothing before it is shown. chatBox (#2660): someone may write to
     // this seat from its chat page; off until turned on.
     chatFreshFrom: e['scrum:chatFreshFrom'] ?? null, chatBox: e['scrum:chatBox'] === true,
+    // #2695 — the model the seat uses when its own refuses for a used-up plan or credit, or is down. A registered model,
+    // resolved here on every read; one taken out of the registry reads as gone, and the runner never calls it.
+    backupModel: backupModelWire(data, e),
     deliveryMode: AGENT_DELIVERY_MODES.has(e['scrum:deliveryMode']) ? e['scrum:deliveryMode'] : DELIVERY_MODE_DEFAULT,   // #1346
     // #1196 — whether this ROLE reasons before answering. Three states, not two:
     // unset sends no flag at all, because a model with no such flag must not be
@@ -6138,7 +6149,7 @@ async function handleAgentPromptVersion(req, res, seat) {
 // nobody happened to read the value back.
 const AGENT_PATCH_FIELDS = new Set(['by', 'state', 'contextPolicy', 'toolGrants', 'budgetPerDay', 'model', 'modelKey',
   'name', 'emoji', 'color', 'residency', 'wakeOn', 'everyMinutes', 'thinking', 'maxHops', 'prompt', 'sampling',
-  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom', 'chatBox']);   // #1346, #1473, #2258, #2502, #2653, #2660
+  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom', 'chatBox', 'backupModelKey']);   // #1346, #1473, #2258, #2502, #2653, #2660
 // #1258 — sampling is BEHAVIOUR and lives on the agent: two seats can share one
 // registered model and run different temperatures. Until this field existed the
 // only ways to write it replaced the whole model spec (`model`, which also
@@ -6326,6 +6337,18 @@ async function handlePatchAgent(req, res, seat) {
           return { status: 400, wire: { error: `chatFreshFrom must be a time (ISO 8601), or null for no fresh start (got ${JSON.stringify(t)})` } };
         }
         updated['scrum:chatFreshFrom'] = t === null ? null : new Date(t).toISOString();
+      }
+      // #2695 — the backup model: a registered model's key, or null for none. Not the seat's own model.
+      if (body.backupModelKey !== undefined) {
+        if (body.backupModelKey === null) updated['scrum:backupModel'] = null;
+        else {
+          const key = typeof body.backupModelKey === 'string' ? body.backupModelKey.trim().toLowerCase() : '';
+          const registered = key ? findModel(data, key) : null;
+          if (!registered) return { status: 400, wire: { error: `backupModelKey ${JSON.stringify(body.backupModelKey)} is not a registered model — POST /api/models first, or null for no backup` } };
+          const own = updated['scrum:usesModel'] ?? null;   // after modelKey above, so a change of both in one write is judged as written
+          if (own && registered['@id'] === own) return { status: 400, wire: { error: `backupModelKey ${JSON.stringify(key)} is the seat's own model; a backup must be another one` } };
+          updated['scrum:backupModel'] = registered['@id'];
+        }
       }
       // #2660 — the chat box: true or false. Off (the default) refuses a new line to the seat; it never hides what was written.
       if (body.chatBox !== undefined) {

@@ -34,6 +34,7 @@
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError } from './plan-hold.mjs';   // #2688
+import { backupDecision, primaryDue, toBackupLine, backFromBackupLine } from './backup-model.mjs';   // #2695
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1263,7 +1264,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '' }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
@@ -1499,16 +1500,28 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // conversation), across tool hops, retries and the narration retry — ONLY
   // when the model explicitly opted in as OpenCode Go. Other providers never
   // receive the session option at all.
-  const wakeSession = isOpencodeGoModel(agent.model) ? opencodeSessionId({ seatKey: agent.seatKey, wake }) : null;
-  const sessionOpt = wakeSession ? { session: wakeSession } : {};
+  const sessionFor = (spec) => { const ws = isOpencodeGoModel(spec) ? opencodeSessionId({ seatKey: agent.seatKey, wake }) : null; return ws ? { session: ws } : {}; };
+  // #2695 — THE BACKUP MODEL. A failure that is a used-up plan or credit, or a provider that is down (backupDecision), is
+  // answered by the backup in the same wake; the refused try of the seat's own model is on the record as its own row.
+  // While on the backup, the own model is tried at most once an hour, or once its provider's stated time has passed.
+  const backupSpec = agent.backupModel && !agent.backupModel.gone && agent.backupModel.spec?.model ? agent.backupModel.spec : null;
+  const callNowMs = Date.parse(String(now())) || Date.now();
+  let calledSpec = (backupSpec && backupEpisode && !primaryDue(backupEpisode, callNowMs)) ? backupSpec : agent.model;
+  let switched = null;   // { why, resetAround } when this wake moved to the backup
+  let primaryTried = calledSpec === agent.model;
+  const useSpec = (spec) => { calledSpec = spec; base.model = spec.model; base.protocol = spec.protocol; base.provider = spec.baseUrl || null; if (spec !== agent.model) base.backupFor = agent.model.model; };
+  if (calledSpec !== agent.model) useSpec(calledSpec);
   let result; let hops = []; let modelCalls = 1; let stoppedBecause = null; let finalTurn = null;   // #1444
   try {
+   for (;;) {
+   try {
+    const sessionOpt = sessionFor(calledSpec);
     if (useTools) {
       const loop = await runToolLoop({
-        agent: agent.model, messages, tools, execute, callModel,
+        agent: calledSpec, messages, tools, execute, callModel,
         ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
         desk: (agent.toolGrants || []).includes('desk_rewrite'),
-        opts: { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt },
+        opts: { ...sessionOpt, ...(calledSpec.sampling || {}), ...thinkingOpt },
       });
       // #1294 — CARRY THE LOOP'S USAGE. This line said `usage: null`, so even
       // once runToolLoop summed it the ledger would still record nothing:
@@ -1519,8 +1532,19 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       // predicate the publish gate uses, so the row and the room agree.
       if (finalTurn === 'answered' && textHasStandaloneSentinel(loop.text)) finalTurn = 'declined';
     } else {
-      result = await callModel(agent.model, messages, { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt });
+      result = await callModel(calledSpec, messages, { ...sessionOpt, ...(calledSpec.sampling || {}), ...thinkingOpt });
     }
+    break;
+   } catch (e) {
+    // #2695 — the seat's own model refused in a way the backup answers: record the refused try, then the backup
+    const d = (backupSpec && calledSpec === agent.model) ? backupDecision(e, callNowMs) : { use: false };
+    if (!d.use) throw e;
+    const refusedRow = { ...base, ok: false, error: e?.message ?? String(e), latencyMs: Date.now() - started, usage: null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null, movedToBackup: backupSpec.model };
+    await recordLedger({ sink: ledgerSink, file: ledgerFile, row: refusedRow, onError });
+    log(`[#2695] ${agent.seatKey}: ${agent.model.model} refused (${d.why}); the backup ${backupSpec.model} answers this wake`);
+    switched = d; useSpec(backupSpec);
+   }
+   }
   } catch (e) {
     // #1435 — THE FAILED ROW CARRIES WHAT THE CALL SPENT. The adapter attaches
     // usage + finish reason to its errors, and the tool loop attaches the
@@ -1552,6 +1576,22 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     if (onFailureEpisode) { try { await onFailureEpisode(nextEpisode); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
     return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !sayIt, failFast: isFailFastRefusal(e), modelDown: isModelDown(e), ...(hold ? { held: true, holdUntil: hold.until, resetAround: hold.resetAround } : {}) };
   }
+  // #2695 — the room hears once when the seat moves to its backup and once when it moves back; an hourly try of its own
+  // model that is refused says nothing, and only moves the time of the next try.
+  if (backupSpec) {
+    const nowIso = new Date(callNowMs).toISOString();
+    let ep = backupEpisode;
+    if (switched && !backupEpisode) {
+      ep = { since: nowIso, why: switched.why, backupModel: backupSpec.modelKey || backupSpec.model, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? null };
+      try { await post({ author: agent.seatKey, body: toBackupLine(agent, agent.model, backupSpec, switched.why) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup line was not posted (${x?.message ?? x})`); }
+    } else if (switched) {
+      ep = { ...backupEpisode, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? backupEpisode.resetAround ?? null };
+    } else if (primaryTried && backupEpisode) {
+      ep = null;
+      try { await post({ author: agent.seatKey, body: backFromBackupLine(agent, agent.model, backupEpisode, nowIso) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the back-again line was not posted (${x?.message ?? x})`); }
+    }
+    if (ep !== backupEpisode && onBackupEpisode) { try { await onBackupEpisode(ep); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup episode was not recorded (${x?.message ?? x})`); } }
+  }
   // #2169 — the first call that works after an episode says so, once, and ends the episode.
   if (failureEpisode) {
     await postRecoveryLine({ agent, prior: failureEpisode, post, onError });
@@ -1580,13 +1620,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       narrationRetry = { phrase: announced.phrase, outcome: 'no-change' };
       try {
         const again = await runToolLoop({
-          agent: agent.model, tools, execute, callModel,
+          agent: calledSpec, tools, execute, callModel,
           messages: [...messages,
             { role: 'assistant', content: String(result?.text ?? '') },
             { role: 'user', content: performOrDeclineNudge(announced.phrase) }],
           ...(hopCeiling === undefined ? {} : { maxHops: hopCeiling }),
           desk: (agent.toolGrants || []).includes('desk_rewrite'),
-          opts: { ...sessionOpt, ...(agent.model.sampling || {}), ...thinkingOpt },
+          opts: { ...sessionFor(calledSpec), ...(calledSpec.sampling || {}), ...thinkingOpt },
         });
         modelCalls += again.modelCalls;
         if (again.hops.length) {
@@ -1946,8 +1986,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     ...(recoveryFailed ? { recoveryFailed: true } : {}) };
   const recorded = await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
   row.recorded = recorded.recorded; row.ledgerId = recorded.id;
-  if (recoveryFailed) log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${agent.model.model} (recovery-failed: ${withheldStateOutcome})`);
-  else log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${agent.model.model} (${row.usage?.completionTokens ?? '?'} tokens, ${row.stopReason})`);
+  if (recoveryFailed) log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${calledSpec.model} (recovery-failed: ${withheldStateOutcome})`);
+  else log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${calledSpec.model} (${row.usage?.completionTokens ?? '?'} tokens, ${row.stopReason})`);
   return { posted: Boolean(posted), ...(reason ? { reason } : {}), ...(declined ? { declined: true } : {}),
     postId: row.postId, ledger: row, text: publishBody, remember, claims: claimed,
     ...(recoveryFailed ? { recoveryFailed: true } : {}) };
