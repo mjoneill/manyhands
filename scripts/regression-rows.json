@@ -336,6 +336,22 @@
           "at": "2026-12-27T18:10:08.993Z"
         }
       }
+    },
+    {
+      "file": "tests/mcp-port-retry-guard-2746.test.mjs",
+      "rows": [
+        "#2746 G1 no test file starts MCP on a port chosen up front outside a retryOnPortContention attempt"
+      ],
+      "cards": {
+        "#2746 G1 no test file starts MCP on a port chosen up front outside a retryOnPortContention attempt": 2746
+      },
+      "proven": {
+        "#2746 G1 no test file starts MCP on a port chosen up front outside a retryOnPortContention attempt": {
+          "red": "6c57176d2dee178cedaa92d965a8a72863cd8141",
+          "green": "7efdb2756b63d508e665b69159632c940d0a6ee4",
+          "at": "2026-12-27T20:18:09.893Z"
+        }
+      }
     }
   ]
 }
