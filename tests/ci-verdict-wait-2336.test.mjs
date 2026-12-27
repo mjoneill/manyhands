@@ -100,3 +100,26 @@ test('#2336 W6 a sha with NO run stops after ~5 minutes with NO RUN (3), not a P
   assert.match(r.why, /no CI run appeared within 5 min/);
   assert.ok(f.calls().filter((l) => l.startsWith('run list')).length <= 3);
 });
+
+// #1793 — the server job may now run 60 minutes, so a wait started at push must outlast it, and a wait that gives up
+// must never read like a result (12-27: a watcher stopped at 45 minutes and its stop was taken for the run's end).
+test('#1793 W7 with no --max the wait outlasts the 60-minute job: its cap is 65 minutes', async () => {
+  const f = fakeGh({});
+  const c = clock();
+  const t0 = c.now();
+  const r = await waitVerdict(SHA, { gh: f.gh, now: c.now, sleep: c.sleep, log: () => {} });
+  assert.equal(r.code, EXIT.PENDING);
+  assert.match(r.why, /after 65 min/);
+  assert.ok(c.now() - t0 > 60 * 60_000, `it waited ${(c.now() - t0) / 60_000} min, not past the job's 60`);
+});
+
+test('#1793 W8 a wait that stops says it stopped, with no result; a result says it is the result', () => {
+  const pending = spawnSync(process.execPath, [CLI, SHA, '--wait', '--max', '0'], { env: { ...process.env, CI_VERDICT_GH: fakeGh({}).gh }, encoding: 'utf8' });
+  assert.equal(pending.status, EXIT.PENDING);
+  const last = pending.stdout.trim().split('\n').filter((l) => /^\s+ci /.test(l)).at(-1);
+  assert.match(last, /no result yet: I stopped watching/, pending.stdout);
+  const green = spawnSync(process.execPath, [CLI, SHA, '--wait'], { env: { ...process.env, CI_VERDICT_GH: fakeGh({ greenOn: 1 }).gh }, encoding: 'utf8' });
+  assert.equal(green.status, EXIT.GREEN, green.stdout + green.stderr);
+  assert.match(green.stdout, /ci GREEN — the run's result:/);
+  assert.doesNotMatch(green.stdout, /stopped watching/);
+});

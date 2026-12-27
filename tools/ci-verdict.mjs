@@ -89,10 +89,13 @@ const NAME = { 0: 'GREEN', 1: 'RED', 2: 'UNKNOWN', 3: 'NO RUN', 4: 'PENDING', 5:
  *     At the cap the answer is PENDING, never green.
  * `now`, `sleep` and `log` are injectable so a test can run a 45-minute wait instantly.
  */
+// #1793 — the server job may run 60 minutes (it was 45), so a wait started at push must outlast it: 65, not inside
+// the run's own range (12-27: a watcher that stopped at 45 had its stop taken for the run's end)
+export const WAIT_DEFAULT_MINUTES = 65;
 const GAPS_MIN = [2, 2, 3, 3, 4, 5];
 const LOW_BUDGET = 200;
 const NO_RUN_GRACE_MS = 5 * 60_000;
-export async function waitVerdict(sha, { gh = process.env.CI_VERDICT_GH || 'gh', cwd = REPO_ROOT, maxMinutes = 45,
+export async function waitVerdict(sha, { gh = process.env.CI_VERDICT_GH || 'gh', cwd = REPO_ROOT, maxMinutes = WAIT_DEFAULT_MINUTES,
   now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = (l) => process.stdout.write(l + '\n') } = {}) {
   const start = now();
   const deadline = start + maxMinutes * 60_000;
@@ -101,18 +104,18 @@ export async function waitVerdict(sha, { gh = process.env.CI_VERDICT_GH || 'gh',
     const v = askGh(sha, { gh, cwd });
     const run = (v.runs || []).find((r) => r.status !== 'completed') || (v.runs || [])[0];
     log(`${hhmm(now())} ${NAME[v.code].toLowerCase()}${run ? ` (run ${run.databaseId ?? '?'} ${run.status})` : ''}`);
-    if (v.code === EXIT.UNKNOWN) return { ...v, why: `${v.why} (one failed ask, not CI's verdict: rerun the wait)` };
+    if (v.code === EXIT.UNKNOWN) return { ...v, stopped: true, why: `${v.why} (one failed ask, not CI's verdict: rerun the wait)` };
     if (v.code !== EXIT.PENDING && v.code !== EXIT.NO_RUN) return v;
     const gap = GAPS_MIN[Math.min(i, GAPS_MIN.length - 1)] * 60_000;
     // A run registers within seconds of a push. NO RUN that outlasts the next check past 5 minutes means nothing is
     // coming (never pushed, no workflow, CI off), so say NO RUN then, never PENDING at the cap (review of b3c91826).
     if (v.code === EXIT.NO_RUN && now() + gap - start > NO_RUN_GRACE_MS) return { ...v, why: `no CI run appeared within ${NO_RUN_GRACE_MS / 60_000} min of waiting (${v.why})` };
-    if (now() + gap > deadline) return { ...v, code: EXIT.PENDING, why: `still pending after ${maxMinutes} min (${v.why})` };
+    if (now() + gap > deadline) return { ...v, code: EXIT.PENDING, stopped: true, why: `still pending after ${maxMinutes} min (${v.why})` };
     const rl = spawnSync(gh, ['api', 'rate_limit'], { encoding: 'utf8', cwd });
     let core = null;
     try { core = JSON.parse(rl.stdout).resources.core; } catch { /* unreadable ⇒ do not keep spending blind */ }
-    if (!core || typeof core.remaining !== 'number') return { ...v, code: EXIT.PENDING, why: `could not read the API budget (gh api rate_limit), so the wait stopped rather than spend blind` };
-    if (core.remaining < LOW_BUDGET) return { ...v, code: EXIT.PENDING, why: `API budget low: ${core.remaining} left, resets ${hhmm(core.reset * 1000)}; the wait stopped` };
+    if (!core || typeof core.remaining !== 'number') return { ...v, code: EXIT.PENDING, stopped: true, why: `could not read the API budget (gh api rate_limit), so the wait stopped rather than spend blind` };
+    if (core.remaining < LOW_BUDGET) return { ...v, code: EXIT.PENDING, stopped: true, why: `API budget low: ${core.remaining} left, resets ${hhmm(core.reset * 1000)}; the wait stopped` };
     await sleep(gap);
   }
 }
@@ -200,10 +203,13 @@ function main(argv) {
   if (!sha) { process.stderr.write('usage: ci-verdict.mjs <full-sha> [--explain [--base <sha>]] [--wait [--max <minutes>]]\n'); return EXIT.UNKNOWN; }
   if (argv.includes('--wait')) {
     const i = argv.indexOf('--max');
-    const maxMinutes = i > 0 ? Number(argv[i + 1]) : 45;
+    const maxMinutes = i > 0 ? Number(argv[i + 1]) : WAIT_DEFAULT_MINUTES;
     if (!Number.isFinite(maxMinutes) || maxMinutes < 0) { process.stderr.write('--max takes a number of minutes\n'); return EXIT.UNKNOWN; }
     return waitVerdict(sha, { maxMinutes }).then((v) => {
-      const lines = [`   ci ${NAME[v.code]} — ${v.why}`];
+      // #1793 — the last line says which it is: a wait that gave up has NO result, and must not read like one
+      const head = v.stopped ? `no result yet: I stopped watching, and the run may still be going (${v.why})`
+        : v.code === EXIT.NO_RUN ? v.why : `the run's result: ${v.why}`;
+      const lines = [`   ci ${NAME[v.code]} — ${head}`];
       for (const run of v.runs || []) lines.push(`      ${run.workflowName || 'run'} ${run.status}/${run.conclusion || '—'} ${run.url || ''}`);
       process.stdout.write(lines.join('\n') + '\n');
       return v.code;
