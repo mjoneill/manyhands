@@ -18,6 +18,11 @@ export function noteMark(cards) {
 
 const MARK_RE = /\s\(#\d{1,5}(?:, #\d{1,5})* (?:wasn't|weren't) looked up when this was written\)$/;
 
+/** The trailing mark exactly as written (leading space included), or '' when there is none. */
+export function markOf(body) {
+  return String(body ?? '').match(MARK_RE)?.[0] ?? '';
+}
+
 /** The note as written: a trailing mark removed, anything else unchanged. */
 export function withoutNoteMark(body) {
   return String(body ?? '').replace(MARK_RE, '');

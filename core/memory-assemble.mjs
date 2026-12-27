@@ -12,14 +12,15 @@
  *             silently truncate what mattered; naming the loss is what lets
  *             the seat walk back to it by id.
  *   empty     an owner with no memories gets an explicit sentence, never ''
- *   measured  #2511: a note is measured as written, without its not-looked-up mark
- *             (core/note-mark.mjs), so being marked never changes what fits. The text
- *             still carries each mark, so it may run past the budget by those marks.
+ *   measured  #2511: a note, and a left-out note's footer line, is measured as written,
+ *             without its not-looked-up mark (core/note-mark.mjs), so being marked never
+ *             changes what fits. The text still carries each mark, so it may run past
+ *             the budget by those marks.
  *
  * Pure: no I/O. The caller hands in the wire-shaped memories (memoryToWire).
  */
 
-import { withoutNoteMark } from './note-mark.mjs';
+import { markOf, withoutNoteMark } from './note-mark.mjs';
 
 const RANK = { p0: 0, p1: 1, p2: 2, p3: 3 };
 const rank = (m) => (m.priority in RANK ? RANK[m.priority] : 4);
@@ -76,6 +77,7 @@ export function assembleMemories(memories, { owner, budgetBytes, tag = null } = 
 
   const included = [];
   const omitted = [];
+  const marks = new Map();   // #2511 — each left-out note's mark, kept off `omitted` (id + title only)
   let body = '';
   let used = 0;   // #2511 — measured as written (see `measured`)
   for (const m of mine) {
@@ -86,18 +88,21 @@ export function assembleMemories(memories, { owner, budgetBytes, tag = null } = 
       included.push(m.id);
     } else {
       omitted.push({ id: m.id, title: m.title });
+      marks.set(m.id, markOf(m.body));
     }
   }
 
   let text = body;
   if (omitted.length) {
     let footer = footerHead(omitted.length);
+    let measuredFooter = bytes(footer);   // #2511 — measured as written, like the notes
     for (const o of omitted) {
       const line = `- ${o.id}  ${o.title}\n`;
-      if (used + bytes(footer) + bytes(line) > budgetBytes) break;   // #2511: measured as written, like the notes
-      footer += line;
+      if (used + measuredFooter + bytes(line) > budgetBytes) break;
+      measuredFooter += bytes(line);
+      footer += `- ${o.id}  ${o.title}${marks.get(o.id)}\n`;   // #2511 — the reader still sees the mark
     }
-    if (used + bytes(footer) <= budgetBytes) text += footer;
+    if (used + measuredFooter <= budgetBytes) text += footer;
   }
   return { owner, budgetBytes, bytes: bytes(text), text, included, omitted };
 }

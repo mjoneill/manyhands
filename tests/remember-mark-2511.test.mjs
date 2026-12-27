@@ -127,3 +127,44 @@ test('#2511 M6 a note stored before this change reads exactly as before', () => 
   const a = assembleMemories([old], { owner: 'gizmo', budgetBytes: 1000 });
   assert.equal(a.text, '## old  (o · unset · 2026-12-01)\nthe sprint review is Thursday\n\n');
 });
+
+test('#2511 M7 a left-out note keeps its mark in the footer, and the mark never changes which lines are listed', () => {
+  const at = (i) => `2026-12-2${i}T00:00:00.000Z`;
+  const long = 'z'.repeat(80);
+  // One small note that fits, then more overflow notes than the footer can hold at
+  // the low end of the range, so the mark's weight would decide the last line if it
+  // were measured.
+  const notes = (mark) => [
+    { id: 'small', owner: 'gizmo', title: 'small note', body: 'the sprint review is Thursday', updatedAt: at(9) },
+    { id: 'm', owner: 'gizmo', title: long, body: 'x'.repeat(500) + (mark ? noteMark([2727]) : ''), updatedAt: at(8) },
+    { id: 'u', owner: 'gizmo', title: 'plain note', body: 'y'.repeat(500), updatedAt: at(7) },
+    { id: 'o1', owner: 'gizmo', title: long, body: 'y'.repeat(500), updatedAt: at(6) },
+    { id: 'o2', owner: 'gizmo', title: long, body: 'y'.repeat(500), updatedAt: at(5) },
+    { id: 'o3', owner: 'gizmo', title: long, body: 'y'.repeat(500), updatedAt: at(4) },
+  ];
+  // the footer's own lines: what a reader can walk back to by id
+  const footerLines = (text) => {
+    const head = text.lastIndexOf('---\n');
+    return head < 0 ? [] : text.slice(head + 4).split('\n').filter((l) => l.startsWith('- '));
+  };
+  const footerIds = (text) => footerLines(text).map((l) => l.slice(2).split('  ')[0]);
+
+  // a marked note left out: its line ends with the mark
+  const marked = assembleMemories(notes(true), { owner: 'gizmo', budgetBytes: 400 });
+  assert.ok(marked.omitted.some((o) => o.id === 'm'), 'the marked note is left out');
+  assert.deepEqual(footerLines(marked.text).filter((l) => l.startsWith('- m  ')),
+    [`- m  ${long}${noteMark([2727])}`], 'the footer line carries the mark');
+
+  // an unmarked left-out note's line is unchanged, in both assemblies
+  const plain = assembleMemories(notes(false), { owner: 'gizmo', budgetBytes: 400 });
+  const u = footerLines(plain.text).find((l) => l.startsWith('- u  '));
+  assert.equal(u, '- u  plain note');
+  assert.equal(footerLines(marked.text).find((l) => l.startsWith('- u  ')), u, 'the mark on one line does not touch another');
+
+  // the mark is only text: from 400 to 1400 bytes, the same ids are listed either way
+  for (let budget = 400; budget <= 1400; budget += 1) {
+    const u2 = assembleMemories(notes(false), { owner: 'gizmo', budgetBytes: budget });
+    const m = assembleMemories(notes(true), { owner: 'gizmo', budgetBytes: budget });
+    assert.deepEqual(footerIds(m.text), footerIds(u2.text), `budget ${budget}: marked ${JSON.stringify(footerIds(m.text))} vs unmarked ${JSON.stringify(footerIds(u2.text))}`);
+  }
+});
