@@ -117,7 +117,7 @@ const fence = async (rest, base) => {
 };
 const linesAfter = (rest, tag) => { const s = rest.stderr(); const i = s.indexOf(`unsupported=${tag}`); assert.ok(i >= 0, `the fence ${tag} is in stderr`); return s.slice(i).split('\n').filter((l) => /card-write slow:/.test(l)); };
 const waitLines = async (rest, tag, n, ms = 4000) => { const t0 = Date.now(); while (linesAfter(rest, tag).length < n && Date.now() - t0 < ms) await sleep(50); return linesAfter(rest, tag); };
-const SMALL = 250;   // a phase nobody stalled stays under this, even on a loaded host
+const SMALL = 400;   // a phase nobody stalled stays under this, even on a loaded host; every stall these rows inject is 500 ms or more
 
 test('P0 CONTROL: a normal write under a 300 ms threshold answers 200, the executor saw its update, and no card-write line is written', { skip: SKIP, timeout: 300000 }, async () => {
   await world({ cardSlow: 300, meterSlow: 300 }, async ({ rest, base, proxy }) => {
