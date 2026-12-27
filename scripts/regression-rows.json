@@ -352,6 +352,29 @@
           "at": "2026-12-27T20:18:09.893Z"
         }
       }
+    },
+    {
+      "file": "tests/push-main-options-2544.test.mjs",
+      "rows": [
+        "#2544 O1 an unknown option, in any position, exits 2, names the valid options, and touches nothing",
+        "#2383 R1 a refused push shows the gate's finding lines in full, however long the footer below them"
+      ],
+      "cards": {
+        "#2544 O1 an unknown option, in any position, exits 2, names the valid options, and touches nothing": 2544,
+        "#2383 R1 a refused push shows the gate's finding lines in full, however long the footer below them": 2383
+      },
+      "proven": {
+        "#2544 O1 an unknown option, in any position, exits 2, names the valid options, and touches nothing": {
+          "red": "f466d0d7bd3994a684ea788242f01ab31a4b6eda",
+          "green": "ac449e348ea293977b0a34743effd3c953c957d2",
+          "at": "2026-12-27T22:15:44.187Z"
+        },
+        "#2383 R1 a refused push shows the gate's finding lines in full, however long the footer below them": {
+          "red": "f466d0d7bd3994a684ea788242f01ab31a4b6eda",
+          "green": "ac449e348ea293977b0a34743effd3c953c957d2",
+          "at": "2026-12-27T22:15:46.969Z"
+        }
+      }
     }
   ]
 }
