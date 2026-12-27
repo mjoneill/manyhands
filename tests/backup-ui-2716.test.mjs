@@ -188,12 +188,15 @@ test('U4 the loop never calls a backup that runs elsewhere for an agent on this 
   assert.ok(errors.some((m) => /runs elsewhere/.test(m)), `and the reason is logged: ${errors.join(' | ')}`);
 });
 
-// The real runner, end to end: the backup is chosen while it runs here, then its registered address is moved off this
-// machine (a LAN address of this Mac stands in for "elsewhere": not a local address, but it reaches the stand-in).
-const lanIp = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
-test('U5 the real runner: a backup moved elsewhere after it was chosen is never called', { timeout: 90000, skip: !lanIp && 'no non-loopback address on this machine' }, async () => {
+// The real runner, end to end: the backup is chosen while it runs here, then its registered address is moved "elsewhere".
+// The stand-in for elsewhere is the IPv4-mapped loopback, [::ffff:127.0.0.1]: it reaches the stand-in server on 127.0.0.1
+// and nothing leaves this machine, and the rule does not count it as local (asserted first, so if the rule ever learns it,
+// this test says so instead of passing for the wrong reason).
+const ELSEWHERE = (port) => `http://[::ffff:127.0.0.1]:${port}/v1`;
+test('U5 the real runner: a backup moved elsewhere after it was chosen is never called', { timeout: 90000 }, async () => {
+  assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: ELSEWHERE(1) }), false, 'PRECONDITION: the stand-in address counts as elsewhere');
   const hits = { own: 0, spare: 0 };
-  const stand = (name, answer) => new Promise((ok) => { const srv = http.createServer((q, res) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => { hits[name] += 1; const [st, body] = answer(); res.statusCode = st; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); }); }); srv.listen(0, '0.0.0.0', () => ok({ port: srv.address().port, stop: () => new Promise((r) => srv.close(r)) })); });
+  const stand = (name, answer) => new Promise((ok) => { const srv = http.createServer((q, res) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => { hits[name] += 1; const [st, body] = answer(); res.statusCode = st; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); }); }); srv.listen(0, '127.0.0.1', () => ok({ port: srv.address().port, stop: () => new Promise((r) => srv.close(r)) })); });
   const own = await stand('own', () => [429, { error: { message: 'usage limit reached (weekly, resets in 1d 16h)' } }]);
   const spare = await stand('spare', () => [200, { choices: [{ message: { role: 'assistant', content: 'SPARE-REPLY' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }]);
   const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
@@ -203,7 +206,7 @@ test('U5 the real runner: a backup moved elsewhere after it was chosen is never 
     assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'own-m', model: 'own-model', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${own.port}/v1` })).status, 201);
     assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'spare-m', model: 'spare-model', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${spare.port}/v1` })).status, 201);
     assert.equal((await create(base, 'pip', 'own-m', { backupModelKey: 'spare-m', residency: 'guest' })).status, 201, 'chosen while both run here');
-    const moved = await api(base, 'PATCH', '/api/models/spare-m', { by: 'ada', baseUrl: `http://${lanIp}:${spare.port}/v1` });
+    const moved = await api(base, 'PATCH', '/api/models/spare-m', { by: 'ada', baseUrl: ELSEWHERE(spare.port) });
     assert.equal(moved.status, 200, moved.text);
     const wire = (await agentOf(base, 'pip')).backupModel;
     assert.equal(wire?.key, 'spare-m'); assert.equal(wire?.spec, undefined, 'the moved backup is read with no spec, so nothing can call it');
