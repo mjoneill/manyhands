@@ -1,4 +1,8 @@
 import { isOpenDelivery } from './delivery.mjs';
+import { askTier, spokenParagraph } from './channel-backlog.mjs';   // #2676 — one definition of an ask, for the page and the lookup alike   // #2676 — "never reached you" is the delivery code's own test
+import { isPlainWords, ROWS_READ_FIRST, RESULTS_ARE_QUOTED } from './graph-door.mjs';   // #2586
+import { claimIriOf } from './knowledge-linking.mjs';   // #1905 — one rule for what a claim address is, shared with the route
+import { DATE_ADVICE } from './typed-date-retry.mjs';   // #2609
 
 /** #2676, #2744 — what became of an ask, from this seat's deliveries of it. */
 export function askDeliveryStatus(mine) {
@@ -6,6 +10,8 @@ export function askDeliveryStatus(mine) {
   const heldNow = (x) => isOpenDelivery(x) && x.state === 'failed' && (Array.isArray(x.events) ? x.events : []).at(-1)?.reason === 'model-held';
   return !mine.length ? 'not sent to you as a delivery' : mine.some(heldNow) ? 'waiting: your model was on hold; it is handed to you when it is back'
     : mine.some(isOpenDelivery) ? 'waiting'
+    // review of c84b906b — given up after two dead wakes (#2475): it reached the seat, but no answer was recorded
+    : mine.some((x) => x.state === 'failed' && (x.reason === 'not-recovered' || (Array.isArray(x.events) ? x.events : []).at(-1)?.reason === 'not-recovered')) ? 'no answer was recorded'
     : mine.some((x) => x.state === 'failed') ? 'never reached you'
     // #2676 review — settled as "summarized" means the turn only COUNTED it; anything else settled means it was shown
     : mine.every((x) => (Array.isArray(x.events) ? x.events : []).some((e) => e?.reason === 'summarized') || x.reason === 'summarized')
@@ -13,10 +19,7 @@ export function askDeliveryStatus(mine) {
       : mine.every((x) => (Array.isArray(x.events) ? x.events : []).some((e) => e?.reason === 'listed') || x.reason === 'listed')
         ? 'listed on an earlier turn' : 'shown on an earlier turn';
 }
-import { askTier, spokenParagraph } from './channel-backlog.mjs';   // #2676 — one definition of an ask, for the page and the lookup alike   // #2676 — "never reached you" is the delivery code's own test
-import { isPlainWords, ROWS_READ_FIRST, RESULTS_ARE_QUOTED } from './graph-door.mjs';   // #2586
-import { claimIriOf } from './knowledge-linking.mjs';   // #1905 — one rule for what a claim address is, shared with the route
-import { DATE_ADVICE } from './typed-date-retry.mjs';   // #2609
+
 /**
  * #1196 slice B — THE READ-ONLY SURFACE A COLLEAGUE MAY REACH.
  *

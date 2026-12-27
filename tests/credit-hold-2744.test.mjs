@@ -10,7 +10,8 @@
  *   C4  (done-when 4) with a backup set, a 402 still goes to the backup (#2695's rule, unchanged)
  *   C5  (done-when 5) a refused key (401/403), a bad request (400) and a missing model (404) are not holds: still final
  *   C6  (done-when 6) the guest's chat page shows the hold for a 402, in the credit's own words
- *   C8  (done-when 8) in the asks list, a message waiting on a hold says so; "never reached you" is only for one dropped
+ *   C8  (done-when 8) in the asks list, a message waiting on a hold says so; "never reached you" is only for one dropped;
+ *       one given up after two dead wakes (#2475) reached the seat, so it says "no answer was recorded"
  *   (done-when 7, the rows for 1-3 failing on the old code, is shown by running them against it, not by a row)
  */
 import { test } from 'node:test';
@@ -126,6 +127,9 @@ test('#2744 C8 in the asks list, a message waiting on a hold says so; "never rea
   assert.match(askDeliveryStatus([held]), /^waiting/, 'held is still waiting');
   assert.match(askDeliveryStatus([held]), /hold/, 'and says it is on hold, so it is not read as plainly waiting');
   assert.equal(askDeliveryStatus([dropped]), 'never reached you');
+  // review of c84b906b: given up after two dead wakes (#2475) it DID reach the seat; no answer was recorded
+  const givenUp = { state: 'failed', events: ev('offered', 'claimed', 'turn-started', { state: 'failed', reason: 'runner-ended' }, 'claimed', 'turn-started', { state: 'failed', reason: 'not-recovered' }) };
+  assert.equal(askDeliveryStatus([givenUp]), 'no answer was recorded');
   assert.equal(askDeliveryStatus([open]), 'waiting');
   assert.equal(askDeliveryStatus([]), 'not sent to you as a delivery');
 });
