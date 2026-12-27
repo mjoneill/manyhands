@@ -46,7 +46,7 @@ export function saveTrace(tr) { safeSet(TRACE_KEY, serialize(tr)); }
  * Attach to a textarea + form. Returns a handle so a test — or a curious
  * operator at the console — can read the verdict without touching internals.
  */
-export function mountComposerWatch(doc, { textarea, form, fetchImpl = (...a) => fetch(...a), now = () => Date.now(), key = null, base = null, sample: doSample = true, onStale = null } = {}) {
+export function mountComposerWatch(doc, { textarea, form, fetchImpl = (...a) => fetch(...a), now = () => Date.now(), key = null, base = null, prefill = null, sample: doSample = true, onStale = null } = {}) {
   const ta = textarea || doc.getElementById('convs-body');
   if (!ta) return null;
   const KEY = draftKeyFor(key);
@@ -66,7 +66,17 @@ export function mountComposerWatch(doc, { textarea, form, fetchImpl = (...a) => 
   //              edit — #466's lost update, in a textarea. The prefill is not
   //              the operator's text, so it does not win the way a browser-
   //              restored box does.
+  //
+  // `prefill` (#2734) is a NO-BASE refinement for text the PAGE itself put in
+  // the box — a talk addressed to its seat (`@seat `), a groomed card's PO
+  // mention. That mention is not the person's draft: a box holding exactly the
+  // prefill is NOT dirty, and an input event releases the draft instead of
+  // storing the mention (so opening a talk never leaves `@seat ` behind for
+  // the room to pick up). A stored draft that IS the prefill is dropped, not
+  // restored. The `base` shape is unchanged: there the server's text rides in
+  // `base` and a `prefill` is ignored.
   const hasBase = typeof base === 'string';
+  const pre = !hasBase && typeof prefill === 'string' ? prefill : null;
   const readDraft = () => {
     const raw = safeGet(KEY);
     if (raw == null) return null;
@@ -79,10 +89,19 @@ export function mountComposerWatch(doc, { textarea, form, fetchImpl = (...a) => 
   // still in it, and the leaving guard must not ask about a ghost. (Found by
   // #1365's served test: a successful pop-out save was followed by a spurious
   // beforeunload on the next navigation.)
-  const isDirty = () => (ta.isConnected === false ? false : (hasBase ? ta.value !== base : ta.value.length > 0));
+  const isDirty = () => {
+    if (ta.isConnected === false) return false;
+    if (hasBase) return ta.value !== base;
+    if (ta.value.length === 0) return false;
+    return !(pre !== null && ta.value === pre);   // #2734 — the page's own mention is not a draft
+  };
 
   const saved = readDraft();
-  if (saved != null && (hasBase ? saved !== base : (saved && !ta.value))) {
+  if (pre !== null && saved === pre) {
+    // The stored text IS the page's mention, not something a person typed:
+    // keep it out of the box and release it, or the next open restores it.
+    safeDel(KEY);
+  } else if (saved != null && (hasBase ? saved !== base : (saved && !ta.value))) {
     ta.value = saved;
     record({ kind: 'restore', len: saved.length });
   } else if (hasBase && safeGet(KEY) != null && saved == null) {

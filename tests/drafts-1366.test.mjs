@@ -152,3 +152,54 @@ test('#1366/#1365 a DETACHED box is never dirty — a saved-and-re-rendered form
   assert.equal(h.isDirty(), false, 'off the document ⇒ nothing to lose');
   h.stop(); w.restore();
 });
+
+// ── #2734 — the page's own mention (a talk's `@seat `, a groomed card's PO) is
+//    not the person's draft. These are the unit half of the browser rows below.
+test('#2734 prefill: the page\'s mention is not a draft — untouched ⇒ clean and unstored; a change ⇒ stored; back to the mention ⇒ released', () => {
+  const w = world({ value: '@ada ' });
+  const h = mountComposerWatch(w.doc, { textarea: w.ta, key: 'talk:t1', prefill: '@ada ', sample: false });
+  assert.equal(h.isDirty(), false, 'the mention the page wrote is not the person\'s text');
+  assert.equal(w.window.localStorage.getItem(draftKeyFor('talk:t1')), null, 'and it is not stored');
+  type(w, '@ada x');   // one more character
+  assert.equal(h.isDirty(), true, 'one added character is a draft');
+  assert.equal(w.window.localStorage.getItem(draftKeyFor('talk:t1')), '@ada x', 'and it is stored');
+  type(w, '@ada ');   // back to exactly the prefill
+  assert.equal(h.isDirty(), false, 'back to the mention: clean again');
+  assert.equal(w.window.localStorage.getItem(draftKeyFor('talk:t1')), null, 'and the stored draft is released, not re-written');
+  h.stop(); w.restore();
+});
+
+test('#2734 prefill: a stored draft that IS the mention is not restored and is deleted', () => {
+  const w = world({ storage: new Map([[draftKeyFor('talk:t2'), '@ada ']]) });
+  const h = mountComposerWatch(w.doc, { textarea: w.ta, key: 'talk:t2', prefill: '@ada ', sample: false });
+  assert.equal(w.ta.value, '', 'the mention is not a draft to restore');
+  assert.equal(w.window.localStorage.getItem(draftKeyFor('talk:t2')), null, 'and it is deleted, not left to ambush the next open');
+  h.stop(); w.restore();
+});
+
+test('#2734 prefill: a real draft still restores over the mention (the person\'s words win)', () => {
+  const w = world({ storage: new Map([[draftKeyFor('talk:t3'), 'my real words']]) });
+  const h = mountComposerWatch(w.doc, { textarea: w.ta, key: 'talk:t3', prefill: '@ada ', sample: false });
+  assert.equal(w.ta.value, 'my real words', 'a real draft is restored, not replaced by the mention');
+  h.stop(); w.restore();
+});
+
+test('#2734 prefill: with NO prefill the no-base shape is unchanged', () => {
+  const w = world({ value: '@ada ' });
+  const h = mountComposerWatch(w.doc, { textarea: w.ta, key: 'talk:t4', sample: false });
+  assert.equal(h.isDirty(), true, 'no prefill ⇒ any non-empty box is dirty');
+  assert.equal(w.window.localStorage.getItem(draftKeyFor('talk:t4')), null, 'mount alone stores nothing');
+  type(w, '@ada more');
+  assert.equal(w.window.localStorage.getItem(draftKeyFor('talk:t4')), '@ada more', 'typing stores it, as before');
+  h.stop(); w.restore();
+});
+
+test('#2734 prefill: the base shape ignores a prefill (the server\'s text rides in base)', () => {
+  const w = world({ value: 'v1 body' });
+  const h = mountComposerWatch(w.doc, { textarea: w.ta, key: 'edit:c1', base: 'v1 body', prefill: 'v1 body', sample: false });
+  assert.equal(h.isDirty(), false, 'equal to the base ⇒ clean, exactly as before');
+  type(w, 'v1 body edited'); assert.equal(h.isDirty(), true);
+  type(w, 'v1 body'); assert.equal(h.isDirty(), false);
+  assert.equal(w.window.localStorage.getItem(draftKeyFor('edit:c1')), null, 'and nothing is stored');
+  h.stop(); w.restore();
+});

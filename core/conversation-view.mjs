@@ -235,6 +235,12 @@ export function mountConversationView(opts = {}) {
   let watch = null;   // #1366 — this composer's draft watch (declared here: buildForm is hoisted and may run before any later `let`)
   if (!mount) throw new Error('mountConversationView: opts.mount is required');
 
+  // #2734 — the mention the PAGE puts in the box (a talk addressed to its seat,
+  // or a groomed card's PO) is not the person's draft. ONE value, handed to both
+  // the box and the draft watch, so the two can never disagree about it.
+  const prefill = talk && talk.with ? `@${talk.with} `
+    : (groom && poSeat ? `@${poSeat} ` : null);
+
   const doc = mount.ownerDocument || document;
   const f = fetchImpl || ((...a) => fetch(...a));
   const pollDeadlineMs = Number.isFinite(pollTimeoutMs) && pollTimeoutMs > 0 ? pollTimeoutMs
@@ -366,14 +372,14 @@ export function mountConversationView(opts = {}) {
   // only fills an EMPTY box.
   if (talk && talk.with) {   // #1401 — the talk opens addressed to its seat, unless a draft is already there
     const ta = form.querySelector('.cv-input');
-    if (ta && !ta.value) { ta.value = `@${talk.with} `; ta.dispatchEvent(new doc.defaultView.Event('input', { bubbles: true })); }
+    if (ta && !ta.value && prefill) { ta.value = prefill; ta.dispatchEvent(new doc.defaultView.Event('input', { bubbles: true })); }
     form.dataset.talk = talk.id;
     try { ta?.focus(); ta?.setSelectionRange(ta.value.length, ta.value.length); } catch { /* not focusable yet */ }
   }
   if (groom) {
     const ta = form.querySelector('.cv-input');
     if (ta) {
-      if (!ta.value && poSeat) { ta.value = `@${poSeat} `; ta.dispatchEvent(new doc.defaultView.Event('input', { bubbles: true })); }
+      if (!ta.value && prefill) { ta.value = prefill; ta.dispatchEvent(new doc.defaultView.Event('input', { bubbles: true })); }
       form.dataset.groom = '1';
       try { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } catch { /* not focusable yet */ }
     }
@@ -1162,16 +1168,19 @@ export function mountConversationView(opts = {}) {
       ta.addEventListener('input', sync);
       sync(); setTimeout(sync, 0);   // a restored draft arrives without an input event
     }
-    // #1366 — the draft is keyed by THREAD (`card:<id>` or the whole commons),
-    // so a misclick to a #NNN and back restores this box and no other; the
-    // leaving guard names it. Released only after the post is confirmed.
+    // #1366 — the draft is keyed by THREAD (`card:<id>`, `talk:<id>`, or the
+    // whole commons), so a misclick to a #NNN and back restores this box and no
+    // other; the leaving guard names it. Released only after the post is
+    // confirmed. #2734 — `prefill` keeps the page's own mention out of storage.
     watch = mountComposerWatch(doc, {
       textarea: ta,
-      key: typeof attachedTo === 'string' && attachedTo ? `card:${attachedTo}` : 'commons',
+      key: talk && talk.id ? `talk:${talk.id}`
+        : (typeof attachedTo === 'string' && attachedTo ? `card:${attachedTo}` : 'commons'),
+      prefill,
       sample: false,
     });
     if (watch) {
-      registerComposer(watch, { describe: () => (attachedTo ? 'an unsent comment on this card\'s thread' : 'an unsent post on the commons'), win: doc.defaultView });
+      registerComposer(watch, { describe: () => (talk && talk.id ? 'an unsent post in this talk' : (attachedTo ? 'an unsent comment on this card\'s thread' : 'an unsent post on the commons')), win: doc.defaultView });
       installLeavingGuard(doc.defaultView);
     }
 
