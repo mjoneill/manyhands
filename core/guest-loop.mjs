@@ -1582,7 +1582,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // #2695 review — the seat's own model failed in a way the backup answers, but too late to redo this call (it had spent
     // tokens, e.g. a plan that ran out after a lookup). No hold: the episode starts now and says so once, the message stays
     // owed, and the next run is answered by the backup. An open failure episode is closed without a line.
-    const lateMove = backupSpec && calledSpec === agent.model ? backupDecision({ ...e, usage: null }, callNowMs) : { use: false };
+    const lateMove = backupSpec && calledSpec === agent.model ? backupDecision(e, callNowMs, { ignoreUsage: true }) : { use: false };
     if (lateMove.use) {
       const nowIso = new Date(callNowMs).toISOString();
       if (!backupEpisode?.since) {
@@ -1594,8 +1594,11 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       return { posted: false, reason: 'model-failed', ledger: row, movedToBackup: true };
     }
     const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
-    const { holdUntil: _h, resetAround: _r, ...plainNext } = episode.next;
-    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround } : plainNext;
+    const { holdUntil: _h, resetAround: _r, holdOf: _o, ...plainNext } = episode.next;
+    // #2695 review — a hold says which model it came from: the runner passes over the own model's hold when a backup is
+    // set, and keeps the one the backup caused (both used up)
+    const holdOf = backupSpec && calledSpec === backupSpec ? 'backup' : 'own';
+    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround, holdOf } : plainNext;
     // #2688 review — a failure that BECOMES a hold is said once even inside an open episode (a busy-minute 429 just before the
     // plan ran out shares its key, and would otherwise swallow the line); renewals of the hold say nothing new
     const sayIt = episode.post || Boolean(hold && !failureEpisode?.holdUntil);

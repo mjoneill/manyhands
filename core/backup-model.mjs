@@ -24,8 +24,10 @@ const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'E
  * Does this failure send the wake to the backup? `{ use, why, waitMs }`; `why` is said in the room, in words a guest could
  * repeat. A call that already spent tokens (`usage`) is never redone: it reached the model.
  */
-export function backupDecision(error, nowMs = Date.now()) {
-  if (!error || error.usage) return { use: false };
+// `ignoreUsage` (review of 987c807a): for a call that had already spent tokens, asking only "is this a failure the backup
+// answers?" — the error itself is read, never a copy (a spread drops an Error's `message` and `cause`)
+export function backupDecision(error, nowMs = Date.now(), { ignoreUsage = false } = {}) {
+  if (!error || (error.usage && !ignoreUsage)) return { use: false };
   if (error.code === 'REFUSED') {
     const s = error.status;
     if (s === 402) return { use: true, why: 'its credit is used up' };

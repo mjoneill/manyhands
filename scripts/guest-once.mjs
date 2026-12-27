@@ -225,7 +225,10 @@ if (state.outbox && !dry) {
 // #2695 review — a seat with a usable backup does not sit out a hold: the backup answers (a hold open from before the backup
 // was set is passed over the same way)
 const backupUsable = Boolean(agent.backupModel && !agent.backupModel.gone && agent.backupModel.spec?.model && state.backupEpisode?.gone !== agent.backupModel.spec.model);
-if (planHoldActive(state.failureEpisode) && !opt('--once-id') && !backupUsable) {
+// review of 987c807a — only the OWN model's hold is passed over; one the backup caused (both used up) is kept. A hold with
+// no mark is from before the mark existed, so it is the own model's
+const holdPassedOver = backupUsable && state.failureEpisode?.holdOf !== 'backup';
+if (planHoldActive(state.failureEpisode) && !opt('--once-id') && !holdPassedOver) {
   const ep = state.failureEpisode;
   console.log(`[#2688] ${agent.seatKey}: on hold until ${ep.holdUntil} (the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}) — nothing claimed, nothing called`);
   process.exit(0);
@@ -591,7 +594,7 @@ if (channelMode && !wakes.length) {
     // #2688 — over the batch, the asks go first and the rest is settled with a count (core/channel-backlog.mjs). The posts
     // are read BEFORE the claim, so an ask beyond the batch is never claimed: it stays open for the next turn.
     const batch = channelBatchSize();
-    if (state.failureEpisode?.holdUntil && openList.length > 1 && !backupUsable) {   // #2695 review — a usable backup takes the backlog
+    if (state.failureEpisode?.holdUntil && openList.length > 1 && !holdPassedOver) {   // #2695 review — a usable backup takes the backlog
       // #2688 review — the hourly try while a hold stands claims ONE delivery, the newest, and reads and settles nothing: a
       // claim, a start and a failure written to every open message each hour is ~15,000 commits over a 40-hour hold. Once a
       // call works the episode is cleared, and the next run takes the backlog (asks first).

@@ -27,6 +27,7 @@ import { spawn } from 'node:child_process';
 import { backupDecision, primaryDue, BUSY_LINE_MS, PRIMARY_RETRY_MS } from '../core/backup-model.mjs';
 import { ModelRefusedError } from '../core/model-adapter.mjs';
 import { guestOnce } from '../core/guest-loop.mjs';
+import { chatOutcomeOf } from '../core/guest-chat.mjs';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 
 const NOW = Date.parse('2026-12-26T07:12:19Z');
@@ -310,4 +311,79 @@ test('R1 A PLAN THAT RUNS OUT PARTWAY THROUGH A TURN: no hold; the next run is a
     r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
     assert.equal(spare.calls.length, 2, `an old hold does not stop a seat with a backup: ${r.out}${r.err}`);
   } finally { await own.stop(); await spare.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+// ── review of 987c807a (12-27) ──────────────────────────────────────────────────────────────────────────────────────────
+test('R5 BOTH PLANS USED UP: the hold the backup caused is kept; the second run makes no call (the real runner)', { timeout: 90000 }, async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const gone = () => [429, { error: { message: 'usage limit reached (weekly, resets in 1d 16h)' } }];
+  const own = await vendor(gone); const spare = await vendor(gone);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-2695-r5-'));
+  try {
+    const base = srv.baseUrl;
+    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'own-m', model: 'own-model', protocol: 'openai-completions', baseUrl: own.baseUrl })).status, 201);
+    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'spare-m', model: 'spare-model', protocol: 'openai-completions', baseUrl: spare.baseUrl })).status, 201);
+    assert.equal((await api(base, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', modelKey: 'own-m', residency: 'guest', by: 'ada' })).status, 201);
+    assert.equal((await api(base, 'PATCH', '/api/agents/pip', { by: 'ada', backupModelKey: 'spare-m' })).status, 200);
+    const env = { SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip ANYONE' });
+    let r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    const after1 = { own: own.calls.length, spare: spare.calls.length };
+    assert.ok(after1.own > 0 && after1.spare > 0, `run 1 tried both: ${JSON.stringify(after1)}`);
+    const st = JSON.parse(fs.readFileSync(env.SCRUM_GUEST_STATE_FILE, 'utf8'));
+    assert.ok(st.failureEpisode?.holdUntil, 'the hold is written');
+    assert.equal(st.failureEpisode?.holdOf, 'backup', 'and says it came from the backup');
+    r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual({ own: own.calls.length, spare: spare.calls.length }, after1, `run 2 makes no call: ${r.out}${r.err}`);
+    // the one-delivery rule holds for it too: an old hold with no mark counts as the own model's, and is passed over
+    fs.writeFileSync(env.SCRUM_GUEST_STATE_FILE, JSON.stringify({ ...st, failureEpisode: { ...st.failureEpisode, holdOf: undefined } }));
+    r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+    assert.ok(own.calls.length + spare.calls.length > after1.own + after1.spare, 'an unmarked hold is the own model\'s: passed over');
+  } finally { await own.stop(); await spare.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('R6 A CONNECTION THAT FAILS PARTWAY THROUGH A TURN is still "could not be reached": the seat moves to its backup', async () => {
+  const eps = [];
+  const failedLate = () => { const e = new Error('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) }); e.usage = { input: 40, output: 5 }; return e; };
+  const r = await guestOnce({
+    agent: AGENT, wake: WAKE, now: () => new Date(NOW).toISOString(),
+    callModel: async (spec) => { if (spec.model === 'own-model') throw failedLate(); throw new Error('the backup is not asked to redo it'); },
+    post: async () => ({ id: 'x' }), ledgerSink: async () => ({ id: 'r' }), ledgerFile: path.join(os.tmpdir(), `r6-2695-${process.pid}.jsonl`),
+    onBackupEpisode: async (e) => { eps.push(e); }, onFailureEpisode: async () => {},
+  });
+  assert.equal(r.movedToBackup, true, JSON.stringify({ reason: r.reason, held: r.held }));
+  assert.equal(eps.at(-1)?.backupModel, 'spare-m');
+});
+
+test('R7 IN A PRIVATE CHAT, a move to the backup uses none of the message\'s three tries (as a hold does not)', () => {
+  assert.equal(chatOutcomeOf({ posted: false, reason: 'model-failed', movedToBackup: true }), null);
+  assert.equal(chatOutcomeOf({ posted: false, reason: 'model-failed' }), 'failed', 'control: an ordinary failure is a try');
+});
+
+
+test('R5b THE HOURLY TRY UNDER THE BACKUP\'S HOLD takes one delivery, as #2688 does; under the own model\'s hold the backup takes the backlog', { timeout: 120000 }, async () => {
+  const gone = () => [429, { error: { message: 'usage limit reached (weekly, resets in 1d 16h)' } }];
+  for (const holdOf of ['backup', undefined]) {
+    const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+    const own = await vendor(gone); const spare = await vendor(gone);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-2695-r5b-'));
+    try {
+      const base = srv.baseUrl;
+      assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'own-m', model: 'own-model', protocol: 'openai-completions', baseUrl: own.baseUrl })).status, 201);
+      assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'spare-m', model: 'spare-model', protocol: 'openai-completions', baseUrl: spare.baseUrl })).status, 201);
+      assert.equal((await api(base, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', modelKey: 'own-m', residency: 'guest', deliveryMode: 'channel', by: 'ada' })).status, 201);
+      assert.equal((await api(base, 'PATCH', '/api/agents/pip', { by: 'ada', backupModelKey: 'spare-m' })).status, 200);
+      for (const body of ['ONE', 'TWO', 'THREE']) {
+        const m = (await api(base, 'POST', '/api/conversations', { author: 'ada', body })).body;
+        await api(base, 'POST', '/api/deliveries', { to: 'pip', conversation: m.id, source: 'fanout', by: 'board' });
+      }
+      const past = new Date(Date.now() - 60_000).toISOString();
+      const env = { SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+      fs.writeFileSync(env.SCRUM_GUEST_STATE_FILE, JSON.stringify({ failureEpisode: { provider: 'x', code: '429', since: past, withheld: 0, holdUntil: past, ...(holdOf ? { holdOf } : {}) } }));
+      const r = await runOnce(env); assert.equal(r.code, 0, r.err + r.out);
+      const one = /a hold stands — this try takes 1 of 3 open deliveries/.test(r.out + r.err);
+      assert.equal(one, holdOf === 'backup', `holdOf=${holdOf}: ${r.out}${r.err}`);
+    } finally { await own.stop(); await spare.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+  }
 });
