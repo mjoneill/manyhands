@@ -333,5 +333,6 @@
   "tests/asks-listed-2676.test.mjs",
   "tests/missed-list-2676.test.mjs",
   "tests/guest-counts-api-2729.test.mjs",
-  "tests/guest-counts-graph-2729.test.mjs"
+  "tests/guest-counts-graph-2729.test.mjs",
+  "tests/extract-backup-extractor-2713.test.mjs"
 ]

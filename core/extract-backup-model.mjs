@@ -19,6 +19,7 @@
  * store the caller gives, so the once-an-hour rule holds across the service's ticks.
  */
 import { backupDecision, primaryDue } from './backup-model.mjs';
+import { ModelRefusedError } from './model-adapter.mjs';
 
 /** Plain words for a failure the rule does not switch on: what the person reading the post can act on. */
 export function plainFailure(err) {
@@ -45,7 +46,7 @@ export function plainFailure(err) {
 const wordsFor = (err, t) => { const d = backupDecision(err, t); return d.use ? d.why : plainFailure(err); };
 
 /** A non-200 answer, in the shape the rule reads: the status, and the provider's own words where the adapter kept them. */
-const refusalOf = (r) => Object.assign(new Error(`http ${r.status}`), { code: 'REFUSED', status: r.status, body: typeof r.errorText === 'string' ? r.errorText : '' });
+const refusalOf = (r) => new ModelRefusedError(r.status, `http ${r.status}`, typeof r.errorText === 'string' ? r.errorText : '');
 
 /**
  * @param {{ primary: {key: string, model: {send: Function}}, backup: {key: string, model: {send: Function}},
