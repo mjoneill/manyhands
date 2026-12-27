@@ -14,7 +14,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startRestServer, startMcpServer, mcpSession, makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, startMcpServer, mcpSession, makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 import { runsOnThisMachine, placeOf } from '../core/backup-model.mjs';
 import { guestOnce } from '../core/guest-loop.mjs';
 import { ModelRefusedError } from '../core/model-adapter.mjs';
@@ -112,6 +112,7 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     assert.ok(call.status < 300, call.text);
     const page = await browser.newPage();
     await page.goto(`${base}/settings.html#agent-pip`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a save records a person; pick one first
     const row = (s) => `.agent-row[data-agent-seat="${s}"]`;
     await page.waitForSelector(`${row('pip')} [data-agent-backup]`, { timeout: 5000 });
     const hint = await page.$eval(`${row('pip')} [data-agent-backup-hint]`, (e) => e.textContent);

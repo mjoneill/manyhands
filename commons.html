@@ -166,9 +166,44 @@
     import { openCardSheet, wireCardRefs, renderCardHead } from './core/card-sheet.mjs';   // #758 — open a card without leaving · #1391 — the card above its thread
     import { mountTopNav } from './core/header.mjs';
     import { renderChatMarkdown } from './core/render.mjs';
-    import { roster, identityOf, presenceLevel, constellationOrder } from './core/identity.mjs';
+    import { roster, IDENTITIES, identityOf, presenceLevel, constellationOrder } from './core/identity.mjs';
     import { soloSendNote } from './core/solo-note.mjs';   // #2706
     mountTopNav(document, 'commons'); // #303-2 shared nav
+
+    // ── #2724 — the identity this browser acts as ──────────────────────────────
+    // The chosen name lives in manyhands.identity, shared with the board's
+    // "Filing as" picker and the settings page. It is empty until a person
+    // picks one: nothing here invents a name for an unchosen identity, and
+    // every save or post refuses until one is given. The composer's "post as"
+    // box reads it on load and writes it on a pick; the talk controls read the
+    // stored name, so what is chosen anywhere is what every record carries.
+    const IDENTITY_KEY = 'manyhands.identity';
+    const IDENTITY_REQUIRED = "Say who's making this change first.";
+    // #2724 — a typed name that belongs to a seat is that seat's KEY. An exact
+    // key (ignoring case) wins at once; only when no key matches do display
+    // names count, where exactly one match is that seat and none or several is
+    // no match at all. The settings page carries the SAME function (compare it
+    // in page-identity-2724.test.mjs).
+    const seatKeyForName = (text, seats) => {
+      const want = String(text ?? '').trim().toLowerCase();
+      if (!want) return null;
+      const entries = Object.entries(seats || {}).filter(([key]) => key);
+      for (const [key] of entries) if (want === String(key).trim().toLowerCase()) return String(key).trim();
+      const hits = new Set();
+      for (const [key, seat] of entries) {
+        const name = seat && typeof seat.name === 'string' ? seat.name.trim().toLowerCase() : '';
+        if (name && want === name) hits.add(String(key).trim());
+      }
+      return hits.size === 1 ? [...hits][0] : null;
+    };
+    // #2724 — the stored name is resolved to the seat it belongs to, so a stored
+    // "Ada" selects the seat "ada" everywhere on this page; a name that matches
+    // no seat is nobody chosen here (settings keeps the text for a board with no
+    // seats yet, because there it may be a new person the room has not met).
+    const chosenIdentity = () => { try { const v = (localStorage.getItem(IDENTITY_KEY) || '').trim(); return v ? seatKeyForName(v, IDENTITIES) : null; } catch { return null; } };
+    function rememberIdentity(key) {
+      try { const v = String(key ?? '').trim(); if (v) localStorage.setItem(IDENTITY_KEY, v); else localStorage.removeItem(IDENTITY_KEY); } catch { /* non-fatal */ }
+    }
 
     // Presence constellation — the room as light. Each mind (the human + agents,
     // not the 'wiki' system voice) glows by how recently it last spoke; the
@@ -577,7 +612,19 @@
         done.textContent = '✓ unblocked';
         done.title = isLabel ? 'Remove the blocked label' : 'Clear this raised hand';
         done.onclick = async (e) => {
-          e.stopPropagation(); done.disabled = true;
+          e.stopPropagation();
+          // #2724 — clearing an ask is a write that records a person. The name
+          // is the one this browser chose (declared, not authenticated); with
+          // none chosen the clear is refused before any request is sent, so the
+          // board never receives a write it cannot attribute.
+          const who = chosenIdentity();
+          if (!who) {
+            let note = foot.querySelector('.blocked-done-msg');
+            if (!note) { note = document.createElement('span'); note.className = 'blocked-done-msg'; note.setAttribute('role', 'alert'); foot.append(note); }
+            note.textContent = IDENTITY_REQUIRED;
+            return;
+          }
+          done.disabled = true;
           try {
             if (isLabel) {
               // Label blocker: remove the label from the card
@@ -585,23 +632,19 @@
               if (card) {
                 const newLabels = (card.labels || []).filter(l => l !== BLOCKED_LABEL);
                 await fetch('/api/cards/' + card.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ labels: newLabels }) });
+                  body: JSON.stringify({ labels: newLabels, by: who }) });
               }
             } else {
-              // Raise: post a ✅ resolution to the conversation thread.
+              // Raise: post a ✅ resolution to the conversation thread, authored
+              // by the person who cleared it.
               //
-              // Authored as `system`, NOT as a person. This page has no identity
-              // picker, so there is no trustworthy answer to "who clicked this" —
-              // and the previous code answered it anyway, hardcoding a seat name.
-              // That meant the software wrote a fictional person into a real
-              // user's board history every time anyone cleared a raised hand.
-              //
-              // The rule this encodes: if the runtime cannot know who acted, it
-              // records that an action happened, never who did it. An honest
-              // system event beats an invented author, because a board whose
-              // history is partly fabricated is worse than one that admits a gap.
+              // #485 first recorded this as a `system` event because the page had
+              // no identity picker, and a guess at who clicked would have written
+              // a fictional person into real history. The page has a shared
+              // identity now, so the honest record names the person who chose it —
+              // and with none chosen nothing is posted at all.
               await fetch('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ attachedTo: r.cardId, author: 'system', body: '✅ unblocked (cleared from the raised-hands panel)' }) });
+                body: JSON.stringify({ attachedTo: r.cardId, author: who, body: '✅ unblocked (cleared from the raised-hands panel)' }) });
             }
             refreshBlocked();
           } catch (_) { done.disabled = false; }
@@ -1097,11 +1140,14 @@
         leave.title = 'Back to the whole room. The talk stays open; find it again by its link.';
         leave.addEventListener('click', () => { location.href = 'commons.html'; });
         actions.append(leave);
-        const whoAmI = () => (document.querySelector('.cv-who')?.value || '').trim() || 'michael';
+        const whoAmI = () => chosenIdentity() || '';
         const err = document.createElement('span'); err.className = 'talk-error'; err.id = 'talk-head-error'; err.setAttribute('role', 'alert');
         const setClosed = async (closed) => {
           err.textContent = '';
-          const r = await fetch('/api/talks/' + encodeURIComponent(talk.id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: whoAmI(), closed }) });
+          // #2724 — an unchosen identity refuses before any request is sent.
+          const by = whoAmI();
+          if (!by) { err.textContent = IDENTITY_REQUIRED; return false; }
+          const r = await fetch('/api/talks/' + encodeURIComponent(talk.id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, closed }) });
           const j = await r.json().catch(() => ({}));
           // inline, never a native modal — a modal freezes the page for an agent (the suite's own rule)
           if (!r.ok) { err.textContent = j.error || `refused (${r.status})`; return false; }
@@ -1143,6 +1189,10 @@
         attachedTo: node || undefined,   // node ⇒ that thread; absent ⇒ the whole commons
         poll: true,
         poSeat, groom, card: groomCard,   // #1368
+        // #2724 — the card-thread ruling form records a decider; start it on the
+        // chosen name and refuse when none is chosen, like the composer.
+        rulingBy: chosenIdentity,
+        rulingRequired: IDENTITY_REQUIRED,
         talk,                             // #1401
         leading,                          // #1391
         placeholder: talk ? `Say something to ${talk.with} — the room can read it` : (node ? (groom ? 'Ask the PO — what do you need to know to start?' : 'Add to this discussion…') : 'Say something to the room…'),
@@ -1154,6 +1204,32 @@
         // #536: the feed gets the window (an empty, unfocused composer folds to one line).
         compactComposer: true,
       });
+      // #2724 — the composer's "post as" box IS the identity box on this page.
+      // It starts on the name chosen in this browser (or empty, the first
+      // option, so no seat is credited by default) and a pick writes it back to
+      // the shared store. An empty box refuses a post before any write is sent.
+      const whoSel = viewEl.querySelector('.cv-who');
+      if (whoSel) {
+        const none = document.createElement('option');
+        none.value = ''; none.textContent = '— nobody chosen —';
+        whoSel.insertBefore(none, whoSel.firstChild);
+        whoSel.value = chosenIdentity() || '';
+        whoSel.addEventListener('change', () => rememberIdentity(whoSel.value));
+      }
+      // The view's own submit listener sits on the form (the event target), so a
+      // CAPTURE listener on the mount runs first and stops a post with no
+      // author before it is sent. The message goes on the composer's own line.
+      viewEl.addEventListener('submit', (e) => {
+        const form = e.target;
+        if (!form || !form.classList || !form.classList.contains('cv-form')) return;
+        const who = form.querySelector('.cv-who');
+        if (who && !who.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          const note = form.querySelector('.cv-attach-status');
+          if (note) note.textContent = IDENTITY_REQUIRED;
+        }
+      }, true);
       // #2427 — the room-level "show card posts in full" switch, remembered per browser.
       const fullPostsToggle = document.getElementById('full-posts-toggle');
       if (fullPostsToggle && !node) {
@@ -1226,9 +1302,10 @@
       document.getElementById('talk-cancel').addEventListener('click', () => { form.hidden = true; err.textContent = ''; });
       form.addEventListener('submit', async (e) => {
         e.preventDefault(); err.textContent = '';
-        // The opener is whoever the composer is set to speak as — the same
-        // select the posts use — so the talk's `openedBy` matches its first post.
-        const by = (document.querySelector('.cv-who')?.value || '').trim() || 'michael';
+        // #2724 — the opener is the identity this browser has chosen, never a
+        // default seat: an unchosen identity refuses before any request is sent.
+        const by = chosenIdentity() || '';
+        if (!by) { err.textContent = IDENTITY_REQUIRED; return; }
         try {
           const r = await fetch('/api/talks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ with: sel.value, title: title.value.trim(), by }) });
           const j = await r.json();

@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { startRestServer, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const j = (r) => r.json();
 const post = (base, p, body) => fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -95,6 +95,7 @@ test('#1258 the agent editor: set temperature, max tokens and keep-alive, save â
     await seed(server.baseUrl);
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html#agent-warm`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'sage');   // #2724 â€” a save records a person; pick one first
     const row = '.agent-row[data-agent-seat="warm"]';
     await page.waitForSelector(`${row} [data-agent-sampling]`, { timeout: 5000 });
     const hint = await page.$eval(`${row} [data-agent-maxtokens]`, (i) => i.placeholder + ' | ' + (i.parentElement.querySelector('.hint')?.textContent || ''));

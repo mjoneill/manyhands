@@ -6,12 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startRestServer, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 test('#263 settings page: flip to Hard + set a timeout, save, config persists live', async () => {
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a config save records a person; pick one first
     // Defaults loaded as soft; flip to hard and set the timeout to 120s.
     await page.click('input[name=mode][value="hard"]');
     await page.$eval('#hardTimeout', (el) => { el.value = '120'; });
@@ -28,6 +29,7 @@ test('#410 settings page: flip to TokenRing + set the lease timeout, save, confi
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a config save records a person; pick one first
     await page.click('input[name=mode][value="token-ring"]');
     // The token-ring timings fieldset reveals when the mode is selected.
     const shown = await page.$eval('#token-ring-fields', (el) => getComputedStyle(el).display !== 'none');
@@ -54,6 +56,7 @@ test('#263/#737 settings page: an invalid window (min > max) is refused, explain
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a config save records a person; pick one first
     const before = await (await fetch(`${server.baseUrl}/api/config`)).json();
 
     await page.click('input[name=mode][value="soft"]');
@@ -79,6 +82,7 @@ test('#737 an over-ceiling window is refused in SECONDS, naming the field and th
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a config save records a person; pick one first
     await page.click('input[name=mode][value="soft"]');
 
     // The browser itself should now refuse the value before anyone clicks Save.
@@ -114,6 +118,7 @@ test('#737 with the bounds unavailable, the editor defers and the SERVER refusal
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a config save records a person; pick one first
     await page.click('input[name=mode][value="soft"]');
 
     // Simulate a server that never told us its bounds.

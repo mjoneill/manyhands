@@ -14,7 +14,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const ts = '2026-09-14T00:00:00.000Z';
 const card = (shortId, title, description = '') => ({
@@ -80,6 +80,7 @@ test('#1366 served: a card-thread comment survives a #NNN misclick and a reload,
     // post releases it
     await page.goto(`${server.baseUrl}/commons.html?node=c1`, { waitUntil: 'networkidle0' });
     await page.waitForSelector('.cv-input', { timeout: 5000 });
+    await chooseIdentity(page, 'alex');   // #2724 — a post records a person; pick one first
     await page.click('.cv-send');
     await page.waitForFunction(() => document.querySelector('.cv-input')?.value === '', { timeout: 5000 });
     await page.reload({ waitUntil: 'networkidle0' });

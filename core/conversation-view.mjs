@@ -30,6 +30,11 @@ import { expandComposerCommands } from './composer-commands.mjs';   // #2026 —
 import { renderCommandIndex } from './command-index-view.mjs';   // #649 — the "/" button: what you can type
 import { visibleInterval } from './visible-interval.mjs';   // #2321 — no poll while the tab is hidden
 
+// #2724 — the sentence every surface shows when a write needs a chosen person.
+// The page passes the same string as `rulingRequired`; this is the fallback that
+// keeps a raw mount honest, and the value the composer's notice line is cleared by.
+const IDENTITY_REQUIRED = "Say who's making this change first.";
+
 // #2554 — the board's serialPoll shape (index.html): never start while the last tick is still running, and after a
 // failed tick wait longer (base × 2^failures, capped at 60 s); one answer resets the wait. The board helper is inline
 // in its classic page script and has no AbortSignal/deadline hook, so the commons view keeps the same shape here with
@@ -217,6 +222,13 @@ export function mountConversationView(opts = {}) {
     readOnly = false,  // #1409 — a CLOSED talk's view: the feed renders, the composer does not (the server refuses posts into it anyway)
     card = null,       // { id, shortId } of the card this thread belongs to — enables the ruling affordance
     onRuling,          // optional (decision) => void after a ruling is recorded
+    // #2724 — the ruling form records a DECIDER. When the caller passes a
+    // resolver, the form starts on the browser's chosen name (or empty, and
+    // refuses with `rulingRequired`), the same rule the composer follows. A
+    // caller that does not (the board's own card sheet) keeps the roster
+    // default, so this is opt-in and changes no other surface.
+    rulingBy = null,       // () => chosen name | null
+    rulingRequired = null, // the refusal sentence shown when rulingBy() is empty
     leading = null,    // #1391 — an element kept at the TOP of the feed across renders (the card above its thread); it scrolls with the conversation
     compactComposer = false,   // #536 — an empty, unfocused composer folds to one line, so the feed gets the window; a draft never folds
   } = opts;
@@ -334,6 +346,17 @@ export function mountConversationView(opts = {}) {
     if (query) searchTimer = setTimeout(() => runSearch(query), searchDebounceMs);
   });
   olderBtn.addEventListener('click', () => loadOlder());
+  // #2724 — a reaction with nobody chosen. Without a reactor the chip row is
+  // read-only (the chips carry no click handler), so a click would vanish;
+  // catch it here and say who must be chosen first. With a reactor the chip's
+  // own handler runs, so this never double-sends.
+  feed.addEventListener('click', (e) => {
+    if (currentReactor()) return;
+    const chip = e.target && typeof e.target.closest === 'function' ? e.target.closest('.cv-reaction, .cv-reaction-pick') : null;
+    if (!chip) return;
+    e.preventDefault();
+    attachNotice(IDENTITY_REQUIRED);
+  });
   mount.innerHTML = '';
   mount.appendChild(root);
 
@@ -527,6 +550,7 @@ export function mountConversationView(opts = {}) {
       postId: id, chips: reactionMap.get(id) || [], me: currentReactor(), enabled: reactionsEnabled,
       nameOf: (k) => identityOf(k).name || k,
       onToggle: (emoji, on) => toggleReaction(id, emoji, on),
+      onNobody: () => attachNotice(IDENTITY_REQUIRED),
       top: roomTop,
       loadNames: loadEmojiNames,
     }));
@@ -581,7 +605,11 @@ export function mountConversationView(opts = {}) {
   }
   async function toggleReaction(id, emoji, on) {
     const by = currentReactor();
-    if (!by) return;
+    // #2724 — a reaction is a write and records the person who made it. With
+    // nobody chosen it is refused out loud, on the composer's own status line,
+    // and nothing is sent. (The row above also says this when its chips are
+    // read-only; this guard keeps any other caller honest too.)
+    if (!by) { attachNotice(IDENTITY_REQUIRED); return; }
     try {
       const res = await f(`${baseUrl}/api/conversations/${encodeURIComponent(id)}/reactions`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, emoji, on }),
@@ -915,6 +943,12 @@ export function mountConversationView(opts = {}) {
 
   function attachNotice(msg) { if (attachStatusEl) attachStatusEl.textContent = msg || ''; }
 
+  // #2724 — the identity sentence is a prompt, not a permanent notice: it goes
+  // the moment a person is chosen, and never outlives the post it let through.
+  function clearIdentityNotice() {
+    if (attachStatusEl && attachStatusEl.textContent === IDENTITY_REQUIRED) attachNotice('');
+  }
+
   // #1648 — while a file is held or still uploading, a Post would go without it while its chip stays on screen, which reads
   // as "the file went with it". So Post is refused, and this reason, which names the files, stays until they are retried
   // (and land) or removed.
@@ -1016,7 +1050,11 @@ export function mountConversationView(opts = {}) {
     reopens.placeholder = 'Reopens if… (required: what evidence would overturn this?)';
     reopens.setAttribute('aria-label', 'What would overturn this ruling');
     const who = doc.createElement('select'); who.className = 'cv-ruling-by';
+    // #2724 — the caller's identity resolver, when given, owns the default and
+    // the empty case: the form opens on the chosen name, or on "nobody chosen".
+    if (typeof rulingBy === 'function') { const none = el('option', '', '— nobody chosen —'); none.value = ''; who.appendChild(none); }
     for (const a of actors) { const o = el('option', '', a); o.value = a; if (a === author) o.selected = true; who.appendChild(o); }
+    if (typeof rulingBy === 'function') who.value = rulingBy() || '';
     const row = el('div', 'cv-ruling-row');
     const rec = el('button', 'cv-ruling-record', `Record as a decision on #${card.shortId}`); rec.type = 'submit';
     const cancel = el('button', 'cv-ruling-cancel', 'Cancel'); cancel.type = 'button';
@@ -1026,6 +1064,13 @@ export function mountConversationView(opts = {}) {
     fm.append(stmt, reopens, row, status);
     fm.addEventListener('submit', async (e) => {
       e.preventDefault();
+      // #2724 — a ruling records who decided; with no name chosen the form
+      // refuses before any request is sent. The form may have opened before the
+      // person chose a name, so an untouched picker adopts the current choice.
+      if (typeof rulingBy === 'function') {
+        if (!who.value) who.value = rulingBy() || '';
+        if (!who.value) { status.textContent = rulingRequired || "Say who's making this change first."; return; }
+      }
       const statement = stmt.value.trim(); const reopensIf = reopens.value.trim();
       if (!statement || !reopensIf) { status.textContent = 'A ruling needs a statement and a reopens-if.'; return; }
       rec.disabled = true;
@@ -1058,7 +1103,8 @@ export function mountConversationView(opts = {}) {
     const who = doc.createElement('select');
     who.className = 'cv-who';
     reactorSelect = who;   // #449 — whoever you post as is who you react as
-    who.addEventListener('change', () => repaintReactions());
+    // #2724 — choosing a person answers the identity sentence at once.
+    who.addEventListener('change', () => { repaintReactions(); clearIdentityNotice(); });
     for (const a of actors) {
       const o = el('option', '', a); o.value = a;
       if (a === author) o.selected = true;
@@ -1165,7 +1211,7 @@ export function mountConversationView(opts = {}) {
       finally { sending = false; send.disabled = false; }
       // #1431 — clearing the value fires no `input`, so the editor never re-measured and the box kept
       // the height of the text it no longer held. Re-measure it here.
-      if (ok) { ta.value = ''; try { editor?.grow?.(); } catch { /* never break the post */ } pending = []; renderPending(chips); try { watch?.clearDraft(); } catch { /* never break the post */ } }
+      if (ok) { clearIdentityNotice(); ta.value = ''; try { editor?.grow?.(); } catch { /* never break the post */ } pending = []; renderPending(chips); try { watch?.clearDraft(); } catch { /* never break the post */ } }
     });
     return fm;
   }

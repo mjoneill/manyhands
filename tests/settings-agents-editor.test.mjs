@@ -17,7 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { startRestServer, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const j = (r) => r.json();
 const post = (base, p, body) => fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -52,6 +52,7 @@ test('#1239 the agent editor: uncheck a grant, set the hop ceiling, turn thinkin
     const r = await post(server.baseUrl, '/api/agents', SEED_AGENT); assert.equal(r.status, 201, await r.text());
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'sage');   // #2724 — a save records a person; pick one first
     await page.waitForSelector('.agent-row[data-agent-seat="probe"] [data-agent-editor]', { timeout: 5000 });
     const row = '.agent-row[data-agent-seat="probe"]';
     await page.$eval(`${row} [data-agent-editor]`, (d) => { d.open = true; });
@@ -81,6 +82,7 @@ test('#1239 a refusal is rendered as the server\'s words beside the editor, neve
     const r = await post(server.baseUrl, '/api/agents', SEED_AGENT); assert.equal(r.status, 201, await r.text());
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'sage');   // #2724 — the save must reach the server's own refusal, not the identity guard
     const row = '.agent-row[data-agent-seat="probe"]';
     await page.waitForSelector(`${row} [data-agent-editor]`, { timeout: 5000 });
     await page.$eval(`${row} [data-agent-editor]`, (d) => { d.open = true; });
@@ -127,6 +129,7 @@ test('#1239 the model editor: change a registered model\'s context window and th
     assert.equal(r.status, 201, await r.text());
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'sage');   // #2724 — a save records a person; pick one first
     const row = '.agent-row[data-model-key="probe-model"]';
     await page.waitForSelector(`${row} [data-model-editor]`, { timeout: 5000 });
     await page.$eval(`${row} [data-model-editor]`, (d) => { d.open = true; });
@@ -219,6 +222,7 @@ test('#1895 the editor offers link_decide as a grant, hints when card_get is gra
     const r = await post(server.baseUrl, '/api/agents', SEED_AGENT); assert.equal(r.status, 201, await r.text());
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'sage');   // #2724 — a save records a person; pick one first
     const row = '.agent-row[data-agent-seat="probe"]';
     await page.waitForSelector(`${row} [data-agent-editor]`, { timeout: 5000 });
     await page.$eval(`${row} [data-agent-editor]`, (d) => { d.open = true; });

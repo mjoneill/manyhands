@@ -476,6 +476,26 @@ export async function startMcpServer({ restApiBase, port, env: extraEnv, allocat
   };
 }
 
+/**
+ * #2724 — a page that records a person refuses to save or post until one is
+ * chosen. Tests that drive those pages pick an identity first, the way a person
+ * would. `name` is typed into the settings box; on the commons it is chosen in
+ * the "post as" select when that seat is offered, otherwise the first offered
+ * seat stands in (a test that does not care who wrote still needs someone).
+ */
+export async function chooseIdentity(page, name = 'ada') {
+  await page.evaluate((v) => {
+    const box = document.querySelector('#settings-by');
+    if (box) { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); return; }
+    const sel = document.querySelector('.cv-who');
+    if (sel) {
+      const offered = [...sel.options].map((o) => o.value);
+      sel.value = offered.includes(v) ? v : (offered.find(Boolean) || '');
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }, name);
+}
+
 /** Extract the first JSON-RPC message from a Streamable-HTTP response body. */
 export function parseMcpResponse(text) {
   for (const line of text.split('\n')) {

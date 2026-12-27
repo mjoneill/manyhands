@@ -43,14 +43,15 @@ export function chipsView(chips, me, nameOf = (k) => k) {
 }
 
 /**
- * The row under one post. `opts`: { postId, chips, me, nameOf, enabled, onToggle(emoji, on), top, loadNames }.
+ * The row under one post. `opts`: { postId, chips, me, nameOf, enabled, onToggle(emoji, on), onNobody, top, loadNames }.
  * #2026: the picker's first row is `top` (the room's most-used emoji, padded from the default six); a "more" button opens
  * a search box over every named emoji, which `loadNames()` supplies on first use (the table is loaded only when asked). With `enabled` false
  * (the server has no reaction store) the row still SHOWS any chips but offers no way to react; with no chips and not
- * enabled it is empty. Without a `me` (no composer identity) chips read but do not toggle.
+ * enabled it is empty. Without a `me` (no composer identity) chips read but do not toggle; with an `onNobody` the row
+ * still offers the add button, and a click on it calls `onNobody()` instead of opening a picker.
  */
 export function renderReactionRow(doc, opts) {
-  const { postId, chips, me, nameOf, enabled, onToggle, top, loadNames } = opts;
+  const { postId, chips, me, nameOf, enabled, onToggle, onNobody, top, loadNames } = opts;
   const row = doc.createElement('div');
   row.className = 'cv-reactions';
   row.dataset.post = postId;
@@ -153,6 +154,19 @@ export function renderReactionRow(doc, opts) {
     });
     picker.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { close(); browse.hidden = true; add.focus(); } });
     row.append(add, picker);
+  }
+  // #2724 — with nobody chosen, a visitor cannot yet react, but the way to react
+  // must still be visible. The same add button appears and says who to choose
+  // first through `onNobody()`, instead of opening a picker that could not send.
+  if (enabled && !me && typeof onNobody === 'function') {
+    const add = doc.createElement('button');
+    add.type = 'button';
+    add.className = 'cv-reaction-add';
+    add.textContent = '☺+';
+    add.title = 'Add a reaction';
+    add.setAttribute('aria-label', 'Add a reaction');
+    add.addEventListener('click', (ev) => { ev.stopPropagation(); onNobody(); });
+    row.appendChild(add);
   }
   return row;
 }

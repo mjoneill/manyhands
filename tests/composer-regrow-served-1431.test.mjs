@@ -16,7 +16,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withBrowserServer } from './helpers/harness.mjs';
+import { withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const ts = '2026-09-14T00:00:00.000Z';
 const board = {
@@ -42,6 +42,7 @@ function assertBackAtRest({ resting, grown, after }) {
 
 async function growThenSend(page, tag, send) {
   await page.waitForSelector('.cv-input', { timeout: 5000 });
+  await chooseIdentity(page);   // #2724 — a post records a person; pick one first
   // #536: unfocused and empty, the commons composer folds to one line; "resting" here is the open, empty box a writer is
   // typing into, so measure it with focus in it, as it is during and after a post.
   await page.focus('.cv-input');

@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { makeBoardFixture, startRestServer, withBrowserServer } from './helpers/harness.mjs';
+import { makeBoardFixture, startRestServer, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const ts = '2026-09-14T00:00:00.000Z';
 const card = (shortId, title, description = '') => ({
@@ -76,6 +76,7 @@ test('#1368 served: Groom this → PO mentioned and focused → the PO runner an
 
       // ── the thread: composer focused, PO mentioned, from the ROSTER not a constant ──
       await page.waitForSelector('.cv-form[data-groom="1"] .cv-input', { timeout: 5000 });
+      await chooseIdentity(page, 'ada');   // #2724 — a post records a person; pick one first
       assert.equal(await page.$eval('.cv-input', (e) => e.value), '@pip ', 'the PO seat from roles.po is mentioned');
       assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('cv-input')), true, 'and the composer has focus');
       await page.evaluate(() => { const ta = document.querySelector('.cv-input'); ta.value = '@pip Groom this: where do I start — the read path or the write path?'; ta.dispatchEvent(new Event('input', { bubbles: true })); });

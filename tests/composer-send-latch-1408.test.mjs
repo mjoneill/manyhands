@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const count = async (base) => { const j = await (await fetch(`${base}/api/conversations?limit=500`)).json(); return (Array.isArray(j) ? j : j.conversations).length; };
 
@@ -20,6 +20,7 @@ test('#1408 two submits inside one in-flight window post ONCE; two settled submi
     page.on('dialog', async (d) => { await d.accept(); });
     await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
     await page.waitForSelector('.cv-form .cv-input');
+    await chooseIdentity(page);   // #2724 — a post records a person; pick one first
     const before = await count(server.baseUrl);
 
     // Two submits in the same tick — the shape of a double click / Enter twice.

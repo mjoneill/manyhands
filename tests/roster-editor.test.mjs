@@ -31,7 +31,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startRestServer, makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const EDITOR = '[data-roster-editor]';
 const seatRow = (key) => `[data-roster-seat="${key}"]`;
@@ -68,6 +68,7 @@ test('#506 the editor exists, lists the real roster, and says plainly that chang
       const page = await browser.newPage();
       await page.setViewport({ width: 1024, height: 900 });
       await page.goto(server.baseUrl + '/settings.html', { waitUntil: 'networkidle0' });
+      await chooseIdentity(page, 'ada');   // #2724 — a roster save records a person; pick one first
 
       const probe = await page.evaluate((EDITOR_SEL) => {
         const ed = document.querySelector(EDITOR_SEL);
@@ -92,6 +93,7 @@ test('#506 rename + recolour through the UI persist to roster.json at the data r
     await withBrowserServer(async ({ server, browser }) => {
       const page = await browser.newPage();
       await page.goto(server.baseUrl + '/settings.html', { waitUntil: 'networkidle0' });
+      await chooseIdentity(page, 'ada');   // #2724 — a roster save records a person; pick one first
 
       const drove = await page.evaluate((rowSel) => {
         const row = document.querySelector(rowSel);
@@ -146,6 +148,7 @@ test('#506 saving a seat preserves the rest of roster.json, including keys the e
     await withBrowserServer(async ({ server, browser }) => {
       const page = await browser.newPage();
       await page.goto(server.baseUrl + '/settings.html', { waitUntil: 'networkidle0' });
+      await chooseIdentity(page, 'ada');   // #2724 — a roster save records a person; pick one first
 
       const drove = await page.evaluate((rowSel) => {
         const row = document.querySelector(rowSel);
@@ -183,6 +186,7 @@ test('#506 add + remove through the UI persist, and a restart makes the change l
     await withBrowserServer(async (ctx) => {
     const page = await ctx.browser.newPage();
     await page.goto(ctx.server.baseUrl + '/settings.html', { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a roster save records a person; pick one first
 
     // ADD a seat "koru".
     const added = await page.evaluate(() => {
@@ -227,6 +231,7 @@ test('#506 add + remove through the UI persist, and a restart makes the change l
     // replacement, which is #736's defect reintroduced by its own fix.
     await ctx.restart();
     await page.goto(ctx.server.baseUrl + '/settings.html', { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a roster save records a person; pick one first
     const liveAfter = await page.evaluate(() => JSON.stringify(globalThis.__SCRUM_ROSTER__ || {}));
     assert.ok(liveAfter.includes('Koru'), 'after restart the added seat must be live');
     assert.ok(!liveAfter.includes('Quillemette'), 'after restart the removed seat must be gone');
@@ -243,6 +248,7 @@ test("#506 stranger's first edit: on a fresh clone with NO roster.json, the edit
     await withBrowserServer(async ({ server, browser }) => {
       const page = await browser.newPage();
       await page.goto(server.baseUrl + '/settings.html', { waitUntil: 'networkidle0' });
+      await chooseIdentity(page, 'ada');   // #2724 — a roster save records a person; pick one first
 
       const editorThere = await page.evaluate((EDITOR_SEL) => {
         const ed = document.querySelector(EDITOR_SEL);

@@ -194,8 +194,43 @@ _exportStyle.textContent = `
   <div class="wrap">
   <nav data-settings-nav aria-label="Settings sections">
     <a href="#signin-panel">🔐 Sign in</a><a href="#delivery-panel">⚙️ Delivery</a><a href="#tending-panel">🌱 Tending</a><a href="#whispers-panel">Whispers</a><a href="#room-panel">👥 Room</a><a href="#models-panel">🧠 Models</a><a href="#agents-panel">🤝 Agents</a>
-    <span class="by-line">Editing as <input id="settings-by" value="michael" aria-label="Who is making these changes"></span>
+    <span class="by-line">Editing as <input id="settings-by" placeholder="your name" aria-label="Who is making these changes"></span>
   </nav>
+  <script>
+    // #2724 — the identity this browser acts as, shared by every editor on this
+    // page and by the commons. It lives in manyhands.identity, the same store
+    // the board's "Filing as" picker uses. The visible "Editing as" box is what
+    // a record carries while this page is open; an empty box is never turned
+    // into a name, and every save is refused until one is given. Declared, not
+    // authenticated: this is who the write says it is, not proof of who made it.
+    window.ManyhandsIdentity = (function () {
+      const KEY = 'manyhands.identity';
+      const REQUIRED = "Say who's making this change first.";
+      // #2724 — a typed name that belongs to a seat is that seat's KEY. An
+      // exact key (ignoring case) wins at once; only when no key matches do
+      // display names count, where exactly one match is that seat and none or
+      // several is no match at all, so the typed text is kept rather than a
+      // seat being guessed. The commons carries the SAME function (compare it
+      // in page-identity-2724.test.mjs).
+      const seatKeyForName = (text, seats) => {
+        const want = String(text ?? '').trim().toLowerCase();
+        if (!want) return null;
+        const entries = Object.entries(seats || {}).filter(([key]) => key);
+        for (const [key] of entries) if (want === String(key).trim().toLowerCase()) return String(key).trim();
+        const hits = new Set();
+        for (const [key, seat] of entries) {
+          const name = seat && typeof seat.name === 'string' ? seat.name.trim().toLowerCase() : '';
+          if (name && want === name) hits.add(String(key).trim());
+        }
+        return hits.size === 1 ? [...hits][0] : null;
+      };
+      const stored = () => { try { const v = (localStorage.getItem(KEY) || '').trim(); if (!v) return null; return seatKeyForName(v, globalThis.__SCRUM_ROSTER__) || v; } catch { return null; } };
+      const remember = (value) => { try { const v = String(value ?? '').trim(); const key = seatKeyForName(v, globalThis.__SCRUM_ROSTER__) || v; if (key) localStorage.setItem(KEY, key); else localStorage.removeItem(KEY); } catch { /* non-fatal */ } };
+      // The box, not the store: what is on screen is what the record carries.
+      const typed = () => { const b = document.getElementById('settings-by'); const v = b ? String(b.value || '').trim() : ''; return seatKeyForName(v, globalThis.__SCRUM_ROSTER__) || v; };
+      return { KEY, REQUIRED, stored, remember, typed };
+    }());
+  </script>
   <!-- #1906 — this browser signs in with a one-time code from the terminal. The code travels once, in a JSON body; the input
        has no name and the form is a POST, so no form submission can put it in a URL. The board answers with an HttpOnly
        cookie this page cannot read; nothing here touches browser storage. -->
@@ -353,6 +388,11 @@ _exportStyle.textContent = `
         current = c; input.value = c.quietAfterMinutes;
       }).catch(() => { msg.textContent = "Couldn't read the tending settings."; });
       document.getElementById('tending-save').onclick = async () => {
+        // #2724 — a tending save records who made it; with no name chosen the
+        // save is refused before any request is sent. The name is the one on
+        // screen, declared rather than authenticated.
+        const who = ManyhandsIdentity.typed();
+        if (!who) { msg.textContent = ManyhandsIdentity.REQUIRED; return; }
         msg.textContent = 'Saving…';
         try {
           const res = await fetch('/api/tending-config', {
@@ -360,7 +400,7 @@ _exportStyle.textContent = `
             // `enabled` is carried through untouched: this control owns the
             // threshold only, and dropping the flag would silently turn
             // tending off from a page that never mentions it.
-            body: JSON.stringify({ ...current, quietAfterMinutes: Number(input.value) }),
+            body: JSON.stringify({ ...current, quietAfterMinutes: Number(input.value), by: who }),
           });
           const body = await res.json();
           if (!res.ok) { msg.textContent = body.error || 'Refused.'; return; }
@@ -412,17 +452,18 @@ _exportStyle.textContent = `
       const say = (t, ok) => { msg.textContent = t; msg.style.color = ok ? '' : '#b00'; };
 
       const send = async (method, url, body) => {
+        // #2724 — every whisper edit is a change that records a person. The
+        // name is the one on screen (declared, not authenticated); with none
+        // chosen the edit is refused before any request is sent. This replaces
+        // the old hardcoded surface actor, which was a fabricated name.
+        const who = ManyhandsIdentity.typed();
+        if (!who) throw new Error(ManyhandsIdentity.REQUIRED);
         const res = await fetch(url, {
           method,
           headers: { 'Content-Type': 'application/json' },
-          // Attributed to the SURFACE, not to a person. This page has no
-          // identity mechanism — it is loopback-trusted admin — so naming a
-          // particular someone here would be a guess baked into the source of
-          // a board other people run. `settings` is the one thing actually
-          // known about this write, and it beats sending nothing: an omitted
-          // actor records null, and an anonymity-by-default write path is how
-          // the board came to hold thousands of unattributable edits.
-          body: body === undefined ? undefined : JSON.stringify({ ...body, by: 'settings' }),
+          // `by` rides every op, including DELETE, so the record names who did
+          // it wherever the server keeps one.
+          body: JSON.stringify({ ...(body || {}), by: who }),
         });
         const data = await res.json().catch(() => ({}));
         // The server sends the validator's own message; showing anything else
@@ -786,6 +827,10 @@ async function refreshRingLive() {
 }
 
 async function save() {
+  // #2724 — a config save carries who made it; with no name chosen the save is
+  // refused before any request is sent. The name is declared, not authenticated.
+  const who = by();
+  if (!who) { msg(IDENTITY_REQUIRED, false); return; }
   $('save').disabled = true;
   const mode = document.querySelector('input[name=mode]:checked').value;
   const secs = {
@@ -813,7 +858,7 @@ async function save() {
     residents: { replyWakesPerPairPerHour: Math.round(Number($('residentPairCap').value)) },
   };
   try {
-    const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, by: who }) });
     if (res.ok) {
       msg('Saved — live now (' + mode + ').', true);
       setTimeout(refreshRingLive, 1500);   // #1396 — the adapter re-reads on its next tick; show who joined
@@ -924,11 +969,15 @@ $('roster-add').addEventListener('click', () => {
 });
 
 $('roster-save').addEventListener('click', async () => {
+  // #2724 — a roster save carries who made it; with no name chosen the save is
+  // refused before any request is sent. The name is declared, not authenticated.
+  const who = by();
+  if (!who) { rosterMsg(IDENTITY_REQUIRED, false); return; }
   $('roster-save').disabled = true;
   try {
     const res = await fetch('/api/roster', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seats: collectRoster(), roles: { po: $('roster-po').value } }),   // #1368
+      body: JSON.stringify({ seats: collectRoster(), roles: { po: $('roster-po').value }, by: who }),   // #1368
     });
     const out = await res.json().catch(() => ({}));
     if (res.ok) rosterMsg('Saved — the room changes when the board restarts.', true);
@@ -943,7 +992,28 @@ $('roster-save').addEventListener('click', async () => {
 // ── #1239 — shared by the models and agents editors ──────────────────────
 // Who is making the change. Declared, not authenticated (#675): the field is
 // visible so the event log records a person rather than a hard-coded name.
-const by = () => ($('settings-by').value.trim() || 'michael');
+//
+// #2724 — the box starts with the name already chosen in THIS browser
+// (manyhands.identity, shared with the board and the commons) or empty. It is
+// saved only when a person types one: an unchosen identity is never turned
+// into a name, and no save is sent until one is given. The identity is read
+// from the box, so what is on screen is what the record will carry.
+const IDENTITY_KEY = ManyhandsIdentity.KEY;
+const IDENTITY_REQUIRED = ManyhandsIdentity.REQUIRED;
+const chosenIdentity = ManyhandsIdentity.stored;
+const rememberIdentity = ManyhandsIdentity.remember;
+const settingsBy = $('settings-by');
+if (settingsBy) {
+  settingsBy.value = chosenIdentity() || '';
+  settingsBy.addEventListener('input', () => rememberIdentity(settingsBy.value));
+  // #2724 — leaving the box shows the seat's KEY when the typed name belongs to
+  // one: the promise the free-text box makes to the record it will carry.
+  settingsBy.addEventListener('blur', () => { settingsBy.value = ManyhandsIdentity.typed(); rememberIdentity(settingsBy.value); });
+}
+const by = () => (settingsBy ? ManyhandsIdentity.typed() : '');
+// A refusal that names the missing identity shows its own sentence verbatim;
+// every other refusal keeps the server's message behind the "Rejected:" lead.
+const refusalText = (out, status) => (out && out.identityRequired ? out.error : 'Rejected: ' + (out.error || status));
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // #2529 — a number field shows a number or nothing. A stored value that is not a
 // finite number (an old record, a direct file edit) renders as empty, never as text.
@@ -957,7 +1027,10 @@ const peek = (t, n = 160) => { const line = String(t || '').split(/\r?\n/).map((
 const numOrNull = (v) => (v === '' || v == null ? null : Number(v));
 const rowMsg = (el, text, ok) => { el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); };
 async function send(method, path, body) {
-  const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, by: by() }) });
+  // #2724 — an unchosen identity refuses the save BEFORE any request is sent.
+  const who = by();
+  if (!who) return { ok: false, status: 0, out: { error: IDENTITY_REQUIRED, identityRequired: true } };
+  const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, by: who }) });
   const out = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, out };
 }
@@ -1025,7 +1098,7 @@ function modelRow(m) {
     try {
       const { ok, status, out } = await send('PATCH', `/api/models/${encodeURIComponent(m.key)}`, body);
       if (ok) loadModels({ key: m.key, text: `Saved ${out.key}.`, ok: true });
-      else rowMsg(msg, 'Rejected: ' + (out.error || status), false);
+      else rowMsg(msg, refusalText(out, status), false);
     } catch (e) { rowMsg(msg, 'Save failed: ' + e.message, false); }
     btn.disabled = false;
   });
@@ -1088,7 +1161,7 @@ $('model-create').addEventListener('click', async () => {
       deprecatesOn: $('model-deprecates').value || undefined,
     });
     if (ok) { modelsMsg(`Registered ${out.key}.`, true); loadModels(); loadAgents(); }
-    else modelsMsg('Rejected: ' + (out.error || status), false);
+    else modelsMsg(refusalText(out, status), false);
   } catch (e) { modelsMsg('Create failed: ' + e.message, false); }
   $('model-create').disabled = false;
 });
@@ -1265,7 +1338,7 @@ function agentRow(a) {
     const body = row.querySelector('[data-agent-prompt]').value;
     const { ok, status, out } = await send('POST', `/api/agents/${encodeURIComponent(a.seatKey)}/prompt`, { body });
     if (ok) loadAgents({ seat: a.seatKey, text: `Prompt saved as version ${out.prompt && out.prompt.version}; v${a.prompt ? a.prompt.version : '?'} stays readable.${out.warning ? ' ⚠ ' + out.warning : ''}`, ok: !out.warning });
-    else rowMsg(msg, 'Rejected: ' + (out.error || status), false);
+    else rowMsg(msg, refusalText(out, status), false);
   });
   row.querySelector('[data-agent-save]').addEventListener('click', async () => {
     const btn = row.querySelector('[data-agent-save]'); btn.disabled = true;
@@ -1309,7 +1382,7 @@ function agentRow(a) {
     try {
       const { ok, status, out } = await send('PATCH', `/api/agents/${encodeURIComponent(a.seatKey)}`, body);
       if (ok) loadModels(), loadAgents({ seat: a.seatKey, text: `Saved ${out.seatKey}${out.released && out.released.length ? ` — released #${out.released.join(', #')}` : ''}.${out.warning ? ' ⚠ ' + out.warning : ''}`, ok: !out.warning });
-      else rowMsg(msg, 'Rejected: ' + (out.error || status), false);
+      else rowMsg(msg, refusalText(out, status), false);
     } catch (e) { rowMsg(msg, 'Save failed: ' + e.message, false); }
     btn.disabled = false;
   });
@@ -1367,7 +1440,7 @@ $('agent-create').addEventListener('click', async () => {
       backupModelKey: $('agent-backup').value || undefined,   // #2716
     });
     if (ok) { agentsMsg(`Created ${out.seatKey} with prompt version 1.`, true); loadAgents(); }
-    else agentsMsg('Rejected: ' + (out.error || status), false);
+    else agentsMsg(refusalText(out, status), false);
   } catch (e) { agentsMsg('Create failed: ' + e.message, false); }
   $('agent-create').disabled = false;
 });
@@ -1414,9 +1487,14 @@ load();
       const seq = ++previewSeq;
       const spaces = selectedSpaces();
       if (!spaces.length) { previewEl.textContent = 'Tick at least one kind to include.'; previewEl.className = 'export-preview'; return; }
+      // #2724 — the preview route REQUIRES who is asking (it records nothing);
+      // with no name chosen it is refused before the request is sent, with the
+      // same sentence.
+      const who = by();
+      if (!who) { previewEl.textContent = IDENTITY_REQUIRED; previewEl.className = 'export-preview'; return; }
       previewEl.textContent = 'checking the selection against the scrub…'; previewEl.className = 'export-preview';
       try {
-        const r = await fetch('/api/export/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: (window.CURRENT_USER || 'settings-ui'), spaces, raw: rawBox.checked === true }) });
+        const r = await fetch('/api/export/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: who, spaces, raw: rawBox.checked === true }) });
         const j = await r.json().catch(() => ({}));
         if (seq !== previewSeq) return;
         if (!r.ok) { previewEl.textContent = `could not check the selection: ${j.error || r.status}`; previewEl.className = 'export-preview'; return; }
@@ -1439,6 +1517,9 @@ load();
       }
     }, 250);
   };
+  // #2724 — choosing a name re-runs the preview, so a person who picks one
+  // after the page refused to check sees the answer without touching a box.
+  { const identityBox = $('settings-by'); if (identityBox) identityBox.addEventListener('input', preview); }
 
   // #1825 — a count is text beside its box. null is "not read": the kind could not be read, so there is no number, and 0
   // would be a claim. A count taken without reading every row (deliveries and posts, PO 55038/55050) says so on hover, in
@@ -1501,9 +1582,14 @@ load();
   $('export-run').addEventListener('click', async () => {
     const spaces = [...kindsEl.querySelectorAll('input[type=checkbox]:checked')].map((b) => b.value);
     if (!spaces.length) return setStatus('Tick at least one kind to include.', true);
+    // #2724 — an export writes files, and its route REQUIRES a name for who
+    // pressed it (it does not itself record the actor: the archive carries no
+    // author). With no name chosen it is refused before any request is sent.
+    const who = by();
+    if (!who) return setStatus(IDENTITY_REQUIRED, true);
     const wantRaw = rawBox.checked;
     if (wantRaw && !rawAcknowledged) { reveal(); return setStatus('Confirm the un-scrubbed archive before exporting.', true); }
-    const body = { by: (window.CURRENT_USER || 'settings-ui'), spaces, maxBytes: Number($('export-max-bytes').value) || undefined, raw: wantRaw === true };
+    const body = { by: who, spaces, maxBytes: Number($('export-max-bytes').value) || undefined, raw: wantRaw === true };
     const out = $('export-out').value.trim();
     if (out) body.out = out;
     $('export-run').disabled = true;

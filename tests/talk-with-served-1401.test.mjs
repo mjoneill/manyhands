@@ -29,7 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const SEATS = { ada: { name: 'Ada', color: '#7cc4a0' }, pip: { name: 'Pip', color: '#c47c7c' }, wiki: { name: 'Wiki', color: '#999', kind: 'system' } };
 
@@ -71,6 +71,7 @@ test('#1401 served: Talk with → a seat → a tagged board-level post → the r
       const page = await browser.newPage();
       page.on('dialog', async (d) => { await d.accept(); });
       await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+      await chooseIdentity(page, 'ada');   // #2724 — a talk and a post record a person; pick one first
 
       // ── the door: header → Talk with… → pick a seat, one line → the view opens ──
       await page.click('#talk-toggle');

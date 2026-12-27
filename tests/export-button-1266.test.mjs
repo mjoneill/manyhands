@@ -196,7 +196,7 @@ test('#1266 ⭐⭐ END TO END — the press produces a real archive the operator
  * with a nice UI. Two deliberate acts, and the negative control is that after
  * the first one, NOTHING IS ON DISK.
  */
-import { withBrowserServer } from './helpers/harness.mjs';
+import { withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 // #1394 — a click is a CDP round trip and the page's handler runs after it;
 // reading the instant after (`hidden` still true) went red on CI 2026-09-15
@@ -230,6 +230,7 @@ test('#1266 ⭐⭐ THE PRESS — and un-scrubbed takes TWO deliberate acts, not 
     page.on('pageerror', (e) => pageErrors.push(String(e)));
     // #1321 — the control lives in Settings now; every safety property below is unchanged.
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — an export records who pressed it; pick one first
     await page.waitForSelector('#export-panel #export-kinds input[type=checkbox]', { timeout: 5000 });
 
     // (#1321: no popup menu any more — the panel is a section on the Settings page, always visible.)

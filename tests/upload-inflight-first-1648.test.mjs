@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const ts = '2026-10-17T00:00:00.000Z';
 const NAME = 'first-flight.txt';
@@ -73,7 +73,7 @@ const SURFACES = [
   },
   {
     key: 'commons.html (the shared composer)', chips: '.cv-attach-chips', file: '.cv-form input[type=file], input[type=file]', sent: (ctl) => ctl.posts,
-    open: async (page, base) => { await page.goto(`${base}/commons.html`, { waitUntil: 'networkidle0' }); await page.waitForSelector('.cv-input', { timeout: 8000 }); },
+    open: async (page, base) => { await page.goto(`${base}/commons.html`, { waitUntil: 'networkidle0' }); await page.waitForSelector('.cv-input', { timeout: 8000 }); await chooseIdentity(page); },   // #2724 — a post records a person; pick one first
     prepare: (page) => page.evaluate(() => { document.querySelector('.cv-input').value = 'a message with a file'; }),
     act: (page) => page.evaluate(() => document.querySelector('.cv-form').requestSubmit()),
     done: (page) => settle(page, 1000),

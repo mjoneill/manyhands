@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
@@ -44,6 +44,7 @@ test('E1–E3 the banana test, rehearsed: react from the page, see another seat\
       await page.goto(`${base}/commons.html`, { waitUntil: 'domcontentloaded' });
       const msg = `.cv-msg[data-id="${made.id}"]`;
       await page.waitForSelector(`${msg} .cv-reaction-add`, { timeout: 30000 });
+      await chooseIdentity(page, 'ada');   // #2724 — reactions and posts record a person; pick one first
       const me = await page.$eval('.cv-who', (s) => s.value);
       assert.ok(me, 'the page has a "post as" identity to react as');
 

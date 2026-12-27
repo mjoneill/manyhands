@@ -74,11 +74,12 @@ test('#1346 the #1350 surface shows the mode WITH ITS LAYER, and no longer decla
 });
 
 // ── the editor, through a real browser ──────────────────────────────────────
-import { withBrowserServer } from './helpers/harness.mjs';
+import { withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const ROW = '.agent-row[data-agent-seat="gizmo"]';
 async function openGizmo(page, base) {
   await page.goto(`${base}/settings.html#agent-gizmo`, { waitUntil: 'networkidle0' });
+  await chooseIdentity(page, 'sage');   // #2724 — a save records a person; pick one first
   await page.waitForSelector(`${ROW} [data-agent-delivery]`, { timeout: 5000 });
   await page.$eval(`${ROW} [data-agent-editor]`, (d) => { d.open = true; });
 }

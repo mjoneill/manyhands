@@ -33,7 +33,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { startRestServer, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const post = (base, p, body) => fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const patch = (base, p, body) => fetch(`${base}${p}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -57,6 +57,7 @@ const NOTICE = `${ROW} [data-agent-wake-state]`;
 
 const openRow = async (page, base) => {
   await page.goto(`${base}/settings.html#agent-quiet`, { waitUntil: 'networkidle0' });
+  await chooseIdentity(page, 'ada');   // #2724 — a save records a person; pick one first
   await page.waitForSelector(`${ROW} [data-agent-wake]`, { timeout: 5000 });
   await page.$eval(`${ROW} [data-agent-editor]`, (d) => { d.open = true; });
 };

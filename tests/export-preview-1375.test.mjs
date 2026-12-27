@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startRestServer, makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, makeBoardFixture, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 // #2647 — the REAL path: since #2531 slice C the server answers with the real parent folder (a link inside the root
 // cannot lead out), and on macOS the temp folder sits behind /var → /private/var. A test that compares a path the code made
@@ -85,6 +85,7 @@ test('#1375 an EMPTY board/selection previews as empty — through REST and onto
     assert.equal(r.body.wouldPass, false);
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — the export panel names who asked; pick one first
     await page.waitForFunction(() => /nothing to export/i.test(document.querySelector('#export-panel [data-export-preview]')?.textContent || ''), { timeout: 8000 });
     const line = await page.$eval('#export-panel [data-export-preview]', (e) => e.textContent);
     assert.doesNotMatch(line, /will pass/i, line);
@@ -118,6 +119,7 @@ test('#1375 the PAGE says it before the press, from the live selection; a refusa
     withRules(server);
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — the export panel names who asked; pick one first
     await page.waitForSelector('#export-panel [data-export-include] input[type=checkbox]', { timeout: 5000 });
     // default ticks are the prose kinds: commons + cards + memories (+ decisions) → residue
     await page.waitForFunction(() => /refuse/i.test(document.querySelector('#export-panel [data-export-preview]')?.textContent || ''), { timeout: 8000 });

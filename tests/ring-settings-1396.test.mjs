@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeBoardFixture, withBrowserServer, startMcpServer, mcpSession, openChannelStream, freePort, retryOnPortContention } from './helpers/harness.mjs';
+import { makeBoardFixture, withBrowserServer, startMcpServer, mcpSession, openChannelStream, freePort, retryOnPortContention, chooseIdentity } from './helpers/harness.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ring-settings-1396-'));
 const tmpFile = (name, obj) => { const p = path.join(dir, name); fs.writeFileSync(p, JSON.stringify(obj)); return p; };
@@ -62,6 +62,7 @@ test('#1396 s2 — a terminal seat is ticked into the ring from Settings, joins 
 
       const page = await browser.newPage();
       await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+      await chooseIdentity(page, 'ada');   // #2724 — a config save records a person; pick one first
       await page.waitForSelector('#ring-seats input[data-seat="alpha"]', { timeout: 5000 });
       const offered = await page.$$eval('#ring-seats input', (els) => els.map((e) => e.value));
       assert.ok(offered.includes('alpha') && offered.includes('ada'), `terminal seats are offered: ${offered}`);
@@ -114,6 +115,7 @@ test('#1411 s2 — the resident reply cap is set from Settings: default shown, a
     fs.writeFileSync(server.configFile, cfgJson);
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'ada');   // #2724 — a config save records a person; pick one first
     await page.waitForSelector('#residentPairCap', { timeout: 5000 });
     assert.equal(await page.$eval('#residentPairCap', (e) => e.value), '3', 'unset in the config ⇒ the runner default is shown, not a blank');
     const setAndSave = async (v) => {

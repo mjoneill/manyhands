@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 // The project root by THIS FILE's location, not the cwd: `path.resolve('.')`
 // served 404s whenever the file was run from tests/ (2026-09-13).
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-import { startRestServer, withBrowserServer } from './helpers/harness.mjs';
+import { startRestServer, withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const ts = (n) => `2026-05-0${n}T00:00:00.000Z`;
 const card = (id, shortId, title, extra = {}) => ({
@@ -40,6 +40,7 @@ test('commons.html (unscoped) renders the whole feed and posts a message', async
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page);   // #2724 — a post records a person; pick one first
 
     // #294 — floating posts render in full; a HOMED post (attachedTo a card/page)
     // now collapses to a compact pointer in the unscoped room, not a full body.
@@ -80,6 +81,7 @@ test('commons.html?node= promotes a single thread to full page (scoped + titled 
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/commons.html?node=p`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page);   // #2724 — a post records a person; pick one first
     await page.waitForSelector('.cv-msg-body', { timeout: 5000 });
 
     const bodies = await page.$$eval('.cv-msg-body', (els) => els.map((e) => e.textContent));
@@ -143,6 +145,7 @@ test('#238 commons.html: attach a file → it uploads, sends, and persists on th
       const page = await browser.newPage();
       page.on('dialog', (d) => d.dismiss()); // defuse any rejection alert
       await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+      await chooseIdentity(page);   // #2724 — a post records a person; pick one first
       await page.waitForSelector('.cv-input', { timeout: 5000 });
 
       // the new surface now HAS a file input + 📎 button (the #238 fix)
@@ -778,6 +781,7 @@ test('commons.html: the raised-hands panel is a registry of open asks (who · as
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page);   // #2724 — clearing an ask records a person; pick one first
     // Only the ONE open raise counts (resolved + plain comment excluded).
     await page.waitForFunction(() => /· 1$/.test(document.getElementById('blocked-toggle').textContent), { timeout: 5000 });
     await page.evaluate(() => document.getElementById('blocked-toggle').click());
@@ -816,15 +820,11 @@ test('#303-6 commons.html: "load older" hides when the whole history already fit
   }, { server: { board: { cards: [], columns: [{ id: 'backlog', name: 'Backlog', order: 0 }], conversations: convs, nextShortId: 1 } }, launch: { headless: 'new' } });
 });
 
-test('clearing a raised hand does NOT invent an author', async () => {
-  // The worst of the five findings from the independent sweep: this page has no
-  // identity picker, so the runtime cannot know who clicked. It answered anyway,
-  // hardcoding a seat name — which meant the software wrote a FICTIONAL PERSON
-  // into a real user's board history every time anyone cleared a raised hand.
-  //
-  // The rule: if the runtime cannot know who acted, it records that an action
-  // happened, never who did it. A board whose history is partly fabricated is
-  // worse than one that admits a gap.
+test('clearing a raised hand records the chosen person, never an invented one', async () => {
+  // #485 first recorded this as a `system` event because the page had no
+  // identity picker, and a guess at who clicked would have written a FICTIONAL
+  // PERSON into real history. #2724 gives the page a shared identity: the clear
+  // now names the person who chose one, and refuses when nobody has.
   const board = {
     cards: [card('bk', 1, 'needs a decision')],
     columns: [{ id: 'backlog', name: 'Backlog', order: 0 }],
@@ -834,24 +834,26 @@ test('clearing a raised hand does NOT invent an author', async () => {
   await withBrowserServer(async ({ server, browser }) => {
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/commons.html`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page);
     await page.evaluate(() => document.getElementById('blocked-toggle').click());
     await page.waitForSelector('.blocked-done', { timeout: 5000 });
     await page.evaluate(() => document.querySelector('.blocked-done').click());
     await page.waitForFunction(
       () => /· 0$/.test(document.getElementById('blocked-toggle').textContent), { timeout: 5000 });
 
+    const chosen = await page.$eval('.cv-who', (e) => e.value);
+    assert.ok(chosen, 'precondition: the page has a chosen identity to record');
     const convos = await (await fetch(`${server.baseUrl}/api/conversations`)).json();
     const resolution = convos.find((c) => /✅/.test(c.body));
     assert.ok(resolution, 'precondition: a resolution was posted');
-    assert.equal(resolution.author, 'system', 'authored as a system event, not as a person');
+    assert.equal(resolution.author, chosen, 'the resolution names the person who cleared it');
 
-    // The real assertion: no seat name was invented. Any roster key appearing
-    // here would be a person the software decided had acted.
+    // The real assertion: the author is the chosen person, not some other seat
+    // the software decided had acted.
     const roster = (await (await fetch(`${server.baseUrl}/api/roster`)).json()).seats;
-    assert.ok(
-      !Object.keys(roster).includes(resolution.author),
-      `the resolution must not be attributed to a roster seat (got "${resolution.author}")`,
-    );
+    const others = Object.keys(roster).filter((k) => k !== chosen);
+    assert.ok(!others.includes(resolution.author),
+      `the resolution must not be attributed to a seat nobody chose (got "${resolution.author}")`);
   }, { server: { board, staticDir: PROJECT_ROOT }, launch: { headless: 'new', args: ['--no-sandbox'] } });
 });
 
@@ -889,10 +891,14 @@ test('#504 commons author picker offers the CONFIGURED roster, not the example s
       const opts = await page.evaluate(() =>
         [...document.querySelector('.cv-who').options].map((o) => o.value));
 
-      assert.deepEqual(opts.sort(), ['vlorbo', 'zzquux'],
+      // #2724 — the picker also carries ONE empty choice, first, so a fresh
+      // browser credits no seat until a person picks one. It is not a seat.
+      assert.equal(opts[0], '', 'the empty choice is offered first');
+      const seats = opts.filter((v) => v !== '');
+      assert.deepEqual(seats.sort(), ['vlorbo', 'zzquux'],
         `picker must offer exactly the configured seats (wiki is not a person); got ${opts.join(', ')}`);
       for (const example of ['alex', 'robin', 'sage', 'nova', 'kit']) {
-        assert.ok(!opts.includes(example),
+        assert.ok(!seats.includes(example),
           `example seat "${example}" leaked into a configured board's author picker`);
       }
     }, { server: { board, env: { SCRUM_ROSTER_FILE: rosterFile } }, launch: { headless: 'new' } });

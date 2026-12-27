@@ -12,7 +12,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withBrowserServer } from './helpers/harness.mjs';
+import { withBrowserServer, chooseIdentity } from './helpers/harness.mjs';
 
 const j = (r) => r.json();
 const post = (base, p, body) => fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -29,6 +29,7 @@ test('#1715 a second Save shows a pending state while its PATCH is in flight, ne
     await seed(server.baseUrl);
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html#agent-warm`, { waitUntil: 'networkidle0' });
+    await chooseIdentity(page, 'sage');   // #2724 — a save records a person; pick one first
     const row = '.agent-row[data-agent-seat="warm"]';
     const msg = `${row} [data-agent-msg]`;
     await page.waitForSelector(`${row} [data-agent-temperature]`, { timeout: 5000 });
