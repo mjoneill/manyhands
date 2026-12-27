@@ -424,3 +424,30 @@ test('S20 #2465 the no-restart line cannot contradict a stale-restart suffix', (
   assert.match(deploy, /say "   nothing a running service loads changed — no restart, no seat muted"/,
     'the plain no-restart line stays for a deploy where nothing is stale');
 });
+
+// ── #2640: a timer job that FINISHES during the run is not a lost service ──
+test('T3 #2640 a timer job running at "before" and finished by "after" is named as a timer job, not as `pid → none`', async () => {
+  const w = world({ 'graph-executor': { pid: 12, cwd: 'previous' }, 'fanout-alpha': { pid: 31, cwd: 'previous' }, rest: { pid: 11, cwd: 'serve' } }); const svc = await services(w);
+  plist(w, 'fanout-alpha', { StartInterval: '<integer>300</integer>' });
+  // the backup runs after the first reading: the timer job's run ends meanwhile
+  const ends = join(w.dir, 'ends.mjs');
+  writeFileSync(ends, `import fs from 'node:fs'; const F = ${JSON.stringify(w.stateFile)}; const s = JSON.parse(fs.readFileSync(F, 'utf8')); s.jobs['${P}fanout-alpha'].pid = null; fs.writeFileSync(F, JSON.stringify(s));`);
+  try {
+    const r = await restart(w, svc, ['--holder', 'alpha'], { RESTART_BACKUP_CMD: `${JSON.stringify(process.execPath)} ${JSON.stringify(ends)}` });
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /fanout-alpha: pid 31 → none/, 'not reported like a lost service');
+    assert.match(r.out, /fanout-alpha: timer job \(every 300 s\), not running between runs — picks up the new tree at its next start/);
+  } finally { await svc.close(); }
+});
+
+test('T4 #2640 a KeepAlive service that goes to none is still reported as one', async () => {
+  const w = world({ 'graph-executor': { pid: 12, cwd: 'previous' }, 'watch-alpha': { pid: 32, cwd: 'previous' }, rest: { pid: 11, cwd: 'serve' } }); const svc = await services(w);
+  plist(w, 'watch-alpha', { StartInterval: '<integer>60</integer>', KeepAlive: '<true/>' });
+  const ends = join(w.dir, 'ends.mjs');
+  writeFileSync(ends, `import fs from 'node:fs'; const F = ${JSON.stringify(w.stateFile)}; const s = JSON.parse(fs.readFileSync(F, 'utf8')); s.jobs['${P}watch-alpha'].pid = null; fs.writeFileSync(F, JSON.stringify(s));`);
+  try {
+    const r = await restart(w, svc, ['--holder', 'alpha'], { RESTART_BACKUP_CMD: `${JSON.stringify(process.execPath)} ${JSON.stringify(ends)}` });
+    assert.match(r.out, /watch-alpha: pid 32 → none/, 'a service that stopped is still shown stopping');
+    assert.doesNotMatch(r.out, /watch-alpha: timer job/);
+  } finally { await svc.close(); }
+});

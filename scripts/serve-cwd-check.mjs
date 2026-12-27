@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { launchdTimer } from './launchd-timer.mjs';   // #2640
 
 /** `launchctl list` text → [{ label, pid }] for com.scrumboard.* jobs; pid is null when not running. */
 export function parseLaunchctl(text) {
@@ -108,12 +109,17 @@ const isStale = (v) => v === 'previous' || v === 'GONE';
 export function staleRestartPlan(rows, { beforeSwap = false } = {}) {
   const unread = rows.filter((r) => r.verdict === 'unknown').map((r) => r.label.replace(/^com\.scrumboard\./, ''));
   if (unread.length) return { known: false, why: `could not read the folder of ${unread.join(' ')}` };
-  const stale = new Set(rows.filter((r) => isStale(r.verdict) || (beforeSwap && r.verdict === 'serve'))
-    .map((r) => r.label.replace(/^com\.scrumboard\./, '')));
+  const staleRows = rows.filter((r) => isStale(r.verdict) || (beforeSwap && r.verdict === 'serve'));
+  const name = (r) => r.label.replace(/^com\.scrumboard\./, '');
+  const stale = new Set(staleRows.map(name));
+  // #2640 — a timer job is never left stale: its next run loads the new code by itself (a seat asked for a restart it
+  // did not need when the line listed one)
+  const timers = new Set(staleRows.filter((r) => r.timer).map(name));
   return {
     known: true,
     restart: RESTART_STALE_JOBS.filter((j) => stale.has(j)),
-    left: [...stale].filter((j) => !RESTART_STALE_JOBS.includes(j)).sort(),
+    left: [...stale].filter((j) => !RESTART_STALE_JOBS.includes(j) && !timers.has(j)).sort(),
+    timers: [...timers].filter((j) => !RESTART_STALE_JOBS.includes(j)).sort(),
   };
 }
 
@@ -122,6 +128,7 @@ export function stalePlanText(plan) {
   if (!plan.known) return `restart-stale: unknown (${plan.why})`;
   const parts = [plan.restart.length ? `restart-stale will restart: ${plan.restart.join(' ')}` : 'restart-stale will restart: nothing'];
   if (plan.left.length) parts.push(`left stale: ${plan.left.join(' ')}`);
+  if (plan.timers?.length) parts.push(`timer jobs pick up the new code on their next run: ${plan.timers.join(' ')}`);   // #2640
   return parts.join(' · ');
 }
 
@@ -129,7 +136,7 @@ const inodeOf = (p) => { try { return fs.statSync(p).ino; } catch { return null;
 const realOrNull = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
 
 /**
- * One reading of every running com.scrumboard.* job against `serve`: [{ label, pid, verdict, cwd }]. Throws when the
+ * One reading of every running com.scrumboard.* job against `serve`: [{ label, pid, verdict, cwd, timer }] (timer: #2640). Throws when the
  * serve folder or launchctl cannot be read: "could not check" is never an empty list.
  */
 export function readStaleRows(serve) {
@@ -150,7 +157,7 @@ export function readStaleRows(serve) {
       { pid: job.pid, cwdInode: cwd.inode, nameInode: cwd.name ? inodeOf(cwd.name) : null, nameReal: cwd.name ? realOrNull(cwd.name) : null },
       { serveInode, previousInode, serveReal: realOrNull(serve), previousReal: realOrNull(`${serve}.previous`),
         releasesReal: realOrNull(`${serve}.releases`) });
-    out.push({ label: job.label, pid: job.pid, verdict, cwd });
+    out.push({ label: job.label, pid: job.pid, verdict, cwd, timer: launchdTimer(job.label) });   // #2640 — read from its plist
   }
   return { rows: out, serveInode, previousInode };
 }

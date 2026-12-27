@@ -149,6 +149,7 @@ test('R6 THE REAL CHECK, NOT A COPY OF ITS FORMAT (#1847 review): the actual ser
   // named nobody. Here only the OS is faked: launchctl lists one job, lsof says its cwd is the old serve folder's inode.
   const fx = fixtureClone(null);
   copyFileSync(fileURLToPath(new URL('../scripts/serve-cwd-check.mjs', import.meta.url)), join(fx.clone, 'scripts', 'serve-cwd-check.mjs'));
+  copyFileSync(fileURLToPath(new URL('../scripts/launchd-timer.mjs', import.meta.url)), join(fx.clone, 'scripts', 'launchd-timer.mjs'));   // #2640 — it imports this
   const board = await captureBoard();
   try {
     const r1 = await deploy(fx, 1, board.url);   // serve exists; no .previous yet

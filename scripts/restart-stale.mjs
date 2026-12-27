@@ -41,6 +41,7 @@
  *   tick's), RESTART_READY_TIMEOUT_MS (default 90000), RESTART_POLL_MS (default 2000), RESTART_BACKUP_TRIES (default 3)
  *   and RESTART_BACKUP_WAIT_MS (default 30000) for a backup tick that holds its lock (exit 7).
  */
+import { launchdTimer, timerWhen } from './launchd-timer.mjs';   // #2640
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -113,19 +114,8 @@ const isStale = (c) => c === 'previous' || c === 'GONE';
  * (through plutil where it exists, so a binary plist reads; as text where it does not). No plist, an unreadable one,
  * or ANY KeepAlive (true, or a conditions dict) ⇒ not periodic: it is treated as a long-running job, as before.
  */
-const AGENTS = process.env.RESTART_LAUNCHAGENTS_DIR || path.join(os.homedir(), 'Library', 'LaunchAgents');
-function plistXml(label) {
-  const f = path.join(AGENTS, `${label}.plist`);
-  if (!fs.existsSync(f)) return null;
-  try { return execFileSync('plutil', ['-convert', 'xml1', '-o', '-', f], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
-  catch { try { const t = fs.readFileSync(f, 'utf8'); return t.includes('<plist') ? t : null; } catch { return null; } }
-}
-function isPeriodic(label) {
-  const xml = plistXml(label);
-  if (!xml || !/<key>(StartInterval|StartCalendarInterval)<\/key>/.test(xml)) return false;
-  const ka = /<key>KeepAlive<\/key>\s*<(\w+)/.exec(xml);
-  return !ka || ka[1] === 'false';
-}
+// the reading lives in launchd-timer.mjs (#2640), shared with serve-cwd-check's plan line
+const isPeriodic = (label) => launchdTimer(label) !== null;
 
 function kickstart(label) {
   const r = spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${label}`], { encoding: 'utf8' });
@@ -260,7 +250,11 @@ async function main() {
     const p0 = before.pids[label]; const p1 = after.pids[label];
     const c0 = before.cls[label]; const c1 = after.cls[label] ?? '?';
     if (p0 === p1 && c0 === c1) continue;
-    lines.push(`${short(label)}: pid ${p0} → ${p1 ?? 'none'} (${c0} → ${c1})${notes[label] ? ` — ${notes[label]}` : ''}`);
+    // #2640 — a timer job whose run ended between the readings is not a lost service: say what it is
+    const timer = p1 == null ? launchdTimer(label) : null;
+    lines.push(timer
+      ? `${short(label)}: timer job (${timerWhen(timer)}), not running between runs — picks up the new tree at its next start`
+      : `${short(label)}: pid ${p0} → ${p1 ?? 'none'} (${c0} → ${c1})${notes[label] ? ` — ${notes[label]}` : ''}`);
     SUM.moved.push({ label: short(label), from: c0, to: c1, note: notes[label] || '' });
   }
   const staleAfter = Object.keys(after.cls).filter((l) => isStale(after.cls[l]));
