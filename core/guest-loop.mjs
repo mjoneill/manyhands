@@ -1510,7 +1510,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // While on the backup, the own model is tried at most once an hour, or once its provider's stated time has passed.
   // #838 — a backup its provider has said is gone (410) is not tried again while the record still names that same model
   const backupSpec = usableBackup(agent, backupEpisode);   // #2716 — the place rule is checked at run time too
-  if (!backupSpec && agent.backupModel?.spec && backupPlaceError(agent.model, agent.backupModel.spec, agent.backupModel.key)) onError(`[#2716] ${agent.seatKey}: its backup ${agent.backupModel.key} runs elsewhere and its own model runs on this machine, so the backup is not used`);
+  if (!backupSpec && agent.backupModel?.spec && backupPlaceError(agent.model, agent.backupModel.spec, agent.backupModel.key)) onError(`[#2716] ${agent.seatKey}: its backup ${agent.backupModel.key} is outside its own model's private address (#2720), so the backup is not used`);
   const callNowMs = Date.parse(String(now())) || Date.now();
   // #2695 review — an episode is about ONE own model: when the seat has been given another, it is dropped (silently)
   let staleEpisode = false;

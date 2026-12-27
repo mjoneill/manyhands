@@ -15,14 +15,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, startMcpServer, mcpSession, makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
-import { runsOnThisMachine } from '../core/backup-model.mjs';
+import { runsOnThisMachine, placeOf } from '../core/backup-model.mjs';
 import { guestOnce } from '../core/guest-loop.mjs';
 import { ModelRefusedError } from '../core/model-adapter.mjs';
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 
 async function api(base, method, p, body) {
   const r = await fetch(`${base}${p}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -51,7 +52,7 @@ test('U0 which models run on this machine: a local address or a local engine, ne
   assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: 'https://far-a.invalid/v1' }), false);
   assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: 'https://localhost.far.invalid/v1' }), false, 'a name that only starts like localhost is remote');
   assert.equal(runsOnThisMachine({ protocol: 'ollama-native', baseUrl: 'https://ollama.far.invalid' }), false, 'a local engine on a remote address is remote');
-  assert.equal(runsOnThisMachine(null), false);
+  assert.equal(runsOnThisMachine(null), true, '#2720: a spec that cannot be read counts as private on the own side');
 });
 
 test('U1 an agent can be created with a backup, by REST and by MCP agent_create; a bad key and its own model are refused', async () => {
@@ -80,22 +81,22 @@ test('U2 an agent on this machine is never given a backup elsewhere: refused in 
     const base = srv.baseUrl; await seedModels(base);
     let r = await create(base, 'home', 'near-a', { backupModelKey: 'far-a' });
     assert.equal(r.status, 400, r.text);
-    assert.match(r.text, /runs on this machine/); assert.match(r.text, /conversations/);
+    assert.match(r.text, /private address/); assert.match(r.text, /backup must be on one too/);
     assert.equal(await agentOf(base, 'home'), undefined);
     assert.equal((await create(base, 'home', 'near-a', { backupModelKey: 'near-b' })).status, 201, 'a local backup for a local agent is fine');
     r = await api(base, 'PATCH', '/api/agents/home', { by: 'ada', backupModelKey: 'far-a' });
-    assert.equal(r.status, 400, r.text); assert.match(r.text, /runs on this machine/);
+    assert.equal(r.status, 400, r.text); assert.match(r.text, /private address/);
     assert.equal((await agentOf(base, 'home')).backupModel?.key, 'near-b', 'the refused PATCH changed nothing');
     // the other door: the agent's own model moves to this machine while a remote backup is set
     assert.equal((await create(base, 'away', 'far-a', { backupModelKey: 'far-b' })).status, 201);
     r = await api(base, 'PATCH', '/api/agents/away', { by: 'ada', modelKey: 'near-a' });
-    assert.equal(r.status, 400, r.text); assert.match(r.text, /runs on this machine/);
+    assert.equal(r.status, 400, r.text); assert.match(r.text, /private address/);
     assert.equal((await agentOf(base, 'away')).model?.model, 'far-a-1', 'still on its own model');
     r = await api(base, 'PATCH', '/api/agents/away', { by: 'ada', modelKey: 'near-a', backupModelKey: null });
     assert.equal(r.status, 200, `moving home and dropping the backup in one write is fine: ${r.text}`);
     // review of 9777331c: an MLX agent with no address runs here (the adapter's default), so no remote backup
     r = await api(base, 'POST', '/api/agents', { seatKey: 'mlx', prompt: 'You are mlx.', model: { model: 'mlx-1', protocol: 'mlx' }, backupModelKey: 'far-a', by: 'ada' });
-    assert.equal(r.status, 400, r.text); assert.match(r.text, /runs on this machine/);
+    assert.equal(r.status, 400, r.text); assert.match(r.text, /private address/);
     // a remote agent may have a local backup: nothing leaves the machine that was not already leaving
     assert.equal((await create(base, 'mixed', 'far-a', { backupModelKey: 'near-a' })).status, 201);
   } finally { await srv.stop(); }
@@ -115,6 +116,8 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     await page.waitForSelector(`${row('pip')} [data-agent-backup]`, { timeout: 5000 });
     const hint = await page.$eval(`${row('pip')} [data-agent-backup-hint]`, (e) => e.textContent);
     for (const words of [/used when/i, /goes back/i, /budget/i, /company/i]) assert.match(hint, words, `the hint says it plainly: ${hint}`);
+    // #2720: the place rule in plain words, and what it does NOT cover (a public-looking name pointing home counts as outside)
+    for (const words of [/private address/i, /home or office network/i, /can.t be read/i, /Not covered: a public-looking name/i]) assert.match(hint, words, `#2720 rule stated: ${hint}`);
     // set
     const save = async (s) => { await page.$eval(`${row(s)} [data-agent-editor]`, (d) => { d.open = true; }); await page.click(`${row(s)} [data-agent-save]`); await page.waitForFunction((sel) => { const m = document.querySelector(sel); return m && /Saved|Rejected/.test(m.textContent); }, { timeout: 5000 }, `${row(s)} [data-agent-msg]`); };
     await page.select(`${row('pip')} [data-agent-backup]`, 'far-b'); await save('pip');
@@ -135,7 +138,7 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     // the local agent: refused, and the row says why
     await page.select(`${row('home')} [data-agent-backup]`, 'far-a'); await save('home');
     const refusal = await page.$eval(`${row('home')} [data-agent-msg]`, (e) => e.textContent);
-    assert.match(refusal, /runs on this machine/, refusal);
+    assert.match(refusal, /private address/, refusal);
     assert.equal((await agentOf(base, 'home')).backupModel, null);
     // create with a backup, from the page
     await page.$eval('#agent-create', (b) => { b.closest('details').open = true; });   // the form sits in a closed <details>
@@ -163,7 +166,7 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     await page.goto(`${base}/settings.html#agent-homely`, { waitUntil: 'networkidle0' });
     await page.waitForFunction((sel) => { const e = document.querySelector(sel); return e && !e.hidden; }, { timeout: 5000 }, `${row('homely')} [data-agent-answering]`);
     const notUsed = await page.$eval(`${row('homely')} [data-agent-answering]`, (e) => e.textContent);
-    assert.match(notUsed, /near-b is not used/, notUsed); assert.match(notUsed, /runs on this machine/, notUsed);
+    assert.match(notUsed, /near-b is not used/, notUsed); assert.match(notUsed, /private address/, notUsed);
   });
 });
 
@@ -185,42 +188,61 @@ test('U4 the loop never calls a backup that runs elsewhere for an agent on this 
   });
   assert.deepEqual(calls, ['near-a:1b'], 'only the own model was called');
   assert.notEqual(r.posted, true);
-  assert.ok(errors.some((m) => /runs elsewhere/.test(m)), `and the reason is logged: ${errors.join(' | ')}`);
+  assert.ok(errors.some((m) => /is outside its own model's private address/.test(m)), `and the reason is logged: ${errors.join(' | ')}`);
 });
 
 // The real runner, end to end: the backup is chosen while it runs here, then its registered address is moved "elsewhere".
-// The stand-in for elsewhere is the IPv4-mapped loopback, [::ffff:127.0.0.1]: it reaches the stand-in server on 127.0.0.1
-// and nothing leaves this machine, and the rule does not count it as local (asserted first, so if the rule ever learns it,
-// this test says so instead of passing for the wrong reason).
-const ELSEWHERE = (port) => `http://[::ffff:127.0.0.1]:${port}/v1`;
+// The stand-in for elsewhere is a dotted public-looking name over https, which the rule counts as outside (#2720: every
+// loopback form is private now). Test-only, in the RUNNER: a preload resolves that name to 127.0.0.1, a throwaway
+// certificate for it is trusted (NODE_EXTRA_CA_CERTS), and the model address list names it. So without the checks the
+// call WOULD reach the stand-in (the control in #2720's review shows it does), and nothing leaves this machine. Asserted
+// first, so if the rule ever counts the name as private, this test says so.
+const STAND_IN = 'far-stand-in.example';
+const ELSEWHERE = (port) => `https://${STAND_IN}:${port}/v1`;
+const DNS_STAND_IN = new URL('./helpers/dns-stand-in.mjs', import.meta.url).pathname;   // resolves STAND_IN to 127.0.0.1 in the runner only
 test('U5 the real runner: a backup moved elsewhere after it was chosen is never called', { timeout: 90000 }, async () => {
-  assert.equal(runsOnThisMachine({ protocol: 'openai-completions', baseUrl: ELSEWHERE(1) }), false, 'PRECONDITION: the stand-in address counts as elsewhere');
+  assert.equal(placeOf({ protocol: 'openai-completions', baseUrl: ELSEWHERE(1) }), 'outside', 'PRECONDITION: the stand-in address counts as outside');
   const hits = { own: 0, spare: 0 };
-  const stand = (name, answer) => new Promise((ok) => { const srv = http.createServer((q, res) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => { hits[name] += 1; const [st, body] = answer(); res.statusCode = st; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); }); }); srv.listen(0, '127.0.0.1', () => ok({ port: srv.address().port, stop: () => new Promise((r) => srv.close(r)) })); });
-  const own = await stand('own', () => [429, { error: { message: 'usage limit reached (weekly, resets in 1d 16h)' } }]);
-  const spare = await stand('spare', () => [200, { choices: [{ message: { role: 'assistant', content: 'SPARE-REPLY' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }]);
-  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-2716-u5-'));
+  const certFile = path.join(dir, 'cert.pem'), keyFile = path.join(dir, 'key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', `/CN=${STAND_IN}`,
+    '-addext', `subjectAltName=DNS:${STAND_IN},DNS:localhost`, '-keyout', keyFile, '-out', certFile], { stdio: 'ignore' });
+  const tls = { cert: fs.readFileSync(certFile), key: fs.readFileSync(keyFile) };
+  const stand = (name, answer, secure = false) => new Promise((ok) => { const srv = (secure ? (h) => https.createServer(tls, h) : http.createServer)((q, res) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => { hits[name] += 1; const [st, body] = answer(); res.statusCode = st; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); }); }); srv.listen(0, '127.0.0.1', () => ok({ port: srv.address().port, stop: () => new Promise((r) => srv.close(r)) })); });
+  const own = await stand('own', () => [429, { error: { message: 'usage limit reached (weekly, resets in 1d 16h)' } }]);
+  const spare = await stand('spare', () => [200, { choices: [{ message: { role: 'assistant', content: 'SPARE-REPLY' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }], true);
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const listFile = path.join(dir, 'model-addresses.json');
+  const testList = JSON.parse(fs.readFileSync(new URL('./fixtures/model-addresses-test.json', import.meta.url), 'utf8'));
+  fs.writeFileSync(listFile, JSON.stringify({ addresses: [...testList.addresses, { url: `https://${STAND_IN}:${spare.port}` }] }));
+  const runnerEnv = { STAND_IN_HOSTS: STAND_IN, NODE_EXTRA_CA_CERTS: certFile, SCRUM_MODEL_ADDRESSES_FILE: listFile };
   try {
     const base = srv.baseUrl;
     assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'own-m', model: 'own-model', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${own.port}/v1` })).status, 201);
-    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'spare-m', model: 'spare-model', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${spare.port}/v1` })).status, 201);
+    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'spare-m', model: 'spare-model', protocol: 'openai-completions', baseUrl: `https://localhost:${spare.port}/v1` })).status, 201);
     assert.equal((await create(base, 'pip', 'own-m', { backupModelKey: 'spare-m', residency: 'guest' })).status, 201, 'chosen while both run here');
     const moved = await api(base, 'PATCH', '/api/models/spare-m', { by: 'ada', baseUrl: ELSEWHERE(spare.port) });
     assert.equal(moved.status, 200, moved.text);
     const wire = (await agentOf(base, 'pip')).backupModel;
     assert.equal(wire?.key, 'spare-m'); assert.equal(wire?.spec, undefined, 'the moved backup is read with no spec, so nothing can call it');
-    assert.match(wire?.refused || '', /runs on this machine/, 'and the wire says why');
-    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip ANYONE' });
-    const r = await new Promise((ok) => { const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => (out += c)); p.stderr.on('data', (c) => (out += c)); p.on('close', (code) => ok({ code, out })); });
+    assert.match(wire?.refused || '', /private address/, 'and the wire says why');
+    const ask = (await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip ANYONE' })).body;
+    const r = await new Promise((ok) => { const p = spawn(process.execPath, ['--import', DNS_STAND_IN, new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, ...runnerEnv, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => (out += c)); p.stderr.on('data', (c) => (out += c)); p.on('close', (code) => ok({ code, out })); });
     assert.equal(r.code, 0, r.out);
     assert.ok(hits.own >= 1, `the own model was tried: ${r.out}`);
     assert.equal(hits.spare, 0, `the moved backup was never called: ${r.out}`);
+    // #2720 review — and the message stays waiting: no answer posted (only the hold line), and the runner has not settled it
+    const all = (await api(base, 'GET', '/api/conversations?limit=50')).body;
+    const list = Array.isArray(all) ? all : (all?.conversations ?? []);
+    assert.ok(ask?.id, 'the ask was posted'); const mine = list.filter((p) => p.author === 'pip').map((p) => p.body);
+    assert.ok(mine.length === 1 && /^⏸/.test(mine[0]) && /Messages to me wait/.test(mine[0]), `only the hold line, which says the message waits: ${JSON.stringify(mine)}`);
+    const st = JSON.parse(fs.readFileSync(path.join(dir, 'pip.state.json'), 'utf8'));
+    assert.notEqual(st.lastAnsweredId, ask.id, 'the runner did not mark the message answered');
     // and the runner's hold rule agrees: with no usable backup the own model's hold is KEPT, so the next run makes no
     // call (a runner that still counted the moved backup would pass over the hold and try the own model every run)
     const ownHits = hits.own;
     await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip STILL' });
-    const r2 = await new Promise((ok) => { const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => (out += c)); p.stderr.on('data', (c) => (out += c)); p.on('close', (code) => ok({ code, out })); });
+    const r2 = await new Promise((ok) => { const p = spawn(process.execPath, ['--import', DNS_STAND_IN, new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, ...runnerEnv, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => (out += c)); p.stderr.on('data', (c) => (out += c)); p.on('close', (code) => ok({ code, out })); });
     assert.equal(r2.code, 0, r2.out);
     assert.deepEqual({ own: hits.own, spare: hits.spare }, { own: ownHits, spare: 0 }, `run 2 makes no call: ${r2.out}`);
   } finally { await own.stop(); await spare.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
