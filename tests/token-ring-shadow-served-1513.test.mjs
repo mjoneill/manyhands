@@ -11,19 +11,26 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { freePort, startRestServer, startMcpServer, mcpSession, openChannelStream } from './helpers/harness.mjs';
+import { freePort, startRestServer, startMcpServer, mcpSession, openChannelStream, retryOnPortContention } from './helpers/harness.mjs';
 
 const RING = { mode: 'token-ring', soft: { minMs: 30000, maxMs: 60000 }, hard: { timeoutMs: 300000 }, tokenRing: { timeoutMs: 300000 } };
 async function pair(extraEnv = {}) {
-  const restPort = await freePort();
-  const mcpPort = await freePort();
-  const cfgFile = path.join(os.tmpdir(), `ring-1513-${process.pid}-${restPort}.json`);
-  fs.writeFileSync(cfgFile, JSON.stringify(RING));
-  // #1784 — MCP reads the channel config from REST (refreshed every MCP_CHANNEL_CONFIG_REFRESH_MS), never a file of its own; the
-  // config file is REST's (unit off, REST reads it live), so a rewrite reaches MCP within one refresh.
-  const rest = await startRestServer({ port: restPort, channelConfigFile: cfgFile, mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify` });
-  const mcp = await startMcpServer({ port: mcpPort, restApiBase: rest.baseUrl, env: { SCRUM_CHANNEL_STAGGER: '', MCP_CHANNEL_CONFIG_REFRESH_MS: '100', ...extraEnv } });
-  return { rest, mcp, async stop() { await mcp.stop(); await rest.stop(); try { fs.unlinkSync(cfgFile); } catch { /* */ } } };
+  // #2746 — the ports are chosen up front (REST needs MCP's notify URL first), so another test can take one while REST boots:
+  // the whole start is one attempt of retryOnPortContention, and an attempt that loses stops what it started.
+  return retryOnPortContention(async () => {
+    const restPort = await freePort(); const mcpPort = await freePort();
+    const cfgFile = path.join(os.tmpdir(), `ring-1513-${process.pid}-${restPort}.json`);
+    fs.writeFileSync(cfgFile, JSON.stringify(RING));
+    const gone = () => { try { fs.unlinkSync(cfgFile); } catch { /* */ } };
+    let rest = null;
+    try {
+      // #1784 — MCP reads the channel config from REST (refreshed every MCP_CHANNEL_CONFIG_REFRESH_MS), never a file of its own; the
+      // config file is REST's (unit off, REST reads it live), so a rewrite reaches MCP within one refresh.
+      rest = await startRestServer({ port: restPort, channelConfigFile: cfgFile, mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify` });
+      const mcp = await startMcpServer({ port: mcpPort, restApiBase: rest.baseUrl, env: { SCRUM_CHANNEL_STAGGER: '', MCP_CHANNEL_CONFIG_REFRESH_MS: '100', ...extraEnv } });
+      return { rest, mcp, async stop() { await mcp.stop(); await rest.stop(); gone(); } };
+    } catch (e) { if (rest) await rest.stop(); gone(); throw e; }
+  });
 }
 const post = (base, body, author = 'alex') => fetch(`${base}/api/conversations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body, author }) });
 async function poll(fn, timeoutMs = 5000, stepMs = 50) { const d = Date.now() + timeoutMs; for (;;) { if (fn()) return true; if (Date.now() > d) return false; await new Promise((r) => setTimeout(r, stepMs)); } }

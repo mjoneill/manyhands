@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeBoardFixture, startRestServer, startMcpServer, mcpSession, openChannelStream, freePort } from './helpers/harness.mjs';
+import { makeBoardFixture, startRestServer, startMcpServer, mcpSession, openChannelStream, freePort, retryOnPortContention } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
 
@@ -50,13 +50,18 @@ const api = async (base, method, route, body) => {
 async function stack(body, { unit }) {
   let exec = null; const store = unit ? tmpStore('d1f-store-') : null;
   if (unit) exec = await startExecutor({ store, datasetId: DSID, create: true });
-  const mcpPort = await freePort();
-  const board = makeBoardFixture({ conversations: [], postSeqEpoch: EPOCH_DOC, nextPostSeq: 1 });
-  const rest = await startRestServer({ board, mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify`,
-    env: { SCRUM_ROSTER_FILE: ROSTER_FILE, ...(unit ? { SCRUM_GRAPH_DATASET_ID: DSID, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1' } : {}) } });
-  let mcp = null; const streams = []; let s = null;
+  let rest = null; let mcp = null; const streams = []; let s = null;
   try {
-    mcp = await startMcpServer({ port: mcpPort, restApiBase: rest.baseUrl });
+    // #2746 — MCP's port is chosen up front (REST needs its notify URL first), so another test can take it while REST boots: the
+    // whole start is one attempt of retryOnPortContention, and an attempt that loses stops what it started.
+    ({ rest, mcp } = await retryOnPortContention(async () => {
+      const mcpPort = await freePort();
+      const board = makeBoardFixture({ conversations: [], postSeqEpoch: EPOCH_DOC, nextPostSeq: 1 });
+      const r = await startRestServer({ board, mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify`,
+        env: { SCRUM_ROSTER_FILE: ROSTER_FILE, ...(unit ? { SCRUM_GRAPH_DATASET_ID: DSID, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1' } : {}) } });
+      try { return { rest: r, mcp: await startMcpServer({ port: mcpPort, restApiBase: r.baseUrl }) }; }
+      catch (e) { await r.stop(); throw e; }
+    }));
     const sessions = {};
     for (const who of ['ada', 'bea', 'reader']) {
       sessions[who] = await mcpSession(mcp.mcpUrl);
@@ -79,7 +84,7 @@ async function stack(body, { unit }) {
       client: () => createGraphClient({ baseUrl: s.exec.baseUrl, expectedDatasetId: DSID }),
     };
     return await body(s);
-  } finally { for (const st of streams) st.close(); if (mcp) await mcp.stop(); await rest.stop(); if (s?.exec || exec) await killExecutor(s?.exec || exec); }
+  } finally { for (const st of streams) st.close(); if (mcp) await mcp.stop(); if (rest) await rest.stop(); if (s?.exec || exec) await killExecutor(s?.exec || exec); }
 }
 
 const importAnnounceless = async (s, p) => { const r = await s.client().update({ kind: 'post.import', opId: `urn:ex:op/backfill/${p.id}`, actor: `${PERSON}board`, post: { id: p.id, body: p.body, author: p.author, createdAt: new Date().toISOString(), attachedTo: null, mentions: [], postSeq: p.postSeq, ...(p.conversation ? { conversation: p.conversation } : {}) } }); assert.equal(r.outcome, 'APPLIED', JSON.stringify(r)); };

@@ -25,34 +25,42 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  freePort, startRestServer, startMcpServer, mcpSession, openChannelStream,
+  freePort, startRestServer, startMcpServer, mcpSession, openChannelStream, retryOnPortContention,
 } from './helpers/harness.mjs';
 
 // Bring up an isolated REST+MCP pair with the MCP server in token-ring mode.
 async function startTokenRingPair(extraEnv = {}) {
-  const restPort = await freePort();
-  const mcpPort = await freePort();
-  const cfgFile = path.join(os.tmpdir(), `token-ring-int-${process.pid}-${restPort}.json`);
-  fs.writeFileSync(cfgFile, JSON.stringify(TOKEN_RING_CONFIG));
-  // #1784 — the mode is REST's (GET /api/config), which MCP reads; MCP opens no config file of its own
-  const rest = await startRestServer({
-    port: restPort,
-    mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify`,
-    channelConfigFile: cfgFile,
+  // #2746 — the ports are chosen up front (REST needs MCP's notify URL first), so another test can take one while REST boots:
+  // the whole start is one attempt of retryOnPortContention, and an attempt that loses stops what it started.
+  return retryOnPortContention(async () => {
+    const restPort = await freePort();
+    const mcpPort = await freePort();
+    const cfgFile = path.join(os.tmpdir(), `token-ring-int-${process.pid}-${restPort}.json`);
+    fs.writeFileSync(cfgFile, JSON.stringify(TOKEN_RING_CONFIG));
+    const gone = () => { try { fs.unlinkSync(cfgFile); } catch { /* best effort */ } };
+    let rest = null;
+    try {
+      // #1784 — the mode is REST's (GET /api/config), which MCP reads; MCP opens no config file of its own
+      rest = await startRestServer({
+        port: restPort,
+        mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify`,
+        channelConfigFile: cfgFile,
+      });
+      const mcp = await startMcpServer({
+        port: mcpPort,
+        restApiBase: rest.baseUrl,
+        env: { SCRUM_CHANNEL_STAGGER: '', ...extraEnv },
+      });
+      return {
+        rest, mcp,
+        async stop() {
+          await mcp.stop();
+          await rest.stop();
+          gone();
+        },
+      };
+    } catch (e) { if (rest) await rest.stop(); gone(); throw e; }
   });
-  const mcp = await startMcpServer({
-    port: mcpPort,
-    restApiBase: rest.baseUrl,
-    env: { SCRUM_CHANNEL_STAGGER: '', ...extraEnv },
-  });
-  return {
-    rest, mcp,
-    async stop() {
-      await mcp.stop();
-      await rest.stop();
-      try { fs.unlinkSync(cfgFile); } catch { /* best effort */ }
-    },
-  };
 }
 
 const TOKEN_RING_CONFIG = {

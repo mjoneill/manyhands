@@ -7,17 +7,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startRestServer, startMcpServer, mcpSession, makeBoardFixture, freePort } from './helpers/harness.mjs';
+import { startRestServer, startMcpServer, mcpSession, makeBoardFixture, freePort, retryOnPortContention } from './helpers/harness.mjs';
 
 async function boot(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reg2530-'));
   const tmpFile = (name, obj) => { const p = path.join(dir, name); fs.writeFileSync(p, JSON.stringify(obj)); return p; };
   const tokens = tmpFile('seat-tokens.json', { tokens: { 'tok-alpha': { seat: 'alpha' }, 'tok-beta': { seat: 'beta' } } });
   const cfg = tmpFile('channel-config.json', { mode: 'off', soft: { minMs: 60000, maxMs: 120000 }, hard: { timeoutMs: 300000 }, tokenRing: { timeoutMs: 90000, bearerSeats: [] } });
-  const mcpPort = await freePort();
-  const rest = await startRestServer({ channelConfigFile: cfg, board: makeBoardFixture({ cards: [], conversations: [] }), mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify` });
-  const mcp = await startMcpServer({ port: mcpPort, restApiBase: rest.baseUrl, env: { SCRUM_SEAT_TOKENS: tokens, SCRUM_CHANNEL_STAGGER: '' } });
-  t.after(async () => { await mcp.stop(); await rest.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // #2746 — MCP's port is chosen up front (REST needs its notify URL first), so another test can take it while REST boots: the
+  // whole start is one attempt of retryOnPortContention, and an attempt that loses stops what it started.
+  const { rest, mcp } = await retryOnPortContention(async () => {
+    const mcpPort = await freePort();
+    const r = await startRestServer({ channelConfigFile: cfg, board: makeBoardFixture({ cards: [], conversations: [] }), mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify` });
+    try { return { rest: r, mcp: await startMcpServer({ port: mcpPort, restApiBase: r.baseUrl, env: { SCRUM_SEAT_TOKENS: tokens, SCRUM_CHANNEL_STAGGER: '' } }) }; }
+    catch (e) { await r.stop(); throw e; }
+  });
+  t.after(async () => { await mcp.stop(); await rest.stop(); });
   const as = (tok) => mcpSession(mcp.mcpUrl, tok ? { headers: { Authorization: `Bearer ${tok}` } } : {});
   const reg = async (s, params) => (await s.rpc('scrum/session/register', params)).result;
   return { as, reg };

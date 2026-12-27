@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startRestServer, startMcpServer, mcpSession, openChannelStream, makeBoardFixture, freePort } from './helpers/harness.mjs';
+import { startRestServer, startMcpServer, mcpSession, openChannelStream, makeBoardFixture, freePort, retryOnPortContention } from './helpers/harness.mjs';
 
 const GRACE_MS = 400;
 const tmpFile = (name, obj) => {
@@ -47,14 +47,20 @@ async function until(fn, ms = 5000, every = 50) {
 async function boot({ mode = 'off', bearerSeats = ['alpha'] } = {}) {
   const tokens = tmpFile('seat-tokens.json', { tokens: { 'tok-alpha': { seat: 'alpha' }, 'tok-beta': { seat: 'beta' } } });
   const cfg = tmpFile('channel-config.json', { mode, soft: { minMs: 60000, maxMs: 120000 }, hard: { timeoutMs: 300000 }, tokenRing: { timeoutMs: 90000, bearerSeats } });
-  const restPort = await freePort();
-  const mcpPort = await freePort();
   // #1784 — MCP reads the channel config from REST (refreshed every MCP_CHANNEL_CONFIG_REFRESH_MS), never a file of its own; the
   // config file is REST's (unit off, REST reads it live), so a rewrite reaches MCP within one refresh.
-  const rest = await startRestServer({ port: restPort, channelConfigFile: cfg, board: makeBoardFixture({ cards: [], conversations: [] }), mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify` });
-  const mcp = await startMcpServer({ port: mcpPort, restApiBase: rest.baseUrl, env: {
-    SCRUM_SEAT_TOKENS: tokens, SCRUM_CHANNEL_STAGGER: '', MCP_CHANNEL_CONFIG_REFRESH_MS: '100', MCP_DEAF_GRACE_MS: String(GRACE_MS),
-  } });
+  // #2746 — MCP's port is chosen up front (REST needs its notify URL first), so another test can take it while REST boots: the
+  // whole start is one attempt of retryOnPortContention, and an attempt that loses stops what it started.
+  const { rest, mcp } = await retryOnPortContention(async () => {
+    const restPort = await freePort();
+    const mcpPort = await freePort();
+    const r = await startRestServer({ port: restPort, channelConfigFile: cfg, board: makeBoardFixture({ cards: [], conversations: [] }), mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify` });
+    try {
+      return { rest: r, mcp: await startMcpServer({ port: mcpPort, restApiBase: r.baseUrl, env: {
+        SCRUM_SEAT_TOKENS: tokens, SCRUM_CHANNEL_STAGGER: '', MCP_CHANNEL_CONFIG_REFRESH_MS: '100', MCP_DEAF_GRACE_MS: String(GRACE_MS),
+      } }) };
+    } catch (e) { await r.stop(); throw e; }
+  });
   return { rest, mcp, async stop() { await mcp.stop(); await rest.stop(); } };
 }
 

@@ -73,17 +73,25 @@ test('#1453b ENGINE: the seat\'s turn is granted to the surfacing lane, and the 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { freePort, startRestServer, startMcpServer, mcpSession, openChannelStream } from './helpers/harness.mjs';
+import { freePort, startRestServer, startMcpServer, mcpSession, openChannelStream, retryOnPortContention } from './helpers/harness.mjs';
 
 const RING = { mode: 'token-ring', soft: { minMs: 30000, maxMs: 60000 }, hard: { timeoutMs: 300000 }, tokenRing: { timeoutMs: 300000 } };
 async function pair() {
-  const restPort = await freePort(); const mcpPort = await freePort();
-  const cfgFile = path.join(os.tmpdir(), `ring-1453b-${process.pid}-${restPort}.json`);
-  fs.writeFileSync(cfgFile, JSON.stringify(RING));
-  // #1784 — the mode is REST's (GET /api/config), which MCP reads; MCP opens no config file of its own
-  const rest = await startRestServer({ port: restPort, mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify`, channelConfigFile: cfgFile });
-  const mcp = await startMcpServer({ port: mcpPort, restApiBase: rest.baseUrl, env: { SCRUM_CHANNEL_STAGGER: '' } });
-  return { rest, mcp, async stop() { await mcp.stop(); await rest.stop(); try { fs.unlinkSync(cfgFile); } catch { /* */ } } };
+  // #2746 — MCP's port is chosen up front (REST needs its notify URL first), so another test can take it while REST boots: the
+  // whole start is one attempt of retryOnPortContention, and an attempt that loses stops what it started.
+  return retryOnPortContention(async () => {
+    const restPort = await freePort(); const mcpPort = await freePort();
+    const cfgFile = path.join(os.tmpdir(), `ring-1453b-${process.pid}-${restPort}.json`);
+    fs.writeFileSync(cfgFile, JSON.stringify(RING));
+    const gone = () => { try { fs.unlinkSync(cfgFile); } catch { /* */ } };
+    // #1784 — the mode is REST's (GET /api/config), which MCP reads; MCP opens no config file of its own
+    let rest = null;
+    try {
+      rest = await startRestServer({ port: restPort, mcpNotifyUrl: `http://127.0.0.1:${mcpPort}/internal/notify`, channelConfigFile: cfgFile });
+      const mcp = await startMcpServer({ port: mcpPort, restApiBase: rest.baseUrl, env: { SCRUM_CHANNEL_STAGGER: '' } });
+      return { rest, mcp, async stop() { await mcp.stop(); await rest.stop(); gone(); } };
+    } catch (e) { if (rest) await rest.stop(); gone(); throw e; }
+  });
 }
 const envelope = (st) => st.messages.find((m) => m.method === 'notifications/claude/channel' && m.params?.meta?.token_ring_lease_id);
 
