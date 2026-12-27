@@ -202,6 +202,8 @@ export function seatStatus({ deliveries = [], mentions = [], newestAt = null, fm
   if (open.length) return { state: 'starting', text: 'starting a turn' };
   // #2688 — the model plan is used up: say so, and that what is written here waits (the newest call's row says it)
   const hold = planHoldFromCall(lastCall, now);
+  // #2744 — no credit left: no reset to name; it is tried every hour, so it is back within an hour of credit being added
+  if (hold?.kind === 'credit') return { state: 'on-hold', text: 'On hold: the model account has no credit left. It is tried every hour, so it is back within an hour of credit being added. Messages here wait and none is lost.' };
   if (hold) return { state: 'on-hold', text: `${hold.resetAround ? `On hold until around ${fmt(hold.resetAround)}` : 'On hold, and it is not known when it ends'}: the model plan is used up. Messages here wait and none is lost.` };
   if (stopped) return stopped;   // #2696 — stopped on its budget: say why, where it would only say "waiting"
   const waiting = (Array.isArray(mentions) ? mentions : []).filter((m) => typeof m?.createdAt === 'string' && (!newestAt || m.createdAt > newestAt));

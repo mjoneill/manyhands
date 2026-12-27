@@ -232,7 +232,8 @@ const backupUsable = Boolean(usableBackup(agent, state.backupEpisode));   // #27
 const holdPassedOver = backupUsable && state.failureEpisode?.holdOf !== 'backup';
 if (planHoldActive(state.failureEpisode) && !opt('--once-id') && !holdPassedOver) {
   const ep = state.failureEpisode;
-  console.log(`[#2688] ${agent.seatKey}: on hold until ${ep.holdUntil} (the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}) — nothing claimed, nothing called`);
+  const why = ep.holdKind === 'credit' ? 'the model account has no credit left' : `the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}`;   // #2744
+  console.log(`[#2688] ${agent.seatKey}: on hold until ${ep.holdUntil} (${why}) — nothing claimed, nothing called`);
   process.exit(0);
 }
 // #1237 — scan by SINCE cursor, not the newest 60: a mention buried under a busy

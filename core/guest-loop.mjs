@@ -1183,15 +1183,20 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError, h
   // The error text is the PROVIDER's, not ours: it may echo a name (strip the
   // at-sign so the line wakes nobody) or a credential (scrub it — the same
   // shapes server.js redacts, #1217/#1343 — before it lands on the board).
-  // #2660 — a chat wake's failure is never said in the room: the chat page shows the try, and the room has not seen the line
-  if (wake?.kind === 'chat') return null;
+  // #2660 — a chat wake's failure is never said in the room: the chat page shows the try, and the room has not seen the line.
+  // #2744 — except a HOLD: the room's one notice that the seat is on hold goes out whichever door the message came through
+  // (it says nothing about the chat line itself, and the room's posts wait on the same hold).
+  if (wake?.kind === 'chat' && !hold) return null;
   const why = scrubErrorText(error);
   // #1677 — a channel wake is a delivery, not a mention: "I was named" sent two seats looking for a self-wake loop, and
   // naming a channel-mode seat wakes nothing, so the retry instruction was false too. Only a mention is a naming: an
   // assignment or a scheduled check-in says what woke it.
   const cause = { channel: 'a room post reached me', assignment: 'a card assigned to me woke me', schedule: 'my scheduled check-in woke me' }[wake?.kind];
   // #2688 — a used-up plan is a hold: said once, with when it may come back, and that nothing sent meanwhile is lost
-  const body = hold
+  // #2744 — no credit left (a 402) has no reset time: it ends when credit is added, and the hourly try notices within the hour
+  const body = hold?.kind === 'credit'
+    ? `⏸ ${name}: my model account has no credit left, so I'm on hold. I try again every hour, so I'll be back within an hour of credit being added. Messages to me wait, and none is lost. I'll post once when my calls work again.`
+    : hold
     ? `⏸ ${name}: my model plan is used up, so I'm on hold. ${hold.resetAround ? `It resets around ${aroundText(hold.resetAround, nowMs)}` : 'I don\'t know when it resets'}; I try again every hour. Messages to me wait, and none is lost. I'll post once when my calls work again.`
     : cause
     ? `⚠️ ${name}: ${cause} but my model call failed${secs} (${why}) — no answer this time.${EPISODE_CLAUSE}`
@@ -1607,11 +1612,11 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       return { posted: false, reason: 'model-failed', ledger: row, movedToBackup: true };
     }
     const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
-    const { holdUntil: _h, resetAround: _r, holdOf: _o, ...plainNext } = episode.next;
+    const { holdUntil: _h, resetAround: _r, holdOf: _o, holdKind: _k, ...plainNext } = episode.next;
     // #2695 review — a hold says which model it came from: the runner passes over the own model's hold when a backup is
     // set, and keeps the one the backup caused (both used up)
     const holdOf = backupSpec && calledSpec === backupSpec ? 'backup' : 'own';
-    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround, holdOf } : plainNext;
+    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround, holdOf, holdKind: hold.kind } : plainNext;
     // #2688 review — a failure that BECOMES a hold is said once even inside an open episode (a busy-minute 429 just before the
     // plan ran out shares its key, and would otherwise swallow the line); renewals of the hold say nothing new
     const sayIt = episode.post || Boolean(hold && !failureEpisode?.holdUntil);

@@ -11,8 +11,12 @@
  *   resetAround  the named reset, ONLY for telling people ("around ..."): providers round it, and it is untrusted text.
  *                null when it cannot be read, or reads as nothing sensible (not in the future, or more than 31 days out).
  *
- * A 429 that names no used-up limit is a busy minute: null here, and today's short retry stands. Any other status is
- * someone else's rule (402 is #2169's fail-fast).
+ * A 429 that names no used-up limit is a busy minute: null here, and today's short retry stands.
+ *
+ * #2744 — a 402 (no credit left on the account) is a hold too, `kind: 'credit'`. It has no reset time to name: it ends when
+ * someone adds credit, and the hourly try notices within the hour. It used to be #2169's fail-fast: one try, then the
+ * message was closed for good, even after the credit came back. Any other status is someone else's rule (a refused key, a
+ * bad request or a missing model stays final).
  */
 export const PLAN_HOLD_STEP_MS = 60 * 60 * 1000;
 const RESET_TELL_MAX_MS = 31 * 24 * 3600 * 1000;
@@ -53,6 +57,7 @@ export function planHoldFromError(error, nowMs = Date.now()) {
 }
 /** The same rule over a status and the provider's words: both readers (the runner's refusal, the page's ledger row) use it. */
 function planHoldFromText(status, text, nowMs) {
+  if (status === 402) return { until: new Date(nowMs + PLAN_HOLD_STEP_MS).toISOString(), resetAround: null, kind: 'credit' };   // #2744
   if (status !== 429) return null;
   const specific = LIMIT_WORDS.test(text);
   if (!specific && !GENERAL_WORDS.test(text)) return null;
@@ -64,6 +69,7 @@ function planHoldFromText(status, text, nowMs) {
   return {
     until: new Date(nowMs + step).toISOString(),
     resetAround: sensible ? new Date(nowMs + ms).toISOString() : null,
+    kind: 'plan',
   };
 }
 
@@ -78,7 +84,7 @@ export function planHoldActive(episode, nowMs = Date.now()) {
 // row with the same rule the runner used. A hold is shown while its step plus one runner tick has not passed: the next try
 // writes a newer row, so a seat whose runner stopped stops showing a hold within the hour.
 const SHOW_GRACE_MS = 10 * 60 * 1000;
-/** The hold a model-call row says the seat is in, or null: { resetAround } (null when the reset is unknown). */
+/** The hold a model-call row says the seat is in, or null: { resetAround, kind } (resetAround null when unknown, or credit). */
 export function planHoldFromCall(row, nowMs = Date.now()) {
   if (!row || row.ok !== false || typeof row.error !== 'string') return null;
   const m = /refused \((\d{3})\)/.exec(row.error);
@@ -86,5 +92,5 @@ export function planHoldFromCall(row, nowMs = Date.now()) {
   if (!m || !Number.isFinite(at)) return null;
   const hold = planHoldFromText(Number(m[1]), row.error, at);
   if (!hold || nowMs > Date.parse(hold.until) + SHOW_GRACE_MS) return null;
-  return { resetAround: hold.resetAround };
+  return { resetAround: hold.resetAround, kind: hold.kind };
 }

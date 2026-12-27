@@ -74,7 +74,8 @@ test('#2688 P3 a plain 429, or any other status, is not a hold (today\'s short r
   }
   assert.ok(planHoldFromError(refusal(429, 'Limit reached, resets in 3h'), NOW), 'a general word with a far reset holds');
   assert.ok(planHoldFromError(refusal(429, 'Weekly limit reached'), NOW), 'a specific word holds with no time');
-  assert.equal(planHoldFromError(refusal(402, LIMIT), NOW), null, '402 is the fail-fast path (#2169), not this one');
+  // #2744 replaced #2169's rule for 402: no credit left is a hold too (kind 'credit'); its rows are in credit-hold-2744
+  assert.equal(planHoldFromError(refusal(402, LIMIT), NOW)?.kind, 'credit', '402 is a credit hold (#2744), not the plan\'s');
   assert.equal(planHoldFromError(refusal(503, LIMIT), NOW), null);
   const e = new Error('fetch failed'); e.code = 'ECONNREFUSED';
   assert.equal(planHoldFromError(e, NOW), null);
@@ -257,7 +258,7 @@ test('#2688 P11 the guest\'s chat page says it is on hold, until around when, an
   // the shape of a real refused row on the live board (12-26 08:29Z), with the provider's words made generic
   const row = { ok: false, at: '2026-12-26T08:29:25.893Z', error: `model provider refused (429): rate limited — provider said: ${LIMIT}` };
   const t = Date.parse(row.at);
-  assert.deepEqual(planHoldFromCall(row, t + 5 * 60_000), { resetAround: new Date(t + 40 * HOUR).toISOString() });
+  assert.deepEqual(planHoldFromCall(row, t + 5 * 60_000), { resetAround: new Date(t + 40 * HOUR).toISOString(), kind: 'plan' });   // #2744: and which kind
   const s = seatStatus({ lastCall: row, now: t + 5 * 60_000, fmt: (x) => `<${x}>` });
   assert.equal(s.state, 'on-hold');
   assert.match(s.text, /^On hold until around </);
