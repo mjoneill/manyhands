@@ -16,6 +16,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startRestServer, startMcpServer, mcpSession, makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
 import { runsOnThisMachine } from '../core/backup-model.mjs';
+import { guestOnce } from '../core/guest-loop.mjs';
+import { ModelRefusedError } from '../core/model-adapter.mjs';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 async function api(base, method, p, body) {
   const r = await fetch(`${base}${p}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -149,4 +156,59 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     const twin = await page.$eval(`${row('twin')} [data-agent-answering]`, (e) => e.textContent);
     assert.match(twin, /can't tell/, twin); assert.doesNotMatch(twin, /its own model, /);
   });
+});
+
+
+// ── review of 60f681d1 (12-27): the fourth door ────────────────────────────────────────────────────────────────────────
+// A registered model's address can be changed after it was chosen as a backup (PATCH /api/models/:key), and nothing
+// looked again. The rule is now checked where the backup is USED, so it does not matter which door it came through.
+test('U4 the loop never calls a backup that runs elsewhere for an agent on this machine, however it got there', async () => {
+  const calls = [];
+  const agent = { seatKey: 'home', name: 'home', residency: 'guest', toolGrants: [],
+    model: { model: 'near-a:1b', protocol: 'ollama-native', baseUrl: 'http://localhost:11434', modelKey: 'near-a' },
+    backupModel: { key: 'moved', spec: { model: 'moved-1', protocol: 'openai-completions', baseUrl: 'https://far-a.invalid/v1', modelKey: 'moved' } } };
+  const errors = [];
+  const r = await guestOnce({
+    agent, wake: { kind: 'mention', id: 'm1', author: 'ada', body: '@home hi', createdAt: '2026-12-27T02:00:00Z' }, now: () => '2026-12-27T02:00:05Z',
+    callModel: async (spec) => { calls.push(spec.model); if (spec.model === 'near-a:1b') throw new ModelRefusedError(402, 'x', JSON.stringify({ error: { message: 'credit used up' } })); return { text: 'FAR-ANSWER', stopReason: 'stop', usage: null }; },
+    post: async () => ({ id: 'x' }), ledgerSink: async () => ({ id: 'r' }), ledgerFile: path.join(os.tmpdir(), `u4-2716-${process.pid}.jsonl`),
+    onBackupEpisode: async () => {}, onFailureEpisode: async () => {}, onError: (m) => errors.push(m),
+  });
+  assert.deepEqual(calls, ['near-a:1b'], 'only the own model was called');
+  assert.notEqual(r.posted, true);
+  assert.ok(errors.some((m) => /runs elsewhere/.test(m)), `and the reason is logged: ${errors.join(' | ')}`);
+});
+
+// The real runner, end to end: the backup is chosen while it runs here, then its registered address is moved off this
+// machine (a LAN address of this Mac stands in for "elsewhere": not a local address, but it reaches the stand-in).
+const lanIp = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
+test('U5 the real runner: a backup moved elsewhere after it was chosen is never called', { timeout: 90000, skip: !lanIp && 'no non-loopback address on this machine' }, async () => {
+  const hits = { own: 0, spare: 0 };
+  const stand = (name, answer) => new Promise((ok) => { const srv = http.createServer((q, res) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => { hits[name] += 1; const [st, body] = answer(); res.statusCode = st; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); }); }); srv.listen(0, '0.0.0.0', () => ok({ port: srv.address().port, stop: () => new Promise((r) => srv.close(r)) })); });
+  const own = await stand('own', () => [429, { error: { message: 'usage limit reached (weekly, resets in 1d 16h)' } }]);
+  const spare = await stand('spare', () => [200, { choices: [{ message: { role: 'assistant', content: 'SPARE-REPLY' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }]);
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-2716-u5-'));
+  try {
+    const base = srv.baseUrl;
+    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'own-m', model: 'own-model', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${own.port}/v1` })).status, 201);
+    assert.equal((await api(base, 'POST', '/api/models', { by: 'ada', key: 'spare-m', model: 'spare-model', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${spare.port}/v1` })).status, 201);
+    assert.equal((await create(base, 'pip', 'own-m', { backupModelKey: 'spare-m', residency: 'guest' })).status, 201, 'chosen while both run here');
+    const moved = await api(base, 'PATCH', '/api/models/spare-m', { by: 'ada', baseUrl: `http://${lanIp}:${spare.port}/v1` });
+    assert.equal(moved.status, 200, moved.text);
+    assert.equal((await agentOf(base, 'pip')).backupModel?.spec?.baseUrl, `http://${lanIp}:${spare.port}/v1`, 'the agent now reads the moved address');
+    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip ANYONE' });
+    const r = await new Promise((ok) => { const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => (out += c)); p.stderr.on('data', (c) => (out += c)); p.on('close', (code) => ok({ code, out })); });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(hits.own >= 1, `the own model was tried: ${r.out}`);
+    assert.equal(hits.spare, 0, `the moved backup was never called: ${r.out}`);
+    assert.match(r.out, /runs elsewhere/, 'and the runner says why');
+    // and the runner's hold rule agrees: with no usable backup the own model's hold is KEPT, so the next run makes no
+    // call (a runner that still counted the moved backup would pass over the hold and try the own model every run)
+    const ownHits = hits.own;
+    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip STILL' });
+    const r2 = await new Promise((ok) => { const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', (c) => (out += c)); p.stderr.on('data', (c) => (out += c)); p.on('close', (code) => ok({ code, out })); });
+    assert.equal(r2.code, 0, r2.out);
+    assert.deepEqual({ own: hits.own, spare: hits.spare }, { own: ownHits, spare: 0 }, `run 2 makes no call: ${r2.out}`);
+  } finally { await own.stop(); await spare.stop(); await srv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

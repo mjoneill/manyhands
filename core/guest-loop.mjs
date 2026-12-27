@@ -34,7 +34,7 @@
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError } from './plan-hold.mjs';   // #2688
-import { backupDecision, primaryDue, toBackupLine, backFromBackupLine } from './backup-model.mjs';   // #2695
+import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError } from './backup-model.mjs';   // #2695, #2716
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1509,7 +1509,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // answered by the backup in the same wake; the refused try of the seat's own model is on the record as its own row.
   // While on the backup, the own model is tried at most once an hour, or once its provider's stated time has passed.
   // #838 — a backup its provider has said is gone (410) is not tried again while the record still names that same model
-  const backupSpec = agent.backupModel && !agent.backupModel.gone && agent.backupModel.spec?.model && backupEpisode?.gone !== agent.backupModel.spec.model ? agent.backupModel.spec : null;
+  const backupSpec = usableBackup(agent, backupEpisode);   // #2716 — the place rule is checked at run time too
+  if (!backupSpec && agent.backupModel?.spec && backupPlaceError(agent.model, agent.backupModel.spec, agent.backupModel.key)) onError(`[#2716] ${agent.seatKey}: its backup ${agent.backupModel.key} runs elsewhere and its own model runs on this machine, so the backup is not used`);
   const callNowMs = Date.parse(String(now())) || Date.now();
   // #2695 review — an episode is about ONE own model: when the seat has been given another, it is dropped (silently)
   let staleEpisode = false;

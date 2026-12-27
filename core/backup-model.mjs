@@ -87,3 +87,17 @@ export function backupPlaceError(ownSpec, backupSpec, backupKey) {
   if (!runsOnThisMachine(ownSpec) || runsOnThisMachine(backupSpec)) return null;
   return `this agent's own model runs on this machine, so its conversations stay here; ${backupKey ? JSON.stringify(backupKey) : 'that backup'} runs elsewhere, and using it would send them away. Choose a backup that also runs on this machine, or none.`;
 }
+
+/**
+ * #2716 — the backup this run may call, or null: set, still registered, not said gone (#838), and — checked HERE, at run
+ * time, not only when it was set — still a pair the place rule allows. A registered model's address can be changed after
+ * the backup was chosen (PATCH /api/models/:key), so a check made only at set time would go stale. One function, used by
+ * the loop and by the runner's hold rule, so the two never disagree about whether a backup will answer.
+ */
+export function usableBackup(agent, backupEpisode = null) {
+  const b = agent?.backupModel;
+  if (!b || b.gone || !b.spec?.model) return null;
+  if (backupEpisode?.gone === b.spec.model) return null;
+  if (backupPlaceError(agent.model, b.spec, b.key)) return null;
+  return b.spec;
+}

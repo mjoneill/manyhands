@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import { planHoldActive } from '../core/plan-hold.mjs';   // #2688
 import { budgetStopStep, stopNoticeText } from '../core/budget-stop.mjs';   // #2696
+import { usableBackup } from '../core/backup-model.mjs';   // #2716
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -224,7 +225,7 @@ if (state.outbox && !dry) {
 // called, so nothing sent to the seat is used up. The step is an hour at most; the next run after it makes one try.
 // #2695 review — a seat with a usable backup does not sit out a hold: the backup answers (a hold open from before the backup
 // was set is passed over the same way)
-const backupUsable = Boolean(agent.backupModel && !agent.backupModel.gone && agent.backupModel.spec?.model && state.backupEpisode?.gone !== agent.backupModel.spec.model);
+const backupUsable = Boolean(usableBackup(agent, state.backupEpisode));   // #2716 — the same rule the loop uses
 // review of 987c807a — only the OWN model's hold is passed over; one the backup caused (both used up) is kept. A hold with
 // no mark is from before the mark existed, so it is the own model's
 const holdPassedOver = backupUsable && state.failureEpisode?.holdOf !== 'backup';
