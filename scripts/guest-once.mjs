@@ -747,7 +747,7 @@ const memories = async (seat) => {
 // #2502 — the desk is one card read whole; a failed read throws, and the loop reports it as unreadable, never empty.
 const desk = async (n) => get(`/api/cards/${n}`);
 const writeMemory = dry ? async (m) => { console.log(`[dry-run] would remember as ${m.owner}: ${m.body}`); return { id: null }; } : async (m) => {
-  const r = await fetch(`${BOARD}/api/memories`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: m.body.slice(0, 80), body: m.body, owner: m.owner, by: m.owner, tags: ['agent-memory', m.owner] }) });
+  const r = await fetch(`${BOARD}/api/memories`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: String(m.title ?? m.body).slice(0, 80), body: m.body, owner: m.owner, by: m.owner, tags: ['agent-memory', m.owner] }) });
   if (!r.ok) throw new Error(`POST /api/memories → ${r.status}`);
   return r.json();
 };

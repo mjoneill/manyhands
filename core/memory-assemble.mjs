@@ -12,18 +12,26 @@
  *             silently truncate what mattered; naming the loss is what lets
  *             the seat walk back to it by id.
  *   empty     an owner with no memories gets an explicit sentence, never ''
+ *   measured  #2511: a note is measured as written, without its not-looked-up mark
+ *             (core/note-mark.mjs), so being marked never changes what fits. The text
+ *             still carries each mark, so it may run past the budget by those marks.
  *
  * Pure: no I/O. The caller hands in the wire-shaped memories (memoryToWire).
  */
+
+import { withoutNoteMark } from './note-mark.mjs';
 
 const RANK = { p0: 0, p1: 1, p2: 2, p3: 3 };
 const rank = (m) => (m.priority in RANK ? RANK[m.priority] : 4);
 const bytes = (s) => Buffer.byteLength(s, 'utf8');
 
-function render(m) {
+function render(m, body = m.body) {
   const meta = [m.id, m.priority || 'unset', m.updatedAt ? m.updatedAt.slice(0, 10) : null].filter(Boolean).join(' · ');
-  return `## ${m.title}  (${meta})\n${m.body}\n\n`;
+  return `## ${m.title}  (${meta})\n${body}\n\n`;
 }
+// #2511 — the size a note is measured at: as written, without its not-looked-up mark (core/note-mark.mjs). Being
+// marked never changes whether a note fits; the text the reader gets still carries the mark.
+const measured = (m) => render(m, withoutNoteMark(m.body));
 
 /**
  * @param {Array<{id,title,owner,priority?,body,updatedAt}>} memories
@@ -53,9 +61,9 @@ export function assembleMemories(memories, { owner, budgetBytes, tag = null } = 
   // Everything fits: return it whole. The footer reserve below is held back
   // only when something overflows — held unconditionally, it cost a seat
   // whose memories fit its budget exactly one of them (found in review).
-  const pieces = mine.map(render);
+  const pieces = mine.map((m) => render(m));
   const whole = pieces.join('');
-  if (bytes(whole) <= budgetBytes) {
+  if (bytes(mine.map(measured).join('')) <= budgetBytes) {
     return { owner, budgetBytes, bytes: bytes(whole), text: whole, included: mine.map((m) => m.id), omitted: [] };
   }
 
@@ -69,10 +77,12 @@ export function assembleMemories(memories, { owner, budgetBytes, tag = null } = 
   const included = [];
   const omitted = [];
   let body = '';
+  let used = 0;   // #2511 — measured as written (see `measured`)
   for (const m of mine) {
     const piece = render(m);
-    if (bytes(body) + bytes(piece) + reserve <= budgetBytes) {
+    if (used + bytes(measured(m)) + reserve <= budgetBytes) {
       body += piece;
+      used += bytes(measured(m));
       included.push(m.id);
     } else {
       omitted.push({ id: m.id, title: m.title });
@@ -84,10 +94,10 @@ export function assembleMemories(memories, { owner, budgetBytes, tag = null } = 
     let footer = footerHead(omitted.length);
     for (const o of omitted) {
       const line = `- ${o.id}  ${o.title}\n`;
-      if (bytes(text) + bytes(footer) + bytes(line) > budgetBytes) break;
+      if (used + bytes(footer) + bytes(line) > budgetBytes) break;   // #2511: measured as written, like the notes
       footer += line;
     }
-    if (bytes(text) + bytes(footer) <= budgetBytes) text += footer;
+    if (used + bytes(footer) <= budgetBytes) text += footer;
   }
   return { owner, budgetBytes, bytes: bytes(text), text, included, omitted };
 }

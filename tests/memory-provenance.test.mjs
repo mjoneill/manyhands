@@ -48,7 +48,7 @@ test('#1240 guard 3: a card number cannot be remembered unless a tool returned t
   assert.equal(provenanceRefusal('I should search before answering', []), null);
 });
 
-test('#1240 guard 3, live: the poisoning wake is refused and says why', async () => {
+test('#1240 guard 3, live (#2511): the poisoning wake\'s note is kept MARKED, never as a plain fact', async () => {
   const ledgerFile = tmpLedger();
   const written = [];
   const errors = [];
@@ -60,10 +60,12 @@ test('#1240 guard 3, live: the poisoning wake is refused and says why', async ()
     onError: (e) => errors.push(String(e)),
   });
   assert.equal(out.posted, true, 'the post still happens: this guard governs the STORE, not the reply');
-  assert.deepEqual(written, [], 'nothing with an unbacked card number reaches the store');
-  assert.ok(errors.some((e) => /73/.test(e)), `the refusal names the number: ${JSON.stringify(errors)}`);
+  // #2511: kept, but never as a plain fact. The unbacked number comes back marked on every later wake.
+  assert.equal(written.length, 1);
+  assert.equal(written[0].body, "vocabulary gap on card 73 (#73 wasn't looked up when this was written)");
+  assert.deepEqual(errors.filter((e) => /not remembered/.test(e)), []);
   const row = JSON.parse(fs.readFileSync(ledgerFile, 'utf8').trim().split('\n').at(-1));
-  assert.ok(Array.isArray(row.memoryRefused) && row.memoryRefused.length === 1, 'and the refusal is ON THE ROW, so a silent guard cannot hide');
+  assert.deepEqual(row.memoryMarked, [{ line: 'vocabulary gap on card 73', cards: [73] }], 'and the mark is ON THE ROW, so a silent guard cannot hide');
 });
 
 test('#1240 guard 1: a stored memory carries the ledger row that produced it', async () => {

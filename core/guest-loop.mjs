@@ -39,6 +39,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runToolLoop } from './tool-loop.mjs';
+import { noteMark } from './note-mark.mjs';   // #2511 — a note naming an unchecked card is kept and marked
 import { stripToolCallMarkup } from './tool-call-markup.mjs';   // #2631
 import { classifyStatus, opencodeSessionId, isOpencodeGoModel } from './model-adapter.mjs';   // #2169 — which refusals are final, one policy with the adapter's; #2385 — stable per-wake session, Go only
 import { readWithheldState, writePending, clearPending, preservePending, handBackFromState, defaultWithheldStatePath, isBareDecline } from './withheld-state.mjs';   // #1428 — private per-seat withheld recovery
@@ -198,15 +199,30 @@ export function findMentions(messages = [], seatKey, { sinceId = null, since = n
  * Everything else — a time, an intention, a preference — is unaffected, because
  * this guard is about referents, not about truth in general.
  *
+ * #2511 — the loop no longer refuses: it keeps the note and marks it (core/note-mark.mjs) with the cards
+ * `unbackedCards` names. `provenanceRefusal` stays as the sentence for that set.
+ *
  * @returns {string|null} the reason to refuse, or null to allow
  */
-export function provenanceRefusal(line, hops = []) {
+export function provenanceRefusal(line, hops = [], opts = {}) {
+  const { unbacked, fetched } = provenanceOf(line, hops, opts);
+  if (!unbacked.length) return null;
+  return `refused: this line claims card ${unbacked.map((n) => `#${n}`).join(', ')} and no tool returned ${unbacked.length === 1 ? 'that card' : 'those cards'} on this wake. `
+    + 'A remembered card number is a claim about the board, and a claim about the board with nothing behind it becomes a fact for every later wake. '
+    + (fetched.size ? `Fetched this wake: ${[...fetched].map((n) => `#${n}`).join(', ')}.` : 'Nothing was fetched this wake.');
+}
+
+/** #2511 — the card numbers a line names that no tool returned on this wake. `deskCard`: the guest's desk, read whole
+ *  on this wake (#2502), counts as returned; an unreadable desk passes nothing. */
+export function unbackedCards(line, hops = [], opts = {}) { return provenanceOf(line, hops, opts).unbacked; }
+
+function provenanceOf(line, hops = [], { deskCard = null } = {}) {
   const claimed = new Set();
   for (const m of String(line).matchAll(/#(\d{1,5})\b/g)) claimed.add(Number(m[1]));
   for (const m of String(line).matchAll(/\bcards?\s+#?(\d{1,5})\b/gi)) claimed.add(Number(m[1]));
-  if (!claimed.size) return null;
-
   const fetched = new Set();
+  if (!claimed.size) return { unbacked: [], fetched };
+  if (Number.isInteger(deskCard)) fetched.add(deskCard);
   for (const h of hops) {
     if (!h || h.ok === false) continue;           // a refused or failed hop proves nothing
     const n = Number(h?.arguments?.shortId);
@@ -216,11 +232,7 @@ export function provenanceRefusal(line, hops = []) {
       if (Number.isFinite(r)) fetched.add(r);
     }
   }
-  const unbacked = [...claimed].filter((n) => !fetched.has(n));
-  if (!unbacked.length) return null;
-  return `refused: this line claims card ${unbacked.map((n) => `#${n}`).join(', ')} and no tool returned ${unbacked.length === 1 ? 'that card' : 'those cards'} on this wake. `
-    + 'A remembered card number is a claim about the board, and a claim about the board with nothing behind it becomes a fact for every later wake. '
-    + (fetched.size ? `Fetched this wake: ${[...fetched].map((n) => `#${n}`).join(', ')}.` : 'Nothing was fetched this wake.');
+  return { unbacked: [...claimed].filter((n) => !fetched.has(n)), fetched };
 }
 
 export const REMEMBER_RE = /^\s*REMEMBER:\s*(.+?)\s*$/;   // uppercase on purpose: prose "remember:" stays prose
@@ -1775,21 +1787,22 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // suppress the answer, and it is recorded on the row either way.
   const memoryWritten = [];
   const memoryRefused = [];
+  const memoryMarked = [];
   for (const line of remember) {
     // #1240 — THE GUARD, before the sink. A remembered card number with no
     // fetched row behind it is how one wake's guess becomes every later wake's
-    // premise. The refusal is recorded on the row: a guard that works silently
-    // is indistinguishable from one that never fired.
-    const refusal = provenanceRefusal(line, hops);
-    if (refusal) {
-      memoryRefused.push({ line, reason: refusal });
-      onError(`[#1240] ${agent.seatKey} not remembered — ${refusal} Line: "${line.slice(0, 120)}"`);
-      continue;
-    }
+    // premise. #2511: the note is KEPT and MARKED instead of refused (a refusal
+    // threw away true notes too, about one in three of one guest's). The mark
+    // rides on the note, so every later wake reads the number as unchecked; it
+    // is on the row too, because a guard that works silently is
+    // indistinguishable from one that never fired.
+    const unbacked = unbackedCards(line, hops, { deskCard: deskRead?.state === 'read' ? deskRead.card : null });
+    const body = unbacked.length ? line + noteMark(unbacked) : line;
+    if (unbacked.length) memoryMarked.push({ line, cards: [...new Set(unbacked)].sort((a, b) => a - b) });
     if (typeof writeMemory !== 'function') { onError(`[#1226] ${agent.seatKey} asked to remember but no memory sink is wired: "${line.slice(0, 80)}"`); continue; }
     // #1240 — PROVENANCE: the memory names the call that produced it, so any
     // claim in the store can be traced to the wake and the row that made it.
-    try { const w = await writeMemory({ owner: agent.seatKey, body: line, wake: wake.id ?? null, fromCall: base.at ?? null, hops: hops.length }); memoryWritten.push(w?.id ?? true); }
+    try { const w = await writeMemory({ owner: agent.seatKey, title: line, body, wake: wake.id ?? null, fromCall: base.at ?? null, hops: hops.length }); memoryWritten.push(w?.id ?? true); }
     catch (e) { onError(`[#1226] memory write failed for ${agent.seatKey}: ${e?.message ?? e}`); memoryWritten.push({ error: e?.message ?? String(e) }); }
   }
   // Standing in claims: honoured only under the grant; a refused one is on the row.
@@ -2011,7 +2024,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // and graph) as a stable vocabulary value; the recoverable body and the
     // filesystem path NEVER leave the runner. Null on unrelated rows.
     ...(withheldStateOutcome != null ? { withheldStateOutcome } : {}),
-    memoryWritten, ...(memoryRefused.length ? { memoryRefused } : {}), claims: claimed, ...(reason ? { reason } : {}), ...(declined ? { declined: true } : {}),
+    memoryWritten, ...(memoryRefused.length ? { memoryRefused } : {}), ...(memoryMarked.length ? { memoryMarked } : {}), claims: claimed, ...(reason ? { reason } : {}), ...(declined ? { declined: true } : {}),
     // Local-only flag — never serialized through rowToBoard / REST / graph.
     // The PUBLIC surface carries withheldStateOutcome as the stable token;
     // this object-side boolean is for callers that already have the row in

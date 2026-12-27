@@ -35,6 +35,20 @@ const AGENT = { seatKey: 'gizmo', name: 'Gizmo', systemPrompt: 'answer', residen
 // usage → tokensIn/Out, base.at → at): not "forwarded as written" by design.
 const DERIVED = new Set(['usage', 'postId', 'ledger', 'recorded', 'ledgerId', 'attempts', 'reason', 'declined', 'modelStopReason']);
 
+// #2511 — the runner no longer refuses a REMEMBER line (it keeps it and marks it), so a refused row is one written
+// BEFORE that change. Rows like it stay on the board, and the #1441 plumbing below must still carry them.
+async function seedRefusedRow(srv) {
+  // a real wake's row SHAPE, captured without posting it, then posted as that older runner wrote it
+  let captured = null;
+  const mention = (await api(srv.baseUrl, 'POST', '/api/conversations', { body: '@gizmo are you there?', author: 'bo' })).body;
+  await guestOnce({ agent: AGENT, wake: mention, post: (b) => api(srv.baseUrl, 'POST', '/api/conversations', b).then((r) => r.body),
+    callModel: async () => ({ text: 'REPLY: noted.', toolCalls: [], stopReason: 'stop', usage: { promptTokens: 10, completionTokens: 8 } }),
+    ledgerSink: async (r) => { captured = r; return { id: 'not-posted' }; }, memories: async () => [], ledgerFile: `/tmp/never-used-1441s-${process.pid}.jsonl` });
+  const row = { ...captured, memoryWritten: [],
+    memoryRefused: [{ line: 'card #7 is the vocabulary one', reason: 'refused: this line claims card #7 and no tool returned that card on this wake.' }] };
+  return (await api(srv.baseUrl, 'POST', '/api/model-calls', rowToBoard(row, AGENT))).body;
+}
+
 async function oneWake(srv, { text, memories = [] }) {
   const mention = (await api(srv.baseUrl, 'POST', '/api/conversations', { body: '@gizmo are you there?', author: 'bo' })).body;
   const post = (b) => api(srv.baseUrl, 'POST', '/api/conversations', b).then((r) => r.body);
@@ -151,11 +165,21 @@ test('#1441 GENERIC SEAM — every field a real wake puts on its row that the wi
   } finally { await srv.stop(); }
 });
 
-test('#1441 — a REFUSED REMEMBER line is on the board row, with the line and the reason', async () => {
+test('#2511 — a REMEMBER line naming an unfetched card is kept and MARKED: the runner\'s row names the mark, and the board row refuses nothing', async () => {
   const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
   try {
     const { captured } = await oneWake(srv, { text: 'REPLY: noted.\nREMEMBER: card #7 is the vocabulary one' });
-    assert.equal(captured.memoryRefused?.length, 1, 'the runner refused it (#1240 — #7 was never fetched)');
+    assert.equal(captured.memoryRefused, undefined, 'the runner refuses nothing now');
+    assert.deepEqual(captured.memoryMarked, [{ line: 'card #7 is the vocabulary one', cards: [7] }]);
+    const wire = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=gizmo&limit=1')).body.calls[0];
+    assert.deepEqual(wire.memoryRefused, [], 'the board row records no refusal: the note was kept');
+  } finally { await srv.stop(); }
+});
+
+test('#1441 — a REFUSED REMEMBER line (a row from before #2511) is on the board row, with the line and the reason', async () => {
+  const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
+  try {
+    await seedRefusedRow(srv);
     const wire = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=gizmo&limit=1')).body.calls[0];
     assert.equal(wire.memoryRefused?.length, 1, 'the refusal is on the BOARD row, not only in the runner log');
     assert.match(wire.memoryRefused[0].line, /card #7 is the vocabulary one/);
@@ -189,10 +213,10 @@ test('#1441 HAND-BACK — the next wake is TOLD its last REMEMBER was refused, w
   assert.doesNotMatch(quiet, /REMEMBER was refused/, 'no refusal → no block');
 });
 
-test('#1441 END TO END — wake 1 is refused on the board; wake 2 reads it back from the board and is told', async () => {
+test('#1441 END TO END — a refused row (from before #2511) is on the board; the next wake reads it back from the board and is told', async () => {
   const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
   try {
-    await oneWake(srv, { text: 'REPLY: noted.\nREMEMBER: card #7 is the vocabulary one' });
+    await seedRefusedRow(srv);
     const priorRefusals = async (seat) => (await api(srv.baseUrl, 'GET', `/api/model-calls?agent=${seat}&limit=1`)).body.calls[0]?.memoryRefused ?? [];
     let seen = null;
     const mention = (await api(srv.baseUrl, 'POST', '/api/conversations', { body: '@gizmo again', author: 'bo' })).body;
@@ -212,7 +236,7 @@ test('#1441 RANGE — refused, then a quiet wake with no REMEMBER, then a FAILED
   const srv = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }) });
   try {
     const fromBoard = async () => refusalsSince((await api(srv.baseUrl, 'GET', '/api/model-calls?agent=gizmo&limit=10')).body.calls);
-    await oneWake(srv, { text: 'REPLY: noted.\nREMEMBER: card #7 is the vocabulary one' });          // refused
+    await seedRefusedRow(srv);                                                                        // refused (a row from before #2511)
     await oneWake(srv, { text: 'REPLY: nothing to keep.' });                                          // quiet: told, did not re-write
     await api(srv.baseUrl, 'POST', '/api/model-calls', { by: 'gizmo', agent: 'gizmo', model: 'm', cost: 0, ok: false, error: 'fetch failed', at: new Date(Date.now() + 5_000).toISOString() });
     let got = await fromBoard();
