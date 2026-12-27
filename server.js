@@ -13953,6 +13953,9 @@ async function handleUpdateCard(req, res, idOrShortId) {
     let nudgePub = null;   // #1574 1b — the done-nudge as a publisher obligation (unit on); reset per attempt like `nudge`
     let waitAsks = [];   // #2151 — the on-open asks this write earns; reset per attempt, sent after the commit
     let shifted = [];   // #1584 — neighbours makeRoom renumbered; reset per attempt
+    // #2730 — the holder whose hold a MOVE INTO Done ended (null when the card was unheld), so the
+    // exit path can tell the mover (response) or the room (done-nudge announcement). Reset per attempt.
+    let holdEnded = null;
     // Phase 2 step 1 — a projection's comparand reads the posts GET reads. With the conversations unit on, a card's
     // comments live in the graph and the document's copy may be empty, so a comparand over `data.conversations` would
     // report an unchanged GET/modify/PATCH echo as a redirected field. Read OUTSIDE the write lock: posts are not
@@ -14036,6 +14039,7 @@ async function handleUpdateCard(req, res, idOrShortId) {
       nudge = null;           // #1081 — reset per attempt; declared above the lock
       nudgePub = null;
       waitAsks = [];
+      holdEnded = null;       // #2730 — declare the ended hold per attempt, never a stale one
       // #831 — mirror create's precedence: `assignees` (plural) wins over the
       // `assignee` alias when a caller sends both, so the result does not
       // depend on JSON key order.
@@ -14230,6 +14234,19 @@ async function handleUpdateCard(req, res, idOrShortId) {
         });
         if (doneHeld) return { doneHeld };
       }
+      // #2730 — AN ACCEPTED MOVE INTO Done ENDS THE HOLD, in the SAME card write as the move. This sits
+      // AFTER the Done gate above, so a REFUSED Done returns before it and preserves the claim (and its
+      // reminder) exactly as it was; and AFTER buildersAtMove/the gate, so both still read the holder.
+      // claimedBy/claimedAt are cleared, and the declared wait goes with the claim it qualified (a wait
+      // cannot outlive its hold, as release does); builtBy is PRESERVED — a builder is recorded at claim
+      // time and never forgotten (#2382). Nothing is written by a refusal, so a reopened card starts unheld.
+      if (!wasDone && card.column === 'done' && prevClaimedBy) {
+        holdEnded = prevClaimedBy;
+        card.claimedBy = null;
+        card.claimedAt = null;
+        delete card.waitingOn;
+        delete card.waitingUntil;
+      }
       // #1584 — after the fields, so it sees the column and order this write set.
       if (patch.makeRoom === true) {
         let anchor;
@@ -14260,7 +14277,14 @@ async function handleUpdateCard(req, res, idOrShortId) {
       // don't. Best-effort like every announcement — never costs the PATCH.
       if (!wasDone && card.column === 'done') {
         try {
-          const nudgeBody = `✅ #${card.shortId} done — what's the next pull? (every done has a next: claim it, or name its gate)`;
+          let nudgeBody = `✅ #${card.shortId} done — what's the next pull? (every done has a next: claim it, or name its gate)`;
+          // #2730 — when the mover is NOT the holder, the room is told the hold ended in the same nudge; the
+          // holder is not the mover, so no move response can reach them. When the holder IS the mover the note
+          // rides the move response instead (below), never a second room post. Unheld: no note at all.
+          const mover = typeof patch.by === 'string' && patch.by ? patch.by : null;
+          if (holdEnded && holdEnded !== mover) {
+            nudgeBody += ` 🧹 ${holdEnded}'s hold ended; claim again if work remains.`;
+          }
           // #1574 1b — unit on: an obligation in this write, published to the graph after the lock; never a document post.
           nudgePub = commitPublisherAnnouncement(data, { slot: 'done-nudge', body: nudgeBody, notify: true, origin: { cardId: card.id, version: card.version }, actor: typeof patch.by === 'string' && patch.by ? patch.by : null });
           if (!nudgePub) {
@@ -14355,6 +14379,12 @@ async function handleUpdateCard(req, res, idOrShortId) {
     const disclosures = {
       ...(ignoredFields.length ? { ignoredFields } : {}),
       ...(refusedFields.length ? { refusedFields } : {}),
+      // #2730 — when the MOVER was the holder, they get the news in the response (there is no room
+      // announcement about their own hold: the done-nudge below stays the ordinary next-pull ask).
+      // When the mover is NOT the holder, the holder learns it from the room's done-nudge instead.
+      // Unheld: neither. Present only for the mover-is-holder case, so the two channels never duplicate.
+      ...(holdEnded && holdEnded === (typeof patch.by === 'string' && patch.by ? patch.by : null)
+        ? { holdEnded: { holder: holdEnded, message: `${holdEnded}'s hold ended; claim again if work remains.` } } : {}),
       // #856 — same discipline: present only when a caller actually tried
       // something, absent on every read-modify-write echo.
       ...(Object.keys(redirectedFields).length ? { redirectedFields } : {}),

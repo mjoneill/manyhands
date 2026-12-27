@@ -77,7 +77,12 @@ export function nextCheckFrom(body, at) {
 export function staleClaims({ cards = [], conversations = [], events = () => [], now, hours = STALE_CLAIM_HOURS }) {
   const nowMs = Date.parse(now);
   const limit = hours * HOUR;
-  const held = cards.filter((c) => c && typeof c.claimedBy === 'string' && c.claimedBy && typeof c.claimedAt === 'string');
+  // #2730 — a card in Done has no hold to chase: its claim ended with the move, so the ask must never
+  // fire on it. Filtering here (not only at the move) also covers a card that reached Done before the
+  // move-clears-the-claim rule shipped, and any Done card whose claim outlived a bug elsewhere: the
+  // reminder memory is pruned as the row disappears, so a later reopen starts a fresh episode.
+  const held = cards.filter((c) => c && c.column !== 'done'
+    && typeof c.claimedBy === 'string' && c.claimedBy && typeof c.claimedAt === 'string');
   // Only a claim older than N can be stale — a holder write only makes it fresher.
   const candidates = held.filter((c) => nowMs - Date.parse(c.claimedAt) >= limit);
   if (!candidates.length) return [];

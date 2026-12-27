@@ -47,7 +47,7 @@ export function renderAsk(r) {
   return `🕰 #${r.shortId} «${r.title}» — ${r.holder}, what happened? You've held it ${held} and nothing from you has landed on the card for ${hours(r.silentHours)}. `
     // #2166 — a lapsed declared wait is named, the way the activity watch names it (#2160).
     + (r.waitingUntil && r.waitingOn ? `It declared a wait for "${r.waitingOn}" until ${r.waitingUntil}, which has passed. ` : '')
-    + `One line clears this, here or on the card: "still on it, next observable is <when>" — or release it with the exact remainder. `
+    + `One line on the card clears this: "still on it, next observable is <when>" — or release it with the exact remainder. `
     + `(#455: the board asks, it never reclaims.)`;
 }
 
