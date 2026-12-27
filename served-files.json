@@ -1,5 +1,6 @@
 [
   "/commons.html",
+  "/core/budget-stop.mjs",
   "/core/card-content-key.mjs",
   "/core/card-sheet.css",
   "/core/card-sheet.mjs",

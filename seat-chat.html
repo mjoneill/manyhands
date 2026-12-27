@@ -102,6 +102,7 @@
 <script type="module">
   import { mountTopNav } from './core/header.mjs';
   import { chatView, seatStatus, chatLineLabel } from './core/seat-chat-view.mjs';
+  import { stoppedStatus } from './core/budget-stop.mjs';   // #2696
   import { renderTurn, renderGauge, fmtTime } from './core/seat-chat-render.mjs';
   import { renderChatMarkdown } from './core/render.mjs';
   import { visibleInterval } from './core/visible-interval.mjs';
@@ -178,7 +179,11 @@
       const d = await getJSON(`/api/deliveries?to=${encodeURIComponent(seat)}&inTurn=1`);
       const recent = newestAt ? await getJSON(`/api/conversations?since=${encodeURIComponent(newestAt)}&mentions_me=${encodeURIComponent(seat)}&limit=20`) : [];
       const list = Array.isArray(recent) ? recent : (recent?.conversations ?? []);
-      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat), newestAt, fmt: fmtTime, lastCall });   // #2688 — lastCall: a hold
+      // #2696 — stopped on its budget: the board's own figures for today (the ones the runner checks), read beside the rest
+      const c = await getJSON(`/api/agents/${encodeURIComponent(seat)}/constraints`).catch(() => null);
+      const k = c?.constraints;
+      const stopped = k ? stoppedStatus({ budgetPerDay: k.budgetPerDay?.value ?? null, spent: k.spentToday?.value ?? null, calls: k.spentToday?.calls ?? 0, unreadable: Boolean(k.spentToday) && k.spentToday.value == null }) : null;
+      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat), newestAt, fmt: fmtTime, lastCall, stopped });   // #2688 — lastCall: a hold
     } catch (e) { return { state: 'unknown', text: `what ${seat} is doing now could not be read` }; }
   }
 

@@ -323,6 +323,7 @@
   "tests/chat-doors-2660.test.mjs",
   "tests/told-events-2672.test.mjs",
   "tests/chat-refusal-record-2674.test.mjs",
+  "tests/budget-stop-2696.test.mjs",
   "tests/guest-chat-box-2660.test.mjs",
   "tests/seat-chat-box-2660.test.mjs",
   "tests/model-calls-window-2693.test.mjs",

@@ -741,7 +741,7 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
 /** One row of "what changed", as the page shows it. */
 const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`;
 
-export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null, seen = [] }) {
+export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null, seen = [], stopNotice = '' }) {
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
   // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
@@ -990,6 +990,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   // and only to a seat that holds the lookup. Every addressed ask (a person, an @, a talk, a blocker) is one line; of
   // those spoken to by name, the newest ten that this page does not already show in full, and the rest counted; posts
   // that only named the seat are counted and never called asks. It says what dates it covered, and the call for more.
+  if (stopNotice) ctx.push(stopNotice);   // #2696 — it was stopped on its budget, from when to when, and why
   { const b = policy !== 'artifact-only' ? asksBlock(asks, { wake, agent }) : null; if (b) ctx.push(b.text); }
   // #2653 audit — a list trimmed to nothing still says how much it left out
   // #2676 review — the call that looks back, one sentence for both places a cut list is named
@@ -1262,7 +1263,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '' }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
@@ -1346,7 +1347,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   if (typeof asks === 'function' && usesBoardContext(agent) && toolsFor(agent).some((t) => t.function.name === 'missed_list') && Array.isArray(rows) && changesCutLine(rows, rows.slice(-20))) {
     try { asksRead = (await asks(agent.seatKey)) ?? null; } catch (e) { asksRead = { unreadable: true }; onError(`[#2676] asks unreadable for ${agent.seatKey}: ${e?.message ?? e}`); }
   }
-  const pageArgs = { agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead, asks: asksRead };
+  const pageArgs = { agent, wake, openGoals: goals, changes: rows, changesUnreadable, memories: memState === 'unreadable' ? [{ body: '(your memory could not be read this wake — do not conclude it is empty)' }] : mem, rulings: rul, refusedMemory, priorWithheld: handedWithheld, reactions: rx, desk: deskRead, asks: asksRead, stopNotice };
   // #2653 — THE CONVERSATION, when the seat's setting turns it on. Its budget covers the whole page, so what the page
   // needs without any history (system, tools, what is new, the message) is set aside first and the earlier turns get the
   // rest. The record is the runner's to read; an unreadable record is SAID, never shown as a conversation with no past.

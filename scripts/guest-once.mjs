@@ -20,6 +20,7 @@
  */
 import fs from 'node:fs';
 import { planHoldActive } from '../core/plan-hold.mjs';   // #2688
+import { budgetStopStep, stopNoticeText } from '../core/budget-stop.mjs';   // #2696
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -407,6 +408,38 @@ if (residents && !opt('--once-id')) {
 }
 if (opt('--once-id')) wakes = messages.filter((m) => m.id === opt('--once-id')).map((m) => ({ kind: 'mention', ...m }));
 
+// #2696 — STOPPED ON ITS BUDGET: one check, before anything is claimed or any chat line is read, for every kind of wake.
+// What the seat has already said lives in this state file (`budgetStop`), so the room hears one line when it stops and one
+// when it starts again, never one a run. Everything sent to the seat stays open: nothing is claimed, no cursor moves.
+// On the run that starts again, the seat's next page is told it was stopped (`budgetNotice`, cleared once a turn has it).
+if (agent.budgetPerDay != null && !opt('--once-id')) {
+  const nowIso = new Date().toISOString();
+  const check = await budgetCheck({ agent, spentToday });
+  const step = budgetStopStep({ prior: state.budgetStop ?? null, check, nowIso });
+  let next = step.next;
+  if (step.line) {
+    let said = dry;
+    if (!dry) { try { await post({ author: agent.seatKey, body: step.line }); said = true; } catch (e) { console.error(`[#2696] ${agent.seatKey}: the room line was not posted (${e.message}); the next run tries again`); } }
+    if (!said && next) next = { ...next, said: false };   // a stop line that did not go up is tried again; a start line is not
+  }
+  let notice = step.notice;
+  if (notice && channelMode0()) {
+    // #2696 done-when 5 — the count is the delivery records', the same ones the page's asks come from, and says what it counts
+    try {
+      const open = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}&open=1`)).deliveries ?? [];
+      notice = { ...notice, waited: open.filter((d) => typeof d?.offeredAt === 'string' && d.offeredAt <= notice.to).length };   // every one still open: it waited
+    } catch (e) { console.error(`[#2696] ${agent.seatKey}: the waiting messages could not be counted (${e.message}); the notice says no number`); }
+  }
+  const { budgetStop: _b, ...rest } = state;
+  state = { ...rest, ...(next ? { budgetStop: next } : {}), ...(notice ? { budgetNotice: notice } : {}) };
+  if (!dry && (next || step.line || notice || _b)) writeStateAtomic(stateFile, state);
+  if (next) {
+    console.log(`[#2696] ${agent.seatKey}: stopped since ${next.since} (${check.reason}${check.spent != null ? `, spent ${check.spent} of ${check.budget}` : ''}) — nothing claimed, nothing called`);
+    process.exit(0);
+  }
+}
+function channelMode0() { return agent.deliveryMode === 'channel'; }
+
 // #2660 — A LINE IN THE SEAT'S OWN CHAT COMES FIRST: someone wrote to it from its page, and it is woken with no @mention.
 // Every line still waiting is handed in ONE wake, and one answer settles them all. A mention found above stays owed (it is
 // not settled by this run), so the room is answered on the next tick. A line that keeps failing is closed after three tries
@@ -755,6 +788,7 @@ const r = await guestOnce({
   // #2169 — the failure EPISODE (provider, code, since, withheld) lives in this seat's state file, so a repeat of the same
   // refusal on the next wake is withheld instead of posted again, and the first success posts one recovery line.
   failureEpisode: state.failureEpisode ?? null,
+  stopNotice: stopNoticeText(state.budgetNotice),   // #2696 — told on the next turn after a budget stop
   onFailureEpisode: dry ? null : async (ep) => {
     const { failureEpisode: _prev, ...rest } = state;
     state = ep ? { ...rest, failureEpisode: ep } : rest;
@@ -905,6 +939,11 @@ if (wake.kind === 'chat' && !dry) {
       if (!x.ok) console.error(`[#2660] ${agent.seatKey}: the chat outcome (${outcome}) was NOT recorded → ${x.status}`);
     } catch (e) { console.error(`[#2660] ${agent.seatKey}: the chat outcome (${outcome}) was NOT recorded: ${e.message}`); }
   }
+}
+// #2696 — the notice rode a page that was answered: it is not handed again
+if (!dry && state.budgetNotice && !r.halted && r.reason !== 'model-failed') {
+  const { budgetNotice: _n, ...rest } = state; state = rest;
+  try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2696] the stop notice was not cleared: ${e.message}`); }
 }
 // Advance the cursor only on an outcome that settles the mention; a halt leaves
 // it owed, so the next run finds it again (shouldMarkAnswered, tested).
