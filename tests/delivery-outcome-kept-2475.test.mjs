@@ -9,6 +9,10 @@
  *     delivery out again at once, not after the stale window.
  * K4  the second time: not handed out again. One line in the room names the seat and the post, and a later wake leaves it.
  * K5  CONTROL: a wake whose writes all land leaves nothing kept and no in-flight mark.
+ * K7  (review of 014e9924) a post that waited out a hold (`model-held`) and then had ONE wake end on it is handed out
+ *     again, not given up: a claim is not a death.
+ * K8  the same after a plain failure (a model timeout) and one death.
+ * K9  one wake that gave up two posts says so in ONE line naming both.
  * K6  a REAL wake killed mid-turn (the model never answers): it leaves its in-flight mark, and the next wake hands the
  *     delivery out again and answers it.
  * U1  the rules alone: what stays kept (no answer, 429, 5xx) and what leaves (2xx, other 4xx, older than a day); and
@@ -235,4 +239,52 @@ test('#2475 K6 a real wake killed mid-turn leaves its in-flight mark, and the ne
     assert.deepEqual((await s.states(d.id)).slice(-4), ['failed', 'claimed', 'turn-started', 'published'], `handed out again on the next wake — ${r.out}`);
     assert.equal(s.ollama.calls.length, 1);
   } finally { await new Promise((r) => hung.close(r)); await s.stop(); }
+});
+
+// a delivery with these steps already on it, left in a turn by a wake that ended (its in-flight mark is in the state file)
+async function leftInTurn(s, label, before) {
+  const d = await s.mk(label);
+  for (const st of before) await s.ev(d.id, typeof st === 'string' ? { state: st } : st);
+  for (const st of ['runner-claimed', 'turn-started']) await s.ev(d.id, { state: st });
+  return d;
+}
+const quietEnv = (s) => ({ ...s.env, SCRUM_DELIVERY_STALE_MS: String(3600_000), SCRUM_DELIVERY_SWEEP_MS: String(3600_000) });
+const marks = (s, ids) => fs.writeFileSync(s.stateFile, JSON.stringify({ inFlight: { ids, at: new Date().toISOString() }, staleSweepAt: new Date().toISOString() }));
+const lines2475 = async (s) => (await s.roomPosts()).filter((m) => m.author === 'gizmo' && /#2475/.test(m.body ?? ''));
+
+for (const [row, label, before] of [
+  ['K7', 'a hold, then one dead wake', ['runner-claimed', 'turn-started', { state: 'failed', reason: 'model-held' }]],
+  ['K8', 'a model timeout, then one dead wake', ['runner-claimed', 'turn-started', { state: 'failed', note: 'model-failed' }]],
+]) {
+  test(`#2475 ${row} ${label}: handed out again, not given up`, async () => {
+    const s = await setup();
+    try {
+      const d = await leftInTurn(s, label, before);
+      marks(s, [d.id]);
+      const r = await runOnce(quietEnv(s));
+      assert.equal(r.code, 0, r.err + r.out);
+      const ev = (await s.record(d.id)).events;
+      assert.ok(ev.some((e) => e.state === 'failed' && e.reason === 'runner-ended'), `handed out again as runner-ended: ${JSON.stringify(ev.map((e) => [e.state, e.reason]))}`);
+      assert.ok(!ev.some((e) => e.reason === 'not-recovered'), 'given up after one death');
+      assert.equal(ev.at(-1).state, 'published', 'and answered');
+      assert.equal((await lines2475(s)).length, 0, 'nothing said in the room');
+    } finally { await s.stop(); }
+  });
+}
+
+test('#2475 K9 one wake that gives up two posts says so in ONE line naming both', async () => {
+  const s = await setup();
+  try {
+    const died = ['runner-claimed', 'turn-started', { state: 'failed', reason: 'runner-ended' }];
+    const a = await leftInTurn(s, 'first of a batch', died);
+    const b = await leftInTurn(s, 'second of a batch', died);
+    marks(s, [a.id, b.id]);
+    const r = await runOnce(quietEnv(s));
+    assert.equal(r.code, 0, r.err + r.out);
+    for (const d of [a, b]) assert.equal((await s.record(d.id)).events.at(-1).reason, 'not-recovered');
+    const lines = await lines2475(s);
+    assert.equal(lines.length, 1, `one line for the wake: ${JSON.stringify(lines.map((m) => m.body))}`);
+    assert.ok(lines[0].body.includes(a.postId) && lines[0].body.includes(b.postId), 'naming both posts');
+    assert.match(lines[0].body, /posts .* them again/, 'in the plural');
+  } finally { await s.stop(); }
 });

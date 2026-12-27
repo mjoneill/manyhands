@@ -591,10 +591,11 @@ if (channelMode && !wakes.length) {
           ...giveUp.map((d) => ({ id: d.id, state: 'failed', reason: NOT_RECOVERED_REASON, note: 'the wake that held it ended without an outcome, twice' }))];
         const res = await deliverySteps(steps);
         for (const [i, d] of [...again, ...giveUp].entries()) console.log(`[#2475] ${agent.seatKey}: delivery ${d.id} was left in a turn by a wake that ended without an outcome — ${i < again.length ? 'handed out again' : 'given up'} (${res[i]?.status})`);
-        for (const [i, d] of giveUp.entries()) {
-          if (!(res[again.length + i]?.status >= 200 && res[again.length + i]?.status < 300)) continue;
-          try { await post({ author: agent.seatKey, body: notRecoveredLine(agent.name || agent.seatKey, d.conversation) }); }
-          catch (e) { console.error(`[#2475] ${agent.seatKey}: the line about post ${d.conversation} was not posted: ${e.message}`); }
+        // one line for the whole wake, naming every post it gave up (only the ones the board marked)
+        const givenUp = giveUp.filter((_, i) => res[again.length + i]?.status >= 200 && res[again.length + i]?.status < 300).map((d) => d.conversation);
+        if (givenUp.length) {
+          try { await post({ author: agent.seatKey, body: notRecoveredLine(agent.name || agent.seatKey, givenUp) }); }
+          catch (e) { console.error(`[#2475] ${agent.seatKey}: the line about post(s) ${givenUp.join(', ')} was not posted: ${e.message}`); }
         }
         const { inFlight: _gone, ...rest } = state; state = rest;
         writeStateAtomic(stateFile, state);

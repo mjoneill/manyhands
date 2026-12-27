@@ -62,12 +62,14 @@ export const keptIds = (state) => new Set((state.keptOutcomes ?? []).map((k) => 
 /** Mark what this wake claimed, once its turn has started: a wake that ends without an outcome leaves this behind. */
 export const markInFlight = (state, ids, now = Date.now()) => ({ ...state, inFlight: { ids: [...ids], at: new Date(now).toISOString() } });
 
-const claimsOf = (d) => (Array.isArray(d?.events) ? d.events : []).filter((e) => e?.state === 'claimed' || e?.state === 'runner-claimed').length;
+// Review of 014e9924: a claim is not a death. A post that waited out a hold (one claim an hour) or had a model time out
+// was given up after ONE dead wake. What counts is an earlier wake that ended without an outcome: a `runner-ended` failure.
+const deathsOf = (d) => (Array.isArray(d?.events) ? d.events : []).filter((e) => e?.state === 'failed' && e?.reason === ENDED_REASON).length;
 
 /**
  * The previous wake left an in-flight mark, so it ended without an outcome for those deliveries. Over the seat's in-turn
- * list: each one still in a turn, with no outcome saved, is handed out again if this was its first try (`again`), and
- * given up with one line in the room if it was already handed out again (`giveUp`). One no longer in a turn has an outcome.
+ * list: each one still in a turn, with no outcome saved, is handed out again if no earlier wake ended on it (`again`), and
+ * given up if one already did (`giveUp`): this is the second wake to end on it. One no longer in a turn has an outcome.
  */
 export function recoverInFlight(state, inTurn) {
   const ids = new Set(state.inFlight?.ids ?? []);
@@ -75,11 +77,14 @@ export function recoverInFlight(state, inTurn) {
   const again = []; const giveUp = [];
   for (const d of inTurn ?? []) {
     if (!ids.has(d?.id) || saved.has(d.id)) continue;
-    (claimsOf(d) >= 2 ? giveUp : again).push(d);
+    (deathsOf(d) >= 1 ? giveUp : again).push(d);
   }
   return { again, giveUp };
 }
 
-/** The one line in the room for a delivery given up: the seat and the post, in plain words. */
-export const notRecoveredLine = (seat, postId) =>
-  `⚠️ ${seat}: my wake for post ${postId} ended twice without an answer being recorded, so it won't be handed to me again. If it needed me, please ask again. (#2475)`;
+/**
+ * The ONE line in the room for what one wake gave up: the seat and every post, the same words for one or several (review of
+ * 014e9924: a dead wake can hold a whole batch, and a line per post would fill the room).
+ */
+export const notRecoveredLine = (seat, postIds) =>
+  `⚠️ ${seat}: two of my wakes ended without an answer being recorded for ${postIds.length === 1 ? 'post' : 'posts'} ${postIds.join(', ')}, so I won't be handed ${postIds.length === 1 ? 'it' : 'them'} again. If you needed me, please ask again. (#2475)`;
