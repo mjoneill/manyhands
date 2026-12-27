@@ -66,3 +66,23 @@ export function toBackupLine(agent, primary, backup, why) {
 export function backFromBackupLine(agent, primary, episode, nowIso) {
   return `↩ ${agent.name || agent.seatKey}: I'm back on my own model (${nameOf(primary)}). My backup (${episode?.backupModel ?? 'the backup'}) answered from ${episode?.since ?? 'earlier'} to ${nowIso}.`;
 }
+
+// ── #2716 — where a model runs ─────────────────────────────────────────────────────────────────────────────────────────
+// An agent whose own model runs on this machine keeps its conversations here, so it is never given a backup that runs
+// elsewhere (a backup is used exactly when the own model fails, which is when the conversation would quietly leave).
+const LOCAL_HOST = (h) => h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(h) || h === '0.0.0.0';
+/** Does this model spec run on this machine? A local address, or a local engine (ollama) with no address of its own. */
+export function runsOnThisMachine(spec) {
+  if (!spec || typeof spec !== 'object') return false;
+  const url = typeof spec.baseUrl === 'string' && spec.baseUrl.trim() ? spec.baseUrl.trim() : null;
+  if (!url) return /^ollama/i.test(String(spec.protocol || ''));   // the local engine's default address; any other protocol with no address is a hosted default
+  let host;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
+  return LOCAL_HOST(host);
+}
+/** The refusal, in plain words, when an agent on this machine would be given a backup elsewhere; null when the pair is fine. */
+export function backupPlaceError(ownSpec, backupSpec, backupKey) {
+  if (!ownSpec || !backupSpec) return null;
+  if (!runsOnThisMachine(ownSpec) || runsOnThisMachine(backupSpec)) return null;
+  return `this agent's own model runs on this machine, so its conversations stay here; ${backupKey ? JSON.stringify(backupKey) : 'that backup'} runs elsewhere, and using it would send them away. Choose a backup that also runs on this machine, or none.`;
+}

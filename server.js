@@ -168,6 +168,7 @@ import { createSessionReader, cookieValue, originAllowed, updateStore as updateS
 import { agentConstraints, unseenLayers } from './core/agent-constraints.mjs';   // #1350
 import { assembleMemories } from './core/memory-assemble.mjs';   // #1406
 import { appliedUnconfirmed } from './core/applied-read-back.mjs';   // #1868
+import { backupPlaceError } from './core/backup-model.mjs';   // #2716
 
 // #1582 — deliveries and model calls live in the graph. Read once, at boot; the refusal without the conversations unit
 // is beside that unit's own block (C7′).
@@ -5723,6 +5724,17 @@ function modelSpecOf(m) {
   if (headers) spec.headers = headers;
   return JSON.parse(JSON.stringify(spec));
 }
+/** #2716 — the backup a write would leave the agent with, checked against its own model: { id } or { error }. */
+function resolveBackupFor(data, ownSpec, ownId, backupKey) {
+  const key = typeof backupKey === 'string' ? backupKey.trim().toLowerCase() : '';
+  const registered = key ? findModel(data, key) : null;
+  if (!registered) return { error: `backupModelKey ${JSON.stringify(backupKey)} is not a registered model — POST /api/models first, or null for no backup` };
+  if (ownId && registered['@id'] === ownId) return { error: `backupModelKey ${JSON.stringify(key)} is the seat's own model; a backup must be another one` };
+  let spec; try { spec = modelSpecOf(registered); } catch { spec = null; }
+  const place = backupPlaceError(ownSpec, spec, key);
+  if (place) return { error: place };
+  return { id: registered['@id'] };
+}
 /** #2695 — the seat's backup model on the wire: { key, spec }, { key: null, gone: true } once deregistered, or null. */
 function backupModelWire(data, e) {
   const id = e['scrum:backupModel'];
@@ -6073,6 +6085,13 @@ async function handleCreateAgent(req, res) {
       const registered = modelKey ? findModel(data, modelKey) : null;
       if (modelKey && !registered) return { status: 400, wire: { error: `modelKey "${modelKey}" is not a registered model — POST /api/models first` } };
       const spec = registered ? modelSpecOf(registered) : model;
+      // #2716 — a backup can be chosen when the agent is created, under the same rules as a PATCH
+      let backupId = null;
+      if (body.backupModelKey != null) {
+        const b = resolveBackupFor(data, spec, registered ? registered['@id'] : null, body.backupModelKey);
+        if (b.error) return { status: 400, wire: { error: b.error } };
+        backupId = b.id;
+      }
       const promptId = AGENT_PROMPT_ID(seat); const v1 = AGENT_PROMPT_VERSION_ID(seat, 1);
       const agent = {
         '@id': AGENT_ID(seat), '@type': 'scrum:Agent', 'scrum:seatKey': seat, name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : seat,
@@ -6087,6 +6106,7 @@ async function handleCreateAgent(req, res) {
         ...(body.deliveryMode !== undefined ? { 'scrum:deliveryMode': body.deliveryMode } : {}),   // #1346 — validated above
         'scrum:maxHops': body.maxHops == null ? null : Number(body.maxHops),
         ...(al.aliases.length ? { 'scrum:aliases': al.aliases } : {}),   // #2258
+        ...(backupId ? { 'scrum:backupModel': backupId } : {}),   // #2716
       };
       const identity = { '@id': promptId, '@type': 'scrum:AgentPrompt', 'scrum:ofAgent': agent['@id'], 'scrum:importedAt': now };
       const version = { '@id': v1, '@type': 'scrum:AgentPromptVersion', 'scrum:ofPrompt': promptId, 'scrum:version': 1, 'scrum:body': body.prompt, author: by, 'scrum:importedAt': now };
@@ -6345,13 +6365,17 @@ async function handlePatchAgent(req, res, seat) {
       if (body.backupModelKey !== undefined) {
         if (body.backupModelKey === null) updated['scrum:backupModel'] = null;
         else {
-          const key = typeof body.backupModelKey === 'string' ? body.backupModelKey.trim().toLowerCase() : '';
-          const registered = key ? findModel(data, key) : null;
-          if (!registered) return { status: 400, wire: { error: `backupModelKey ${JSON.stringify(body.backupModelKey)} is not a registered model — POST /api/models first, or null for no backup` } };
-          const own = updated['scrum:usesModel'] ?? null;   // after modelKey above, so a change of both in one write is judged as written
-          if (own && registered['@id'] === own) return { status: 400, wire: { error: `backupModelKey ${JSON.stringify(key)} is the seat's own model; a backup must be another one` } };
-          updated['scrum:backupModel'] = registered['@id'];
+          // after modelKey above, so a change of both in one write is judged as written
+          const b = resolveBackupFor(data, updated['scrum:modelSpec'] ?? null, updated['scrum:usesModel'] ?? null, body.backupModelKey);
+          if (b.error) return { status: 400, wire: { error: b.error } };
+          updated['scrum:backupModel'] = b.id;
         }
+      } else if (updated['scrum:backupModel'] && (body.modelKey !== undefined || body.model !== undefined)) {
+        // #2716 — the other door: the agent's own model moves to this machine while a backup elsewhere is still set
+        const bm = modelsOf(data).find((x) => x && x['@id'] === updated['scrum:backupModel']);
+        let bspec = null; try { bspec = bm ? modelSpecOf(bm) : null; } catch { bspec = null; }
+        const place = backupPlaceError(updated['scrum:modelSpec'] ?? null, bspec, bm ? bm['scrum:modelKey'] : null);
+        if (place) return { status: 400, wire: { error: `${place} (Or set backupModelKey to null in the same change.)` } };
       }
       // #2660 — the chat box: true or false. Off (the default) refuses a new line to the seat; it never hides what was written.
       if (body.chatBox !== undefined) {

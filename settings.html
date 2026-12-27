@@ -643,6 +643,7 @@ _exportStyle.textContent = `
         <label>Seat key <input id="agent-seat" placeholder="guest" aria-label="Seat key"></label>
         <label>Name <input id="agent-name" placeholder="Guest" aria-label="Name"></label>
         <label>Registered model key <input id="agent-modelkey" placeholder="(from Models above)" aria-label="Registered model key"><span class="hint">set this and the inline model below is ignored</span></label>
+        <label>Backup model <select id="agent-backup" aria-label="Backup model"><option value="">none</option></select><span class="hint">#2716 — optional. Used when its own model refuses because the plan or credit is used up, or the provider is down. It goes back to its own model when that works again (tried at most once an hour). The daily budget covers both. While the backup is in use, the conversation goes to the backup model&#39;s company. An agent whose own model runs on this machine can only have a backup that also runs here.</span></label>
         <label>Model <input id="agent-model" placeholder="gemma4:26b" aria-label="Model id"></label>
         <label>Protocol <select id="agent-protocol" aria-label="Protocol"><option>ollama-native</option><option>openai-completions</option><option>mlx</option></select></label>
         <label>Base URL <input id="agent-baseurl" placeholder="http://localhost:11434" aria-label="Base URL"></label>
@@ -1043,6 +1044,8 @@ async function loadModels(notice) {
       if (notice && notice.key === m.key) rowMsg(r.querySelector('[data-model-msg]'), notice.text, notice.ok);
     }
     renderInlineModels();
+    // #2716 — the new-agent form's backup choice: any registered model, or none
+    { const sel = $('agent-backup'); const cur = sel.value; sel.innerHTML = '<option value="">none</option>' + MODELS.map((m) => `<option value="${esc(m.key)}"${m.key === cur ? ' selected' : ''}>${esc(m.key)} — ${esc(m.model || '')}</option>`).join(''); }
   } catch (e) { modelsMsg('Could not load models: ' + e.message, false); }
 }
 // #1257 — INLINE models: a seat pointed at an endpoint without a registry entry.
@@ -1093,6 +1096,30 @@ $('model-create').addEventListener('click', async () => {
 // ── #1199 / #1239 — agents panel ──────────────────────────────────────────
 function agentsMsg(text, ok) { rowMsg($('agents-msg'), text, ok); }
 const opt = (values, cur, labels = {}) => values.map((v) => `<option value="${v}"${v === cur ? ' selected' : ''}>${labels[v] || v}</option>`).join('');
+// #2716 — the backup choice: none, or any registered model but the agent's own. A backup whose model was removed from the
+// registry shows as such, so the page never claims a backup that the runner will not call.
+function backupOptions(a, ownKey) {
+  const cur = a.backupModel && a.backupModel.key ? a.backupModel.key : '';
+  const gone = a.backupModel && a.backupModel.gone ? '<option value="__gone" selected>a model no longer registered (choose another, or none)</option>' : '';
+  return `<option value=""${cur || gone ? '' : ' selected'}>none</option>${gone}` + MODELS.filter((m) => m.key !== ownKey).map((m) => `<option value="${esc(m.key)}"${m.key === cur ? ' selected' : ''}>${esc(m.key)} — ${esc(m.model || '')}</option>`).join('');
+}
+// #2716 — which model answered this agent's last call, and whether that was its backup. Read only for an agent that has a
+// backup set: one page of its own calls, newest first (#2656), so the read is small.
+async function showAnswering(row, a) {
+  const el = row.querySelector('[data-agent-answering]');
+  if (!el || !a.backupModel || !a.backupModel.spec) return;
+  try {
+    const out = await fetch(`/api/model-calls?agent=${encodeURIComponent(a.seatKey)}&page=1&limit=10`).then((r) => r.json());
+    const last = (out.calls || []).find((c) => c.ok !== false && c.model);
+    if (!last) { el.textContent = 'No call has been answered yet.'; el.hidden = false; return; }
+    const keyOf = (id) => (MODELS.find((m) => m.model === id) || {}).key || id;
+    const onBackup = last.model === a.backupModel.spec.model && last.model !== (a.model && a.model.model);
+    el.textContent = onBackup
+      ? `Answering now: its backup, ${keyOf(last.model)} (last answer ${when(last.at)}). It goes back to its own model when that works again.`
+      : `Answering now: its own model, ${keyOf(last.model)} (last answer ${when(last.at)}).`;
+    el.hidden = false;
+  } catch { /* a read that fails shows nothing, never a guess */ }
+}
 function agentRow(a) {
   const row = document.createElement('div'); row.className = 'agent-row'; row.setAttribute('data-agent-seat', a.seatKey); row.id = 'agent-' + a.seatKey;
   const grants = new Set(a.toolGrants || []);
@@ -1117,7 +1144,9 @@ function agentRow(a) {
             <label>Context <select data-agent-context>${opt(['artifact-only', 'thread'], a.contextPolicy)}</select><span class="hint">can it see the conversation it answers in</span></label>
             <label class="check" style="align-self:end"><input type="checkbox" data-agent-participation${a.participationClause ? ' checked' : ''}> Tell it when to speak<span class="hint">#1271 — adds a sentence asking it to judge whether it has something worth saying. DEFAULT OFF: the delivery rules (REPLY:, NO_REPLY) are always sent and are what stop reasoning leaking; this is separate policy and it measurably quietened three seats.</span></label>
             <label>Model <select data-agent-modelkey><option value=""${registeredKey ? '' : ' selected'}>inline: ${esc(a.modelId || '?')}</option>${MODELS.map((m) => `<option value="${esc(m.key)}"${m.key === registeredKey ? ' selected' : ''}>${esc(m.key)} — ${esc(m.model)}</option>`).join('')}</select></label>
+            <label>Backup model <select data-agent-backup>${backupOptions(a, registeredKey)}</select><span class="hint" data-agent-backup-hint>#2716 — Used when its own model refuses because the plan or credit is used up, or the provider is down. It goes back to its own model when that works again (tried at most once an hour). The daily budget covers both. While the backup is in use, the conversation goes to the backup model&#39;s company. An agent whose own model runs on this machine can only have a backup that also runs here.</span></label>
           </div>
+          <p class="hint" data-agent-answering hidden></p>
           <h4 style="margin-top:14px">How it samples <span class="hint" style="font-weight:normal">(#1258 — per seat, read on every wake; empty sends nothing, never zero)</span></h4>
           <div class="form-grid" data-agent-sampling>
             <label>Temperature <input data-agent-temperature type="number" step="0.05" min="0" max="2" value="${numAttr(sampling.temperature)}" placeholder="engine default"></label>
@@ -1147,6 +1176,7 @@ function agentRow(a) {
       <div class="editor-actions"><button class="btn" data-agent-save>Save settings</button><div class="msg" data-agent-msg></div></div>
     </details>`;
   const msg = row.querySelector('[data-agent-msg]');
+  showAnswering(row, a);   // #2716
 
   // #1268 — UNCHECKING EVERY BOX DOES NOT SILENCE THE SEAT, AND THE PAGE SAID
   // "Saved" ANYWAY.
@@ -1257,6 +1287,10 @@ function agentRow(a) {
     // A model change is sent ONLY when it changed: re-sending the same key
     // re-resolves the spec and would drop an inline sampling block for nothing.
     const mk = q('[data-agent-modelkey]').value; if (mk && mk !== registeredKey) body.modelKey = mk;
+    // #2716 — the backup is sent only when it changed; none clears it
+    const bk = q('[data-agent-backup]').value; const curBk = a.backupModel && a.backupModel.key ? a.backupModel.key : '';
+    if (bk !== '__gone' && bk !== curBk) body.backupModelKey = bk || null;
+    else if (bk === '' && a.backupModel && a.backupModel.gone) body.backupModelKey = null;
     // #1258 — the three boxes are the truth for their knobs; knobs set by REST
     // that the page does not show are carried, not dropped. An empty box means
     // the knob is ABSENT: null here removes it on the server, never stores 0.
@@ -1324,6 +1358,7 @@ $('agent-create').addEventListener('click', async () => {
       model: $('agent-modelkey').value.trim() ? undefined : { model: $('agent-model').value.trim(), protocol: $('agent-protocol').value, baseUrl: $('agent-baseurl').value.trim() || undefined },
       residency: $('agent-residency').value, contextPolicy: $('agent-context').value,
       budgetPerDay: budget === '' ? undefined : Number(budget),
+      backupModelKey: $('agent-backup').value || undefined,   // #2716
     });
     if (ok) { agentsMsg(`Created ${out.seatKey} with prompt version 1.`, true); loadAgents(); }
     else agentsMsg('Rejected: ' + (out.error || status), false);
