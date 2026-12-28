@@ -39,6 +39,9 @@ const unmark = (s) => s.replace(BULLET, '').replace(/\*\*|__/g, '').trim().repla
 // What the writer is told: limits it can count while writing.
 export const ENTRY_MAX_LINES = 12;
 export const ENTRY_MAX_WORDS = 600;
+// A third of the lines at most say what is open. Asked for first and without a limit, they took 8 of 12 lines in the scored
+// entry, and the decisions its readers looked for were not in it (2026-12-28).
+export const ENTRY_MAX_OPEN_LINES = 4;
 // What the check measures: the entry as the page prints it, every cited turn written out as its call id and time. It must
 // leave room for all the writer was told (row C10b). At 1,000 it did not: 12 lines of 45 words citing two turns each are
 // 1,106 tokens, and the first real entry was refused (2026-12-28).
@@ -184,8 +187,9 @@ export function writerMessages({ cutTurns = [], recent = [], open = null } = {})
     'You are writing one short entry about your own earlier turns, which are about to leave your page. It is written once and never rewritten.',
     `Write only about turns 1 to ${n} below. Earlier entries are given for context only: do not repeat them.`,
     'Write lines starting "- ". End every line with the turns it comes from, like "(turn 2)" or "(turns 2, 3)". A line without one is refused, and so is a turn number outside 1 to ' + n + '.',
-    'Keep: what people asked and what you owe, decisions and who made them, and what you did, with the card or post it was about. Say "said" for what you only said, and name the card or post when one shows it.',
-    'Start with one line for each request that is still open when the last turn ends, beginning "- OPEN:", with who asked whom, for what, and when, and the turn it was asked in. If none is open, write no such line.',
+    `First, up to ${ENTRY_MAX_LINES - ENTRY_MAX_OPEN_LINES} lines of what is settled: what was decided, found or done, by whom, and on which card. Say why in the same line, and copy the number it rests on (a count, a measurement, a commit id). A plan that was dropped or changed is a decision too. Say "said" for what someone only said.`,
+    `Last, at most ${ENTRY_MAX_OPEN_LINES} short lines of what is still open when the last turn ends, each beginning "- OPEN:": who asked whom, for what, on which card, and the turn it was asked in. If more than ${ENTRY_MAX_OPEN_LINES} are open, the last of these lines says how many more there are, on which cards, and the turns they were asked in. If none is open, write no such line.`,
+    'A request is not open if any later turn below answers it, whoever answered: look for the answer before you write the line. If only a part was answered, name only the part that is left.',
     ...(openRead && open.length ? ['If a turn below answered one of the open requests, add a line: ANSWERED: <request> in turn <n>.'] : []),
     // a limit the writer can count while writing (it gets one try); the page-size check stays code's own (ENTRY_MAX_TOKENS).
     // Not told that a run of turns prints cheaper: a line must say which turns it came from, so it can be gone back to.

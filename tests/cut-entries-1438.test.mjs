@@ -13,10 +13,12 @@
  *       left on the board and from when. A cut whose entry is not written yet shows the plain marker, naming its turns.
  *   C6  THE WRITER'S PAGE reads the newest few entries for context and the open requests by number, and asks only about
  *       this cut's turns.
+ *   C6d THE WRITER IS ASKED FOR WHAT IS SETTLED FIRST, with why and its number, and for open requests last, a third of the
+ *       lines at most. A request a later turn answered is not open.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { numberTurns, checkEntry, entriesBlock, cutsBlock, writerMessages, ENTRY_MAX_LINES, ENTRY_MAX_WORDS } from '../core/cut-entries.mjs';
+import { numberTurns, checkEntry, entriesBlock, cutsBlock, writerMessages, ENTRY_MAX_LINES, ENTRY_MAX_WORDS, ENTRY_MAX_OPEN_LINES } from '../core/cut-entries.mjs';
 import { estimateTokens as tokensOf } from '../core/guest-chat.mjs';
 
 const T = (i) => ({ key: { id: `https://scrumboard.local/model-call/c${i}`, at: `2026-12-28T05:${String(i).padStart(2, '0')}:00.000Z` },
@@ -104,13 +106,29 @@ test('C6b THE WRITER IS NEVER TOLD NOTHING IS OPEN when nobody looked, and is as
     const all = writerMessages({ cutTurns, recent: [], open: o }).map((x) => x.content).join('\n');
     assert.doesNotMatch(all, /no open requests/i, 'nobody looked, so nothing is claimed');
     assert.doesNotMatch(all, /ANSWERED/, 'nor is it told to close a request from a list it was not given');
-    assert.match(all, /one line for each request that is still open when the last turn ends, beginning "- OPEN:", with who asked whom, for what, and when, and the turn it was asked in\./);
+    assert.match(all, /what is still open when the last turn ends, each beginning "- OPEN:": who asked whom, for what, on which card, and the turn it was asked in\./);
     assert.match(all, /If none is open, write no such line\./);
     assert.doesNotMatch(all, /null|undefined/);
   }
   const looked = writerMessages({ cutTurns, recent: [], open: [] }).map((x) => x.content).join('\n');
   assert.match(looked, /There are no open requests\./, 'CONTROL: somebody looked and found none: that is said');
   assert.doesNotMatch(looked, /ANSWERED/);
+});
+
+test('C6d WHAT IS SETTLED COMES FIRST, in lines the open requests cannot use; an answered request is not open', () => {
+  // asked for first and without a limit, open requests took 8 of the scored entry's 12 lines, two of them already answered
+  const sys = writerMessages({ cutTurns })[0].content;
+  const first = sys.indexOf('First, up to 8 lines of what is settled'); const last = sys.indexOf('Last, at most 4 short lines of what is still open');
+  assert.ok(first > 0 && last > first, 'the settled lines are asked for before the open ones');
+  assert.equal(ENTRY_MAX_OPEN_LINES * 3, ENTRY_MAX_LINES, 'the open lines are a third at most, and the two parts add up to the whole');
+  assert.match(sys, /Say why in the same line, and copy the number it rests on/);
+  assert.match(sys, /A plan that was dropped or changed is a decision too\./);
+  assert.match(sys, /If more than 4 are open, the last of these lines says how many more there are, on which cards, and the turns they were asked in\./, 'that line needs its turns too: a line without them refuses the entry');
+  assert.match(sys, /not open if any later turn below answers it, whoever answered/);
+  assert.doesNotMatch(sys, /Start with/, 'and nothing else asks to come first');
+  // a writer that goes over is not refused: its entry is one paid try, and the size check still holds
+  const many = checkEntry(`- bo chose the short list (turn 1)\n${Array.from({ length: 6 }, (_, i) => `- OPEN: ada asked bo for part ${i} (turn 2)`).join('\n')}`, { cutTurns });
+  assert.equal(many.ok, true, many.reason); assert.equal(many.lines.length, 7);
 });
 
 test('C6c AN OPEN LINE IS AN ORDINARY LINE; one that only says nothing is open is left out, and refuses nothing', () => {
