@@ -53,7 +53,10 @@ export function cardHistoryFacts(was, card) {
   if (JSON.stringify(was) === JSON.stringify(card)) return { op: 'reproject', shortId: card.shortId ?? null, holder, columnAfter: card.column ?? HISTORY_UNKNOWN, versionAfter: vis(card) };
   const had = typeof was.claimedBy === 'string' && was.claimedBy, has = typeof card.claimedBy === 'string' && card.claimedBy;
   const moved = (was.column ?? null) !== (card.column ?? null);
-  const op = !had && has ? 'claim' : had && !has ? 'release' : moved ? 'move' : 'update';
+  // #2730 — a move into Done ends the hold in the same write, so a part can be BOTH moved and released.
+  // Name the MOVE: the column change is the change a reader is looking for, and release stays for a
+  // hold ended without moving.
+  const op = !had && has ? 'claim' : moved ? 'move' : had && !has ? 'release' : 'update';
   return { op, shortId: card.shortId ?? null, holder, ...(moved ? { columnBefore: was.column ?? HISTORY_UNKNOWN } : {}), columnAfter: card.column ?? HISTORY_UNKNOWN, versionAfter: vis(card) };
 }
 

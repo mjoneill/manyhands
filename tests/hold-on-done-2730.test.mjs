@@ -27,8 +27,11 @@
  *   P2  pure — the ask says "one line on the card", never "here or on the card"
  *   P3  pure — the reminder memory is pruned once the hold ends in Done; a
  *              reopen + fresh claim is a new episode, asked once
- *   S1  move into Done by ANOTHER seat: claim cleared, builtBy kept, the room
- *       told the hold ended; the mover is not told in the response
+ *   P4  pure — a held card moved into Done is recorded as a `move`, not a
+ *              `release`, even though the same write also ends the hold
+ *   S1  move into Done by ANOTHER seat: claim and declared wait cleared,
+ *       builtBy kept, the room told the hold ended; the mover is not told in
+ *       the response
  *   S2  move into Done by the HOLDER: claim cleared, the RESPONSE says the hold
  *       ended, and the room gets NO second hold note
  *   S3  move into Done UNHELD: nothing about holds in response or room
@@ -47,9 +50,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { staleClaims } from '../core/stale-claims.mjs';
 import { staleClaimAskTick, renderAsk, episodeKey } from '../core/stale-claim-ask.mjs';
+import { cardHistoryFacts } from '../core/cards-unit.mjs';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 
-const T0 = Date.parse('2026-09-15T08:00:00.000Z');
+// Relative to now, not a fixed calendar date: claimedAt/waitingUntil on the served fixture rows are clock-compared fields (#1696).
+const T0 = Date.now();
 const at = (h) => new Date(T0 + h * 3.6e6).toISOString();
 
 /** A stored card. Columns are the fixture's own ids; extra fields override. */
@@ -90,8 +95,10 @@ test('#2730 P2 the reminder says one line ON THE CARD clears it, not "here or on
 });
 
 // ── P3 — the reminder memory is cleared when the hold ends in Done ───────────
-test('#2730 P3 a hold that ends in Done is pruned from the reminder memory; a reopen is a fresh episode', async () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hold-done-2730-')), 'state.json');
+test('#2730 P3 a hold that ends in Done is pruned from the reminder memory; a reopen is a fresh episode', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hold-done-2730-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'state.json');
   const posts = [];
   const post = async (b) => { posts.push(b); };
 
@@ -125,6 +132,19 @@ test('#2730 P3 a hold that ends in Done is pruned from the reminder memory; a re
   assert.equal(posts.length, 2, 'and never twice (#1359)');
 });
 
+// ── P4 — a held card moved to Done is a MOVE in the history ──────────────────
+test('#2730 P4 a held card moved into Done is recorded as a move, not a release', () => {
+  const was = held(10, 'in-progress', 'bo', -3, { builtBy: ['bo'] });
+  const moved = { ...was, column: 'done', claimedBy: null, claimedAt: null };
+  const facts = cardHistoryFacts(was, moved);
+  assert.equal(facts.op, 'move', 'the move into Done is a move even though the same write also ends the hold');
+  assert.equal(facts.holder, 'bo', 'holder is the holder BEFORE the write');
+  assert.equal(facts.columnBefore, 'in-progress');
+  assert.equal(facts.columnAfter, 'done');
+  assert.equal(cardHistoryFacts(was, { ...was, claimedBy: null, claimedAt: null }).op, 'release',
+    'control: ending a hold without moving is still a release');
+});
+
 // ── server helpers ───────────────────────────────────────────────────────────
 const json = (extra = {}) => ({ headers: { 'Content-Type': 'application/json' }, ...extra });
 const PATCH = (baseUrl, id, body) =>
@@ -137,9 +157,12 @@ const nudgeOf = async (baseUrl) =>
 const escapeDone = { demonstration: 'test fixture: Done gate not under test here' };
 
 // ── S1 — another seat moves it to Done ───────────────────────────────────────
-test('#2730 S1 a move by ANOTHER seat ends the hold, keeps builtBy, and tells the room', async () => {
+test('#2730 S1 a move by ANOTHER seat ends the hold and its declared wait, keeps builtBy, and tells the room', async () => {
   const srv = await startRestServer({
-    board: board([held(1, 'in-progress', 'bo', -3, { builtBy: ['bo'] })]),
+    board: board([held(1, 'in-progress', 'bo', -3, {
+      builtBy: ['bo'],
+      waitingOn: 'CI on the PR', waitingUntil: at(6),
+    })]),
   });
   try {
     const before = await GET(srv.baseUrl, 1);
@@ -151,9 +174,13 @@ test('#2730 S1 a move by ANOTHER seat ends the hold, keeps builtBy, and tells th
     assert.equal(moved.claimedBy, null, 'the hold ended in the same write');
     assert.equal(moved.claimedAt, null, 'claimedAt is cleared with it');
     assert.ok(before.claimedAt, 'PRECONDITION: the card was genuinely held before the move');
+    assert.equal(before.waitingOn, 'CI on the PR', 'PRECONDITION: the hold declared a wait');
+    assert.equal(before.waitingUntil, at(6), 'PRECONDITION: the wait had an end');
 
     const after = await GET(srv.baseUrl, 1);
     assert.equal(after.claimedBy, null, 'and it is gone from disk, not just the echo');
+    assert.ok(!('waitingOn' in after), 'the declared wait is gone with the hold on re-read (waitingOn)');
+    assert.ok(!('waitingUntil' in after), 'the declared wait is gone with the hold on re-read (waitingUntil)');
     assert.deepEqual(after.builtBy, ['bo'], 'builtBy is PRESERVED — the builder is never forgotten');
 
     // The mover was NOT the holder: the room hears the hold ended, with the next step.
