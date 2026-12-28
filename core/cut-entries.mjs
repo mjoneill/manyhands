@@ -37,9 +37,9 @@ const NOTHING_OPEN = /^OPEN:\s*(?:none|nothing|nothing (?:is )?open|n\/a|[-–�
 const BULLET = /^(?:[-•]|\*(?!\*))\s*/;
 const unmark = (s) => s.replace(BULLET, '').replace(/\*\*|__/g, '').trim().replace(/[.;]\s*$/, '').trim();
 // What the writer is told: limits it can count while writing.
-export const ENTRY_MAX_LINES = 12;
+export const ENTRY_MAX_LINES = 15;   // at 16, an entry using all it is allowed is 2,004 tokens on the page (row C10b)
 export const ENTRY_MAX_WORDS = 600;
-// A third of the lines at most say what is open. Asked for first and without a limit, they took 8 of 12 lines in the scored
+// Less than a third of the lines say what is open. Asked for first and without a limit, they took 8 of 12 lines in the scored
 // entry, and the decisions its readers looked for were not in it (2026-12-28).
 export const ENTRY_MAX_OPEN_LINES = 4;
 // What the check measures: the entry as the page prints it, every cited turn written out as its call id and time. It must

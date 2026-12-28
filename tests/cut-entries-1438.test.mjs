@@ -118,9 +118,10 @@ test('C6b THE WRITER IS NEVER TOLD NOTHING IS OPEN when nobody looked, and is as
 test('C6d WHAT IS SETTLED COMES FIRST, in lines the open requests cannot use; an answered request is not open', () => {
   // asked for first and without a limit, open requests took 8 of the scored entry's 12 lines, two of them already answered
   const sys = writerMessages({ cutTurns })[0].content;
-  const first = sys.indexOf('First, up to 8 lines of what is settled'); const last = sys.indexOf('Last, at most 4 short lines of what is still open');
+  const first = sys.indexOf('First, up to 11 lines of what is settled'); const last = sys.indexOf('Last, at most 4 short lines of what is still open');
   assert.ok(first > 0 && last > first, 'the settled lines are asked for before the open ones');
-  assert.equal(ENTRY_MAX_OPEN_LINES * 3, ENTRY_MAX_LINES, 'the open lines are a third at most, and the two parts add up to the whole');
+  assert.ok(ENTRY_MAX_OPEN_LINES * 3 <= ENTRY_MAX_LINES, 'the open lines are a third at most');
+  assert.match(sys, /Write at most 15 lines/, 'and the two parts add up to the whole');
   assert.match(sys, /Say why in the same line, and copy the number it rests on/);
   assert.match(sys, /A plan that was dropped or changed is a decision too\./);
   assert.match(sys, /If more than 4 are open, the last of these lines says how many more there are, on which cards, and the turns they were said in\./, 'that line needs its turns too: a line without them refuses the entry');
@@ -195,7 +196,7 @@ test('C10 AN ENTRY HAS A SIZE LIMIT, and the writer is told it', () => {
   assert.equal(checkEntry('- short. (turn 1)', { cutTurns: turns }).ok, true, 'CONTROL');
   // the writer is told a limit it can count while writing; the token check is code's own, and not told
   const sys = writerMessages({ cutTurns: turns })[0].content;
-  assert.match(sys, /at most 12 lines and at most 600 words in all, each line one or two sentences/);
+  assert.match(sys, /at most 15 lines and at most 600 words in all, each line one or two sentences/);
   assert.doesNotMatch(sys, /[12],000|token/);
   // and it is not told that runs are cheaper: a line must say which turns it came from (going back), not the cheapest range
   assert.doesNotMatch(sys, /turns 3-9|cheaper|prints once/);
@@ -206,15 +207,15 @@ test('C10b THE TWO LIMITS AGREE: an entry that uses everything the writer was to
   // the first real entry was refused as too long though it may have followed every instruction (12-28): the writer was told
   // 12 lines, and the check measured tokens it was never told about
   const uuid = (i) => `https://scrumboard.local/model-call/${String(i).padStart(8, '0')}-c788-5cda-bea5-0c013a9c184f`;
-  const turns = Array.from({ length: 40 }, (_, i) => ({ ...P(i + 1), key: { id: uuid(i + 1), at: `2026-12-28T${String(5 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z` } }));
+  const turns = Array.from({ length: 3 * ENTRY_MAX_LINES }, (_, i) => ({ ...P(i + 1), key: { id: uuid(i + 1), at: `2026-12-28T${String(5 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z` } }));
   const per = ENTRY_MAX_WORDS / ENTRY_MAX_LINES;
   assert.ok(Number.isInteger(per), 'CONTROL: the words divide evenly over the lines');
   // seven letters a word, longer than plain English: card numbers, shas and paths are in these entries too
-  const text = Array.from({ length: ENTRY_MAX_LINES }, (_, l) => `- ${Array.from({ length: per }, () => 'written').join(' ')} (turns ${l + 1}, ${l + 14}, ${l + 27})`).join('\n');
+  const text = Array.from({ length: ENTRY_MAX_LINES }, (_, l) => `- ${Array.from({ length: per }, () => 'written').join(' ')} (turns ${l + 1}, ${l + 1 + ENTRY_MAX_LINES}, ${l + 1 + 2 * ENTRY_MAX_LINES})`).join('\n');
   const r = checkEntry(text, { cutTurns: turns });
   assert.equal(r.ok, true, r.reason);
   assert.equal(r.lines.length, ENTRY_MAX_LINES);
-  assert.equal(r.lines.reduce((k, l) => k + l.turns.length, 0), 36, 'CONTROL: three turns cited on every line, none in a row');
+  assert.equal(r.lines.reduce((k, l) => k + l.turns.length, 0), 3 * ENTRY_MAX_LINES, 'CONTROL: three turns cited on every line, none in a row');
   assert.equal(r.lines.reduce((k, l) => k + l.text.split(' ').length, 0), ENTRY_MAX_WORDS, 'CONTROL: every word it was allowed');
 });
 
