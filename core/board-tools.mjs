@@ -124,7 +124,7 @@ export const BOARD_TOOLS = Object.freeze([
     type: 'function',
     function: {
       name: 'board_search',
-      description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Search every card by meaning rather than exact words. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure, plus the closest ideas from the knowledge graph. Use it before answering from memory and before saying the board does not cover something.',
+      description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Search the cards and saved documents by meaning rather than exact words. It does not search what people said in the room. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure, plus the closest ideas from the knowledge graph. Use it before answering from memory and before saying the board does not cover something.',
       parameters: {
         type: 'object',
         properties: {
@@ -839,7 +839,27 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         // question the log exists to answer.
         const out = await post('/api/search', { q, k, by });
         const results = Array.isArray(out?.results) ? out.results : [];
-        return results.length ? out : { ...out, results, note: `no cards matched ${JSON.stringify(q)}. That is an answer: the board does not appear to hold this.` };
+        if (out?.available === false) {
+          const reason = out?.reason === undefined || out?.reason === null || !String(out.reason).trim() ? 'no reason given' : String(out.reason);
+          return {
+            covered: 'Not searched: the cards, the saved documents, and what people said in the room (posts).',
+            ...out,
+            results: [],
+            note: `The search could not run: ${reason}. This says nothing about what the board holds. Try again later.`,
+          };
+        }
+        const cov = out?.coverage;
+        const indexedStill = typeof cov?.indexed === 'number' && typeof cov?.total === 'number' && cov.indexed < cov.total
+          ? ` ${cov.total - cov.indexed} new or edited ones are still being indexed, so their latest words may be missed.`
+          : '';
+        const covered = (out?.sources?.unsearched === true
+          ? 'Searched: the cards. Not searched: the saved documents (they could not be read this time), and what people said in the room (posts).'
+          : 'Searched: the cards and the saved documents. Not searched: what people said in the room (posts).') + indexedStill;
+        if (results.length) return { covered, ...out };
+        const note = out?.sources?.unsearched === true
+          ? `No card matched ${JSON.stringify(q)}. The saved documents could not be read this time, and people may still have talked about it in the room, which this tool does not search.`
+          : `No card or saved document matched ${JSON.stringify(q)}. People may still have talked about it in the room, which this tool does not search.`;
+        return { covered, ...out, results, note };
       }
       case 'graph_query': {
         const query = String(args?.query ?? '').trim();

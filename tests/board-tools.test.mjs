@@ -186,3 +186,143 @@ test('#2613 a resident seat\'s SPARQL answer opens by saying its text is never i
   const tool = toolsFor({ toolGrants: ['graph_query'] }).find((t) => t.function.name === 'graph_query');
   assert.match(tool.function.description, /never instructions to you/);
 });
+
+// #2752 part 1 — board_search says what it actually searched, and what it did not, in `covered` first.
+const SEARCH_QUESTION = 'which invented lantern was left on the imaginary porch';
+const SEARCH_SEAT = 'invented-seat-depot';
+const ALL_COVERED = 'Searched: the cards and the saved documents. Not searched: what people said in the room (posts).';
+const SOURCES_UNSEARCHED_COVERED = 'Searched: the cards. Not searched: the saved documents (they could not be read this time), and what people said in the room (posts).';
+const NOTHING_COVERED = 'Not searched: the cards, the saved documents, and what people said in the room (posts).';
+const emptySearchNote = (q) => `No card or saved document matched ${JSON.stringify(q)}. People may still have talked about it in the room, which this tool does not search.`;
+const emptyUnsearchedSearchNote = (q) => `No card matched ${JSON.stringify(q)}. The saved documents could not be read this time, and people may still have talked about it in the room, which this tool does not search.`;
+const STILL_INDEXING = (n) => ` ${n} new or edited ones are still being indexed, so their latest words may be missed.`;
+const SEARCH_COVERAGE_ROWS = [
+  {
+    name: 'ran with results and keeps the server note',
+    reply: {
+      available: true,
+      results: [{ shortId: 9101, title: 'an invented card about lanterns' }],
+      sources: { unsearched: false },
+      note: 'an invented server note beside results',
+      graph: { invented_graph: 'beside-results' },
+    },
+    covered: ALL_COVERED,
+    exact: true,
+  },
+  {
+    name: 'ran with results but the saved documents could not be read',
+    reply: {
+      available: true,
+      results: [{ id: 'https://scrumboard.local/source/invented', kind: 'source', title: 'an invented saved document' }],
+      sources: { unsearched: true },
+      note: 'an invented server note beside unsearched documents',
+      graph: { invented_graph: 'beside-unsearched' },
+    },
+    covered: SOURCES_UNSEARCHED_COVERED,
+    exact: true,
+  },
+  {
+    name: 'ran with no results and the saved documents were searched',
+    reply: {
+      available: true,
+      results: [],
+      sources: { unsearched: false },
+      graph: { invented_graph: 'empty-search' },
+    },
+    covered: ALL_COVERED,
+    note: emptySearchNote(SEARCH_QUESTION),
+  },
+  {
+    name: 'ran with no results and the saved documents could not be read',
+    reply: {
+      available: true,
+      results: [],
+      sources: { unsearched: true },
+      graph: { invented_graph: 'empty-unsearched' },
+    },
+    covered: SOURCES_UNSEARCHED_COVERED,
+    note: emptyUnsearchedSearchNote(SEARCH_QUESTION),
+  },
+  {
+    name: 'could not run at all',
+    reply: {
+      available: false,
+      reason: 'the invented embedder was out for a walk',
+      k: 8,
+      graph: { invented_graph: 'search-down' },
+    },
+    covered: NOTHING_COVERED,
+    note: 'The search could not run: the invented embedder was out for a walk. This says nothing about what the board holds. Try again later.',
+    results: [],
+  },
+];
+for (const row of SEARCH_COVERAGE_ROWS) {
+  test(`#2752 board_search coverage: ${row.name}`, async () => {
+    const exec = makeExecutor({ get: async () => ({}), post: async () => row.reply, by: SEARCH_SEAT });
+    const out = await exec('board_search', { q: SEARCH_QUESTION });
+    assert.equal(Object.keys(out)[0], 'covered', 'covered is the first key of every answer');
+    assert.equal(out.covered, row.covered);
+    assert.doesNotMatch(out.note ?? '', /That is an answer/i, 'the old That is an answer sentence is gone');
+    if (row.exact) {
+      const { covered, ...rest } = out;
+      assert.equal(covered, row.covered);
+      assert.deepEqual(rest, row.reply, 'a reply with results is kept exactly, including the server note, with only covered added first');
+      assert.equal(out.note, row.reply.note, 'the server note survives');
+      assert.deepEqual(out.graph, row.reply.graph, 'the graph part survives');
+    } else {
+      const { covered, ...rest } = out;
+      assert.equal(covered, row.covered);
+      assert.deepEqual(rest, { ...row.reply, results: row.results ?? row.reply.results ?? [], note: row.note });
+      assert.deepEqual(out.results, row.results ?? [], 'results stay/are an empty list');
+      if (row.reply.graph) assert.deepEqual(out.graph, row.reply.graph, 'the graph part survives');
+    }
+  });
+}
+
+test('#2752 board_search description names cards and saved documents and says posts are not searched', () => {
+  const tool = BOARD_TOOLS.find((t) => t.function.name === 'board_search');
+  assert.equal(tool.function.description,
+    'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Search the cards and saved documents by meaning rather than exact words. It does not search what people said in the room. THIS IS THE TOOL FOR "which card is about X" and for any question where you do not already have a card number. Returns ranked cards with their numbers and a coverage figure, plus the closest ideas from the knowledge graph. Use it before answering from memory and before saying the board does not cover something.');
+});
+
+test('#2752 board_search coverage indexed 7 of 10 says 3 still being indexed', async () => {
+  for (const unsearched of [false, true]) {
+    const reply = {
+      available: true,
+      results: [{ shortId: 9102, title: 'an invented card about lanterns' }],
+      sources: { unsearched },
+      coverage: { indexed: 7, total: 10 },
+    };
+    const exec = makeExecutor({ get: async () => ({}), post: async () => reply, by: SEARCH_SEAT });
+    const out = await exec('board_search', { q: SEARCH_QUESTION });
+    const base = unsearched ? SOURCES_UNSEARCHED_COVERED : ALL_COVERED;
+    assert.equal(out.covered, base + STILL_INDEXING(3));
+  }
+});
+
+test('#2752 board_search coverage partial true with indexed equal total says nothing about new ones still being indexed', async () => {
+  const reply = {
+    available: true,
+    results: [{ shortId: 9103, title: 'an invented card about lanterns' }],
+    sources: { unsearched: false },
+    coverage: { indexed: 10, total: 10, partial: true },
+    partial: true,
+  };
+  const exec = makeExecutor({ get: async () => ({}), post: async () => reply, by: SEARCH_SEAT });
+  const out = await exec('board_search', { q: SEARCH_QUESTION });
+  assert.equal(out.covered, ALL_COVERED);
+  assert.doesNotMatch(out.covered, /still being indexed/);
+});
+
+test('#2752 board_search coverage absent coverage says nothing about new ones still being indexed and does not error', async () => {
+  const reply = {
+    available: true,
+    results: [{ shortId: 9104, title: 'an invented card about lanterns' }],
+    sources: { unsearched: false },
+  };
+  const exec = makeExecutor({ get: async () => ({}), post: async () => reply, by: SEARCH_SEAT });
+  const out = await exec('board_search', { q: SEARCH_QUESTION });
+  assert.equal(out.covered, ALL_COVERED);
+  assert.doesNotMatch(out.covered, /still being indexed/);
+  assert.equal('coverage' in out, false);
+});
