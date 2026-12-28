@@ -173,48 +173,112 @@ export function createSeatInboxReconciler({ readPage, concerns, offer, store, on
  * fetched(): after a seat's credentialed fetch. A row that is unmarked gets ONE write; no row → the fetch is remembered
  * (bounded) so offered() can mark the row the reconciler makes a moment later.
  */
-export function createRetrievalMarker({ rowState, write, log = (m) => console.error(m), earlyMax = 2000, earlyMs = 15 * 60_000, nowMs = Date.now }) {
+export function createRetrievalMarker({ rowState, write, log = (m) => console.error(m), earlyMax = 2000, earlyMs = 15 * 60_000, nowMs = Date.now, attemptMs = 30_000 }) {
   const done = new Set();         // marked, or found marked: nothing more to do in this process
-  const inFlight = new Map();     // key → the one attempt running now (its read and its write), joined by a concurrent fetch
+  const inFlight = new Map();     // key → the one attempt for that key (running or waiting), joined by a concurrent fetch
+  const frontQueue = [];          // attempts asked for at the front (FIFO among themselves)
+  const backQueue = [];           // everything else, in arrival order
+  let pumping = false;
   const early = new Map();
   const keyOf = (seat, postId) => `${postId}\u0000${seat}`;
-  /** One attempt per key at a time. `done` is set only on a terminal outcome, so a write that throws or is not stored
-   *  leaves the row retryable by the next fetch (review: a thrown write used to suppress every later attempt). */
-  function once(key, fn) {
-    if (done.has(key)) return Promise.resolve();
-    const running = inFlight.get(key);
-    if (running) return running;
-    const p = (async () => { try { await fn(); } finally { inFlight.delete(key); } })();
-    inFlight.set(key, p);
-    return p;
+
+  /**
+   * One attempt per key at a time. `done` is set only on a terminal outcome, so a write that throws, is not stored or
+   * runs out of time leaves the row retryable by the next fetch. Attempts run through ONE serial queue: both the
+   * rowState read and the write of an attempt finish (or time out) before the next attempt starts.
+   */
+  function runEntry(e) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (ok, value) => {
+        if (settled) return;
+        settled = true;
+        if (e.timer) { clearTimeout(e.timer); e.timer = null; }
+        if (inFlight.get(e.key) === e) inFlight.delete(e.key);
+        if (ok) { e.resolve(value); resolve(value); }
+        else { e.reject(value); reject(value); }
+      };
+      e.timer = setTimeout(() => {
+        e.abandoned = true;
+        const err = new Error(`the read mark for ${e.postId} by ${e.seat} ran out of time after ${attemptMs} ms`);
+        err.code = 'MARK_ATTEMPT_TIMEOUT';
+        finish(false, err);
+      }, attemptMs);
+      let p;
+      try { p = Promise.resolve(e.fn(e)); } catch (err) { p = Promise.reject(err); }
+      p.then(
+        (value) => { if (!settled) finish(true, value); },
+        (err) => {
+          if (settled) return;
+          const failure = new Error(`the read mark for ${e.postId} by ${e.seat} failed: ${err?.message ?? String(err)}`, { cause: err });
+          failure.code = 'MARK_ATTEMPT_FAILED';
+          finish(false, failure);
+        },
+      );
+    });
   }
-  async function writeMark(key, seat, actor, postId, at) {
+  function pump() {
+    if (pumping) return;
+    pumping = true;
+    (async () => {
+      try {
+        while (frontQueue.length || backQueue.length) {
+          const e = frontQueue.length ? frontQueue.shift() : backQueue.shift();
+          e.started = true;
+          try { await runEntry(e); } catch (err) { log(`[#1902] ${err?.message ?? err}`); }
+        }
+      } finally { pumping = false; }
+    })();
+  }
+  function promote(e) {
+    const i = backQueue.indexOf(e);
+    if (i >= 0) { backQueue.splice(i, 1); frontQueue.unshift(e); }
+  }
+  function enqueue(key, seat, postId, fn, front) {
+    if (done.has(key)) return Promise.resolve(true);
+    const waiting = inFlight.get(key);
+    if (waiting) {
+      if (front && !waiting.started) promote(waiting);
+      return waiting.promise;
+    }
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    const entry = { key, seat, postId, fn, promise, resolve, reject, started: false, abandoned: false, timer: null };
+    inFlight.set(key, entry);
+    if (front) frontQueue.push(entry); else backQueue.push(entry);
+    pump();
+    return promise;
+  }
+  async function writeMark(e, key, seat, actor, postId, at) {
     const r = await write(seat, actor, postId, at);
+    if (e?.abandoned) return false;   // the timed-out attempt's late answer changes nothing here
     // PRECONDITION_FAILED: already marked (or the row is gone); an intent collision: this row's mark was sent before
-    if (r?.outcome === 'APPLIED' || r?.outcome === 'PRECONDITION_FAILED' || r?.reason === 'intent-collision') { done.add(key); return; }
+    if (r?.outcome === 'APPLIED' || r?.outcome === 'PRECONDITION_FAILED' || r?.reason === 'intent-collision') { done.add(key); return true; }
     log(`[#1902] the read mark for ${postId} by ${seat} was not recorded: ${r?.outcome}${r?.reason ? ` ${r.reason}` : ''}`);
+    return false;
   }
-  function fetched(seat, actor, postId, at) {
+  function fetched(seat, actor, postId, at, { front = false } = {}) {
     const key = keyOf(seat, postId);
-    return once(key, () => fetchedOnce(key, seat, actor, postId, at));
+    return enqueue(key, seat, postId, (e) => fetchedOnce(e, key, seat, actor, postId, at), front);
   }
-  async function fetchedOnce(key, seat, actor, postId, at) {
+  async function fetchedOnce(e, key, seat, actor, postId, at) {
     const st = await rowState(seat, postId);
+    if (e?.abandoned) return false;
     if (st === 'none') {
       if (early.size >= earlyMax) early.delete(early.keys().next().value);
       early.set(key, { at, actor, atMs: nowMs() });
-      return;
+      return false;
     }
-    if (st === 'marked') { done.add(key); return; }
-    await writeMark(key, seat, actor, postId, at);
+    if (st === 'marked') { done.add(key); return true; }
+    return writeMark(e, key, seat, actor, postId, at);
   }
   function offered(seat, postId) {
     const key = keyOf(seat, postId);
     const f = early.get(key);
-    if (!f) return Promise.resolve();
+    if (!f) return Promise.resolve(false);
     early.delete(key);
-    if (nowMs() - f.atMs > earlyMs) return Promise.resolve();
-    return once(key, () => writeMark(key, seat, f.actor, postId, f.at));
+    if (nowMs() - f.atMs > earlyMs) return Promise.resolve(false);
+    return enqueue(key, seat, postId, (e) => writeMark(e, key, seat, f.actor, postId, f.at), false);
   }
   return { fetched, offered };
 }

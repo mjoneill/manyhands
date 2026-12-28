@@ -8061,11 +8061,16 @@ function startSeatInbox() {
 const LATEST_FETCHED_MIN_MS = Number(process.env.SCRUM_LATEST_FETCHED_MIN_MS ?? 60_000);
 const SEAT_RS = 'https://scrumboard.local/ns#';
 // The read mark's bookkeeping (one attempt per row at a time; retryable unless stored) is core/seat-inbox.mjs's
-// createRetrievalMarker; here are its two graph calls.
+// createRetrievalMarker; here are its two graph calls. Each attempt (its rowState read and its write) races attemptMs:
+// the rowState read runs on its own client (RETRIEVAL_READER) with a 10 s timeout, outside the shared page-reader gate
+// and queue a burst can fill, and the worst case log-born write inside one attempt is 15 s (update + reconcile-on-UNKNOWN
+// + replay), 10 + 15 = 25 s together, under the 30 s default.
+const RETRIEVAL_ATTEMPT_MS = Number(process.env.SCRUM_RETRIEVAL_ATTEMPT_MS) > 0 ? Number(process.env.SCRUM_RETRIEVAL_ATTEMPT_MS) : 30_000;
 const RETRIEVAL = createRetrievalMarker({
+  attemptMs: RETRIEVAL_ATTEMPT_MS,
   rowState: async (seat, postId) => {
     const iri = U3.deliveryIriOf(seat, postId);
-    const q = await POSTS_READER.query(`SELECT ?ra WHERE { <${iri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ${JSON.stringify(seat)} . OPTIONAL { <${iri}> <${SEAT_RS}retrievedAt> ?ra } }`);
+    const q = await RETRIEVAL_READER.query(`SELECT ?ra WHERE { <${iri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ${JSON.stringify(seat)} . OPTIONAL { <${iri}> <${SEAT_RS}retrievedAt> ?ra } }`);
     if (!q.ok) throw new Error(`whether ${seat} has a row for ${postId} could not be read: ${q.reason}`);
     return !q.rows.length ? 'none' : q.rows.some((r) => r.ra) ? 'marked' : 'unmarked';
   },
@@ -8089,13 +8094,15 @@ function noteSeatFetch(req, shown) {
   if (!DELIVERIES_UNIT) return;
   setImmediate(() => {
     noteLatestFetched(seat, actor, shown, at);
-    if (U3.POST_ID_RE.test(shown.id)) RETRIEVAL.fetched(seat, actor, shown.id, at).catch((e) => console.error(`[#1902] the read mark for ${shown.id} by ${seat} was not recorded: ${e?.message ?? e}`));
+    // The marker's serial queue logs a failed mark itself; this catch only keeps the detached call from being unhandled.
+    if (U3.POST_ID_RE.test(shown.id)) RETRIEVAL.fetched(seat, actor, shown.id, at).catch(() => {});
   });
 }
 /** The reconciler made a row: if its seat had already fetched the post, the row gets that fetch's mark (its time, its actor). */
 function seatFetchAfterOffer(seat, postId) {
   if (!LOGBORN) return;
-  RETRIEVAL.offered(seat, postId).catch((e) => console.error(`[#1902] the read mark for ${postId} by ${seat} was not recorded: ${e?.message ?? e}`));
+  // The marker's serial queue logs a failed mark itself; this catch only keeps the detached call from being unhandled.
+  RETRIEVAL.offered(seat, postId).catch(() => {});
 }
 /**
  * latestFetched: the newest ROOM post (not a card thread's) this seat's credential has fetched. A MAXIMUM, never coverage.
@@ -8352,10 +8359,15 @@ const PULL_ONLY_MEANS = 'Posts that name or concern this pull-only seat, offered
   + '(they stay in `unretrieved`). lastFetchedAt is the newest mark on its rows, durable across restarts.';
 const isPullOnly = (seat) => (currentRoster() || {})[seat]?.opensWhen === 'asked';
 const FETCHED_MAX = 200;
+// How long POST /api/seats/:seat/fetched waits for its marks before answering with what it has; the rest stay in line.
+// The wait is bounded so a stuck mark never holds the seat's answer open.
+const FETCHED_REPORT_WAIT_MS = ((n) => (Number.isFinite(n) && n >= 0 ? n : 10_000))(Number(process.env.SCRUM_FETCHED_REPORT_WAIT_MS ?? 10_000));
 /**
  * POST /api/seats/:seat/fetched { posts: [id…] } — the seat's own key reports the posts its session was handed. Only that
- * seat's own rows are written, through the same marker a single-post fetch uses. One read finds which of the ids have an
- * unmarked row for this seat; only those are marked.
+ * seat's own rows are written, through the same marker a single-post fetch uses, at the FRONT of the marker's line. One
+ * read finds which of the ids have an unmarked row for this seat; only those are marked. The answer waits at most
+ * FETCHED_REPORT_WAIT_MS: `marked` counts the marks that finished (written/applied or already there), `queued` counts
+ * the ones still in line (they stay in line and get written later); a mark that failed counts in neither.
  */
 async function handleSeatFetched(req, res, seat) {
   if (!LOGBORN || !DELIVERIES_UNIT) return sendJSON(res, 503, { error: 'fetch marks live in the deliveries unit, which this server does not run', code: 'DELIVERIES_UNIT_OFF' });
@@ -8369,15 +8381,25 @@ async function handleSeatFetched(req, res, seat) {
   if (!Array.isArray(posts) || posts.some((p) => typeof p !== 'string' || !U3.POST_ID_RE.test(p))) return sendJSON(res, 400, { error: 'posts must be a list of post ids', code: 'FETCH_REPORT_INVALID' });
   if (posts.length > FETCHED_MAX) return sendJSON(res, 400, { error: `at most ${FETCHED_MAX} posts per report`, code: 'FETCH_REPORT_INVALID' });
   const ids = [...new Set(posts)];
-  if (!ids.length) return sendJSON(res, 200, { checked: 0, marked: 0 });
+  if (!ids.length) return sendJSON(res, 200, { checked: 0, marked: 0, queued: 0 });
   const byIri = new Map(ids.map((id) => [U3.deliveryIriOf(seat, id), id]));
   const q = await POSTS_READER.query(`SELECT ?d WHERE { VALUES ?d { ${[...byIri.keys()].map((i) => `<${i}>`).join(' ')} } ?d <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ${JSON.stringify(seat)} . FILTER NOT EXISTS { ?d <${SEAT_RS}retrievedAt> ?ra } }`);
   if (!q.ok) return sendJSON(res, 503, { error: `which rows are unmarked could not be read: ${q.reason}`, code: 'GRAPH_UNAVAILABLE' });
   const unmarked = q.rows.map((r) => byIri.get(r.d.value)).filter(Boolean);
   const at = new Date().toISOString();
-  await Promise.all(unmarked.map((id) => RETRIEVAL.fetched(seat, actor, id, at).catch((e) => console.error(`[#2154] the mark for ${id} by ${seat} was not recorded: ${e?.message ?? e}`))));
+  const settled = unmarked.map(() => null);   // null = still in line; 'marked' | 'failed' once finished
+  const marks = unmarked.map((id, i) => RETRIEVAL.fetched(seat, actor, id, at, { front: true }).then(
+    (ok) => { settled[i] = ok ? 'marked' : 'failed'; },
+    () => { settled[i] = 'failed'; },   // the marker's serial queue logs the failed mark
+  ));
+  let timer;
+  const wait = new Promise((resolve) => { timer = setTimeout(resolve, FETCHED_REPORT_WAIT_MS); });
+  await Promise.race([Promise.all(marks), wait]);
+  clearTimeout(timer);
+  const marked = settled.filter((s) => s === 'marked').length;
+  const queued = settled.filter((s) => s === null).length;
   attentionKept.clear();   // the report reads the marks: the next one, in either shape, is fresh
-  sendJSON(res, 200, { checked: ids.length, marked: unmarked.length });
+  sendJSON(res, 200, { checked: ids.length, marked, queued });
 }
 const WAITING_PAGE_MAX = 50;
 /**
@@ -14982,6 +15004,10 @@ let POSTS_BULK_READER = null;
 // #2054 — search/all's narrowed text read: ONE at a time, holding its slot until the graph really answers (even after
 // the caller's deadline), on top of the shared read gate.
 let POSTS_SEARCH_READER = null;
+// #2765 — the read mark's rowState read has its OWN client, outside the shared page-reader gate and queue, so a burst
+// of page reads cannot refuse or starve it; its 10 s timeout plus the write's 15 s worst case stays under attemptMs.
+let RETRIEVAL_READER = null;
+const RETRIEVAL_READ_TIMEOUT_MS = 10000;
 // #1574 attempt 2 — the shared gate itself, so OTHER recurring reads (the badge's discovery feed, the /api/changes feed
 // query through the log-born unit) take a slot too instead of reaching the executor around the cap.
 let READ_GATE = null;
@@ -18390,6 +18416,8 @@ if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
     },
   };
   POSTS_SEARCH_READER = createReadGate({ max: 1, queueMax: 8 }).reader(searchReader, POSTS_BULK_READ_TIMEOUT_MS);   // #2054
+  // #2765 — rowState only: its own client with a 10 s timeout, outside the shared page-reader gate and queue.
+  RETRIEVAL_READER = createGraphClient({ baseUrl: process.env.SCRUM_GRAPH_EXECUTOR_URL, expectedDatasetId: process.env.SCRUM_GRAPH_DATASET_ID, timeoutMs: RETRIEVAL_READ_TIMEOUT_MS, label: 'marks' });
   console.error(`${new Date().toISOString()} #1574 conversations unit ON: publisher-mode announcements go through the graph executor (lock released during the call)`);
   console.error(`${new Date().toISOString()} #1574 conversations unit ON: standing checks stale-claims and role-expiry read their posts from the graph (#1885)`);
 }

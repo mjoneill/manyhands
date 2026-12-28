@@ -228,6 +228,7 @@
   "tests/resident-tombstone-render-d1.test.mjs",
   "tests/restore-postimport-1749.test.mjs",
   "tests/restore-postseq-1749.test.mjs",
+  "tests/retrieval-mark-queue-2765.test.mjs",
   "tests/roles-obligations-graph-r1.test.mjs",
   "tests/rollback-posts-r1-fidelity.test.mjs",
   "tests/rollback-posts-r1.test.mjs",
