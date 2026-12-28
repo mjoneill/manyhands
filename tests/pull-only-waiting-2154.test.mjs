@@ -12,6 +12,9 @@
  *   W2  CONTROL: her key reading a card, the seat states and a REST room list clears NOTHING (the false zero)
  *   W3  the endpoint writes only the caller's own rows: another seat's key, no key, or a malformed body is refused
  *   W4  an ordinary seat has no `waiting` block: the count is for pull-only seats
+ *   W5  #2711: ?only=waiting answers those blocks alone, the same as the whole report's, and asks the graph for nothing
+ *       else; an unknown `only`, or a parameter the route does not know, is refused by name
+ *   W6  #2711: each shape keeps its own answer for a while, and a new mark makes the next one fresh
  *   M1  end to end through the MCP host: three posts name olwen, the byte budget trims two away, and only the one that
  *       reached her session is cleared
  */
@@ -131,6 +134,45 @@ test('#2154 W4 an ordinary seat has no waiting block', T, async () => {
   const a = await attention();
   assert.equal(a.seats.kit.waiting, undefined);
   assert.ok(a.seats.olwen.waiting, 'CONTROL: the pull-only seat has one');
+});
+
+test('#2711 W5 ?only=waiting is the whole report\'s waiting blocks and nothing else; a mistyped request is refused', T, async () => {
+  await threeFor();
+  await until(async () => (await waitingOf('olwen')).count >= 3, 20000, 'something waiting');
+  const only = await call('GET', '/api/seats/attention?only=waiting');
+  assert.equal(only.status, 200, only.text);
+  const all = await attention();
+  assert.deepEqual(Object.keys(only.json.seats), ['olwen'], 'the pull-only seat, and no other');
+  assert.deepEqual(only.json.seats.olwen, { name: 'Olwen', waiting: all.seats.olwen.waiting }, 'the same block, in the same place');
+  assert.equal('room' in only.json, false, 'the rest of the report was not made');
+  for (const [qs, says] of [['only=wating', /waiting/], ['only=', /waiting/], ['onyl=waiting', /onyl/]]) {
+    const r = await call('GET', `/api/seats/attention?${qs}`);
+    assert.equal(r.status, 400, `${qs}: ${r.text.slice(0, 120)}`);
+    assert.match(r.json.error, says, 'it names what it knows, or what it does not');
+  }
+});
+
+test('#2711 W6 each shape of the report keeps its own answer, and a new mark makes the next one fresh', T, async () => {
+  const [p] = await threeFor();
+  const n = (await waitingOf('olwen')).count;
+  const dir = fs.mkdtempSync(path.join(TMP, 'kept-'));
+  const kept = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: ROSTER, SCRUM_SEAT_TOKENS: TOKENS, SCRUM_AUTH: '', SCRUM_DATA_DIR: dir, SCRUM_GRAPH_DATASET_ID: DSID, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl,
+    SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', SCRUM_SEAT_INBOX: '0', SCRUM_ATTENTION_MIN_MS: '60000' } });
+  try {
+    const ask = async (qs) => (await (await fetch(`${kept.baseUrl}/api/seats/attention${qs}`)).json());
+    const first = await ask('?only=waiting');
+    assert.equal(first.seats.olwen.waiting.count, n); assert.equal(first.cached, undefined);
+    assert.equal((await ask('?only=waiting')).cached, true, 'CONTROL: the answer is kept');
+    const all = await ask('');
+    assert.equal(all.cached, undefined, 'the whole report is not answered from the other shape'); assert.ok(all.room);
+    const r = await fetch(`${kept.baseUrl}/api/seats/olwen/fetched`, { method: 'POST', headers: { authorization: `Bearer ${TOK.olwen}`, 'content-type': 'application/json' }, body: JSON.stringify({ posts: [p.id] }) });
+    assert.equal((await r.json()).marked, 1);
+    for (const qs of ['?only=waiting', '']) {
+      const next = await ask(qs);
+      assert.equal(next.cached, undefined, `${qs || 'the whole report'}: made again`);
+      assert.equal(next.seats.olwen.waiting.count, n - 1, 'and it has the mark');
+    }
+  } finally { await kept.stop(); }
 });
 
 test('#2154 M1 end to end through the MCP host: of three posts naming her, the byte budget trims two away, and only the one she was handed is cleared', T, async () => {

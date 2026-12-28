@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { withBrowserServer } from './helpers/harness.mjs';
 
 const PULL_ROSTER = { olwen: { name: 'Olwen', glyph: 'o', color: '#c4a07c', opensWhen: 'asked' }, kit: { name: 'Kit', glyph: 'k', color: '#a07cc4' } };
-let attentionAsked = false;
+let attentionAsked = false; let attentionUrl = null;
 async function pills(attention) {
   let out;
   attentionAsked = false;
@@ -25,7 +25,7 @@ async function pills(attention) {
       if (req.url().includes('/api/roster') && attention.roster !== undefined) {
         return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ seats: attention.roster }) });
       }
-      if (req.url().includes('/api/seats/attention')) { attentionAsked = true;
+      if (req.url().includes('/api/seats/attention')) { attentionAsked = true; attentionUrl = req.url();
         return req.respond({ status: attention.status, contentType: 'application/json', body: JSON.stringify(attention.body) });
       }
       req.continue();
@@ -49,6 +49,7 @@ test('#2154 U1 a pull-only seat with posts waiting shows one pill: the count, th
   assert.equal(p[0].key, 'olwen');
   assert.match(p[0].text, /3 waiting since/);
   assert.match(p[0].text, /last fetched 2h ago/);
+  assert.equal(new URL(attentionUrl).search, '?only=waiting', '#2711: the page asks only for what it shows');
 });
 
 test('#2154 U2 CONTROL nothing waiting: no pill', { timeout: 60000 }, async () => {

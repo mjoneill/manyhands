@@ -8156,7 +8156,10 @@ const ATTENTION_MEANS = Object.freeze({
 });
 const ATTENTION_MIN_MS = Number(process.env.SCRUM_ATTENTION_MIN_MS ?? 5000);
 const REST_STARTED_AT = new Date().toISOString();
-let attentionLast = null, attentionFlight = null;
+// #2711 — one answer kept and one read in flight for each shape of the report asked for
+const attentionKept = new Map();     // shape -> { report, atMs }
+const attentionFlights = new Map();  // shape -> promise
+const ATTENTION_ONLY = Object.freeze(['waiting']);
 function seatHasKey(seat) {
   const c = seatCredentials();
   if (c.dormant) return false;
@@ -8296,13 +8299,31 @@ async function attentionReport() {
     means: 'A report only: it does not post, alarm or ask. A row is a candidate concern, not proof an answer is owed. Each field says what it measures; "observable: false" says what the board cannot see, never zero.',
   };
 }
+/**
+ * #2711 — `?only=waiting`: the `waiting` blocks alone (the seats that read the board only when asked), each in the shape and
+ * place the full report gives it. The room page shows nothing else of the report and asks every 5 minutes: two quick reads.
+ */
+async function waitingReport() {
+  const R = POSTS_BULK_READER || ANNOUNCE_EXECUTOR;
+  const sel = async (sparql) => { const q = await R.query(sparql); if (!q.ok) throw Object.assign(new Error(q.reason || 'unreadable'), { unavailable: true }); return q.rows; };
+  const roster = currentRoster() || {};
+  const by = await pullOnlyWaiting([...seatInboxIndex(roster).eligible], sel, (row, k) => row?.[k]?.value ?? null);
+  return { at: new Date().toISOString(), only: 'waiting', seats: Object.fromEntries([...by].map(([k, waiting]) => [k, { name: roster[k]?.name ?? k, waiting }])),
+    means: 'Only the waiting counts of the seats that read the board when asked. Leave `only` out for the whole report.' };
+}
 async function handleSeatsAttention(req, res) {
+  // a parameter this route does not know is refused: a mistyped `only` would otherwise quietly run the whole report
+  const q = queryGuard(req, res, new Set(['only']));
+  if (!q) return;
+  if (q.only !== undefined && !ATTENTION_ONLY.includes(q.only)) return sendJSON(res, 400, { error: `only must be one of: ${ATTENTION_ONLY.join(', ')} (got ${JSON.stringify(String(q.only).slice(0, 40))}); leave it out for the whole report`, code: 'UNKNOWN_ONLY' });
+  const shape = q.only ?? 'all';
   try {
     if (!DELIVERIES_UNIT || !ANNOUNCE_EXECUTOR) return sendJSON(res, 503, { error: 'the attention report reads delivery rows from the graph executor; this server does not run the deliveries unit (SCRUM_GRAPH_UNIT_DELIVERIES)', code: 'GRAPH_UNAVAILABLE' });
-    if (attentionLast && ATTENTION_MIN_MS > 0 && Date.now() - attentionLast.atMs < ATTENTION_MIN_MS) return sendJSON(res, 200, { ...attentionLast.report, cached: true });
-    attentionFlight ??= attentionReport().finally(() => { attentionFlight = null; });
-    const report = await attentionFlight;
-    attentionLast = { report, atMs: Date.now() };
+    const kept = attentionKept.get(shape);
+    if (kept && ATTENTION_MIN_MS > 0 && Date.now() - kept.atMs < ATTENTION_MIN_MS) return sendJSON(res, 200, { ...kept.report, cached: true });
+    if (!attentionFlights.has(shape)) attentionFlights.set(shape, (shape === 'waiting' ? waitingReport() : attentionReport()).finally(() => attentionFlights.delete(shape)));
+    const report = await attentionFlights.get(shape);
+    attentionKept.set(shape, { report, atMs: Date.now() });
     sendJSON(res, 200, report);
   } catch (e) {
     if (e?.unavailable) return sendJSON(res, 503, { error: `the graph could not be read, so the report is unknown: ${e.message}`, code: 'GRAPH_UNAVAILABLE' });
@@ -8355,7 +8376,7 @@ async function handleSeatFetched(req, res, seat) {
   const unmarked = q.rows.map((r) => byIri.get(r.d.value)).filter(Boolean);
   const at = new Date().toISOString();
   await Promise.all(unmarked.map((id) => RETRIEVAL.fetched(seat, actor, id, at).catch((e) => console.error(`[#2154] the mark for ${id} by ${seat} was not recorded: ${e?.message ?? e}`))));
-  attentionLast = null;   // the report reads the marks: the next one is fresh
+  attentionKept.clear();   // the report reads the marks: the next one, in either shape, is fresh
   sendJSON(res, 200, { checked: ids.length, marked: unmarked.length });
 }
 const WAITING_PAGE_MAX = 50;
