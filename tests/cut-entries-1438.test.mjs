@@ -106,7 +106,7 @@ test('C6b THE WRITER IS NEVER TOLD NOTHING IS OPEN when nobody looked, and is as
     const all = writerMessages({ cutTurns, recent: [], open: o }).map((x) => x.content).join('\n');
     assert.doesNotMatch(all, /no open requests/i, 'nobody looked, so nothing is claimed');
     assert.doesNotMatch(all, /ANSWERED/, 'nor is it told to close a request from a list it was not given');
-    assert.match(all, /what is still open when the last turn ends, each beginning "- OPEN:": who asked whom, for what, on which card, and the turn it was asked in\./);
+    assert.match(all, /what is still open when the last turn ends, each beginning "- OPEN:": who asked whom for what, or who promised what, you included, on which card, and the turn it was said in\./, 'a promise nobody asked for is open too');
     assert.match(all, /If none is open, write no such line\./);
     assert.doesNotMatch(all, /null|undefined/);
   }
@@ -123,8 +123,8 @@ test('C6d WHAT IS SETTLED COMES FIRST, in lines the open requests cannot use; an
   assert.equal(ENTRY_MAX_OPEN_LINES * 3, ENTRY_MAX_LINES, 'the open lines are a third at most, and the two parts add up to the whole');
   assert.match(sys, /Say why in the same line, and copy the number it rests on/);
   assert.match(sys, /A plan that was dropped or changed is a decision too\./);
-  assert.match(sys, /If more than 4 are open, the last of these lines says how many more there are, on which cards, and the turns they were asked in\./, 'that line needs its turns too: a line without them refuses the entry');
-  assert.match(sys, /not open if any later turn below answers it, whoever answered/);
+  assert.match(sys, /If more than 4 are open, the last of these lines says how many more there are, on which cards, and the turns they were said in\./, 'that line needs its turns too: a line without them refuses the entry');
+  assert.match(sys, /A request or promise is not open if any later turn below answers or keeps it, whoever did/);
   assert.doesNotMatch(sys, /Start with/, 'and nothing else asks to come first');
   // a writer that goes over is not refused: its entry is one paid try, and the size check still holds
   const many = checkEntry(`- bo chose the short list (turn 1)\n${Array.from({ length: 6 }, (_, i) => `- OPEN: ada asked bo for part ${i} (turn 2)`).join('\n')}`, { cutTurns });
