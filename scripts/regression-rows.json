@@ -375,6 +375,22 @@
           "at": "2026-12-27T22:15:46.969Z"
         }
       }
+    },
+    {
+      "file": "tests/secret-shapes-2749.test.mjs",
+      "rows": [
+        "#2749 Telegram token inside its own bot URL is scrubbed"
+      ],
+      "cards": {
+        "#2749 Telegram token inside its own bot URL is scrubbed": 2749
+      },
+      "proven": {
+        "#2749 Telegram token inside its own bot URL is scrubbed": {
+          "red": "bc8b127e67488d70f4320fe09274aca3e04c8e19",
+          "green": "9d10a9867d4c359f2b74ef227034bb0acd62c119",
+          "at": "2026-12-28T00:45:27.353Z"
+        }
+      }
     }
   ]
 }
