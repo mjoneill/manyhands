@@ -1227,6 +1227,7 @@ function agentRow(a) {
           <p class="hint" data-agent-link-hint hidden></p>
           <div class="form-grid" style="margin-top:14px">
             <label>Hop ceiling <input data-agent-maxhops type="number" min="1" max="20" value="${numAttr(a.maxHops)}" placeholder="default"><span class="hint">how many times it may look before it must answer</span></label>
+            <label>Keep lookups (days) <input data-agent-keepdays type="number" min="0" max="3650" step="1" value="${numAttr(a.keepDays)}" placeholder="90 (default)"><span class="hint">#2657 — how many days what its lookups returned is kept for its chat page and its next wake. <strong>0 keeps nothing</strong>; it is not "no limit". Empty is the default, 90. Backups keep their copies longer: weekly backups up to 56 days, and the last 8 local checkpoints. A post or chat message taken out takes the kept lookups that named it by its id; one that returned its words without the id keeps them until these days run out.</span></label>
             <label>Thinking <select data-agent-thinking>${THINKING_OPTS(a.thinking)}</select><span class="hint">unset sends no flag at all</span></label>
             <label>Context <select data-agent-context>${opt(['artifact-only', 'thread'], a.contextPolicy)}</select><span class="hint">can it see the conversation it answers in</span></label>
             <label class="check" style="align-self:end"><input type="checkbox" data-agent-participation${a.participationClause ? ' checked' : ''}> Tell it when to speak<span class="hint">#1271 — adds a sentence asking it to judge whether it has something worth saying. DEFAULT OFF: the delivery rules (REPLY:, NO_REPLY) are always sent and are what stop reasoning leaking; this is separate policy and it measurably quietened three seats.</span></label>
@@ -1234,6 +1235,7 @@ function agentRow(a) {
             <label>Backup model <select data-agent-backup>${backupOptions(a, registeredKey)}</select><span class="hint" data-agent-backup-hint>#2716 — Used when its own model refuses because the plan or credit is used up, or the provider is down. It goes back to its own model when that works again (tried at most once an hour). The daily budget covers both. While the backup is in use, the conversation goes to the backup model&#39;s company. #2720 — An agent whose own model is on a private address (this computer, or another one on your home or office network) can only have a backup that is also on a private address. If an address can&#39;t be read, the answer is no. Not covered: a public-looking name that points back at your own machine counts as outside.</span></label>
           </div>
           <p class="hint" data-agent-answering hidden></p>
+          <p class="msg" data-agent-keep-preview hidden></p>
           <h4 style="margin-top:14px">How it samples <span class="hint" style="font-weight:normal">(#1258 — per seat, read on every wake; empty sends nothing, never zero)</span></h4>
           <div class="form-grid" data-agent-sampling>
             <label>Temperature <input data-agent-temperature type="number" step="0.05" min="0" max="2" value="${numAttr(sampling.temperature)}" placeholder="engine default"></label>
@@ -1370,6 +1372,30 @@ function agentRow(a) {
       everyMinutes: numOrNull(q('[data-agent-every]').value.trim()),
       budgetPerDay: numOrNull(q('[data-agent-budget]').value.trim()),
     };
+    // #2657 — the keep number, sent only when it changed. A SHORTER one removes kept text at the next sweep, so the first
+    // Save shows what it would remove and the second Save (same number) sends it. No native confirm: the page says it.
+    const kdRaw = q('[data-agent-keepdays]').value.trim();
+    const kd = kdRaw === '' ? null : Number(kdRaw);
+    const kdNow = Number.isInteger(a.keepDays) ? a.keepDays : 90;
+    if (kd !== (Number.isInteger(a.keepDays) ? a.keepDays : null)) {
+      const shorter = (kd === null ? 90 : kd) < kdNow;
+      const pv = q('[data-agent-keep-preview]');
+      if (shorter && row.dataset.keepConfirmed !== String(kd)) {
+        try {
+          const r = await fetch(`/api/seats/${encodeURIComponent(a.seatKey)}/lookups/preview?keepDays=${kd === null ? 90 : kd}`);
+          const p = await r.json();
+          pv.textContent = r.ok && p.keeps === false
+            ? `This board keeps no lookups (its call rows are in the document), so nothing is removed. ${a.name || a.seatKey} should be told. Press Save again to set it.`
+            : r.ok
+            ? `Keeping ${kd === null ? 90 : kd} days removes the text of ${p.wouldRemove.results} lookup${p.wouldRemove.results === 1 ? '' : 's'} (${p.wouldRemove.bytes.toLocaleString('en-US')} bytes) at the next sweep, of ${p.kept.results} kept. ${a.name || a.seatKey} should be told. Press Save again to set it.`
+            : `What this would remove couldn't be read (${p.error || r.status}). Press Save again to set it anyway.`;
+        } catch (e) { pv.textContent = `What this would remove couldn't be read (${e.message}). Press Save again to set it anyway.`; }
+        pv.hidden = false; row.dataset.keepConfirmed = String(kd);
+        msg.textContent = ''; btn.disabled = false;
+        return;
+      }
+      body.keepDays = kd;
+    }
     const color = q('[data-agent-color]').value.trim(); if (color) body.color = color;
     // A model change is sent ONLY when it changed: re-sending the same key
     // re-resolves the spec and would drop an inline sampling block for nothing.

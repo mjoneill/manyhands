@@ -69,6 +69,7 @@ const DECLARED_SINCE_GOLDEN = [
   'schema:ReviewAction', 'schema:ChooseAction', 'schema:AuthorizeAction', 'schema:WatchAction',   // #2112 — the clearing record (an Action)
   'scrum:openedBy', 'scrum:openedAt',   // #2151 — when a wait opened, and who opened it
   'scrum:waitingOn', 'scrum:waitingUntil',   // #2160 — a claim's declared wait
+  'scrum:keepDays',   // #2657 — how long a seat's lookups' text is kept (an agent setting; the fixture's agents leave it unset)
   'scrum:openerOutcome', 'scrum:openerCheckedAt', 'scrum:openedAt',   // #2312 — the bell's check at slot + 45: did the named opener open?
   'scrum:quietAfterMinutes', 'scrum:claimKey',   // #2361 — projected all along, refused by the guard until declared
   'scrum:headers',   // #2385 — static model request headers (User-Agent only; validated, no secrets)

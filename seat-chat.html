@@ -54,6 +54,11 @@
   .sc-hop-args { overflow-wrap:anywhere; min-width:0; }
   .sc-hop-failed .sc-hop-rows { color:var(--ember); }
   .sc-thought { margin-left:12%; font-size:.75rem; color:var(--muted); font-style:italic; }
+  /* #2657 — what a lookup returned, folded under it; or why its text is gone */
+  .sc-hop-result { flex-basis:100%; min-width:0; }
+  .sc-hop-result summary { cursor:pointer; color:var(--muted); font-size:.75rem; }
+  .sc-hop-text { margin:.25rem 0 0; max-height:20rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.75rem; }
+  .sc-hop-gone { color:var(--muted); font-size:.75rem; font-style:italic; }
   /* #2729 — the notes the wake tried to keep and could not (with their reason), and a reply held back. */
   ul.sc-notes { list-style:none; margin:4px 0 0 12%; padding:0; display:flex; flex-direction:column; gap:2px; }
   .sc-note { font-size:.75rem; color:var(--muted); overflow-wrap:anywhere; min-width:0; }
@@ -153,11 +158,28 @@
     }));
   }
 
+  // #2657 — what this seat's lookups returned, while the board keeps it: attached to each call by its id. A board that keeps
+  // none (call rows in the document) or a read that fails leaves the lookups as they were shown before.
+  async function fetchLookups(list) {
+    if (!list.length) return;
+    const oldest = list.map((r) => r.at).filter(Boolean).sort()[0];
+    try {
+      const k = await getJSON(`/api/seats/${encodeURIComponent(seat)}/lookups?limit=500${oldest ? `&since=${encodeURIComponent(oldest)}` : ''}`);
+      const byCall = new Map();
+      for (const r of Array.isArray(k?.results) ? k.results : []) {
+        if (!byCall.has(r.call)) byCall.set(r.call, []);
+        byCall.get(r.call).push({ index: r.index, text: r.text ?? null, removed: r.removed ? { ...r.removed, keepDays: k.keepDays } : null });
+      }
+      for (const r of list) if (byCall.has(r.id)) r.lookups = byCall.get(r.id);
+    } catch { /* nothing kept to show */ }
+  }
+
   async function loadPage({ before = null, since = null } = {}) {
     const q = `/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=${PAGE}${before ? `&before=${encodeURIComponent(before)}` : ''}${since ? `&since=${encodeURIComponent(since)}` : ''}`;
     const j = await getJSON(q);
     const list = Array.isArray(j?.calls) ? j.calls : [];
     await fetchPosts(list);
+    await fetchLookups(list);   // #2657
     let added = 0;
     for (const r of list) { if (!rows.has(r.id)) added++; rows.set(r.id, r); }
     if (before && !since && list.length < PAGE) noMoreOlder = true;

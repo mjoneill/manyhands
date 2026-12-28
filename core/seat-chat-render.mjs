@@ -50,6 +50,17 @@ export function renderTurn(doc, turn, { name = 'the seat', seeStart = false, nam
       const row = el(doc, 'li', `sc-hop${h.ok ? '' : ' sc-hop-failed'}`);
       row.append(el(doc, 'code', null, h.name), el(doc, 'span', 'sc-hop-args', argsText(h.asked)),
         el(doc, 'span', 'sc-hop-rows', h.ok ? `${h.rows} row${h.rows === 1 ? '' : 's'}` : (h.error ? `failed: ${h.error}` : 'failed')));
+      // #2657 — what the lookup returned, as text, folded; or which lookup it was and why its text is gone
+      if (h.kept?.text != null) {
+        const d = el(doc, 'details', 'sc-hop-result');
+        d.append(el(doc, 'summary', null, 'what it returned'), el(doc, 'pre', 'sc-hop-text', h.kept.text));
+        row.append(d);
+      } else if (h.kept?.removed) {
+        const why = h.kept.removed.because === 'post-taken-out' ? 'a post it held was taken out'
+          : h.kept.removed.because === 'message-taken-out' ? 'a private chat message it held was taken out'
+          : h.kept.removed.because === 'expired' ? `kept for ${Number.isInteger(h.kept.removed.keepDays) ? h.kept.removed.keepDays : 'a set number of'} days` : 'removed';
+        row.append(el(doc, 'span', 'sc-hop-gone', `result removed: ${why}`));
+      }
       ol.append(row);
     }
     li.append(ol);

@@ -112,6 +112,9 @@ const NOT_HISTORY = ['person.import', 'post.import', 'delivery.import', 'origin.
   // built from history, and nothing about a guest's chat goes in the feed. The message keeps its own record of the removal
   // (RedactedChatMessage, redactedBy), as the chat is the only place it was ever shown
   'chat.redact',
+  // #2657: lookuptext.remove is the keep-period sweep taking a guest's lookup text out. Not history, for the same reason: nothing
+  // of a guest's lookups goes in the changes feed. The result node keeps its own record (textRemovedAt, textRemovedBecause)
+  'lookuptext.remove',
   // #1902: delivery.retrieved is a mark ON a delivery row (what the seat's own credential retrieved), beside its steps; seat.latestFetched
   // is one small per-seat value replaced upward. Neither changes a card, column or collection, so there is no ChangeActivity to describe
   'delivery.retrieved', 'seat.latestFetched',

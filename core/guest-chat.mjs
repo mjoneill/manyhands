@@ -10,8 +10,9 @@
  *   tool       one line per lookup: worked or not, rows    ┘ and are never split
  *   assistant  what it posted, exactly as it was posted
  *
- * Nothing new is stored. No thinking text and no tool-result text exist on the record, so none are shown (#2501 waits
- * on the owner's decision about who may read them); a lookup shows as its name, its arguments and how many rows came back.
+ * Nothing new is stored here. No thinking text exists on the record, so none is shown. A lookup shows as its name, its
+ * arguments and how many rows came back; since #2657 its result text too, when the board kept it for this seat (for the
+ * seat's own number of days), or a line saying why it is gone.
  *
  * TWO RULES, both pinned by tests/guest-chat-2653.test.mjs:
  *   1. IT ONLY GROWS AT THE END. The same record renders to byte-identical turns every time: nothing here reads the
@@ -57,7 +58,38 @@ function chatLine(p) {
 }
 const CHAT_PRIVATE_NOTE = "(The board: this was in your private chat. The room hasn't seen it or your reply.)";
 
-function hopLine(h) {
+// #2657 — a lookup whose text was kept (core/lookup-sweep.mjs readLookups, attached by the runner as `row.lookups`) is
+// handed back whole, and one whose text is gone says why. A row with no kept lookups reads exactly as before. A removal
+// changes an earlier turn's text, as a post taken out does (postLine): the page stops growing only at the end for that turn.
+function keptLine(kept) {
+  if (typeof kept.text === 'string') return `(From an earlier turn. This is what the lookup returned then.)\n${kept.text}`;
+  const why = kept.removed?.because === 'post-taken-out' ? 'a post it held was taken out'
+    : kept.removed?.because === 'message-taken-out' ? 'a private chat message it held was taken out'
+    : kept.removed?.because === 'expired' ? `your lookups are kept for ${Number.isInteger(kept.removed.keepDays) ? kept.removed.keepDays : 'a set number of'} days`
+      : 'it was removed';
+  return `(From an earlier turn. The text of this lookup is gone: ${why}. Something you used next, such as an id, may have come from it; look it up again if you need it.)`;
+}
+// #2657 review — A FIXED SHARE PER TURN. One wake's handed-back lookup text takes at most a quarter of the seat's page,
+// shared across that wake's lookups: four 12 KB searches were over a 12,000-token page by themselves, and a turn that can't
+// fit empties the page. The share depends only on the seat's page setting and that wake, so a turn's words never change
+// between wakes (the page still only grows at the end). The chat page shows the full text; only what the seat is handed is cut.
+export const LOOKUP_SHARE = 0.25;
+export const lookupShareOf = (pageTokens) => (Number.isFinite(pageTokens) && pageTokens > 0 ? Math.floor(pageTokens * LOOKUP_SHARE) : null);
+// Each text gets an equal part; one shorter than its part keeps all of it and the rest goes to the others, in a fixed order
+// (shortest first, then by index), so the same texts and share always cut the same way.
+function sharedOut(texts, shareChars) {
+  const order = texts.map((t, i) => ({ i, n: t.length })).sort((a, b) => a.n - b.n || a.i - b.i);
+  const allow = new Array(texts.length).fill(0);
+  let left = Math.max(0, shareChars);
+  order.forEach((o, k) => { const part = Math.floor(left / (order.length - k)); allow[o.i] = Math.min(o.n, part); left -= allow[o.i]; });
+  return allow;
+}
+function cutLookupText(text, keep) {
+  if (text.length <= keep) return text;
+  return `${text.slice(0, keep)}\n[The board: this lookup's text was cut to fit your page: ${keep.toLocaleString('en-US')} of its ${text.length.toLocaleString('en-US')} characters. Look it up again if you need the rest.]`;
+}
+function hopLine(h, kept = null) {
+  if (kept && (typeof kept.text === 'string' || kept.removed)) return keptLine(kept);
   if (!h?.ok) return "(From an earlier turn. This lookup failed.)";
   const outcome = h.rowCount === 0 ? 'It worked and found nothing' : 'It worked, and you saw the full result then';
   return `(From an earlier turn. ${outcome}. The text isn't kept here, so look it up again if you need it. Something you used next, such as an id, may have come from it.)`;
@@ -273,7 +305,7 @@ export function toldBlock(row, posts, { now = null } = {}) {
  * One earlier wake as its turns. `posts` maps a post id to the post. Pure: the same row and posts give the same turns.
  * @returns {{ key: {id, at}, messages: object[], tokens: number }}
  */
-export function wakeUnit(row, posts, { now = null } = {}) {
+export function wakeUnit(row, posts, { now = null, lookupShareTokens = null } = {}) {
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   // a closing try is told only the lines IT closed (#2660 review: batches can share lines)
   const ids = row.settled && Array.isArray(row.closes) ? row.closes : wakeMessageIds(row);
@@ -295,7 +327,13 @@ export function wakeUnit(row, posts, { now = null } = {}) {
     const short = String(row.id ?? '').split('/').pop().slice(0, 8) || 'call';
     const ids = hops.map((h, i) => (typeof h?.id === 'string' && h.id ? h.id : `hop-${short}-${i}`));
     messages.push({ role: 'assistant', content: '', tool_calls: hops.map((h, i) => ({ id: ids[i], name: h?.name ?? 'unknown', arguments: h?.arguments ?? {} })) });
-    hops.forEach((h, i) => messages.push({ role: 'tool', name: h?.name ?? 'unknown', tool_call_id: ids[i], content: hopLine(h) }));
+    const kept = new Map((Array.isArray(row.lookups) ? row.lookups : []).map((k) => [k?.index, k]));   // #2657
+    if (Number.isFinite(lookupShareTokens) && lookupShareTokens >= 0) {
+      const withText = [...kept.values()].filter((k) => k && typeof k.text === 'string');
+      const allow = sharedOut(withText.map((k) => k.text), lookupShareTokens * 4);
+      withText.forEach((k, j) => kept.set(k.index, { ...k, text: cutLookupText(k.text, allow[j]) }));
+    }
+    hops.forEach((h, i) => messages.push({ role: 'tool', name: h?.name ?? 'unknown', tool_call_id: ids[i], content: hopLine(h, kept.get(i) ?? null) }));
   }
   messages.push({ role: 'assistant', content: row.postedText });
   return { key: { id: row.id ?? null, at: row.at ?? null }, messages, tokens: messages.reduce((n, m) => n + estimateTokens(m.content) + (m.tool_calls ? estimateTokens(m.tool_calls) : 0), 0) };
@@ -309,12 +347,12 @@ export function wakeUnit(row, posts, { now = null } = {}) {
  */
 const CUT_NOTE_RESERVE = 80;   // tokens kept for the notes themselves
 function cutText(text, keepChars, note) { return `${String(text).slice(0, Math.max(0, keepChars))}${note}`; }
-export function shortenedUnit(row, posts, { budget, now = null, lookup = null } = {}) {
+export function shortenedUnit(row, posts, { budget, now = null, lookup = null, lookupShareTokens = null } = {}) {
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const isChat = row?.wake?.kind === 'chat';
   const ids = row.settled && Array.isArray(row.closes) ? row.closes : wakeMessageIds(row);
   const longest = ids.map((id) => get(id)).filter((p) => p && !p.redacted && typeof p.body === 'string').sort((a, b) => b.body.length - a.body.length)[0] ?? null;
-  const full = wakeUnit(row, posts, { now });
+  const full = wakeUnit(row, posts, { now, lookupShareTokens });
   if (full.tokens <= budget) return full;
   const over = full.tokens - budget + CUT_NOTE_RESERVE;
   const shortened = {};
@@ -328,12 +366,12 @@ export function shortenedUnit(row, posts, { budget, now = null, lookup = null } 
     unitPosts = map;
     shortened.post = { id: longest.id, kept: keep, of: longest.body.length };
   }
-  let unit = wakeUnit(unitRow, unitPosts, { now });
+  let unit = wakeUnit(unitRow, unitPosts, { now, lookupShareTokens });
   if (unit.tokens > budget && typeof row.postedText === 'string' && row.postedText) {
     const rest = unit.tokens - budget + CUT_NOTE_RESERVE;
     const keep = Math.max(0, row.postedText.length - rest * 4);
     unitRow = { ...row, postedText: cutText(row.postedText, keep, `\n\n[The board: the rest of your reply was cut to fit this page: ${(row.postedText.length - keep).toLocaleString('en-US')} of its ${row.postedText.length.toLocaleString('en-US')} characters.]`) };
-    unit = wakeUnit(unitRow, unitPosts, { now });
+    unit = wakeUnit(unitRow, unitPosts, { now, lookupShareTokens });
     shortened.reply = { kept: keep, of: row.postedText.length };
   }
   if (unit.tokens > budget) return null;
@@ -357,9 +395,10 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
  * @param {{id, at}|null} o.cut   the recorded cut: the last dropped wake. null: nothing dropped yet
  * @param {string|null} o.freshFrom  the seat's own fresh start: nothing at or before it is shown
  * @param {number} o.budgetTokens what the conversation may take
+ * @param {number|null} o.lookupShareTokens #2657 — what one wake's handed-back lookup text may take (lookupShareOf the seat's page); null = no cap
  * @returns {{ messages: object[], cut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
-export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null }) {
+export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null, lookupShareTokens = null }) {
   // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
@@ -370,7 +409,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   const room = settledRoomTurns(rows).map((r) => ({ ...r, closes: r.closes.filter((id) => !held.has(id)) })).filter((r) => r.closes.length);
   const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent, ...room];
   let picked = turnRows(all, { cut, freshFrom, keep: () => true });
-  let units = picked.map((r) => wakeUnit(r, posts, { now }));
+  let units = picked.map((r) => wakeUnit(r, posts, { now, lookupShareTokens }));
   let next = cut ?? null; let dropped = 0; let shortened = null;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
   const budget = Math.max(0, Number(budgetTokens) || 0);
@@ -390,7 +429,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
     // shortened instead: the longest message that reached the seat, then (only if that is not enough) the seat's reply.
     // A shortened turn is not dropped: the cut does not move for it.
     if (units.length === 1 && units[0].tokens > budget) {
-      const short = shortenedUnit(picked[0], posts, { budget, now, lookup });
+      const short = shortenedUnit(picked[0], posts, { budget, now, lookup, lookupShareTokens });
       if (short) { units = [short]; shortened = short.shortened; }
       else { next = units[0].key; units = []; picked = []; dropped += 1; }
     }

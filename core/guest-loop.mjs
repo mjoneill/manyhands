@@ -48,7 +48,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, newsRows, toldOf } from './guest-chat.mjs';   // #2653, #2672, #2705
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, toldOf } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -1121,7 +1121,9 @@ function appendLedger(file, row) {
 export async function recordLedger({ sink = null, file, row, onError = () => {} }) {
   // #2660 — a guest's chat is never streamed: the copy kept on this machine when the board refuses a row has no reply text
   // (the board's own copy is taken out with the message; a file here could not be).
-  const local = row?.wake?.kind === 'chat' ? { ...row, postedText: null } : row;
+  let local = row?.wake?.kind === 'chat' ? { ...row, postedText: null } : row;
+  // #2657 — nor what its lookups returned: the keep-period sweep and a redaction reach the board's copy, never this file
+  if (Array.isArray(local?.lookupResults)) local = { ...local, lookupResults: `${local.lookupResults.length} not kept` };
   if (typeof sink === 'function') {
     try { const r = await sink(row); return { recorded: 'board', id: r?.id ?? null }; }
     catch (e) { onError(`[#1202] ledger sink refused (${e?.message ?? e}) — row kept in ${file}`); appendLedger(file, { ...local, sinkError: String(e?.message ?? e) }); return { recorded: 'file', id: null }; }
@@ -1406,6 +1408,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       const holding = [...(Array.isArray(wake.messageIds) ? wake.messageIds : []), wake.id].filter((x) => typeof x === 'string' && x);   // #2661 review
       const nowMs = Date.parse(now());
       const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve, holding, now: Number.isFinite(nowMs) ? nowMs : null,
+        lookupShareTokens: lookupShareOf(chatSet.budgetTokens),   // #2657 — from the seat's page setting alone, never this wake's reserve
         lookup: toolsFor(agent).some((t) => t.function.name === 'conversation_get') ? 'conversation_get' : null });   // #2714 — offered only when the seat has it
       chatOut = { state: 'read', ...w, historyBudget: chatSet.budgetTokens - reserve };
       // #2705 — a post that is already one of the shown turns (a hello, or each post a channel seat answered) is not news
@@ -1529,7 +1532,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let primaryTried = calledSpec === agent.model;
   const useSpec = (spec) => { calledSpec = spec; base.model = spec.model; base.protocol = spec.protocol; base.provider = spec.baseUrl || null; if (spec !== agent.model) base.backupFor = agent.model.model; };
   if (calledSpec !== agent.model) useSpec(calledSpec);
-  let result; let hops = []; let modelCalls = 1; let stoppedBecause = null; let finalTurn = null;   // #1444
+  let result; let hops = []; let lookupResults = []; let modelCalls = 1; let stoppedBecause = null; let finalTurn = null;   // #1444, #2657
   try {
    for (;;) {
    try {
@@ -1545,7 +1548,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       // once runToolLoop summed it the ledger would still record nothing:
       // tokens null ⇒ cost 0 ⇒ `spent >= budget` never true.
       result = { text: loop.text, stopReason: 'stop', usage: loop.usage ?? null };
-      hops = loop.hops; modelCalls = loop.modelCalls; stoppedBecause = loop.stoppedBecause; finalTurn = loop.finalTurn ?? null;
+      hops = loop.hops; lookupResults = loop.results ?? []; modelCalls = loop.modelCalls; stoppedBecause = loop.stoppedBecause; finalTurn = loop.finalTurn ?? null;
       // #1444 — a closing answer that IS a decline is classified by the same
       // predicate the publish gate uses, so the row and the room agree.
       if (finalTurn === 'answered' && textHasStandaloneSentinel(loop.text)) finalTurn = 'declined';
@@ -1672,7 +1675,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
         });
         modelCalls += again.modelCalls;
         if (again.hops.length) {
-          hops = again.hops; stoppedBecause = again.stoppedBecause;
+          hops = again.hops; lookupResults = again.results ?? []; stoppedBecause = again.stoppedBecause;
           // #1294 — the retry is a SECOND PAID TURN. Keeping only the first
           // call's usage under-bills exactly the wakes that cost most: the
           // ones that needed a nudge and then went and did the work.
@@ -1700,7 +1703,10 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // wake that spent four model calls and produced nothing is precisely the one
   // an operator needs the hops for; a row that drops them reads as a wake that
   // never looked, which is the same lie as a dropped tool call one layer up.
-  const toolRecord = { toolHops: hops, modelCalls, ...(stoppedBecause ? { stoppedBecause } : {}), ...(finalTurn ? { finalTurn } : {}) };   // #1444 — what the ceiling's closing call did
+  // #2657 — what each lookup handed the model rides the row to the board, which keeps it privately (never in toolHops);
+  // recordLedger keeps no copy of it in the local file
+  const toolRecord = { toolHops: hops, modelCalls, ...(stoppedBecause ? { stoppedBecause } : {}), ...(finalTurn ? { finalTurn } : {}),   // #1444 — what the ceiling's closing call did
+    ...(lookupResults.length ? { lookupResults } : {}) };
   const raw = String(result?.text ?? '').trim();
   // #2631 — a tool call the model WROTE as text (its lookups had run out, so the closing call had no tools) is taken
   // out before anything is posted. It did not run; the full reply is kept privately so the next wake is told which.

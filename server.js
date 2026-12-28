@@ -95,6 +95,8 @@ import { moveFenceIds, moveFenceEntity } from './core/move-fences.mjs';   // #17
 import { labelAliasRows, labelAliasEntity, labelAliasIri } from './core/label-aliases.mjs';   // #1640
 import { OUTBOX_FIELD, outboxOf, withAnnouncement, listOutbox, auditOutbox, modeProblem, legacyProof, postMatchesEntry, opIdFor, announcePostId, postCreateIntention, obligationIdOf } from './core/announce-outbox.mjs';   // #1574 C3a/C3b/C3c
 import * as U3 from './core/unit3-graph.mjs';   // #1582 — deliveries and model calls in the graph
+import { lookupResultsFor, keepDaysOf, MAX_KEEP_DAYS, DEFAULT_KEEP_DAYS } from './core/lookup-results.mjs';   // #2657
+import { sweepLookupText, readLookups, previewRemoval } from './core/lookup-sweep.mjs';   // #2657
 import { makeCheckReuse, DONE_CARD_CHECK_EVERY_MS, cardCheckHolds, standingCheckHolds } from './core/check-cadence.mjs';   // #2633 — a check that cannot change in a minute does not run every minute
 import * as CPG from './core/check-posts-graph.mjs';   // #1885 — the decision-makers' posts, from the graph
 import { seatIndex as seatInboxIndex, concernedSeats, createSeatInboxReconciler, createRetrievalMarker } from './core/seat-inbox.mjs';   // #1902 — every seat's inbox
@@ -263,6 +265,8 @@ const emptyDomain = () => ({ nodes: [], messages: [], columns: [], nextShortId: 
 // #1624 — the MUTABLE K13 families (core/collection-families.mjs: one definition, shared with the migration scripts).
 const COLLECTION_FAMILIES = collectionFamilies({ cardsUnit: CARDS_UNIT });
 let COLLECTIONS = null;
+let SERVER_LISTENING = false;   // #2657 review — set in the listen callback: the seats' settings are loaded by then
+let startLookupSweep = null;    // #2657 review — the sweep's timers, started from the listen callback, never before
 const FILE_COLLS = Symbol('fileCollections');   // the document's own copies of the graph-held collections
 // #1639 — the board's columns live in the graph (core/columns-unit.mjs), read from the unit's cache (filled only from
 // graph reads) and written in the same guarded update as the write's cards and collections. OFF ⇒ the document's
@@ -1117,7 +1121,15 @@ function logRefused(req, statusCode, data) {
     let request = null;
     if (req._rawBody !== undefined) {
       try { request = JSON.parse(req._rawBody); }
-      catch { request = { _unparsed: String(req._rawBody).slice(0, 20000) }; }
+      // #2657 review — a call row's body carries lookup text and a reply, and the scrub below needs a body that parses: a
+      // cut-off one would go into this append-only log whole, where neither the sweep nor a redaction reaches. For this
+      // route only its length is kept (this also covers a broken chat-wake row's postedText, #2750).
+      catch { request = url === '/api/model-calls' ? { _unparsedBytes: Buffer.byteLength(String(req._rawBody)) } : { _unparsed: String(req._rawBody).slice(0, 20000) }; }
+    }
+    // #2657 — what a guest's lookups returned is never kept in a refusal: this log is append-only and the keep-period sweep
+    // never reaches it. Only how many there were.
+    if (request && typeof request === 'object' && !Array.isArray(request) && 'lookupResults' in request) {
+      request = { ...request, lookupResults: Array.isArray(request.lookupResults) ? `${request.lookupResults.length} not kept` : 'not kept' };
     }
     const kindEntry = ROUTE_KINDS.find(([re]) => re.test(url));
     // The trailing path segment is the target for /api/cards/1 and is absent for
@@ -6048,6 +6060,8 @@ function agentToWire(data, e) {
     memoryBudgetBytes: e['scrum:memoryBudgetBytes'] ?? null,   // #1473 — unset ⇒ the legacy newest-ten wake
     deskCard: e['scrum:deskCard'] ?? null,   // #2502 — the card read first on every wake; unset ⇒ no desk
     chatBudgetTokens: e['scrum:chatBudgetTokens'] ?? null,   // #2653 — a conversation of this size; unset ⇒ today's fresh page
+    // #2657 — how many days its lookups' text is kept (unset ⇒ DEFAULT_KEEP_DAYS)
+    keepDays: e['scrum:keepDays'] ?? null,
     // chatFreshFrom (#2653): the seat's own fresh start, nothing before it is shown. chatBox (#2660): someone may write to
     // this seat from its chat page; off until turned on.
     chatFreshFrom: e['scrum:chatFreshFrom'] ?? null, chatBox: e['scrum:chatBox'] === true,
@@ -6225,7 +6239,7 @@ async function handleAgentPromptVersion(req, res, seat) {
 // nobody happened to read the value back.
 const AGENT_PATCH_FIELDS = new Set(['by', 'state', 'contextPolicy', 'toolGrants', 'budgetPerDay', 'model', 'modelKey',
   'name', 'emoji', 'color', 'residency', 'wakeOn', 'everyMinutes', 'thinking', 'maxHops', 'prompt', 'sampling',
-  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom', 'chatBox', 'backupModelKey']);   // #1346, #1473, #2258, #2502, #2653, #2660
+  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom', 'chatBox', 'backupModelKey', 'keepDays']);   // #1346, #1473, #2258, #2502, #2653, #2660, #2657
 // #1258 — sampling is BEHAVIOUR and lives on the agent: two seats can share one
 // registered model and run different temperatures. Until this field existed the
 // only ways to write it replaced the whole model spec (`model`, which also
@@ -6410,6 +6424,15 @@ async function handlePatchAgent(req, res, seat) {
           return { status: 400, wire: { error: `chatBudgetTokens must be a positive whole number of tokens, or null to turn the conversation off (got ${JSON.stringify(b)})` } };
         }
         updated['scrum:chatBudgetTokens'] = b;
+      }
+      // #2657 — how many days the text of this seat's lookups is kept (0 keeps none; null goes back to the default). A shorter
+      // number takes effect at the next sweep, which removes what is already older than it.
+      if (body.keepDays !== undefined) {
+        const d = body.keepDays;
+        if (d !== null && !(Number.isInteger(d) && d >= 0 && d <= MAX_KEEP_DAYS)) {
+          return { status: 400, wire: { error: `keepDays must be a whole number of days from 0 to ${MAX_KEEP_DAYS}, or null for the default of ${DEFAULT_KEEP_DAYS} (got ${JSON.stringify(d)})` } };
+        }
+        updated['scrum:keepDays'] = d;
       }
       if (body.chatFreshFrom !== undefined) {
         const t = body.chatFreshFrom;
@@ -7195,7 +7218,40 @@ async function graphModelCalls(filter = {}, reader = POSTS_BULK_READER) {
   return { calls: q.rows.map(U3.modelCallFromRow).filter(Boolean) };
 }
 
-async function graphCreateModelCall(rid, built, declaredCost) {
+/**
+ * #2657 — the lookup results to keep with one call, ready for the compiler: only for a seat the board runs (an agent record
+ * that is not retired, chatSeatOf's rule), for as many days as its record says (0 keeps nothing), scrubbed and capped by
+ * core/lookup-results.mjs. A result's posts are the ids in its text that ARE posts (live or taken out). If that read fails,
+ * every candidate is kept as a post: linking too many only makes a redaction reach further, never less far.
+ */
+const LOOKUP_POST_CHECK_MAX = 2000;
+async function keptLookupResults(callIri, seat, list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const rec = findAgent(readBoard(), seat);
+  if (!rec || (rec['scrum:state'] ?? 'invited') === 'retired') return [];
+  const out = lookupResultsFor({ callIri, list, keepDays: keepDaysOf(rec), scrub: redactSecrets });
+  const ids = [...new Set(out.flatMap((r) => r.postIds))];
+  // #2657 review — an id-shaped string may be a room post or one of this board's private chat messages (a graph query can
+  // read either). Each is linked as what it is, so taking either out reaches the kept copy. When the check can't run,
+  // every id is linked as BOTH a possible post and a possible chat message: a link to nothing harms nothing, and a message
+  // taken out later must still reach its copy in just the case where we couldn't look.
+  let posts = null; let chats = null;
+  if (ids.length && ids.length <= LOOKUP_POST_CHECK_MAX && POSTS_READER) {
+    const q = await POSTS_READER.query(`SELECT ?p WHERE { VALUES ?p { ${ids.map((id) => `<${G.ENTITY}${id}> <${chatIri(id)}>`).join(' ')} } `
+      + `?p a ?t . FILTER(?t IN (<https://schema.org/Comment>, <${G.NS}RedactedPost>, <${G.NS}ChatMessage>, <${G.NS}RedactedChatMessage>)) }`).catch(() => ({ ok: false }));
+    if (q.ok) {
+      const found = q.rows.map((r) => String(r?.p?.value ?? ''));
+      posts = new Set(found.filter((v) => v.startsWith(G.ENTITY)).map((v) => v.slice(G.ENTITY.length)));
+      chats = new Set(found.filter((v) => v.startsWith(chatIri(''))).map((v) => v.slice(chatIri('').length)));
+    }
+  }
+  return out.map(({ postIds, ...r }) => {
+    const held = postIds.filter((id) => !chats || chats.has(id)).map(chatIri);
+    return { ...r, posts: postIds.filter((id) => !posts || posts.has(id)).map((id) => `${G.ENTITY}${id}`), ...(held.length ? { chats: held } : {}) };
+  });
+}
+
+async function graphCreateModelCall(rid, built, declaredCost, lookupResults = null) {
   if (rid == null) return { status: 400, wire: { error: 'requestId is required: 8-64 of [A-Za-z0-9-], one per call. A retry of the same call sends the same requestId, and is recorded once.', code: 'REQUEST_ID_REQUIRED' } };
   if (typeof rid !== 'string' || !U3.REQUEST_ID_RE.test(rid)) return { status: 400, wire: { error: `requestId must be 8-64 of [A-Za-z0-9-] (got ${JSON.stringify(rid)})`, code: 'REQUEST_ID_INVALID' } };
   const { entity, by } = built;
@@ -7215,6 +7271,7 @@ async function graphCreateModelCall(rid, built, declaredCost) {
   const ppIri = typeof pp === 'string' && U3.POST_ID_RE.test(pp) ? (row['scrum:wakeKind'] === 'chat' && isChatId(pp) ? chatIri(pp) : `${G.ENTITY}${pp}`) : null;
   // The text is stored only where the guard can see its post: a producedPost the graph cannot link stores no text.
   const storeText = typeof text === 'string' && (pp == null || ppIri != null) ? text : null;
+  const results = await keptLookupResults(iri, agent, lookupResults);   // #2657
   const r = await ANNOUNCE_EXECUTOR.update({
     kind: 'modelcall.create', opId: U3.modelCallOp(agent, rid), actor: graphActor(by),
     call: { iri, agent, model: row['scrum:model'] ?? null, calledAt: row['scrum:calledAt'], cost: String(row['scrum:cost']),
@@ -7222,7 +7279,8 @@ async function graphCreateModelCall(rid, built, declaredCost) {
       // zero included, so the guest page's aggregate reads them WITHOUT the entityJson. Absent only for a row that never
       // counted them: rCount(null) → null → no triple (absence, never a zero).
       notesNotKept: row['scrum:notesNotKept'], failedLookups: row['scrum:failedLookups'], failedWake: row['scrum:failedWake'],
-      producedPost: ppIri, postedText: storeText, requestId: rid, entityJson: JSON.stringify({ ...row, 'scrum:postedText': null }) },
+      producedPost: ppIri, postedText: storeText, requestId: rid, entityJson: JSON.stringify({ ...row, 'scrum:postedText': null }),
+      ...(results.length ? { results } : {}) },
   });
   if (r.outcome === 'APPLIED' || r.outcome === 'PRECONDITION_FAILED' || r.reason === 'intent-collision') {
     // Read back what the graph HOLDS (the guard may have withheld the text). A refused create means a concurrent copy of
@@ -7239,9 +7297,14 @@ async function graphCreateModelCall(rid, built, declaredCost) {
 async function handleCreateModelCall(req, res) {
   try {
     const body = JSON.parse(await readBody(req));
+    // #2657 — what the call's lookups returned is taken off the body before the row is built, so no entity, entityJson,
+    // document or event log ever holds it. It is kept only in the graph, where the keep-period sweep and a redaction reach
+    // it; the document store cannot take it out, so there it is not kept at all.
+    const lookupResults = body.lookupResults ?? null;
+    delete body.lookupResults;
     const built = modelCallEntityFrom(body);
     if (built.error) return sendJSON(res, 400, { error: built.error });
-    if (DELIVERIES_UNIT) { const r = await graphCreateModelCall(body.requestId, built, body.cost); return sendJSON(res, r.status, r.wire); }
+    if (DELIVERIES_UNIT) { const r = await graphCreateModelCall(body.requestId, built, body.cost, lookupResults); return sendJSON(res, r.status, r.wire); }
     const { entity, by } = built;
     const result = await withWriteLock(async () => {
       const data = readBoard();
@@ -16458,6 +16521,49 @@ async function handleGetSeatChat(req, res, seat) {
     sendJSON(res, 500, { error: 'Failed to read the chat' });
   }
 }
+/**
+ * #2657 — GET /api/seats/:seat/lookups: what the seat's own lookups returned, newest first, for its chat page and its next
+ * wake. Read on purpose, per seat; never part of the room, the changes feed or search (decision f3a1be5a). A result whose
+ * text is gone still says which lookup it was and why it is gone (expired, or a post it held was taken out).
+ */
+// A board whose call rows are in the document (SCRUM_GRAPH_UNIT_DELIVERIES off) keeps no lookups: both routes say so with
+// `keeps: false` and nothing kept. That is an answer, not a refusal; a 400 was a console error on every chat page of such a board.
+async function handleGetSeatLookups(req, res, seat) {
+  try {
+    const q = parseQuery(req.url);
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    if (!DELIVERIES_UNIT) return sendJSON(res, 200, { seat, keepDays: keepDaysOf(target.agent), keeps: false, results: [] });
+    const limit = q.limit === undefined ? 200 : Number(q.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) return sendJSON(res, 400, { error: 'limit must be a whole number from 1 to 500', code: 'INVALID_LIMIT' });
+    let since = null;
+    if (q.since !== undefined) { const t = Date.parse(String(q.since)); if (!Number.isFinite(t)) return sendJSON(res, 400, { error: 'since must be a time', code: 'INVALID_SINCE' }); since = new Date(t).toISOString(); }
+    const keepDays = keepDaysOf(target.agent);
+    const r = await readLookups({ client: POSTS_READER, seat, keepDays, since, limit });
+    if (!r.ok) return sendJSON(res, 503, { error: `the graph could not be read: ${r.reason}`, code: 'GRAPH_UNAVAILABLE' });
+    sendJSON(res, 200, { seat, keepDays, keeps: true, results: r.results });
+  } catch (e) {
+    console.error('GET /api/seats/:seat/lookups:', e.message);
+    sendJSON(res, 500, { error: 'Failed to read the lookups' });
+  }
+}
+/** #2657 — GET /api/seats/:seat/lookups/preview?keepDays=N: what N would remove at the next sweep, before anyone sets it. */
+async function handleLookupsPreview(req, res, seat) {
+  try {
+    const q = parseQuery(req.url);
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    const d = Number(q.keepDays);
+    if (q.keepDays === undefined || !Number.isInteger(d) || d < 0 || d > MAX_KEEP_DAYS) return sendJSON(res, 400, { error: `keepDays must be a whole number of days from 0 to ${MAX_KEEP_DAYS}`, code: 'INVALID_KEEP_DAYS' });
+    if (!DELIVERIES_UNIT) return sendJSON(res, 200, { seat, current: keepDaysOf(target.agent), ok: true, keepDays: d, keeps: false, kept: { results: 0, bytes: 0 }, wouldRemove: { results: 0, bytes: 0 } });
+    const r = await previewRemoval({ client: POSTS_READER, seat, keepDays: d });
+    if (!r.ok) return sendJSON(res, 503, { error: `the graph could not be read: ${r.reason}`, code: 'GRAPH_UNAVAILABLE' });
+    sendJSON(res, 200, { seat, current: keepDaysOf(target.agent), keeps: true, ...r });
+  } catch (e) {
+    console.error('GET /api/seats/:seat/lookups/preview:', e.message);
+    sendJSON(res, 500, { error: 'Failed to read the preview' });
+  }
+}
 async function handleGetChatMessage(req, res, id) {
   try {
     if (!SMALLKINDS_UNIT) return sendJSON(res, 400, CHAT_NEEDS_GRAPH);
@@ -17982,6 +18088,8 @@ const API_ROUTES = [
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/fetched$/, fn: (req, res, m) => handleSeatFetched(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/waiting$/, fn: (req, res, m) => handleSeatWaiting(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleGetSeatChat(req, res, decodeURIComponent(m[1])) },   // #2660
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups$/, fn: (req, res, m) => handleGetSeatLookups(req, res, decodeURIComponent(m[1])) },   // #2657
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups\/preview$/, fn: (req, res, m) => handleLookupsPreview(req, res, decodeURIComponent(m[1])) },   // #2657
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleSendChat(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat\/outcomes$/, fn: (req, res, m) => handleChatOutcome(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'GET',    re: /^\/api\/chat\/([^\/]+)$/,        fn: (req, res, m) => handleGetChatMessage(req, res, decodeURIComponent(m[1])) },   // #2660
@@ -18122,6 +18230,27 @@ if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
 if (DELIVERIES_UNIT) {
   if (!ANNOUNCE_EXECUTOR) throw new Error('#1582: SCRUM_GRAPH_UNIT_DELIVERIES=1 requires SCRUM_GRAPH_UNIT_CONVERSATIONS=1 (deliveries and model calls read their posts from the graph)');
   console.error(`${new Date().toISOString()} #1582 deliveries unit ON: deliveries and model calls are read from and written to the graph executor; the document collections are not read`);
+  // #2657 — the keep-period sweep: once at start, then every SCRUM_LOOKUP_SWEEP_EVERY_MS (an hour). Each seat's own number is
+  // read at every sweep. What keeps overdue text off the page in the gap before the first sweep (after a restore from a
+  // backup, say) is that every read filters by the same age.
+  // #2657 review — NO SWEEP UNTIL THE SERVER LISTENS. The seats' settings load after this line (the cards, then the
+  // collections); while the collections are still null a read quietly gives the document's copy, and a seat missing
+  // from it, or listed without its number, would be swept at the default 90 for good. So the timers start from the listen
+  // callback (startLookupSweep below), and a sweep that somehow runs before it skips and says so.
+  const sweepOnce = async () => {
+    if (!SERVER_LISTENING) { console.error(`${new Date().toISOString()} #2657 lookup sweep skipped: the board is still starting (the seats' settings may not be loaded)`); return; }
+    try {
+      const agents = agentsOf(readBoard()).map((a) => ({ seat: a['scrum:seatKey'], keepDays: keepDaysOf(a) })).filter((a) => a.seat);
+      const r = await sweepLookupText({ client: ANNOUNCE_EXECUTOR, agents });
+      if (r.removed || !r.ok) console.error(`${new Date().toISOString()} #2657 lookup sweep: ${r.removed} removed${r.ok ? '' : `; ${r.errors.slice(0, 3).join('; ')}`}`);
+    } catch (e) { console.error(`#2657 lookup sweep failed: ${e?.message ?? e}`); }
+  };
+  if (process.env.SCRUM_LOOKUP_SWEEP_EVERY_MS !== 'off') {
+    startLookupSweep = () => {
+      setTimeout(sweepOnce, Number(process.env.SCRUM_LOOKUP_SWEEP_FIRST_MS ?? 5_000)).unref();
+      setInterval(sweepOnce, Number(process.env.SCRUM_LOOKUP_SWEEP_EVERY_MS ?? 3_600_000)).unref();
+    };
+  }
 }
 // #1598 — cards in the graph. Needs the conversations unit (a claim's announcement and a card's comments are graph posts).
 // The cache is filled from the graph BEFORE the server listens: a board that boots without its cards refuses to serve.
@@ -18219,6 +18348,9 @@ if (SMALLKINDS_UNIT) {
   CHAT = createChatUnit({ slice: GRAPH_SLICE });
   // #1624 — the mutable families, filled from the graph BEFORE the server listens (a board without them refuses to serve).
   if (COLLECTION_FAMILIES.length) {
+    // #2657 — a test hook only: hold the start while COLLECTIONS is still null (the import's window), so a test can show
+    // nothing sweeps by the seats' settings before they load
+    if (process.env.SCRUM_TEST_DELAY_COLLECTIONS_LOAD_MS) await new Promise((r) => setTimeout(r, Number(process.env.SCRUM_TEST_DELAY_COLLECTIONS_LOAD_MS)));
     const { createCollectionsUnit } = await import('./core/collections-unit.mjs');   // lazily: oxigraph (#868)
     COLLECTIONS = createCollectionsUnit({
       client: createGraphClient({ baseUrl: process.env.SCRUM_GRAPH_EXECUTOR_URL, expectedDatasetId: process.env.SCRUM_GRAPH_DATASET_ID, timeoutMs: 30000, label: 'collections' }),
@@ -19193,6 +19325,7 @@ server.keepAliveTimeout = 0;
 startSeatInbox();   // #1902
 if (DATA_FOLDER_OPEN_LINE) console.log(DATA_FOLDER_OPEN_LINE);   // #2531 slice B
 server.listen(PORT, '127.0.0.1', () => {
+  SERVER_LISTENING = true; if (startLookupSweep) startLookupSweep();   // #2657 review — the seats' settings are loaded now
   try { _announcementsPending = countPendingAnnouncements(readBoard()); } catch (e) { console.error(`#1574 1b: pending announcements could not be counted at boot: ${e.message}`); }
   BOUND_PORT = server.address().port;   // #1338 — the port the Host guard checks against
   // #683 — drop every served-but-unacked range at boot. NOT tidiness: the fence

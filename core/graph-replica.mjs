@@ -1222,6 +1222,8 @@ function projectAgent(store, e) {
   if (e['scrum:deskCard'] != null && Number.isFinite(Number(e['scrum:deskCard']))) add(nn(S + 'deskCard'), oxigraph.literal(String(e['scrum:deskCard']), nn('http://www.w3.org/2001/XMLSchema#integer')));
   // #2653 — whether a seat wakes into a conversation, and how big, so the room can ask the graph which seats have one.
   if (e['scrum:chatBudgetTokens'] != null && Number.isFinite(Number(e['scrum:chatBudgetTokens']))) add(nn(S + 'chatBudgetTokens'), oxigraph.literal(String(e['scrum:chatBudgetTokens']), nn('http://www.w3.org/2001/XMLSchema#integer')));
+  // #2657 — how long a seat's lookups' text is kept, so the sweep and the room ask the graph the same number
+  if (e['scrum:keepDays'] != null && Number.isFinite(Number(e['scrum:keepDays']))) add(nn(S + 'keepDays'), oxigraph.literal(String(e['scrum:keepDays']), nn('http://www.w3.org/2001/XMLSchema#integer')));
   if (typeof e['scrum:chatFreshFrom'] === 'string') add(nn(S + 'chatFreshFrom'), oxigraph.literal(e['scrum:chatFreshFrom'], nn('http://www.w3.org/2001/XMLSchema#dateTime')));
   if (e['scrum:budgetPerDay'] != null && Number.isFinite(Number(e['scrum:budgetPerDay']))) add(nn(S + 'budgetPerDay'), oxigraph.literal(String(e['scrum:budgetPerDay']), nn('http://www.w3.org/2001/XMLSchema#decimal')));
   // #1271 — a BOOLEAN, so `!= null` rather than truthiness: `false` is a
@@ -2781,6 +2783,10 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   // the chat on purpose, which its readers allow (decision f3a1be5a); no ambient surface reads them.
   'scrum:ChatMessage', 'scrum:RedactedChatMessage', 'scrum:ChatOutcome', 'scrum:chatSeat', 'scrum:chatAuthor', 'scrum:chatAt',
   'scrum:chatText', 'scrum:chatAnswers', 'scrum:chatOutcome', 'scrum:chatReason',
+  // #2657 — what a guest's lookups returned: the node is in the default graph; its text (resultText) only in the private
+  // text graph, which the public dataset cannot reach, so a public query naming resultText answers nothing.
+  'scrum:LookupResult', 'scrum:resultOf', 'scrum:hopIndex', 'scrum:hopId', 'scrum:resultBytes', 'scrum:resultHasPost', 'scrum:resultHasChat',
+  'scrum:resultText', 'scrum:textRemovedAt', 'scrum:textRemovedBecause',
   // #2396 — a large run's claims and rejections before its finalising publish: labelled partial data, which a seat must be
   // able to NAME in graph_query (the orphan-run count on #2396 does), and which the vocabulary census must not call drift
   'scrum:PendingAssertion', 'scrum:PendingRejectedProposal',

@@ -66,6 +66,9 @@ export function rowToBoard(row, agent = {}) {
   // not standing at this process, which is the same as not recording it.
   toolsGranted: row.toolsGranted ?? [], toolHops: row.toolHops ?? [], modelCalls: row.modelCalls ?? null,
   stoppedBecause: row.stoppedBecause ?? null, postedText: row.postedText ?? null,
+  // #2657 — what each lookup handed the model. The server takes it off the body before the row is built and keeps it only
+  // in the graph's private text graph; it is never part of the row anyone reads back.
+  ...(Array.isArray(row.lookupResults) && row.lookupResults.length ? { lookupResults: row.lookupResults } : {}),
   // #1441 — the fields the SERVER already accepted and this builder never
   // forwarded. Measured 2026-09-22 over 1,357 live rows: markerLines (written on
   // every published row), narrationRetry and unbackedLookupClaims were set on

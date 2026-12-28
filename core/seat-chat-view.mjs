@@ -3,8 +3,8 @@
  * (seat-chat.html) only lays this out, with textContent, so a post or a lookup argument is shown as text and never run.
  *
  * Everything here is already on the board: the seat's call records (what woke it, its lookups, its reply, the numbers)
- * and the posts those records answered. Nothing new is stored, and what is not kept is said plainly ("thought for 4,794
- * tokens; the text wasn't kept").
+ * and the posts those records answered, and (#2657) what its lookups returned, while the board keeps that for the seat.
+ * What is not kept is said plainly ("thought for 4,794 tokens; the text wasn't kept"; "result removed: kept for 7 days").
  *
  * "Can see back to": the newest call record says what conversation its wake carried (#2653: how many earlier wakes were
  * shown, the cut). The line goes above the oldest turn that wake could see; turns above it are still readable by us.
@@ -101,12 +101,17 @@ export function turnMeta(row, agent = {}) {
 
 /** One call record as a turn of the chat. */
 export function chatTurn(row, posts, agent = {}) {
-  const hops = (Array.isArray(row.toolHops) ? row.toolHops : []).map((h) => ({
+  // #2657 — what a lookup returned, when the board kept it for this seat (the page attaches GET /api/seats/:seat/lookups
+  // as `row.lookups`): its text, or why it is gone. A lookup with nothing kept has no `kept` and shows as before.
+  const kept = new Map((Array.isArray(row.lookups) ? row.lookups : []).map((k) => [k?.index, k]));
+  const keptOf = (i) => { const k = kept.get(i); return k && (typeof k.text === 'string' || k.removed) ? { text: typeof k.text === 'string' ? k.text : null, removed: k.removed ?? null } : null; };
+  const hops = (Array.isArray(row.toolHops) ? row.toolHops : []).map((h, i) => ({
     name: typeof h?.name === 'string' ? h.name : 'unknown',
     asked: h?.arguments ?? null,
     ok: h?.ok === true, rows: Number.isInteger(h?.rowCount) ? h.rowCount : 0,
     // #2729 — a failed lookup says WHY, in the record's own words (the error is on the board); never its result text.
     error: typeof h?.error === 'string' && h.error ? h.error : null,
+    ...(keptOf(i) ? { kept: keptOf(i) } : {}),
   }));
   const reply = typeof row.postedText === 'string' && row.postedText.trim()
     ? { postId: row.producedPost ?? null, text: row.postedText }

@@ -29,7 +29,7 @@
  */
 import { createHash } from 'node:crypto';
 import * as RF from './refusal-record.mjs';   // #1762 S2 — the refusal registries, shared with the builder
-import { EX, NS, RECEIPT_PREDICATES, MARKER_SUBJECT, MARKER_PREDICATES, LG, LG_NS, lgMetaPredicate, BK, BOOKKEEPING_PREDICATES, isBookkeeping, POSTSEQ_TERMS, ORIGIN_TERMS } from './graph-vocab.mjs';
+import { EX, NS, RECEIPT_PREDICATES, MARKER_SUBJECT, MARKER_PREDICATES, LG, LG_NS, lgMetaPredicate, BK, BOOKKEEPING_PREDICATES, isBookkeeping, POSTSEQ_TERMS, ORIGIN_TERMS, PT, PRIVATE_TEXT_PREDICATES, isPrivateText } from './graph-vocab.mjs';
 import { reserveOpId as _reserveOpId, canonReservationBatch as _canonReservationBatch, reserveDigestBody as _reserveDigestBody, canonAnnouncementDraft } from './postseq-reserve.mjs';
 import { announcePostId, opIdFor as announceOpIdFor, postCreateIntention as announcePostCreateIntention } from './announce-outbox.mjs';
 import { CRI, cardNames, jsonDigest, namesListOf } from './card-ref-index.mjs';   // #1744 — the derived card reference index
@@ -244,8 +244,10 @@ const dupGuard = (OP) => [
   `  BIND(?s + 1 AS ?s1)`,
 ];
 /** Template lines (domain, then bookkeeping inside its GRAPH block) for one DELETE or INSERT. */
-const template = (domain, bk) => [...domain, ...(bk.length ? [`  GRAPH ${BK} {`, ...bk.map((l) => `  ${l}`), `  }`] : [])].join('\n');
-const assemble = (del, bDel, ins, bIns, where) => `DELETE {\n${template(del, bDel)}\n}\nINSERT {\n${template(ins, bIns)}\n}\nWHERE {\n${where.join('\n')}\n}\n`;
+// #2657 — a third block: the private text graph (core/graph-vocab.mjs PT), present only when a write keeps or removes text
+const named = (g, lines) => (lines.length ? [`  GRAPH ${g} {`, ...lines.map((l) => `  ${l}`), `  }`] : []);
+const template = (domain, bk, pt = []) => [...domain, ...named(BK, bk), ...named(PT, pt)].join('\n');
+const assemble = (del, bDel, ins, bIns, where, tDel = [], tIns = []) => `DELETE {\n${template(del, bDel, tDel)}\n}\nINSERT {\n${template(ins, bIns, tIns)}\n}\nWHERE {\n${where.join('\n')}\n}\n`;
 
 /**
  * Compile a validated intention to ONE SPARQL update. Returns
@@ -380,6 +382,7 @@ const angle = (t) => (/^<[^<>\s]+>$/.test(t) ? t : null);
 function graphOf(s, p) {
   const sc = angle(s), pc = angle(p);
   if (!sc && !pc) return 'WILD';
+  if (pc && isPrivateText(pc)) return 'PT';   // #2657
   return isBookkeeping(sc || '', pc || '') ? 'BK' : 'DOMAIN';
 }
 /** The term that made graphOf say 'BK': the predicate when it is a bookkeeping predicate, else the subject. */
@@ -432,9 +435,9 @@ export function staticCheck(sparql, opId) {
   // the only named graph anywhere in the request is the bookkeeping graph; #1749 (A7 v2) the recovery graph may be READ in WHERE
   // (the allocator guard asks whether a hold exists) and is never a template's target
   for (const m of bareSparql.matchAll(/\bGRAPH\s+(\S+)\s*\{/g)) {
-    if (m[1] === BK) continue;
+    if (m[1] === BK || m[1] === PT) continue;   // #2657 — the private text graph, checked triple by triple below
     if (m[1] === POSTSEQ_TERMS.RECOVERY_GRAPH && bareWhere.includes(m[0]) && !unquote(block('DELETE').join('\n')).includes(m[0]) && !unquote(block('INSERT').join('\n')).includes(m[0])) continue;
-    errors.push(`named graph ${m[1]} is not accepted: the only named graph is ${BK}`);
+    errors.push(`named graph ${m[1]} is not accepted: the only named graphs are ${BK} and ${PT}`);
   }
   // WHERE: a bookkeeping predicate is read only inside GRAPH <bk> { … } (strip those blocks, then look for it in triple position)
   {
@@ -450,6 +453,22 @@ export function staticCheck(sparql, opId) {
     }
     for (const p of BOOKKEEPING_PREDICATES) {
       if (new RegExp(`(?:\\?\\w+|<[^<>\\s]+>|;) ${escRe(p)} `).test(rest)) errors.push(`WHERE reads bookkeeping predicate ${p} outside GRAPH ${BK}`);
+    }
+  }
+  // #2657 — and a private text predicate is read only inside GRAPH <pt> { … }
+  {
+    const open = `GRAPH ${PT} {`;
+    let rest = '';
+    for (let i = 0; i < bareWhere.length;) {
+      const j = bareWhere.indexOf(open, i);
+      if (j < 0) { rest += bareWhere.slice(i); break; }
+      rest += bareWhere.slice(i, j);
+      let d = 1; let k = j + open.length;
+      while (k < bareWhere.length && d > 0) { if (bareWhere[k] === '{') d++; else if (bareWhere[k] === '}') d--; k++; }
+      i = k;
+    }
+    for (const p of PRIVATE_TEXT_PREDICATES) {
+      if (new RegExp(`(?:\\?\\w+|<[^<>\\s]+>|;) ${escRe(p)} `).test(rest)) errors.push(`WHERE reads private text predicate ${p} outside GRAPH ${PT}`);
     }
   }
 
@@ -489,7 +508,11 @@ export function staticCheck(sparql, opId) {
       }
       const want = graphOf(s, p);
       const inBk = graph === BK;
-      if (graph !== null && graph !== BK) { /* the named-graph error above already names it */ }
+      // #2657 — a private text triple sits in the private text graph, and nothing else does
+      if (want === 'PT' && graph !== PT) errors.push(`${name}: private text triple (predicate ${p}) is outside GRAPH ${PT}: ${l.trim()}`);
+      else if (graph === PT && want !== 'PT' && want !== 'WILD') errors.push(`${name}: only private text predicates sit inside GRAPH ${PT}: ${l.trim()}`);
+      else if (graph === PT) { /* a private text triple, in its graph */ }
+      else if (graph !== null && graph !== BK) { /* the named-graph error above already names it */ }
       else if (want === 'BK' && !inBk) errors.push(`${name}: bookkeeping triple (${bkReason(s, p)}) is in the default graph; it belongs in GRAPH ${BK}: ${l.trim()}`);
       else if (want === 'DOMAIN' && inBk) errors.push(`${name}: domain triple (${angle(p) ? `predicate ${p}` : `subject ${s}`}) is inside GRAPH ${BK}; bookkeeping only: ${l.trim()}`);
       triples.push({ block: name, s, p, o, cat, graph: graph === null ? 'default' : graph });
@@ -533,7 +556,7 @@ export function staticCheck(sparql, opId) {
 export const RECORD_V = 2;   // 2: memory.revise records the identity it replaces (a MemoryRevision node)
 /** #1905 — a hand link's reason is one line: the line the claim would add to the card. */
 export const ATTACH_REASON_MAX = 300;
-export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen', 'delivery.markInTurn', 'chat.redact']);
+export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen', 'delivery.markInTurn', 'chat.redact', 'lookuptext.remove']);
 
 const RS = 'https://scrumboard.local/ns#';
 const RSC = 'https://schema.org/';
@@ -638,6 +661,12 @@ export const LOGBORN_TERMS = Object.freeze({
   // a WITHDRAWN one keeps its node and moves its quoted triple from rdf:reifies to withdrawnReifies, so raw SPARQL stops
   // matching it while nothing leaves the store. Restore moves it back.
   ConsolidationReport: `${RS}ConsolidationReport`, withdrawnReifies: `${RS}withdrawnReifies`, withdrawnAt: `${RS}withdrawnAt`, withdrawnBy: `${RS}withdrawnBy`,
+  // #2657 — what one of a guest's lookups returned. The NODE is in the default graph (whose call, which hop, its size, the posts
+  // it held, whether its text was removed and why); its TEXT is in the private text graph (core/graph-vocab.mjs PT), which the
+  // public dataset cannot reach. Removal takes the text and leaves the node, so a page can still say which lookup it was.
+  LookupResult: `${RS}LookupResult`, resultOf: `${RS}resultOf`, hopIndex: `${RS}hopIndex`, hopId: `${RS}hopId`,
+  resultBytes: `${RS}resultBytes`, resultHasPost: `${RS}resultHasPost`, resultHasChat: `${RS}resultHasChat`, resultText: `${RS}resultText`,
+  textRemovedAt: `${RS}textRemovedAt`, textRemovedBecause: `${RS}textRemovedBecause`,
 });
 const TM = LOGBORN_TERMS;
 
@@ -678,6 +707,7 @@ const RECORD_FIELDS = {
   'delivery.markOpen': ['target', 'seat', 'version'],   // #2380 — the backfill: the open marker on a delivery written before stage A; ADDS only, guarded on version and state
   'delivery.markInTurn': ['target', 'seat', 'version'],   // #1776 — the backfill: the in-turn marker on a delivery written before stage A; ADDS only, guarded on version and state
   'chat.redact': ['chat', 'authorityRef', 'occurredAt'],   // #2660 — a guest chat message's text taken out; never a post.redact, never RedactedPost
+  'lookuptext.remove': ['result', 'because'],   // #2657 — one lookup result's text taken out (its keep period ran out); the node stays
 };
 
 // #1762 S1b — the record kinds whose write records ONE ChangeActivity (part 0) when the intention carries `history`. The
@@ -1220,6 +1250,11 @@ function canonicalizeRecord(i) {
     const p = obj(i.post, ['id'], 'post');
     record = { post: { iri: checkIri(`${ENTITY_IRI}${rStr(p.id, 'post.id')}`, 'post.id') },
       authorityRef: rStr(i.authorityRef, 'authorityRef'), occurredAt: rStr(i.occurredAt, 'occurredAt') };
+  } else if (i.kind === 'lookuptext.remove') {
+    // #2657 — content-free: it names the result and why its text goes ('expired': the guest's keep period ran out)
+    const r = obj(i.result, ['iri'], 'result');
+    if (!LOOKUP_REMOVAL_REASONS.includes(i.because)) fail(`because must be one of ${LOOKUP_REMOVAL_REASONS.join(', ')}`);
+    record = { result: { iri: checkIri(r.iri, 'result.iri') }, because: i.because };
   } else if (i.kind === 'chat.redact') {
     // #2660 — content-free by construction, like post.redact: it names the message and nothing it said
     const ch = obj(i.chat, ['iri'], 'chat');
@@ -1270,7 +1305,7 @@ function canonicalizeRecord(i) {
     const m = obj(i.call, ['iri', 'agent', 'model', 'calledAt', 'cost', 'producedPost', 'postedText', 'requestId', 'entityJson',
       // #2729 slice 2 — the numbers counted as the row is saved. OPTIONAL: a row written before they existed, or a direct
       // caller that does not count, carries none and writes none. A present zero is a real zero and IS written.
-      'notesNotKept', 'failedLookups', 'failedWake'], 'call');
+      'notesNotKept', 'failedLookups', 'failedWake', 'results'], 'call');
     const call = {
       iri: checkIri(m.iri, 'call.iri'), agent: rStr(m.agent, 'call.agent'), model: rOpt(m.model, 'call.model'),
       calledAt: rStr(m.calledAt, 'call.calledAt'), cost: rStr(m.cost, 'call.cost'),
@@ -1283,6 +1318,9 @@ function canonicalizeRecord(i) {
     if (m.notesNotKept != null) call.notesNotKept = rCount(m.notesNotKept, 'call.notesNotKept');
     if (m.failedLookups != null) call.failedLookups = rCount(m.failedLookups, 'call.failedLookups');
     if (m.failedWake != null) call.failedWake = rCount(m.failedWake, 'call.failedWake');
+    // #2657 — what the call's lookups returned, kept for the guest's own page and its next wake. OPTIONAL and left out when
+    // absent, like the counts above, so a row without results canonicalises to exactly the old record.
+    if (m.results != null) call.results = canonLookupResults(m.results, call.iri);
     record = { call };
   } else if (i.kind === 'refusal.record') {
     record = { refusal: canonRefusal(i.refusal, opId) };
@@ -1455,6 +1493,35 @@ function canonPeople(list, what) {
   }).sort((a, b) => (a.identifier < b.identifier ? -1 : a.identifier > b.identifier ? 1 : 0));
   if (new Set(out.map((p) => p.identifier)).size !== out.length) fail(`${what}: duplicate Person identifier`);
   return out;
+}
+
+// #2657 — one call's lookup results. Each is the text the model was handed for one hop, its size, and the posts it held
+// (so taking a post out reaches every kept copy of it). The IRI sits under the call's own, so a result names its call twice.
+export const LOOKUP_REMOVAL_REASONS = Object.freeze(['expired']);
+export const MAX_LOOKUP_RESULTS = 64;
+function canonLookupResults(list, callIri) {
+  if (!Array.isArray(list)) fail('call.results must be a list');
+  if (list.length > MAX_LOOKUP_RESULTS) fail(`call.results holds at most ${MAX_LOOKUP_RESULTS}`);
+  const seen = new Set();
+  return list.map((x, k) => {
+    const r = obj(x, ['iri', 'index', 'hopId', 'bytes', 'posts', 'chats', 'text'], `call.results[${k}]`);
+    const iri = checkIri(r.iri, `call.results[${k}].iri`);
+    if (!iri.startsWith(`${callIri}/result/`)) fail(`call.results[${k}].iri must sit under the call (${callIri}/result/…)`);
+    if (seen.has(iri)) fail(`call.results[${k}].iri is repeated`);
+    seen.add(iri);
+    if (!Array.isArray(r.posts)) fail(`call.results[${k}].posts must be a list`);
+    const posts = [...new Set(r.posts.map((p, j) => checkIri(p, `call.results[${k}].posts[${j}]`)))].sort();
+    // the private chat messages it held (#2657 review): optional, and absent when empty, so a result holding none
+    // canonicalises exactly as before
+    if (r.chats !== undefined && !Array.isArray(r.chats)) fail(`call.results[${k}].chats must be a list`);
+    const chats = [...new Set((r.chats ?? []).map((c, j) => {
+      const ci = checkIri(c, `call.results[${k}].chats[${j}]`);
+      if (!ci.startsWith(CHAT_IRI) || ci.startsWith(`${CHAT_IRI}outcome/`)) fail(`call.results[${k}].chats[${j}] must be a chat message (${CHAT_IRI}<id>)`);
+      return ci;
+    }))].sort();
+    return { iri, index: rCount(r.index, `call.results[${k}].index`), hopId: rOpt(r.hopId, `call.results[${k}].hopId`),
+      bytes: rCount(r.bytes, `call.results[${k}].bytes`), posts, ...(chats.length ? { chats } : {}), text: rStr(r.text, `call.results[${k}].text`) };
+  });
 }
 
 function recordDigest(c) {
@@ -1918,6 +1985,27 @@ function planRecord(c) {
       else add(M.iri, TM.postedText, L(M.postedText));
     }
     add(M.iri, TM.entityJson, L(M.entityJson)); add(M.iri, TM.recordedBy, ref(c.opId));
+    // #2657 — each lookup result: its node here, its text in the private text graph. The text is withheld (the node is still
+    // written) when a post it holds has already been taken out, in this same update, as the postedText guard above does.
+    for (const r of M.results || []) {
+      fresh.push(r.iri);
+      add(r.iri, TM.type, I(TM.LookupResult)); add(r.iri, TM.resultOf, I(M.iri)); add(r.iri, TM.hopIndex, L(r.index));
+      add(r.iri, TM.hopId, r.hopId == null ? null : L(r.hopId)); add(r.iri, TM.resultBytes, L(r.bytes));
+      for (const p of r.posts) add(r.iri, TM.resultHasPost, I(p));
+      for (const ch of r.chats || []) add(r.iri, TM.resultHasChat, I(ch));
+      add(r.iri, TM.recordedBy, ref(c.opId));
+      const gone = [...r.posts.map((p) => [p, TM.RedactedPost]), ...(r.chats || []).map((ch) => [ch, TM.RedactedChatMessage])];
+      if (gone.length) condIns.push({ s: r.iri, p: TM.resultText, o: L(r.text), unlessAny: gone });
+      else add(r.iri, TM.resultText, L(r.text));
+    }
+  } else if (c.kind === 'lookuptext.remove') {
+    // #2657 — the text goes and the node stays, marked when and why. The precondition is a result whose text is still there,
+    // so a second removal is PRECONDITION_FAILED and never adds a second marker.
+    const X = R.result.iri; target = X;
+    pre.push(`    ${I(X)} ${I(TM.type)} ${I(TM.LookupResult)} .`, `    GRAPH ${PT} { ${I(X)} ${I(TM.resultText)} ?xrt . }`);
+    delAll.push({ s: X, p: TM.resultText });
+    add(X, TM.textRemovedBecause, L(R.because));
+    insAt.push([X, TM.textRemovedAt]);
   } else if (c.kind === 'entity.put') {
     // #1624 — the wake projection: ONE fresh node + FOUR domain triples + entityJson,
     // mirroring the replica's projectWake (graph-replica.mjs) so a reader of either store
@@ -1959,6 +2047,8 @@ function planRecord(c) {
     delAll.push({ s: C, p: TM.chatText });
     delAll.push({ s: C, p: TM.type });
     delLinked.push({ link: TM.producedPost, owner: C, type: TM.ModelCall, pred: TM.postedText });
+    // #2657 review — and every kept lookup result that held this message loses its text (its node, which says so, stays)
+    delLinked.push({ link: TM.resultHasChat, owner: C, type: TM.LookupResult, pred: TM.resultText });
     add(C, TM.type, I(TM.RedactedChatMessage));
     add(C, TM.redactedBy, ref(c.opId));
   } else if (c.kind === 'post.redact') {
@@ -1983,6 +2073,8 @@ function planRecord(c) {
     // #1582 point 6 — a model call that quoted this post keeps no copy of its text: in the SAME update, every
     // `postedText` on a ModelCall whose producedPost is this post is deleted.
     delLinked.push({ link: TM.producedPost, owner: P, type: TM.ModelCall, pred: TM.postedText });
+    // #2657 — and every kept lookup result that held this post loses its text (its node, which says it held the post, stays)
+    delLinked.push({ link: TM.resultHasPost, owner: P, type: TM.LookupResult, pred: TM.resultText });
     // #1689 — the post's recall records go too. An offer holds no text, but "this post touched that source" says what the post
     // was about, which is what a redaction exists to stop. Offer and read IRIs are HASHES of the post (offerIri, readIri in
     // core/knowledge-recall.mjs), so the proof that a node is the post's is its IRI's own derivation, recomputed here among the
@@ -2071,6 +2163,8 @@ function compileRecord(c) {
   const dIns = [];
   const bDel = [];   // #1638 — bookkeeping templates (inside GRAPH <bk>)
   const bIns = [];
+  const tDel = [];   // #2657 — private text templates (inside GRAPH <pt>)
+  const tIns = [];
   const names = new Map();
   const v = (text) => {
     let n = names.get(text);
@@ -2089,9 +2183,12 @@ function compileRecord(c) {
     bIns.push(`  ${v(ref(plan.verGuard))} ${EX.ver} ?d_xvNew .`);
   }
   plan.delAll.forEach(({ s, p, keep }, k) => {
-    top.push(`  OPTIONAL { ${ref(s)} ${ref(p)} ?xd${k} }`);
+    // #2657 — a private text value is read and removed inside its own graph, and is never kept anywhere else
+    const priv = isPrivateText(p);
+    if (priv && keep) fail(`delAll: a private text value (${p}) is never copied elsewhere`);
+    top.push(priv ? `  OPTIONAL { GRAPH ${PT} { ${ref(s)} ${ref(p)} ?xd${k} } }` : `  OPTIONAL { ${ref(s)} ${ref(p)} ?xd${k} }`);
     dBinds.push(ok(`?xd${k}`, `xd${k}`));
-    del.push(`  ${v(ref(s))} ${ref(p)} ?d_xd${k} .`);
+    (priv ? tDel : del).push(`  ${v(ref(s))} ${ref(p)} ?d_xd${k} .`);
     if (keep) dIns.push(`  ${v(ref(keep[0]))} ${ref(keep[1])} ?d_xd${k} .`);
   });
   (plan.delAny || []).forEach(({ s, keep }, k) => {
@@ -2108,9 +2205,13 @@ function compileRecord(c) {
     bDel.push(`  ?d_xs${k} ${EX.recordedBy} ?d_xsr${k} .`);
   });
   (plan.delLinked || []).forEach(({ link, owner, type, pred }, k) => {
-    top.push(`  OPTIONAL { ?xl${k} ${ref(link)} ${ref(owner)} ; ${ref(LOGBORN_TERMS.type)} ${ref(type)} ; ${ref(pred)} ?xlo${k} }`);
+    // #2657 — a private text value is read and removed inside its own graph
+    const priv = isPrivateText(pred);
+    top.push(priv
+      ? `  OPTIONAL { ?xl${k} ${ref(link)} ${ref(owner)} ; ${ref(LOGBORN_TERMS.type)} ${ref(type)} . GRAPH ${PT} { ?xl${k} ${ref(pred)} ?xlo${k} } }`
+      : `  OPTIONAL { ?xl${k} ${ref(link)} ${ref(owner)} ; ${ref(LOGBORN_TERMS.type)} ${ref(type)} ; ${ref(pred)} ?xlo${k} }`);
     dBinds.push(ok(`?xl${k}`, `xl${k}`), ok(`?xlo${k}`, `xlo${k}`));
-    del.push(`  ?d_xl${k} ${ref(pred)} ?d_xlo${k} .`);
+    (priv ? tDel : del).push(`  ?d_xl${k} ${ref(pred)} ?d_xlo${k} .`);
   });
   (plan.delMatched || []).forEach(({ patterns }, k) => {
     // #1689 — ONE optional over a UNION of the proven node sets, so its rows are the SUM of their triples, never a product;
@@ -2140,17 +2241,18 @@ function compileRecord(c) {
     del.push(`  ?d_xt${k} ${T} ?d_xtf${k} .`);
     dIns.push(`  ?d_xt${k} ${T} ?d_xtt${k} .`);
   });
-  (plan.condIns || []).forEach(({ s, p, o, unless }, k) => {
+  (plan.condIns || []).forEach(({ s, p, o, unless, unlessAny }, k) => {
     // ?xcn is never bound, so IF(...) yields an UNBOUND ?xc (no triple) when the node IS of the type, else the literal
     // #2660 — `unless` is [node, type, type…]: the node being of ANY of the types withholds the triple
-    const [node, ...types] = unless;
-    const is = types.length === 1 ? `${ref(node)} ${ref(LOGBORN_TERMS.type)} ${ref(types[0])}` : `${ref(node)} ${ref(LOGBORN_TERMS.type)} ?xct${k} FILTER(?xct${k} IN (${types.map(ref).join(', ')}))`;
-    top.push(`  BIND(IF(EXISTS { ${is} }, ?xcn${k}, ${o}) AS ?xc${k})`);
+    // #2657 — `unlessAny` is a list of such [node, type…]: ANY of them holding withholds it
+    const one = ([node, ...types], j) => (types.length === 1 ? `${ref(node)} ${ref(LOGBORN_TERMS.type)} ${ref(types[0])}` : `${ref(node)} ${ref(LOGBORN_TERMS.type)} ?xct${k}_${j} FILTER(?xct${k}_${j} IN (${types.map(ref).join(', ')}))`);
+    const conds = (unlessAny || [unless]).map((u, j) => `EXISTS { ${one(u, j)} }`);
+    top.push(`  BIND(IF(${conds.join(' || ')}, ?xcn${k}, ${o}) AS ?xc${k})`);
     dBinds.push(ok(`?xc${k}`, `xc${k}`));
-    dIns.push(`  ${v(ref(s))} ${ref(p)} ?d_xc${k} .`);
+    (isPrivateText(p) ? tIns : dIns).push(`  ${v(ref(s))} ${ref(p)} ?d_xc${k} .`);   // #2657
   });
   // #1638 — route each planned triple by the one definition of bookkeeping (ver, recordedBy, entityJson… go to the bk graph)
-  for (const [s, p, o] of plan.ins) (isBookkeeping(s, p) ? bIns : dIns).push(`  ${v(ref(s))} ${ref(p)} ${v(o)} .`);
+  for (const [s, p, o] of plan.ins) (isPrivateText(p) ? tIns : isBookkeeping(s, p) ? bIns : dIns).push(`  ${v(ref(s))} ${ref(p)} ${v(o)} .`);   // #2657
   for (const [s, p] of plan.insAt || []) dIns.push(`  ${v(ref(s))} ${ref(p)} ?n_at .`);   // #1762 S2
   // #1762 S1b — the record's ONE activity (part 0), in the same ok-guarded data INSERT as the record: APPLIED commits both,
   // a refused or replayed write inserts neither. No card-only facts: entityKind is set.
@@ -2172,7 +2274,7 @@ function compileRecord(c) {
     `  ${OP} ${EX.outcome} ?n_outcome .`, `  ${OP} ${EX.digest} ?n_digest .`, `  ${OP} ${EX.actor} ?n_actor .`,
     `  ${OP} ${EX.at} ?n_at .`, `  ${OP} ${EX.commitSeq} ?s1 .`, ...(plan.target ? [`  ${OP} ${EX.target} ?n_target0 .`] : []));
 
-  const sparql = assemble(del, bDel, dIns, bIns, where);
+  const sparql = assemble(del, bDel, dIns, bIns, where, tDel, tIns);
   const check = staticCheck(sparql, c.opId);
   if (!check.ok) fail(`compiler rejected its own output: ${check.errors.join('; ')}`);
   return { sparql, digest, canonical: c };

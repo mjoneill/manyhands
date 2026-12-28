@@ -217,6 +217,22 @@ export const CARD_REF_INDEX_PREFIX = 'urn:ex:card-ref-index/';
 export const CARD_REF_INDEX_PREDICATES = Object.freeze(['indexedVersion', 'indexedJsonDigest', 'namesShortId', 'namesCount', 'namesSum', 'namesList', 'complete', 'latchReason', 'latchedAt'].map((n) => `<${CARD_REF_INDEX_PREFIX}${n}>`));
 export const BOOKKEEPING_GRAPH = 'urn:scrum:bookkeeping:executor';
 export const BK = `<${BOOKKEEPING_GRAPH}>`;
+/**
+ * #2657 — THE PRIVATE TEXT GRAPH. What a guest seat's lookups returned is kept, so its chat page and its next wake can show
+ * it. Who may read it was decided (f3a1be5a): the owner, the seat, and anyone who examines it on purpose; it is never
+ * streamed to anyone. So the TEXT sits in its own named graph, which the public dataset (`?dataset=public`) cannot reach,
+ * as the bookkeeping graph can't be; a broad query, a guest's own included, never turns up another seat's text by accident.
+ * The node that says the text exists (whose, when, which lookup, its size, whether it was removed) stays in the default
+ * graph, so the graph still knows it is there. Only the predicates below may sit in this graph, and they sit nowhere else.
+ */
+export const PRIVATE_TEXT_GRAPH = 'urn:scrum:private-text';
+export const PT = `<${PRIVATE_TEXT_GRAPH}>`;
+export const PRIVATE_TEXT_PREDICATES = Object.freeze(['<https://scrumboard.local/ns#resultText>']);
+const PT_PRED_SET = new Set(PRIVATE_TEXT_PREDICATES.map((p) => p.replace(/^<|>$/g, '')));
+/** Does this predicate (bare or <angle>) belong in the private text graph? */
+export function isPrivateText(predicate) {
+  return PT_PRED_SET.has(String(predicate).replace(/^<|>$/g, ''));
+}
 export const MARKER_PREDICATES_ALL = Object.freeze([
   iri('datasetId'), iri('epoch'), iri('commitSeq'), iri('epochBase'),
   iri('incarnation'), iri('incarnationFrom'), iri('storeHome'), iri('storeHomeInode'),

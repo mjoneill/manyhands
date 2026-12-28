@@ -55,6 +55,9 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
   const granted = new Set((tools || []).map(nameOf).filter(Boolean));
   const convo = [...messages];
   const hops = [];
+  // #2657 — what each lookup handed the model, kept BESIDE the hops and never on one: a hop is serialised into the
+  // public call row (toolHops), and this text is a guest's private record. A caller forwards it only by choosing to.
+  const results = [];
   // #2639 — SAY THE BUDGET OUT LOUD. A guest found the lookup ceiling only by
   // hitting it, sometimes with its desk save as the call that was lost. The
   // number comes from this same maxHops the loop enforces, never a copy. No
@@ -190,6 +193,7 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
           + ' your reply doesn\'t.'
           + (desk ? ' If you have a desk, save it now with desk_rewrite.' : '') + ')';
       }
+      results.push({ index: hops.length - 1, hopId: call.id ?? null, text: content });   // #2657
       convo.push({ role: 'tool', name: call.name ?? 'unknown', tool_call_id: call.id ?? null, content });
     }
     if (stoppedBecause === 'max-hops') break;
@@ -238,5 +242,5 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
     finalTurn = String(text).trim() ? 'answered' : 'empty';
   }
 
-  return { text, hops, modelCalls, stoppedBecause, ...(finalTurn ? { finalTurn } : {}), messages: convo, usage: seen.size ? usage : null, anomalies: [...anomalies] };
+  return { text, hops, results, modelCalls, stoppedBecause, ...(finalTurn ? { finalTurn } : {}), messages: convo, usage: seen.size ? usage : null, anomalies: [...anomalies] };
 }

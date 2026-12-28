@@ -900,6 +900,17 @@ const r = await guestOnce({
       if (posts[id]) continue;
       try { posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* left out */ }
     }
+    // #2657 — what this seat's lookups returned, when the board kept it: attached to each call by its id, so a lookup is
+    // handed back with its text (or why it is gone). A board that keeps none, or a read that fails, leaves today's lines.
+    try {
+      const k = await get(`/api/seats/${encodeURIComponent(seat)}/lookups?limit=500${after ? `&since=${encodeURIComponent(after)}` : ''}`);
+      const byCall = new Map();
+      for (const r of Array.isArray(k?.results) ? k.results : []) {
+        if (!byCall.has(r.call)) byCall.set(r.call, []);
+        byCall.get(r.call).push({ index: r.index, text: r.text ?? null, removed: r.removed ? { ...r.removed, keepDays: k.keepDays } : null });
+      }
+      for (const c of calls) if (byCall.has(c.id)) c.lookups = byCall.get(c.id);
+    } catch { /* no kept lookups: the lines say the text isn't kept */ }
     return { rows: calls, posts, cut };
   } : null,
   // #2448 — the open `/goal` goals, the same filter and line every wake uses. A failed read throws, and guestOnce
