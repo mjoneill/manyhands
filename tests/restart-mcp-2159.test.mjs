@@ -20,6 +20,12 @@
  *   H7  the ADVERTISED command, with neither DEPLOY_LOCK nor DEPLOY_SHA_STAMP set, refuses: exit 1, no restart, no post
  *       (an unlocked hand restart could land inside a deploy). CONTROL: RESTART_MCP_UNLOCKED=1 does restart, said aloud
  *   H8  deploy.sh's printed command survives a paste (spaces, quotes, $, ;) and an unset stamp prints an instruction
+ *   H9  unknown hyphen-starting options are refused with exit 2, the valid options and "Nothing was restarted"
+ *       before the lock is taken or the kick stand-in runs
+ *   H10 a second reason is refused the same way before the lock or kick; one single-quoted reason still runs (CONTROL)
+ *   H11 --settle/--as given another option as their value are refused before the lock or kick; valid values still
+ *       pass the parser (CONTROL)
+ *   H12 deploy.sh's stamp and lock hints both pass the single quoted reason MCP off .previous
  */
 import './helpers/isolate-maintenance.mjs';   // #2176: never the live declaration
 import { test, after } from 'node:test';
@@ -63,11 +69,11 @@ async function fake({ before, after }) {
   return { base, posts, kicks: () => kicks, close: () => new Promise((r) => srv.close(r)) };
 }
 
-function run(f, { lock, extraEnv = {} } = {}) {
+function run(f, { lock, extraEnv = {}, args = ['test restart'] } = {}) {
   return new Promise((resolve) => {
     const env = { ...process.env };
     delete env.DEPLOY_LOCK; delete env.DEPLOY_SHA_STAMP;
-    const p = spawn('sh', [SCRIPT, 'test restart'], {
+    const p = spawn('sh', [SCRIPT, ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...env,
@@ -210,4 +216,114 @@ test('#2159 H8 the advertised command survives a paste: the stamp path and the r
   assert.doesNotMatch(unset, /[<>]/, 'no placeholder that a shell would read as a redirection');
   assert.doesNotMatch(unset, /^\S+=/, 'not shaped like a command');
   assert.match(unset, /after setting DEPLOY_SHA_STAMP/);
+});
+
+/** #2748 — parser rows stay off the network: fake curl answers both endpoints, and the kick only writes a file. */
+function offlineEnv(dir, kickFile) {
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'curl'), `#!/bin/sh
+case " $* " in *" -X POST "*) exit 0 ;; esac
+printf '%s' '{"seats":{"ada":{"streams":1,"sessions":1,"lastBeatAt":null,"lastBeatOk":null,"lastClientRequestAt":"2099-01-01T00:00:00.000Z"}}}'
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'mktemp'), `#!/bin/sh
+[ "$1" = "-t" ] || exit 1
+f="$RMCP_TEST_TMP/\${2##*/}.\$\$"
+( set -C; : > "$f" ) || exit 1
+printf '%s\\n' "$f"
+`, { mode: 0o755 });
+  const shq = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+  return {
+    PATH: `${bin}:${process.env.PATH}`,
+    RMCP_TEST_TMP: dir,
+    RESTART_MCP_KICK: `printf kicked > ${shq(kickFile)}`,
+    RESTART_MCP_SETTLE: '0.1',
+    RESTART_MCP_RECHECK: '1',
+    RESTART_MCP_INTERVAL: '0.1',
+    RESTART_MCP_HOLDER: 'tester-restart-mcp',
+    RESTART_MCP_STATUS_URL: 'http://offline.invalid/channel/status',
+    SEAT_DEFER_POST_URL: 'http://offline.invalid/api/conversations',
+  };
+}
+async function runOffline(args) {
+  const lock = tmpLock();
+  const dir = path.dirname(lock);
+  const kick = path.join(dir, 'kicked');
+  const r = await run({ base: 'http://offline.invalid' }, { lock, args, extraEnv: offlineEnv(dir, kick) });
+  return { ...r, lock, kick };
+}
+function assertRefused(r, name) {
+  assert.equal(r.code, 2, `${name}: ${r.out}${r.err}`);
+  assert.match(r.out, /valid options/, `${name}: names the valid options`);
+  assert.match(r.out, /Nothing was restarted/, `${name}: says nothing was restarted`);
+  assert.equal(fs.existsSync(r.kick), false, `${name}: the kick stand-in file never appears`);
+  assert.doesNotMatch(r.out + r.err, /operation lock|🔒|🔓/, `${name}: the lock is never touched`);
+  assert.equal(fs.existsSync(r.lock), false, `${name}: no lock file is left`);
+  assert.match(lockStatus(r.lock), /free/, `${name}: the lock is free`);
+}
+
+test('#2748 H9 unknown hyphen-starting options are refused before the lock or kick', { timeout: 30000 }, async () => {
+  for (const args of [['--bogus'], ['-x'], ['MCP off .previous', '--bogus']]) {
+    const r = await runOffline(args);
+    assertRefused(r, args.join(' '));
+    const bad = args.find((a) => a.startsWith('-'));
+    assert.ok(r.out.includes(bad), `names ${bad}: ${r.out}`);
+    assert.match(r.out, /--settle <run id>/);
+    assert.match(r.out, /--as <seat>/);
+  }
+});
+
+test('#2748 H10 a second reason is refused before the lock or kick; one quoted reason still runs', { timeout: 30000 }, async () => {
+  for (const args of [['first reason', 'second reason'], ['first reason', '--as', 'gizmo', 'second reason']]) {
+    const r = await runOffline(args);
+    assertRefused(r, args.join(' '));
+    assert.match(r.out, /second reason/);
+  }
+  // CONTROL: the single quoted reason deploy.sh's hint passes still reaches the stand-in restart
+  const r = await runOffline(['MCP off .previous']);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /MCP restarted/);
+  assert.equal(fs.readFileSync(r.kick, 'utf8'), 'kicked');
+  assert.match(lockStatus(r.lock), /free/, 'the lock it took is released');
+});
+
+test('#2748 H11 --settle and --as refuse another option as their value before the lock or kick', { timeout: 30000 }, async () => {
+  for (const [args, opt] of [
+    [['--settle', '--as', 'gizmo'], '--settle'],
+    [['--as', '--settle', 'run-1'], '--as'],
+    [['--settle', '-x', '--as', 'gizmo'], '--settle'],
+    [['--as', '--bogus'], '--as'],
+  ]) {
+    const r = await runOffline(args);
+    assertRefused(r, args.join(' '));
+    assert.ok(r.out.includes(opt), `names ${opt}: ${r.out}`);
+  }
+  // CONTROL: a valid --as value and the quoted reason still reach the stand-in restart
+  const ok = await runOffline(['--as', 'gizmo', 'MCP off .previous']);
+  assert.equal(ok.code, 0, ok.out + ok.err);
+  assert.equal(fs.readFileSync(ok.kick, 'utf8'), 'kicked');
+  assert.match(lockStatus(ok.lock), /free/);
+  // CONTROL: valid --settle/--as values pass the parser and reach the lock, even when someone else holds it
+  const lock = tmpLock();
+  const dir = path.dirname(lock);
+  const kick = path.join(dir, 'kicked');
+  execFileSync('sh', [LOCKSH, 'acquire', 'deploy', 'someone-else', 'a deploy in flight'], { env: { ...process.env, DEPLOY_LOCK: lock } });
+  const held = await run({ base: 'http://offline.invalid' }, {
+    lock, args: ['--settle', 'run-123', '--as', 'gizmo', 'MCP off .previous'], extraEnv: offlineEnv(dir, kick),
+  });
+  assert.equal(held.code, 1, held.out + held.err);
+  assert.match(held.out + held.err, /HELD|someone-else/, 'valid --settle/--as reached the lock instead of an argument refusal');
+  assert.doesNotMatch(held.out, /valid options|Nothing was restarted/);
+  assert.equal(fs.existsSync(kick), false, 'the stand-in kick never runs under someone else\'s lock');
+  assert.match(lockStatus(lock), /someone-else/, 'their lock is untouched');
+});
+
+test('#2748 H12 deploy.sh\'s stamp and lock hints both pass the single quoted reason MCP off .previous', () => {
+  for (const vars of [{ DEPLOY_SHA_STAMP: '/x/sha-integrity.json' }, { DEPLOY_LOCK: '/x/lock.json' }]) {
+    const h = hint(vars);
+    assert.match(h, /sh scripts\/restart-mcp\.sh 'MCP off \.previous'$/, h);
+    const probe = h.replace(' sh scripts/restart-mcp.sh ', ` ${process.execPath} -e 'console.log(JSON.stringify(process.argv.slice(1)))' `);
+    const got = JSON.parse(execFileSync('sh', ['-c', probe], { env: { PATH: process.env.PATH, HOME: '/nowhere' }, encoding: 'utf8' }));
+    assert.deepEqual(got, ['MCP off .previous']);
+  }
 });

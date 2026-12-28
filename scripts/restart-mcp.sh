@@ -36,6 +36,9 @@
 # `unknown` because MCP was still on the old tree, is moved to succeeded ONLY if the board serves the run's sha and both
 # REST and MCP run from the serve tree. Any failed check leaves it unknown and says which. --settle needs --as.
 #
+# #2748 — arguments are checked before the lock: unknown hyphen-starting options, a second reason, or another option
+# where --settle/--as expect their value are refused with exit 2 and "Nothing was restarted."
+#
 # Exit: 0 checked (whatever the check found — it reports, it does not block);
 #       1 the lock is held by someone else, or the restart itself failed;
 #       3 the seat check could not be measured (said in the room, too).
@@ -52,12 +55,27 @@ RECHECK="${RESTART_MCP_RECHECK:-300}"
 INTERVAL="${RESTART_MCP_INTERVAL:-10}"
 HOLDER="${RESTART_MCP_HOLDER:-${USER:-operator}-restart-mcp}"
 # the reason is the one argument that is not --settle/--as (it may sit anywhere among them)
-SETTLE_RUN=""; SETTLE_AS=""; WHY=""
+SETTLE_RUN=""; SETTLE_AS=""; WHY=""; WHY_SEEN=""
+VALID_OPTIONS="--settle <run id>, --as <seat>, or one reason"
+refuse_args() {
+  printf '⛔ %s (valid options: %s). Nothing was restarted.\n' "$1" "$VALID_OPTIONS"
+  exit 2
+}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --settle) [ $# -ge 2 ] || { printf '%s\n' "⛔ --settle needs the deploy's run id. Nothing was restarted."; exit 2; }; SETTLE_RUN="$2"; shift 2 ;;
-    --as) [ $# -ge 2 ] || { printf '%s\n' "⛔ --as needs a seat key. Nothing was restarted."; exit 2; }; SETTLE_AS="$2"; shift 2 ;;
-    *) WHY="$1"; shift ;;
+    --settle)
+      [ $# -ge 2 ] || refuse_args "--settle needs the deploy's run id"
+      case "$2" in -*) refuse_args "--settle needs the deploy's run id, not another option: $2" ;; esac
+      SETTLE_RUN="$2"; shift 2 ;;
+    --as)
+      [ $# -ge 2 ] || refuse_args "--as needs a seat key"
+      case "$2" in -*) refuse_args "--as needs a seat key, not another option: $2" ;; esac
+      SETTLE_AS="$2"; shift 2 ;;
+    -*)
+      refuse_args "unknown option: $1" ;;
+    *)
+      [ -z "$WHY_SEEN" ] || refuse_args "a second reason was given: $1"
+      WHY="$1"; WHY_SEEN=1; shift ;;
   esac
 done
 WHY="${WHY:-hand restart}"
