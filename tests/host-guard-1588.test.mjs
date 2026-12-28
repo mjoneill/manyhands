@@ -9,7 +9,8 @@
  *   HG2  MID-RUN: load crossing the ceiling during the run SELF-ABORTS: exit 75, the self-aborted line (distinct wording),
  *        no final verdict summary, and no ledger verdict appended
  *   HG3  one sample over the ceiling is not enough: it takes two consecutive samples (driven deterministically, mock timers)
- *   HG4  OFF under CI, OFF for a subset (not a full suite), and OFF by RUN_TESTS_HOST_GUARD=off, which SAYS so
+ *   HG4  OFF under CI, and OFF by RUN_TESTS_HOST_GUARD=off, which SAYS so. (#2761: a subset is now guarded like a full
+ *        suite; its rows are in tests/host-guard-subset-2761.test.mjs.)
  *   HG5  CONTROL: under the ceiling a full suite runs to its verdict with the guard on, saying it is on and provisional
  */
 import { test, after } from 'node:test';
@@ -38,7 +39,7 @@ function world() {
 }
 const run = (files, env) => new Promise((resolve) => {
   const base = { ...process.env };
-  for (const k of ['NODE_TEST_CONTEXT', 'CI', 'RUN_TESTS_LEDGER', 'RUN_TESTS_HOST_GUARD', 'RUN_TESTS_LOAD_CEILING', 'RUN_TESTS_LOAD_PROBE', 'RUN_TESTS_LOAD_INTERVAL_MS', 'RUN_TESTS_PIDFILE']) delete base[k];
+  for (const k of ['NODE_TEST_CONTEXT', 'CI', 'RUN_TESTS_LEDGER', 'RUN_TESTS_HOST_GUARD', 'RUN_TESTS_LOAD_CEILING', 'RUN_TESTS_LOAD_PROBE', 'RUN_TESTS_LOAD_INTERVAL_MS', 'RUN_TESTS_PIDFILE', 'RUN_TESTS_GUARDED_BY']) delete base[k];
   const p = spawn(process.execPath, [RUNNER, ...files], { cwd: ROOT, env: { ...base, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = ''; p.stdout.on('data', (b) => { out += b; }); p.stderr.on('data', (b) => { err += b; });
   const timer = setTimeout(() => p.kill('SIGTERM'), 60000);
@@ -89,7 +90,6 @@ test('#1588 HG3 — it takes TWO consecutive samples over the ceiling: a lone sp
 
 for (const [label, env, says] of [
   ['under CI', { CI: 'true' }, null],
-  ['for a subset (not a full suite)', { RUN_TESTS_LEDGER: '' }, null],
   ['by RUN_TESTS_HOST_GUARD=off, which says so', { RUN_TESTS_HOST_GUARD: 'off' }, /# host guard: OFF \(RUN_TESTS_HOST_GUARD=off\)/],
 ]) {
   test(`#1588 HG4 — the guard is OFF ${label}: an overloaded probe neither refuses nor aborts`, async () => {

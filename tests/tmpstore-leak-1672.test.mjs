@@ -40,7 +40,7 @@
  *                        is not the runner's: it is never killed. Ownership is the environment entry, not a substring of anything that mentions it.
  *   RM  an env-value impostor   a detached process whose environment holds `OTHER="x MANYHANDS_SUITE_RUN=<this run's token> y"` but NOT the entry itself, and which names a store under the folder in its argv:
  *                        the token text inside another variable's value is not the entry, so it is not the runner's: never killed, the run FAILS, the folder is RETAINED and named
- *   RN  a descendant spawned between inspections   a surviving owned process that keeps spawning new detached owned children every 20 ms: whatever the runner inspects, new ones appear after it. The
+ *   RN  a descendant spawned between inspections   a surviving owned process that keeps spawning new detached owned children every SPAWN_EVERY_MS: whatever the runner inspects, new ones appear after it. The
  *                        property is safety, not a particular remedy: either every process the fixture recorded is gone when the runner exits, or the run FAILED and the suite folder was RETAINED. A folder
  *                        deleted from under a live owned process is the failure.
  *   RN2 a converging tree passes   the same spawner: once its owner is killed no more are made, so the tree CONVERGES. The runner then settles it and the run is a normal one: exit 0, every recorded
@@ -132,8 +132,18 @@ const entries = (dir) => { try { return fs.readdirSync(dir).sort(); } catch { re
 const SKIP_PY = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
 
 // #2368 — the spawner fixtures outlive their test file on purpose, so each process they make watches the ROW that started it (FIXTURE_GUARD_PID, set by `start()`) and exits once that pid is
-// gone: a row SIGKILLed by an aborting outer run (#1588) cannot leave a tree spawning every 20 ms. Unset (NaN), `process.kill` throws a non-ESRCH error and the fixture behaves as before.
+// gone: a row SIGKILLed by an aborting outer run (#1588) cannot leave a tree spawning for ever. Unset (NaN), `process.kill` throws a non-ESRCH error and the fixture behaves as before.
 const GUARD_TICK = "try { process.kill(+process.env.FIXTURE_GUARD_PID, 0); } catch (e) { if (e.code === 'ESRCH') process.exit(0); }";
+// #2761 — THE SPAWNER FIXTURES' RATE. They make processes while the runner's kill passes look for them. This file run alone on a
+// 10-core host, 2026-12-28:
+//   every 20 ms after a burst of 80:   392 burst processes at once, load 5 to 14, stopped by the host guard both times
+//   every 100 ms after a burst of 20:  69 burst processes at once, load 4.1 to 4.8, 33 of 33 rows pass
+// At 100 ms and 20 these breaks of the teardown still fail a row: a single kill pass (RN, RN2, RN3, RN3p), a `ps` per pid on
+// the kill path (RN3p), a fixture without its row guard (RN4). Before changing either number, rerun those three.
+// Not caught at either rate on macOS: the look taken at the settle deadline left unsignalled (#2763).
+// A push that changes this file runs it with a bare `node --test`, outside the host guard (scripts/leak-check-push.mjs).
+const SPAWN_EVERY_MS = 100;
+const BURST = 20;
 const GUARDED_SLEEP = `setInterval(() => { ${GUARD_TICK} }, 250); setTimeout(() => {}, 300000)`;
 const FIXTURES = {
   'clean.test.mjs': `import { test } from 'node:test'; test('clean', () => {});\n`,
@@ -187,17 +197,17 @@ test('envimpostor', () => {
 test('spawner', () => {
   const s = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-spawner-'));
   const code = \`const { spawn } = require('child_process'), fs = require('fs');
-    setInterval(() => { ${GUARD_TICK} const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, 20);\`;
+    setInterval(() => { ${GUARD_TICK} const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, ${SPAWN_EVERY_MS});\`;
   const sp = spawn(process.execPath, ['-e', code], { stdio: 'ignore', detached: true }); sp.unref();
   fs.writeFileSync(process.env.SPAWNER_PID_FILE, String(sp.pid));
 });\n`,
-  // 80 sleeping owned children FIRST, then a spawner that keeps making more every 20 ms: the spawner has the highest pid of the tree, so a pass that signals in pid order reaches it LAST. Every child pid is appended to SPAWNED_PIDS_FILE (the first 80 lines are the burst).
+  // BURST sleeping owned children FIRST, then a spawner that keeps making more every SPAWN_EVERY_MS: the spawner has the highest pid of the tree, so a pass that signals in pid order reaches it LAST. Every child pid is appended to SPAWNED_PIDS_FILE (the first BURST lines are the burst).
   'burstspawner.test.mjs': `import { test } from 'node:test'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawn } from 'node:child_process';
 test('burstspawner', () => {
   const s = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-burst-'));
-  for (let i = 0; i < 80; i++) { const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', s], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\n'); }
+  for (let i = 0; i < ${BURST}; i++) { const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', s], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\n'); }
   const code = \`const { spawn } = require('child_process'), fs = require('fs');
-    setInterval(() => { ${GUARD_TICK} const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, 20);\`;
+    setInterval(() => { ${GUARD_TICK} const c = spawn(process.execPath, ['-e', ${JSON.stringify(GUARDED_SLEEP)}, '--', '--store', \${JSON.stringify(s)}], { stdio: 'ignore', detached: true }); c.unref(); fs.appendFileSync(process.env.SPAWNED_PIDS_FILE, c.pid + '\\\\n'); }, ${SPAWN_EVERY_MS});\`;
   const sp = spawn(process.execPath, ['-e', code], { stdio: 'ignore', detached: true }); sp.unref();
   fs.writeFileSync(process.env.SPAWNER_PID_FILE, String(sp.pid));
 });\n`,
@@ -538,14 +548,14 @@ const runSlowSpawner = async (w) => {
   const spawnerPid = Number(fs.readFileSync(spawnerPidFile, 'utf8'));
   const spawned = fs.existsSync(spawnedFile) ? fs.readFileSync(spawnedFile, 'utf8').split('\n').filter(Boolean).map(Number) : [];
   const kept = w.left().filter((n) => n.startsWith('manyhands-suite.'));
-  const burst = spawned.slice(0, 80);
+  const burst = spawned.slice(0, BURST);
   return { h, r, elapsedMs, burst, spawnerPid, spawned, kept, aliveNow: [spawnerPid, ...spawned].filter(alive), psCalls: shim.calls() };
 };
 
 test('RN3 a report never says an owned process "survived kills" that was never sent one, and nothing is deleted from under a live owned process (kill pass slowed by a slow ps)', { timeout: 200000 }, () => withWorld(async (w) => {
   const x = await runSlowSpawner(w);
-  assert.ok(x.burst.length === 80 && x.spawnerPid > Math.max(...x.burst), `CONTROL: the spawner (${x.spawnerPid}) has a higher pid than all 80 burst children, so a pid-ordered pass reaches it last`);
-  assert.ok(x.spawned.length > 80, `CONTROL: the spawner kept making children (${x.spawned.length} recorded in all)`);
+  assert.ok(x.burst.length === BURST && x.spawnerPid > Math.max(...x.burst), `CONTROL: the spawner (${x.spawnerPid}) has a higher pid than all ${BURST} burst children, so a pid-ordered pass reaches it last`);
+  assert.ok(x.spawned.length > BURST, `CONTROL: the spawner kept making children (${x.spawned.length} recorded in all)`);
   const lines = x.h.out().split('\n').filter((l) => /tmp:/.test(l));
   const killing = new Set(); const liars = [];
   for (const l of lines) {
@@ -561,8 +571,8 @@ test('RN3 a report never says an owned process "survived kills" that was never s
 
 test('RN3p the same tree with a slow ps still ends as a normal run: exit 0, every recorded process gone, folder removed (design pin: the kill pass must not eat the settle bound)', { timeout: 200000 }, () => withWorld(async (w) => {
   const x = await runSlowSpawner(w);
-  assert.ok(x.burst.length === 80 && x.spawnerPid > Math.max(...x.burst), `CONTROL: the spawner (${x.spawnerPid}) has a higher pid than all 80 burst children, so a pid-ordered pass reaches it last`);
-  assert.ok(x.spawned.length > 80, `CONTROL: the spawner kept making children (${x.spawned.length} recorded in all)`);
+  assert.ok(x.burst.length === BURST && x.spawnerPid > Math.max(...x.burst), `CONTROL: the spawner (${x.spawnerPid}) has a higher pid than all ${BURST} burst children, so a pid-ordered pass reaches it last`);
+  assert.ok(x.spawned.length > BURST, `CONTROL: the spawner kept making children (${x.spawned.length} recorded in all)`);
   assert.deepEqual({ alive: x.aliveNow.length, exit: x.r.code, suiteFolderKept: x.kept.length === 1 }, { alive: 0, exit: 0, suiteFolderKept: false },
     `a converging tree must settle even when naming each process is slow (alive at the check: ${pidFacts(x.aliveNow)}; spawner ${x.spawnerPid}, ${x.spawned.length} recorded; slow-ps naming calls ${x.psCalls}; run took ${x.elapsedMs} ms; output: ${diag(x.h.out())})`);
   // design pins (not safety): the kill pass must not fork a naming call per process, and the whole run (this fixture needs ~9 s with a fast ps) must not grow with the number of processes times the cost of naming one
@@ -583,7 +593,7 @@ test('RN4 a spawner tree whose row is killed stops spawning and its sleepers exi
   await sleep(1000);
   const spawnerPid = Number(fs.readFileSync(spawnerPidFile, 'utf8'));
   const before = fs.readFileSync(spawnedFile, 'utf8').split('\n').filter(Boolean).map(Number);
-  assert.ok(alive(spawnerPid) && before.length > 80, `CONTROL: with its row alive the spawner runs and keeps spawning (spawner alive: ${alive(spawnerPid)}, ${before.length} recorded)`);
+  assert.ok(alive(spawnerPid) && before.length > BURST, `CONTROL: with its row alive the spawner runs and keeps spawning (spawner alive: ${alive(spawnerPid)}, ${before.length} recorded)`);
   process.kill(guard.pid, 'SIGKILL');
   await waitGone([guard.pid]);
   const all = () => [spawnerPid, ...fs.readFileSync(spawnedFile, 'utf8').split('\n').filter(Boolean).map(Number)];

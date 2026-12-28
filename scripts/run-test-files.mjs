@@ -6,7 +6,7 @@ import {
 } from './verdict-ledger.mjs';
 import fs from 'node:fs';
 import { createSuiteTmp, fileTmp, teardown, TOKEN_VAR } from './suite-tmp.mjs';
-import { hostGuardConfig, launchCheck, startGuard, HOST_GUARD_EXIT } from './host-guard.mjs';   // #1588
+import { hostGuardConfig, launchCheck, startGuard, HOST_GUARD_EXIT, GUARDED_BY_VAR } from './host-guard.mjs';   // #1588, #2761
 
 const files = process.argv.slice(2);
 const startedAt = Date.now();
@@ -36,6 +36,8 @@ const FILE_TIMEOUT_MS = Number.isFinite(requestedFileTimeout) && requestedFileTi
 const totals = { tests: 0, pass: 0, fail: 0, suites: 0, cancelled: 0, skipped: 0, todo: 0 };
 let next = 0;
 let active = 0;
+let done = 0;   // #2761 — files that have exited, for the guard's abort line
+const runningFiles = new Set();
 let failed = false;
 let testNumber = 0;
 
@@ -197,6 +199,7 @@ function launch() {
   while (active < workers && next < files.length) {
     const file = files[next++];
     active += 1;
+    runningFiles.add(file);
     // #730 item 3 — DETACHED so the file gets its OWN process group. A hung
     // file is not alone: it holds spawned servers, and a bare pid kill leaves
     // them bound to their ports (#736's lesson, and the shape of every orphan
@@ -205,7 +208,8 @@ function launch() {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
       // #1672 — the file's own TMPDIR inside this run's folder, and the run's token on everything it starts
-      env: { ...process.env, TMPDIR: fileTmp(suite, file), [TOKEN_VAR]: suite.token },
+      // #2761 — a run started inside this file is nested in this one: it leaves the host guard to this run
+      env: { ...process.env, TMPDIR: fileTmp(suite, file), [TOKEN_VAR]: suite.token, [GUARDED_BY_VAR]: String(process.pid) },
     });
     live.add(child.pid); // #998 — we are the only process that knows this pgid
     let stdout = '';
@@ -251,6 +255,7 @@ function launch() {
         );
       } else if (code !== 0) { failed = true; failedFiles.push(file); exitedFiles.push({ file, code, signal }); }
       emitCompletedFile(file, stdout);
+      runningFiles.delete(file); done += 1;
       active -= 1;
       if (next === files.length && active === 0) finish();
       else launch();
@@ -269,6 +274,7 @@ if (atLaunch.refuse) {
 }
 startGuard(guardCfg, {
   rowsRun: () => testNumber,
+  files: () => ({ done, total: files.length, running: [...runningFiles] }),
   abort(line) {
     process.stdout.write(`${line}\n`);
     reapAll();

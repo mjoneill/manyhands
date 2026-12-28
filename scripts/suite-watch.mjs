@@ -300,6 +300,9 @@ const hungFiles = timedOut ? hungFilesIn(out) : [];
  */
 let flake = false;
 let isolationOut = null;
+// #2761 — the second look is a subset, and every local run is now guarded: on a busy host it is refused or self-aborts
+// (exit 75 + the guard's own line). That is NOT "still red": the red stands, but unconfirmed, and the post says so.
+let isolationGuarded = null;
 /**
  * #746 — snapshot BEFORE the flake branch can flip it. `red` is the verdict;
  * this is the EVENT. A flake is a red that resolved, and it is precisely the
@@ -323,6 +326,9 @@ if (red && !timedOut && files.length) {
     env: watchLock ? { RUN_TESTS_SUITE_TOKEN: watchLock.token } : undefined,
   });
   isolationOut = isolated.stdout + '\n' + isolated.stderr; // #1799
+  if (!isolated.timedOut && isolated.code === HOST_GUARD_EXIT) {
+    isolationGuarded = isolationOut.split('\n').find((l) => /^# (self-aborted:|host guard: REFUSED)/.test(l)) ?? null;
+  }
   if (!isolated.timedOut && isolated.code === 0) {
     flake = true; // isolated re-run green: parallel-load flake, not a regression
     red = false;
@@ -374,7 +380,9 @@ if (ARTIFACT_DIR && (fullRunRed || incomplete)) {
     fs.writeFileSync(path.join(runDir, 'full.tap'), out);
     if (isolationOut !== null) fs.writeFileSync(path.join(runDir, 'isolation.tap'), isolationOut);
     fs.writeFileSync(path.join(runDir, 'meta.json'), `${JSON.stringify({
-      runId, at: now, files, timedOut, flake, survivedIsolation: !flake && isolationOut !== null,
+      runId, at: now, files, timedOut, flake,
+      // #2761 — null, not false, for a second look the guard stopped: false already means a flake or no second look
+      survivedIsolation: isolationGuarded != null ? null : !flake && isolationOut !== null, isolationGuarded,
       incomplete, aborted, refused: gateRefusal, unavailable: verdict.unavailable, unclassified: verdict.unclassified, documented: verdict.documented,
       todo: verdict.todo, failed: verdict.failed, required: verdict.required, truncated: verdict.truncated, problems: verdict.problems,
     }, null, 2)}\n`);
@@ -437,6 +445,8 @@ if (red) {
       : `🔴 suite watch: the FULL test suite is RED in ${treeIdentity(REPO)} `
         + `(${summary || 'summary unparsed'}). `
         + `Failing file(s): ${files.length ? files.join(', ') : 'unparsed — read the log'}. `
+        + (isolationGuarded ? `NOT CONFIRMED: the second look (the failing files on their own) was stopped by the host guard because the host was busy — "${isolationGuarded.replace(/^# /, '').slice(0, 300)}" — so this red has not been fully checked in isolation. `
+          : '')
         + todoSentence
         + `A red suite invalidates every "no regressions" claim until it is green (the #465 lesson: `
         + `the rail worked and nobody read it — this post is the subscription). `

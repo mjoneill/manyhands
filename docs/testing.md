@@ -49,3 +49,16 @@ Launch hours are a per-machine setting, `~/.config/manyhands/test-hours.json`, n
 If the file is missing there is no hours rule and the run prints one line saying so. If it cannot be read, parsed or validated, the launch is refused and the file is named. Outside the allowed hours a full run is refused with exit 75; `RUN_TESTS_FORCE_HOURS=1` bypasses launch hours only (never the lock or host guard) and says it was forced.
 
 A run whose runner is killed hard (SIGKILL) is reported as a failure, never as a pass.
+
+## The host guard: every local run checks the machine's load
+
+Every local run through `scripts/run-tests.sh` or `scripts/run-test-files.mjs` (a full suite, a list of files, or one file) checks the machine's load first. Over the ceiling, it does not start, and it exits 75. While it runs, it checks the load again every few seconds. If the load crosses the ceiling, it stops its files, prints a `# self-aborted:` line saying how many files had finished and which were running, prints no pass/fail summary, and exits 75. Exit 75 always means "the host was busy, no verdict", never a failure.
+
+- `RUN_TESTS_LOAD_CEILING` sets the ceiling. The default is the number of cores.
+- `RUN_TESTS_HOST_GUARD=off` turns the guard off. The run says so at launch.
+
+The guard is off under CI. A run started from inside another run (a test that runs the runner) leaves the guarding to the outer one. A bare `node --test` does not go through the runner, so it is not guarded. To run one file or a few with the guard, a temp folder of their own and the leak check, pass them to the runner instead: `sh scripts/run-tests.sh tests/a.test.mjs tests/b.test.mjs`. Name the files you need, and split a long list: a run cut off halfway gives no verdict.
+
+### Rows that need the graph executor
+
+Some rows run the graph executor, which needs a python with `pyoxigraph`. They look for `GRAPH_EXECUTOR_PYTHON`, and without it for `graph-executor/.venv/bin/python` (CI builds that venv; `scripts/worktree.sh new` links it into a new worktree). When neither has `pyoxigraph`, those rows are **skipped, not failed**, and the runner's summary says how many (`rows SKIPPED for a missing graph executor: NOT verified in this tree`). The run still exits 0, so a skip is easy to read as a pass: when the summary shows that line, report the count as not verified ("N graph rows skipped"). To run them, link the executor with `scripts/worktree.sh executor .`, or point `GRAPH_EXECUTOR_PYTHON` at a python that has `pyoxigraph`, and run those files again.
