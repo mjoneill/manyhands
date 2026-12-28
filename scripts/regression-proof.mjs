@@ -17,6 +17,8 @@
  * Both shas come from git, never from the seat. With --card, the proven row is also APPENDED to the repo's
  * scripts/regression-rows.json (idempotent), the list push-main keeps running and the Done gate reads from the served
  * tree: commit it with the fix, and the card can reach Done once that commit is deployed.
+ * #2754: when the red was a load error (the printed record carries allowLoadRed), the row's proven entry also records
+ * redKind: 'load' and that reason; an ordinary proof writes neither field. The printed record keeps its old shape.
  *
  * Exit: 0 proven · 2 refused (the reason says which half failed) · 4 could not run (nothing was judged).
  */
@@ -74,7 +76,9 @@ function appendToList(repo, card, record) {
   if (!entry) { entry = { file: record.file, rows: [] }; doc.rows.push(entry); }
   if (!entry.rows.includes(record.row)) entry.rows.push(record.row);
   entry.cards = { ...(entry.cards || {}), [record.row]: Number(card) };
-  entry.proven = { ...(entry.proven || {}), [record.row]: { red: record.red, green: record.green, at: record.provenAt } };
+  const proven = { red: record.red, green: record.green, at: record.provenAt };
+  if (record.allowLoadRed) { proven.redKind = 'load'; proven.allowLoadRed = record.allowLoadRed; }
+  entry.proven = { ...(entry.proven || {}), [record.row]: proven };
   mkdirSync(path.dirname(p), { recursive: true });
   writeFileSync(p, `${JSON.stringify(doc, null, 2)}\n`);
   return LIST;
