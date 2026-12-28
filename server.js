@@ -1126,10 +1126,20 @@ function logRefused(req, statusCode, data) {
       // route only its length is kept (this also covers a broken chat-wake row's postedText, #2750).
       catch { request = url === '/api/model-calls' ? { _unparsedBytes: Buffer.byteLength(String(req._rawBody)) } : { _unparsed: String(req._rawBody).slice(0, 20000) }; }
     }
+    // #2750 — on this route only a non-array parsed object can have its fields scrubbed. Any other parsed value
+    // (including a list or null) keeps only the raw body's byte size, protecting both postedText and lookupResults.
+    if (url === '/api/model-calls' && req._rawBody !== undefined && !(request && typeof request === 'object' && !Array.isArray(request))) {
+      request = { _unparsedBytes: Buffer.byteLength(String(req._rawBody)) };
+    }
     // #2657 — what a guest's lookups returned is never kept in a refusal: this log is append-only and the keep-period sweep
     // never reaches it. Only how many there were.
     if (request && typeof request === 'object' && !Array.isArray(request) && 'lookupResults' in request) {
       request = { ...request, lookupResults: Array.isArray(request.lookupResults) ? `${request.lookupResults.length} not kept` : 'not kept' };
+    }
+    // #2750 — a model call's reply text is never kept in a refusal either, regardless of wake kind: this log is
+    // append-only and no sweep or redaction reaches it. Only a string's character count, else the literal "not kept".
+    if (url === '/api/model-calls' && request && typeof request === 'object' && !Array.isArray(request) && 'postedText' in request) {
+      request = { ...request, postedText: typeof request.postedText === 'string' ? request.postedText.length : 'not kept' };
     }
     const kindEntry = ROUTE_KINDS.find(([re]) => re.test(url));
     // The trailing path segment is the target for /api/cards/1 and is absent for
