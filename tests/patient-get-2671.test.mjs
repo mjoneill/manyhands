@@ -13,8 +13,11 @@
  *      read) gets the same 503 and retries; sleeps are injected by a preload so the test never waits on a timer.
  *   R8 a first-try success logs nothing; a second-try success logs its path, try 2 and the 2s wait, never the body.
  *   R9 a third-try success logs its path, try 3 and the total wait (2s + 5s = 7s), never the body.
+ *   R10 `delaysMs` replaces the retry waits (and their count); the default stays 2, 5 and 10 seconds.
+ *   R11 a `TimeoutError` or `AbortError` from fetch is never retried: it throws at once as "no answer" and does not
+ *       exhaust the run (a later 503 still retries).
  *
- * Synthetic seats only (juniper, pip, mira). Sleep and log are handed to makePatientGet in R1-R4 and R8-R9; R6-R7 use
+ * Synthetic seats only (juniper, pip, mira). Sleep and log are handed to makePatientGet in R1-R4 and R8-R11; R6-R7 use
  * the preload seam for sleep: no test here measures or waits on a real timer.
  */
 import { test } from 'node:test';
@@ -159,6 +162,69 @@ test('R9 third-try success logs path, try 3 and the total 7s wait, never the bod
   assert.equal(calls.length, 3);
   assert.deepEqual(logs, ['[#2671] GET /api/memories?owner=pip: try 3 succeeded after waiting 7000ms']);
   assert.ok(logs.every((line) => !line.includes(secret)), 'the returned body text is never in the log');
+});
+
+test('R10 delaysMs sets the retry waits and their count; the default stays 2, 5 and 10 seconds', async () => {
+  const { makePatientGet, PATIENT_GET_DELAYS_MS } = await import('../core/patient-get.mjs');
+  assert.deepEqual(PATIENT_GET_DELAYS_MS, [2_000, 5_000, 10_000]);
+
+  const { fetch, calls } = scriptedFetch([
+    response(503),
+    response(503),
+    response(200, { ok: 'custom waits' }),
+  ]);
+  const { waits, sleep } = recorder();
+  const logs = [];
+  const get = makePatientGet({ fetch, sleep, delaysMs: [10, 25], log: (line) => logs.push(line) });
+  assert.deepEqual(await get('/api/custom'), { ok: 'custom waits' });
+  assert.deepEqual(waits, [10, 25]);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(logs, ['[#2671] GET /api/custom: try 3 succeeded after waiting 35ms']);
+
+  const { fetch: exhaustedFetch, calls: exhaustedCalls } = scriptedFetch([
+    response(503),
+    response(503),
+    response(503),
+  ]);
+  const down = recorder();
+  const custom = makePatientGet({ fetch: exhaustedFetch, sleep: down.sleep, delaysMs: [7, 11] });
+  await assert.rejects(() => custom('/api/custom'), (e) => {
+    assert.equal(e.message, 'GET /api/custom → 503');
+    assert.equal(e.status, 503);
+    return true;
+  });
+  assert.deepEqual(down.waits, [7, 11]);
+  assert.equal(exhaustedCalls.length, 3);
+});
+
+test('R11 TimeoutError and AbortError are not retried, throw no answer at once, and do not exhaust the run', async () => {
+  const { makePatientGet } = await import('../core/patient-get.mjs');
+  for (const name of ['TimeoutError', 'AbortError']) {
+    const failure = Object.assign(new Error(`${name} from fetch`), { name });
+    const { fetch, calls } = scriptedFetch([
+      failure,
+      response(503),
+      response(200, { ok: name }),
+    ]);
+    const { waits, sleep } = recorder();
+    const logs = [];
+    const get = makePatientGet({ fetch, sleep, log: (line) => logs.push(line) });
+
+    await assert.rejects(() => get('/api/slow'), (e) => {
+      assert.equal(e.message, 'GET /api/slow → no answer');
+      assert.equal(e.status, null);
+      assert.equal(e.cause, failure);
+      return true;
+    });
+    assert.equal(calls.length, 1, `${name} is asked once, never retried`);
+    assert.deepEqual(waits, [], `${name} waits for nothing`);
+    assert.deepEqual(logs, []);
+
+    assert.deepEqual(await get('/api/after'), { ok: name });
+    assert.deepEqual(waits, [2_000], `${name} did not exhaust the run: the next read still retried its 503`);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(logs, [`[#2671] GET /api/after: try 2 succeeded after waiting 2000ms`]);
+  }
 });
 
 // ── R5: an unreadable conversation record keeps the seat's own posts in "what is new" ────────────────────────────────

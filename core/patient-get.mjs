@@ -5,7 +5,9 @@
  * seconds, and the old get failed the whole wake on the first one even though the next try would have worked. A
  * connection with no answer is the same kind of failure: retry it too, and attach status null.
  *
- *   - 503 or no answer: retry after 2, 5 and 10 seconds (four tries in all).
+ *   - 503 or no answer: retry after the waits in `delaysMs` (default 2, 5 and 10 seconds: four tries in all).
+ *   - a fetch that rejects with name `TimeoutError` or `AbortError` is not retried: it throws at once as "no answer",
+ *     without marking the run as exhausted.
  *   - exhausted: throw `GET <path> → <status>` (`GET <path> → no answer` when there was no answer), with `.status`
  *     attached (null when there was no answer).
  *   - another HTTP error (404 and so on): fail at once, no wait, with `.status` attached.
@@ -19,10 +21,11 @@
  */
 export const PATIENT_GET_DELAYS_MS = Object.freeze([2_000, 5_000, 10_000]);
 
-export function makePatientGet({ fetch, sleep, log = () => {} } = {}) {
+export function makePatientGet({ fetch, sleep, log = () => {}, delaysMs = PATIENT_GET_DELAYS_MS } = {}) {
   if (typeof fetch !== 'function') throw new Error('makePatientGet: fetch is required');
   if (typeof sleep !== 'function') throw new Error('makePatientGet: sleep is required');
   if (typeof log !== 'function') throw new Error('makePatientGet: log must be a function');
+  if (!Array.isArray(delaysMs)) throw new Error('makePatientGet: delaysMs must be an array');
   let exhausted = false;
   const failure = (path, status, cause) => Object.assign(
     new Error(`GET ${path} → ${status === null ? 'no answer' : status}`),
@@ -39,6 +42,9 @@ export function makePatientGet({ fetch, sleep, log = () => {} } = {}) {
       } catch (e) {
         noAnswer = e;
       }
+      if (noAnswer && (noAnswer.name === 'TimeoutError' || noAnswer.name === 'AbortError')) {
+        throw failure(path, null, noAnswer);
+      }
       const status = noAnswer ? null : response.status;
       const retryable = status === null || status === 503;
       if (!retryable) {
@@ -47,11 +53,11 @@ export function makePatientGet({ fetch, sleep, log = () => {} } = {}) {
         if (attempt > 0) log(`[#2671] GET ${path}: try ${attempt + 1} succeeded after waiting ${waited}ms`);
         return body;
       }
-      if (exhausted || attempt >= PATIENT_GET_DELAYS_MS.length) {
+      if (exhausted || attempt >= delaysMs.length) {
         if (!exhausted) exhausted = true;
         throw failure(path, status, noAnswer);
       }
-      const delay = PATIENT_GET_DELAYS_MS[attempt];
+      const delay = delaysMs[attempt];
       waited += delay;
       await sleep(delay);
     }

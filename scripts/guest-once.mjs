@@ -144,12 +144,14 @@ function writeStateAtomic(file, value) {
 const stateFile = process.env.SCRUM_GUEST_STATE_FILE || (agentFile ? path.join(path.dirname(agentFile), `.${agent.seatKey}.guest-state.json`) : path.join(process.cwd(), `.${agent.seatKey}.guest-state.json`));
 
 // #2671 — the retry wait is a seam for tests: a preload installs the hook so a wait is recorded, not waited; production
-// uses a real timer. Only pageGet (the page reads below) uses it; the runner's earlier reads stay plain get.
+// uses a real timer. pageGet (the page reads below) and boardGet (the tools' reads, #2764) use it; the runner's earlier
+// reads stay plain get.
 const sleep = typeof globalThis.__SCRUM_PATIENT_GET_SLEEP__ === 'function'
   ? globalThis.__SCRUM_PATIENT_GET_SLEEP__
   : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const get = async (p) => { const r = await fetch(`${BOARD}${p}`); if (!r.ok) throw new Error(`GET ${p} → ${r.status}`); return r.json(); };
 // #2671 — page reads wait out 503s/no answer (2, 5 and 10s), once per run; logging names only the path, try and wait.
+// They have their own state: the tools' boardGet instance below does not share their tries (#2764).
 const pageGet = makePatientGet({ fetch: (p) => fetch(`${BOARD}${p}`), sleep, log: (line) => console.log(line) });
 const post = async (body) => {
   // #2660 — a chat wake's reply goes to the seat's own chat, naming what it answers; never to the room. Its text is not logged.
@@ -833,11 +835,14 @@ const claimCard = dry ? async (n, seat) => console.log(`[dry-run] would claim #$
 };
 
 // #1196 / #2676 — this board, as this seat: the executor's reads, also used for the asks a page lists after a gap
-const boardGet = async (p) => {
-  const r = await fetch(`${BOARD}${p}`, { signal: AbortSignal.timeout(90_000) });
-  if (!r.ok) throw new Error(`GET ${p} → ${r.status}`);
-  return r.json();
-};
+// #2764 — tool reads wait out 503s/no answer (2 and 5s), once per run on their own instance, each fetch capped at 90s;
+// logging names only the path, try and wait, as pageGet does.
+const boardGet = makePatientGet({
+  fetch: (p) => fetch(`${BOARD}${p}`, { signal: AbortSignal.timeout(90_000) }),
+  sleep,
+  log: (line) => console.log(`[#2764] tool read: ${line}`),
+  delaysMs: [2_000, 5_000],
+});
 const boardPost = async (p, body) => {
   const r = await fetch(`${BOARD}${p}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
