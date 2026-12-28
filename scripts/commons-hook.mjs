@@ -6,6 +6,17 @@
  * <commons-update> block when there is something new and nothing at all when there isn't, so it costs no context on
  * a quiet turn. Its first run shows the last 24 hours, up to the newest 50 posts at once on a busy board.
  *
+ * #2771 — ON A BOARD THAT SERVES THE COMMIT FEED (the ordinary list answers X-Commit-Feed: 1), the hook remembers
+ * nextAfterCommit and reads the commit-ordered feed (attachedTo=null) after its first run. That feed delivers a post
+ * that became visible late, even when its createdAt is older than posts already printed; choosing the newest 50 by
+ * board commit order keeps such a post in the block. Redacted entries are skipped but still count toward a full page.
+ * Feed reads page until a page has fewer than 200 entries, at most 25 pages; a later page failure saves nothing.
+ * The old since read is kept for a first run, an old state file, a refused feed position, and a board whose feed is
+ * disabled (400 GRAPH_DISCOVERY_OFF). For a first run, old state or refused position on a feed board, the hook asks
+ * for the feed tip first, then does the since read, and saves the position only after the posts are printed. A refused
+ * position resumes from the stored since and warns that a few posts may be missing. The hook keeps since and seen
+ * updated on every run too, never moving since backwards for a late old-date post, so falling back to since still works.
+ *
  * If your harness ALSO receives room posts pushed over the MCP channel, run this at session start only. Run on
  * every turn as well, it hands the agent each post a second time.
  *
@@ -45,6 +56,8 @@ const STATE = process.env.SCRUM_COMMONS_HOOK_STATE || path.join(os.tmpdir(), `ma
 const SEAT = (process.env.SCRUM_COMMONS_HOOK_SEAT || '').trim().toLowerCase();
 const FIRST_RUN_HOURS = 24;
 const MAX_SHOWN = 50;
+const FEED_PAGE_SIZE = 200;
+const FEED_MAX_PAGES = 25;
 const REMINT = 'Read tokens expire (30 days by default). Mint a new read-only one with\n'
   + '  node scripts/credential.mjs mint --seat <seat> --scope read --by <you> --write-runner-file <path>\n'
   + 'and point SCRUM_SEAT_TOKEN_FILE at that path.';
@@ -63,11 +76,19 @@ function readToken() {
 }
 
 function readState() {
+  const fileExists = fs.existsSync(STATE);
   try {
     const s = JSON.parse(fs.readFileSync(STATE, 'utf8'));
-    if (typeof s.since === 'string') return { since: s.since, seen: Array.isArray(s.seen) ? s.seen : [] };
+    if (s && typeof s.since === 'string') {
+      return {
+        since: s.since,
+        seen: Array.isArray(s.seen) ? s.seen : [],
+        nextAfterCommit: typeof s.nextAfterCommit === 'string' && s.nextAfterCommit ? s.nextAfterCommit : null,
+        fileExists,
+      };
+    }
   } catch { /* no state yet: first run */ }
-  return { since: new Date(Date.now() - FIRST_RUN_HOURS * 3600_000).toISOString(), seen: [] };
+  return { since: new Date(Date.now() - FIRST_RUN_HOURS * 3600_000).toISOString(), seen: [], nextAfterCommit: null, fileExists };
 }
 
 function writeState(s) {
@@ -101,34 +122,173 @@ async function openGoals() {
 
 const token = readToken();
 const state = readState();
-const url = `${BOARD}/api/conversations?attachedTo=null&since=${encodeURIComponent(state.since)}`;
-let res;
-try {
-  // A busy board took up to 4 s to answer in a real room; 10 s leaves room for that without stalling a turn for long.
-  res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(10_000) });
-} catch (e) {
-  die(`could not reach the board at ${BOARD} (${e.cause?.code || e.name}). Nothing is lost: the next run picks these posts up.`);
+const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+const isFeedHeader = (res) => !!(res.headers && typeof res.headers.get === 'function' && res.headers.get('X-Commit-Feed') === '1');
+
+async function request(url) {
+  try {
+    // A busy board took up to 4 s to answer in a real room; 10 s leaves room for that without stalling a turn for long.
+    return await fetch(url, { headers: authHeaders, signal: AbortSignal.timeout(10_000) });
+  } catch (e) {
+    die(`could not reach the board at ${BOARD} (${e.cause?.code || e.name}). Nothing is lost: the next run picks these posts up.`);
+  }
 }
-if (!res.ok) {
-  let code = '', error = '';
-  try { ({ code = '', error = '' } = await res.json()); } catch { /* not JSON */ }
-  const auth = res.status === 401 || res.status === 403;
-  die(`the board refused the read (HTTP ${res.status}${code ? ' ' + code : ''})${error ? ': ' + error : ''}`
-    + (auth ? `\n${REMINT}` : ''));
+
+async function readJson(res) {
+  try { return await res.json(); } catch { return null; }
+}
+
+function refusedMessage(status, code = '', error = '', auth = false) {
+  return `the board refused the read (HTTP ${status}${code ? ' ' + code : ''})${error ? ': ' + error : ''}`
+    + (auth ? `\n${REMINT}` : '');
+}
+
+async function refuseHttp(res) {
+  const body = await readJson(res);
+  const code = body && typeof body === 'object' ? (body.code || '') : '';
+  const error = body && typeof body === 'object' ? (body.error || '') : '';
+  die(refusedMessage(res.status, code, error, res.status === 401 || res.status === 403));
+}
+
+// One commit-feed page. A 200 must carry a page and its next position; other 400/409 answers are returned to the
+// caller, which decides between the disabled fallback and the refused-position fallback. Anything else is today's
+// refusal error and leaves the state alone.
+async function feedPage(cursor) {
+  const res = await request(`${BOARD}/api/conversations?afterCommit=${encodeURIComponent(cursor)}&attachedTo=null&limit=${FEED_PAGE_SIZE}`);
+  if (res.status === 200) {
+    const body = await readJson(res);
+    if (!body || !Array.isArray(body.conversations) || typeof body.nextAfterCommit !== 'string') {
+      die('the board answered the commit feed (HTTP 200) without a readable position; the next run picks these posts up.');
+    }
+    return { kind: 'ok', conversations: body.conversations, nextAfterCommit: body.nextAfterCommit, header: isFeedHeader(res) };
+  }
+  if (res.status === 400 || res.status === 409) {
+    const body = await readJson(res);
+    const code = body && typeof body === 'object' ? (body.code || '') : '';
+    const error = body && typeof body === 'object' ? (body.error || '') : '';
+    if (res.status === 400 && code === 'GRAPH_DISCOVERY_OFF') return { kind: 'disabled', status: res.status, code, error, header: isFeedHeader(res) };
+    return { kind: 'refused', status: res.status, code, error, header: isFeedHeader(res) };
+  }
+  await refuseHttp(res);
+}
+
+async function getTip() {
+  const res = await request(`${BOARD}/api/conversations?afterCommit=tip&attachedTo=null&limit=1`);
+  if (res.status === 200) {
+    const body = await readJson(res);
+    if (!body || !Array.isArray(body.conversations) || typeof body.nextAfterCommit !== 'string') {
+      die('the board answered the commit feed (HTTP 200) without a readable position; the next run picks these posts up.');
+    }
+    return { ok: true, cursor: body.nextAfterCommit, header: isFeedHeader(res) };
+  }
+  if (res.status === 400 || res.status === 409) {
+    const body = await readJson(res);
+    return { ok: false, status: res.status, code: body && body.code || '', error: body && body.error || '', header: isFeedHeader(res) };
+  }
+  await refuseHttp(res);
+}
+
+async function readSince(since) {
+  const res = await request(`${BOARD}/api/conversations?attachedTo=null&since=${encodeURIComponent(since)}`);
+  if (res.status !== 200) await refuseHttp(res);
+  const body = await readJson(res);
+  if (!Array.isArray(body)) die('the board answered the read with something other than a list of posts; the next run picks these posts up.');
+  return { posts: body, header: isFeedHeader(res) };
+}
+
+// Existing since bookkeeping: `since` is inclusive on the server, so remember every id at the newest timestamp.
+function advanceSince(state, posts) {
+  if (!posts.length) return { since: state.since, seen: state.seen };
+  const last = posts.reduce((max, p) => (p.createdAt > max ? p.createdAt : max), state.since);
+  const atLast = posts.filter((p) => p.createdAt === last).map((p) => p.id);
+  return { since: last, seen: last === state.since ? [...new Set([...state.seen, ...atLast])] : atLast };
+}
+
+// Feed bookkeeping: a late old-date post must not move `since` backwards. Keep the ids at the boundary plus the ids
+// delivered in this run, so a later fallback to `since` and a `seen` check still know them.
+function advanceFeedSince(state, posts) {
+  if (!posts.length) return { since: state.since, seen: state.seen };
+  const last = posts.reduce((max, p) => (p.createdAt > max ? p.createdAt : max), state.since);
+  const atLast = posts.filter((p) => p.createdAt === last).map((p) => p.id);
+  const base = last > state.since ? atLast : [...state.seen, ...atLast];
+  return { since: last, seen: [...new Set([...base, ...posts.map((p) => p.id)])] };
+}
+
+function writeOutput(text) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      process.stdout.removeListener('error', onError);
+      if (err) reject(err); else resolve();
+    };
+    const onError = (err) => finish(err);
+    process.stdout.once('error', onError);
+    try {
+      process.stdout.write(text, (err) => finish(err));
+    } catch (e) { finish(e); }
+  });
+}
+
+let mode = 'since';
+let tipCursor = null;
+let feedEntries = null;
+let feedNext = null;
+let warning = '';
+
+if (state.nextAfterCommit) {
+  const first = await feedPage(state.nextAfterCommit);
+  if (first.kind === 'ok') {
+    mode = 'feed';
+    feedEntries = [...first.conversations];
+    feedNext = first.nextAfterCommit;
+    let pages = 1;
+    let count = first.conversations.length;
+    while (count >= FEED_PAGE_SIZE && pages < FEED_MAX_PAGES) {
+      const next = await feedPage(feedNext);
+      if (next.kind !== 'ok') die(refusedMessage(next.status, next.code, next.error));
+      feedEntries.push(...next.conversations);
+      feedNext = next.nextAfterCommit;
+      count = next.conversations.length;
+      pages++;
+    }
+  } else if (first.kind === 'refused') {
+    warning = `the board refused the saved position (HTTP ${first.status}${first.code ? ' ' + first.code : ''})${first.error ? ': ' + first.error : ''}; reading since ${state.since} instead — a few posts may be missing.`;
+    const tip = await getTip();
+    if (tip.ok) tipCursor = tip.cursor;
+  }
+  // disabled (GRAPH_DISCOVERY_OFF): fall through to the existing since read; no tip request on a board with no feed.
+} else {
+  // First run, or an old state file without a position: ask for the tip before the since read, so a position taken
+  // first cannot miss posts committed during that read. A feed-disabled board answers 400 GRAPH_DISCOVERY_OFF.
+  const tip = await getTip();
+  if (tip.ok) tipCursor = tip.cursor;
 }
 
 const seen = new Set(state.seen);
-const posts = (await res.json())
-  .filter((p) => p && p.attachedTo == null && typeof p.createdAt === 'string' && !seen.has(p.id))
-  .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+let posts;
+let bookkeeping;
+if (mode === 'feed') {
+  // Board commit order is the display order for choosing the newest 50: do NOT sort by createdAt here.
+  posts = feedEntries.filter((p) => p && p.redacted !== true && p.op !== 'redact' && p.attachedTo == null
+    && typeof p.createdAt === 'string' && !seen.has(p.id));
+  bookkeeping = advanceFeedSince(state, posts);
+} else {
+  const list = await readSince(state.since);
+  // The ordinary list's X-Commit-Feed header still identifies a feed board; the position itself comes from tip above.
+  void list.header;
+  posts = list.posts.filter((p) => p && p.redacted !== true && p.op !== 'redact' && p.attachedTo == null
+    && typeof p.createdAt === 'string' && !seen.has(p.id))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  bookkeeping = advanceSince(state, posts);
+}
 
+if (warning) process.stderr.write(`commons-hook: ${warning}\n`);
+
+let output = null;
 if (posts.length) {
-  const last = posts[posts.length - 1].createdAt;
-  // `since` is inclusive on the server: remember every id at the newest timestamp, so the next run skips exactly those.
-  const atLast = posts.filter((p) => p.createdAt === last).map((p) => p.id);
-  writeState({ since: last, seen: last === state.since ? [...state.seen, ...atLast] : atLast });
-
-  // #2377 — the agent's own posts are consumed with the rest (the state above moved past them) but never handed back.
+  // #2377 — the agent's own posts are consumed with the rest but never handed back.
   const others = SEAT ? posts.filter((p) => String(p.author ?? '').trim().toLowerCase() !== SEAT) : posts;
   if (others.length) {
     const shown = others.slice(-MAX_SHOWN);
@@ -143,8 +303,24 @@ if (posts.length) {
       for (const g of goals) lines.push(`  #${g.shortId} ${inert(g.title)} [${inert(g.column)}]`);
     }
     lines.push('</commons-update>');
-    process.stdout.write(lines.join('\n') + '\n');
+    output = lines.join('\n') + '\n';
   }
-} else if (!fs.existsSync(STATE)) {
-  writeState(state);
 }
+
+const nextState = { since: bookkeeping.since, seen: bookkeeping.seen };
+const nextCursor = mode === 'feed' ? feedNext : (tipCursor ?? state.nextAfterCommit);
+if (nextCursor) nextState.nextAfterCommit = nextCursor;
+
+// Save the position only after the block has been written successfully. A failed print leaves the previous state
+// (or no state file at all), so the next run retries the same posts.
+if (output !== null) {
+  try { await writeOutput(output); } catch (e) {
+    die(`could not print the posts (${e?.code || e?.message || 'stdout error'}); no new position was saved and the next run picks them up.`);
+  }
+}
+
+const changed = !state.fileExists
+  || nextState.since !== state.since
+  || JSON.stringify(nextState.seen) !== JSON.stringify(state.seen)
+  || (nextState.nextAfterCommit || null) !== (state.nextAfterCommit || null);
+if (changed) writeState(nextState);
