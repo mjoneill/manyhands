@@ -15871,6 +15871,16 @@ async function handleListConversations(req, res) {
     const hasLimit = typeof q.limit === 'string' && /^\d+$/.test(q.limit);
     if (q.order !== undefined && q.order !== 'oldest' && q.order !== 'newest') return sendJSON(res, 400, { error: `order must be "oldest" or "newest", not ${JSON.stringify(String(q.order).slice(0, 40))}`, code: 'BAD_ORDER' });
     const oldest = q.order === 'oldest';
+    // #2711 — a card this board does not hold is refused BEFORE any post is read. The refusal used to sit after the bulk
+    // read, so a made-up id cost about 5 s of the graph's time to say no (a talk's own refusal still comes first, below).
+    const noSuchCard = () => sendJSON(res, 404, {
+      error: `no card with id ${q.attachedTo}`
+        + (/^\d+$/.test(q.attachedTo) ? ' — that looks like a shortId (the number printed on the card); pass the card\'s UUID instead' : ''),
+      code: 'NO_SUCH_CARD',
+      attachedTo: q.attachedTo,
+    });
+    const cardUnknown = typeof q.attachedTo === 'string' && q.attachedTo !== 'null' && !data.cards.some((c) => c.id === q.attachedTo);
+    if (cardUnknown && !(typeof q.conversation === 'string' && q.conversation)) return noSuchCard();
     // #2616 — a word search is on the fast path too: the word goes into the graph query, so only the matching posts are read
     const needle = typeof q.q === 'string' && q.q.trim() !== '' ? q.q.trim().toLowerCase() : null;
     if (ANNOUNCE_EXECUTOR && !seqReq.mode && (hasLimit || typeof q.since === 'string' || typeof q.before === 'string' || needle !== null)
@@ -15921,17 +15931,7 @@ async function handleListConversations(req, res) {
         // ⚠️ The check asks the CARD list, not the post list. Refusing when the
         // RESULT is empty would collapse the same two states in the other
         // direction — a real, quiet card would refuse too.
-        if (!data.cards.some((c) => c.id === q.attachedTo)) {
-          const looksLikeShortId = /^\d+$/.test(q.attachedTo);
-          return sendJSON(res, 404, {
-            error: `no card with id ${q.attachedTo}`
-              + (looksLikeShortId
-                ? ' — that looks like a shortId (the number printed on the card); pass the card\'s UUID instead'
-                : ''),
-            code: 'NO_SUCH_CARD',
-            attachedTo: q.attachedTo,
-          });
-        }
+        if (cardUnknown) return noSuchCard();
         convs = convs.filter(c => c.attachedTo === q.attachedTo);
       }
     }
