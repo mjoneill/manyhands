@@ -626,11 +626,13 @@ export function nextReadAt(prev, readAt, readFailed) {
 /**
  * The change rows a conversation's "what is new" may show: not the message that woke the seat (it comes last, once) and
  * not the seat's own posts (they are its turns). What is taken out is counted as `excluded`, so it is never "left out".
+ * #2671 — when the conversation record cannot be read, no earlier turns are shown either, so `keepOwn` keeps the seat's
+ * own posts in "what is new" exactly as when the conversation is off, while still leaving out the waking messages.
  */
-export function newsRows(changesIn, wake, seatKey) {
+export function newsRows(changesIn, wake, seatKey, { keepOwn = false } = {}) {
   if (!Array.isArray(changesIn)) return changesIn;
   const wakeIds = new Set([wake?.id, ...(Array.isArray(wake?.messageIds) ? wake.messageIds : [])].filter(Boolean));
-  const kept = changesIn.filter((c) => !(c?.kind === 'conversation' && (wakeIds.has(c.id) || c.by === seatKey)));
+  const kept = changesIn.filter((c) => !(c?.kind === 'conversation' && (wakeIds.has(c.id) || (!keepOwn && c.by === seatKey))));
   return keepTotals(changesIn, kept, { excluded: (Number.isInteger(changesIn.excluded) ? changesIn.excluded : 0) + (changesIn.length - kept.length) });
 }
 

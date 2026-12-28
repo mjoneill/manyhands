@@ -762,7 +762,8 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
   // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
-  const changes = chat ? newsRows(changesIn, wake, agent.seatKey) : changesIn;
+  // #2671 — an unreadable record has no earlier turns to show, so the seat's own posts stay in "what is new" as when off.
+  const changes = chat ? newsRows(changesIn, wake, agent.seatKey, { keepOwn: chat.state === 'unreadable' }) : changesIn;
   const lines = [];
   lines.push(`You are ${agent.name || agent.seatKey}, a ${agent.residency === 'resident' ? 'resident' : 'guest'} seat on the manyhands board. Your seat key is "${agent.seatKey}".`);
   // #1199 — DISCLOSURE, mechanical rather than validated: a guest is told it
@@ -1433,6 +1434,19 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       onError(`[#2653] conversation record unreadable for ${agent.seatKey}; waking without its earlier turns: ${e?.message ?? e}`);
       chatOut = { state: 'unreadable', cut: null, cutMoved: false, shown: 0, dropped: 0, tokens: 0,
         messages: [{ role: 'user', content: '(Your earlier turns could not be read this wake. Do not conclude there were none; they are on the board\'s record and will be shown next wake.)' }] };
+      // #2671 — no earlier turns are shown, so the seat's own posts must remain in "what is new" (as when the
+      // conversation is off); only the waking messages stay out, since they are shown last.
+      const fallbackNews = newsRows(rows, wake, agent.seatKey, { keepOwn: true });
+      pageArgs.seen = Array.isArray(seen) ? [...newsRows(seen, wake, agent.seatKey, { keepOwn: true })].slice(-20) : [];
+      let fallbackRows = Array.isArray(fallbackNews) ? keepTotals(fallbackNews, fallbackNews.slice(-20)) : fallbackNews;
+      const buildFallback = (shown) => buildMessages({ ...pageArgs, changes: shown, chat: chatOut });
+      let fallbackPage = buildFallback(fallbackRows);
+      const fallbackFloor = Boolean(pageArgs.asks) && !pageArgs.asks.unreadable && Array.isArray(fallbackNews) ? Math.min(5, fallbackNews.length) : 0;
+      while (Array.isArray(fallbackRows) && fallbackRows.length > fallbackFloor && newsOf(fallbackPage) > allowance) {
+        fallbackRows = keepTotals(fallbackNews, fallbackRows.slice(1));
+        fallbackPage = buildFallback(fallbackRows);
+      }
+      pageArgs.changes = fallbackRows;
     }
   }
   const messages = buildMessages({ ...pageArgs, ...(chatOut ? { chat: chatOut } : {}) });

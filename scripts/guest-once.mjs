@@ -41,6 +41,7 @@ import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
 import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, toldPostIds, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
+import { makePatientGet } from '../core/patient-get.mjs';   // #2671
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -140,7 +141,14 @@ function writeStateAtomic(file, value) {
 }
 const stateFile = process.env.SCRUM_GUEST_STATE_FILE || (agentFile ? path.join(path.dirname(agentFile), `.${agent.seatKey}.guest-state.json`) : path.join(process.cwd(), `.${agent.seatKey}.guest-state.json`));
 
+// #2671 — the retry wait is a seam for tests: a preload installs the hook so a wait is recorded, not waited; production
+// uses a real timer. Only pageGet (the page reads below) uses it; the runner's earlier reads stay plain get.
+const sleep = typeof globalThis.__SCRUM_PATIENT_GET_SLEEP__ === 'function'
+  ? globalThis.__SCRUM_PATIENT_GET_SLEEP__
+  : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const get = async (p) => { const r = await fetch(`${BOARD}${p}`); if (!r.ok) throw new Error(`GET ${p} → ${r.status}`); return r.json(); };
+// #2671 — page reads wait out 503s/no answer (2, 5 and 10s), once per run; logging names only the path, try and wait.
+const pageGet = makePatientGet({ fetch: (p) => fetch(`${BOARD}${p}`), sleep, log: (line) => console.log(line) });
 const post = async (body) => {
   // #2660 — a chat wake's reply goes to the seat's own chat, naming what it answers; never to the room. Its text is not logged.
   if (body.chat) {
@@ -779,7 +787,7 @@ const ledgerSink = dry ? null : async (row) => {
 // next to the state file.
 const priorRefusals = async (seat) => {
   // #2693 — page=1: a limited read without it totals every call the seat ever made (2.4 s for one guest on 12-26)
-  const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=10`);
+  const j = await pageGet(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=10`);
   return refusalsSince(j?.calls);
 };
 const priorWithheld = async (seat) => {
@@ -796,10 +804,10 @@ const memories = async (seat) => {
   // `agent-memory` memories, priority first then newest, inside the budget,
   // with what did not fit named. Unset keeps the newest-ten slice below.
   if (agent?.memoryBudgetBytes) {
-    const a = await get(`/api/memories/assemble?owner=${encodeURIComponent(seat)}&budget=${encodeURIComponent(agent.memoryBudgetBytes)}&tag=agent-memory`);
+    const a = await pageGet(`/api/memories/assemble?owner=${encodeURIComponent(seat)}&budget=${encodeURIComponent(agent.memoryBudgetBytes)}&tag=agent-memory`);
     return { assembled: true, ...a };
   }
-  const j = await get(`/api/memories?owner=${encodeURIComponent(seat)}&limit=50&tag=agent-memory`);
+  const j = await pageGet(`/api/memories?owner=${encodeURIComponent(seat)}&limit=50&tag=agent-memory`);
   const list = Array.isArray(j) ? j : (j?.memories ?? []);
   const notes = list.filter((m) => (m.tags || []).includes('agent-memory'))
     .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
@@ -810,7 +818,7 @@ const memories = async (seat) => {
   return shown;
 };
 // #2502 — the desk is one card read whole; a failed read throws, and the loop reports it as unreadable, never empty.
-const desk = async (n) => get(`/api/cards/${n}`);
+const desk = async (n) => pageGet(`/api/cards/${n}`);
 const writeMemory = dry ? async (m) => { console.log(`[dry-run] would remember as ${m.owner}: ${m.body}`); return { id: null }; } : async (m) => {
   const r = await fetch(`${BOARD}/api/memories`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: String(m.title ?? m.body).slice(0, 80), body: m.body, owner: m.owner, by: m.owner, tags: ['agent-memory', m.owner] }) });
   if (!r.ok) throw new Error(`POST /api/memories → ${r.status}`);
@@ -892,7 +900,7 @@ const r = await guestOnce({
     const w = reactionsWindow(state, agent);
     if (!w) return null;
     try {
-      const j = await get(`/api/reactions/recent?since=${encodeURIComponent(w.since)}${w.author ? `&author=${encodeURIComponent(w.author)}` : ''}`);
+      const j = await pageGet(`/api/reactions/recent?since=${encodeURIComponent(w.since)}${w.author ? `&author=${encodeURIComponent(w.author)}` : ''}`);
       if (j && j.enabled === false) return null;   // the board has reactions off: nothing to say, nothing to move
       handedReactions = Array.isArray(j?.reactions) ? { ok: true, reactions: j.reactions, truncated: !!j.truncated } : { ok: false, reactions: [] };
     } catch { handedReactions = { ok: false, reactions: [] }; }
@@ -906,7 +914,7 @@ const r = await guestOnce({
     const cut = state.chatCut && typeof state.chatCut.at === 'string' ? state.chatCut : null;
     const lookupCut = state.lookupCut && typeof state.lookupCut.at === 'string' ? state.lookupCut : null;
     const after = [cut?.at, set.freshFrom].filter(Boolean).sort().at(-1) ?? null;
-    const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);   // #2693
+    const j = await pageGet(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);   // #2693
     const calls = Array.isArray(j?.calls) ? j.calls : [];
     const posts = {};
     // #2660 — one lookup for a message by id: a chat wake's lines are read from the chat (with the board's state for each,
@@ -914,20 +922,20 @@ const r = await guestOnce({
     const chatIds = new Set(calls.filter((c) => c?.wake?.kind === 'chat').flatMap((c) => (Array.isArray(c.wake.messageIds) ? c.wake.messageIds : [])));
     for (const id of new Set(calls.flatMap((c) => (Array.isArray(c?.wake?.messageIds) ? c.wake.messageIds : [c?.wake?.messageId])).filter((x) => typeof x === 'string' && x))) {
       try {
-        if (chatIds.has(id)) { const m = await get(`/api/chat/${encodeURIComponent(id)}`); posts[id] = { id: m.id, author: m.author, body: m.body, createdAt: m.at, redacted: m.redacted === true, chatState: m.state, tries: m.tries }; }
-        else posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`));
+        if (chatIds.has(id)) { const m = await pageGet(`/api/chat/${encodeURIComponent(id)}`); posts[id] = { id: m.id, author: m.author, body: m.body, createdAt: m.at, redacted: m.redacted === true, chatState: m.state, tries: m.tries }; }
+        else posts[id] = wakePostOf(await pageGet(`/api/conversations/${encodeURIComponent(id)}`));
       } catch { /* shown as unreadable, by id */ }
     }
     // #2672 — the board posts a turn was told about, read now so their lines are the posts' own (a post that is gone, or
     // cannot be read, leaves no line: nothing is kept that would show it)
     for (const id of toldPostIds(calls)) {
       if (posts[id]) continue;
-      try { posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* left out */ }
+      try { posts[id] = wakePostOf(await pageGet(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* left out */ }
     }
     // #2657 — what this seat's lookups returned, when the board kept it: attached to each call by its id, so a lookup is
     // handed back with its text (or why it is gone). A board that keeps none, or a read that fails, leaves today's lines.
     try {
-      const k = await get(`/api/seats/${encodeURIComponent(seat)}/lookups?limit=500${after ? `&since=${encodeURIComponent(after)}` : ''}`);
+      const k = await pageGet(`/api/seats/${encodeURIComponent(seat)}/lookups?limit=500${after ? `&since=${encodeURIComponent(after)}` : ''}`);
       const byCall = new Map();
       for (const r of Array.isArray(k?.results) ? k.results : []) {
         if (!byCall.has(r.call)) byCall.set(r.call, []);
@@ -939,7 +947,7 @@ const r = await guestOnce({
     // page (never read as "no cuts"); the count of cuts the board never recorded comes from this runner's own state.
     let record = { cuts: [], lost: Number.isInteger(state.cutsLost) ? state.cutsLost : 0, unreadable: false };
     try {
-      const c = await get(`/api/seats/${encodeURIComponent(seat)}/cuts?limit=200`);
+      const c = await pageGet(`/api/seats/${encodeURIComponent(seat)}/cuts?limit=200`);
       record = { ...record, cuts: Array.isArray(c?.cuts) ? c.cuts : [] };
     } catch (e) { record = { ...record, unreadable: true }; console.error(`[#1438] ${seat}: the board's record of earlier cuts could not be read (${e?.message ?? e}); the page says so`); }
     return { rows: calls, posts, cut, lookupCut, record };
@@ -947,11 +955,11 @@ const r = await guestOnce({
   // #2448 — the open `/goal` goals, the same filter and line every wake uses. A failed read throws, and guestOnce
   // wakes without the line and logs it.
   openGoals: async () => {
-    return openGoalsOf(await allGoalCards(get));   // every page: one page drops the oldest (G10)
+    return openGoalsOf(await allGoalCards(pageGet));   // every page: one page drops the oldest (G10)
   },
   // #1436 — the live decisions that name this seat, its held role, or its display name
   rulings: async (seatKey) => {
-    const all = (await get('/api/decisions?live=1'));
+    const all = (await pageGet('/api/decisions?live=1'));
     const list = Array.isArray(all) ? all : (all?.decisions ?? all?.rows ?? []);
     // Old seat keys are left out on purpose: an old key can be an ordinary word (#2652).
     return bindingRulings(list, { seatKey, roleKey: agent.roleKey ?? null, displayName: agent.name ?? null, aliases: agent.aliases ?? [] });   // #2258
