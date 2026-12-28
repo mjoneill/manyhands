@@ -441,6 +441,22 @@
           "allowLoadRed": "modelProvider is not exported at the parent; with only scripts/guest-once.mjs put back to f0162cb8, the row fails on its own assertion."
         }
       }
+    },
+    {
+      "file": "tests/refused-chat-model-call-2750.test.mjs",
+      "rows": [
+        "R1 A REFUSED CHAT WAKE keeps only its reply character count; lookupResults stays protected"
+      ],
+      "cards": {
+        "R1 A REFUSED CHAT WAKE keeps only its reply character count; lookupResults stays protected": 2750
+      },
+      "proven": {
+        "R1 A REFUSED CHAT WAKE keeps only its reply character count; lookupResults stays protected": {
+          "red": "403a5a5513ed7b701217d93126dab8456576d271",
+          "green": "1d62b4ad77f23b20f75c4b3a22521568e7a489fe",
+          "at": "2026-12-28T08:01:38.319Z"
+        }
+      }
     }
   ]
 }
