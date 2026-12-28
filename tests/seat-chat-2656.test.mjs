@@ -132,7 +132,8 @@ async function recordChecks(base) {
   const older = await api(base, 'GET', `/api/model-calls?agent=pip&page=1&limit=2&before=${encodeURIComponent(at(3))}`);
   assert.deepEqual(older.body.calls.map((c) => c.at), [at(2), at(1)], 'strictly before');
   const budget = await api(base, 'GET', '/api/model-calls?agent=pip&limit=1');
-  assert.equal(typeof budget.body.spent, 'number', 'CONTROL: without page=1 the spend is still the seat\'s, not the page\'s');
+  assert.equal(budget.body.calls.length, 1, 'a limited read returns at most the limit');
+  assert.equal(budget.body.spent, null, 'a limited read is not a budget read, page or not (#2770)');
   assert.equal((await api(base, 'GET', '/api/model-calls?agent=pip&before=not%20a%20time')).status, 400);
 }
 

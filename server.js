@@ -4128,10 +4128,14 @@ async function handleListMemories(req, res) {
   let out = [...all.values()].map(({ identity, versions }) => memoryToWire(identity, versions));
   if (q.owner) { const owner = seatKeyOf(q.owner); out = out.filter((m) => m.owner === owner); }   // #2258 — owner is the seat's key now
   if (q.tag) out = out.filter((m) => m.tags.includes(q.tag));
+  // #2770 — a positive integer limit caps the returned rows after the filters; total stays the filtered count.
+  const total = out.length;
+  const limit = positiveIntegerLimit(q.limit);
+  if (limit !== null) out = out.slice(0, limit);
   // #971 — rows an older document still carries: counted, never read (#1143's
   // shape). Slice 3 drives this to zero; until then it is the migration's meter.
   const legacyRows = memoriesOf(readBoard()).length;
-  sendJSON(res, 200, { total: out.length, memories: out, legacyRows });
+  sendJSON(res, 200, { total, memories: out, legacyRows });
 }
 
 
@@ -7501,12 +7505,14 @@ async function handleListModelCallsInner(req, res) {
       if (t.unavailable) { const d = modelCallGraphDown(t.unavailable); return sendJSON(res, d.status, d.wire); }
       return sendJSON(res, 200, { calls: [], count: t.count, spent: t.spent, totals: true });
     }
-    const lim = Number.parseInt(q.limit, 10);
+    const lim = positiveIntegerLimit(q.limit);
     // #2656 — `page=1` asks for ONE PAGE of a seat's rows: the limit goes into the query, so a seat with a long ledger is
     // not read whole (one seat's was 281 MB on 12-25). Its `spent` is then not the seat's spend, so it answers null.
     // #2693 — and a page reads through recent windows first (U3.newestModelCalls), so it does not sort every call the
     // seat ever made: 1.0 s for 13,545 rows on the live store (12-26), about 0.13 s inside one day.
-    const g = paged && Number.isInteger(lim) && lim > 0
+    // #2770 — ANY positive integer limit (page or not, with or without agent) uses the same bounded read; only a read
+    // with no limit reads every matching row and reports the full spend.
+    const g = lim !== null
       ? await U3.newestModelCalls((f) => graphModelCalls(f), { agent: q.agent, since: q.since || null, before: q.before || null, limit: Math.min(lim, 500) })
       : await graphModelCalls({ agent: q.agent, since: q.since, before: q.before });
     if (g.unavailable) { const d = modelCallGraphDown(g.unavailable); return sendJSON(res, d.status, d.wire); }
@@ -7519,10 +7525,12 @@ async function handleListModelCallsInner(req, res) {
   if (q.before) { if (!U3.SINCE_RE.test(q.before)) return sendJSON(res, 400, { error: `before must be an ISO-8601 timestamp (got ${JSON.stringify(q.before)})` }); out = out.filter((c) => typeof c.at === 'string' && c.at < q.before); }
   const spent = out.reduce((n, c) => n + (Number(c.cost) || 0), 0);
   if (totalsOnly) return sendJSON(res, 200, { calls: [], count: out.length, spent, totals: true });
-  const limit = Number.parseInt(q.limit, 10);
-  if (Number.isInteger(limit) && limit > 0) out = out.slice(0, limit);
-  // The SUM rides the response so a budget check is one GET, not a client-side fold over pages. A page is not a budget read.
-  sendJSON(res, 200, paged ? { calls: out, count: out.length, spent: null, paged: true } : { calls: out, count: out.length, spent });
+  const limit = positiveIntegerLimit(q.limit);
+  if (limit !== null) out = out.slice(0, limit);
+  // The SUM rides the response so a budget check is one GET, not a client-side fold over pages. A limited answer is not
+  // a budget read: its `spent` is null (#2656, #2770).
+  sendJSON(res, 200, paged ? { calls: out, count: out.length, spent: null, paged: true }
+    : { calls: out, count: out.length, spent: limit !== null ? null : spent });
 }
 
 async function handleCreateWake(req, res) {
@@ -15851,6 +15859,13 @@ function parseQuery(reqUrl) {
   return out;
 }
 
+/** #2770 — a positive integer limit parameter, or null when absent/not one. */
+function positiveIntegerLimit(raw) {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 // #210 — cap for the opt-in `limit` param (bounded load + load-older). No-param
 // list stays uncapped (#202: the browser's full-history fetch).
 const MAX_CONV_LIST_LIMIT = Number(process.env.SCRUM_MAX_CONV_LIST_LIMIT) || 200;
@@ -18204,132 +18219,132 @@ function handleSessionList(req, res) {
 const API_ROUTES = [
   { method: 'POST',   re: /^\/api\/session$/,              fn: (req, res) => handleSessionStart(req, res) },   // #1906
   { method: 'DELETE', re: /^\/api\/session$/,              fn: (req, res) => handleSessionEnd(req, res) },     // #1906
-  { method: 'GET',    re: /^\/api\/sessions$/,             fn: (req, res) => handleSessionList(req, res) },    // #1906
-  { method: 'GET',    re: /^\/api\/changes$/,              fn: (req, res) => handleChanges(req, res) },
-  { method: 'GET',    re: /^\/api\/cursors$/,              fn: (req, res) => handleCursorReport(req, res) },
+  { method: 'GET',    re: /^\/api\/sessions$/,             fn: (req, res) => handleSessionList(req, res) },    // #1906   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/changes$/,              fn: (req, res) => handleChanges(req, res) },   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/cursors$/,              fn: (req, res) => handleCursorReport(req, res) },   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/cursors\/register$/,    fn: (req, res) => handleCursorRegister(req, res) },
-  { method: 'GET',    re: /^\/api\/cursors\/pull$/,        fn: (req, res) => handleCursorPull(req, res) },
-  { method: 'GET',    re: /^\/api\/events\/([^\/]+)$/,      fn: (req, res, m) => handleEventAt(req, res, decodeURIComponent(m[1])) },   // #2167
+  { method: 'GET',    re: /^\/api\/cursors\/pull$/,        fn: (req, res) => handleCursorPull(req, res) },   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/events\/([^\/]+)$/,      fn: (req, res, m) => handleEventAt(req, res, decodeURIComponent(m[1])) },   // #2167   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/cursors\/fast-forward$/, fn: (req, res) => handleCursorFastForward(req, res) },   // #782
   { method: 'POST',   re: /^\/api\/cursors\/ack$/,         fn: (req, res) => handleCursorAck(req, res) },   // #1576
   { method: 'POST',   re: /^\/api\/cursors\/inbound$/,     fn: (req, res) => handleCursorInbound(req, res) },
   { method: 'POST',   re: /^\/api\/cursors\/served$/,      fn: (req, res) => handleCursorServed(req, res) },
   { method: 'POST',   re: /^\/api\/graph$/,                fn: (req, res) => handleGraphQuery(req, res) },
-  { method: 'GET',    re: /^\/api\/escapes$/,              fn: (req, res) => handleEscapes(req, res) },   // #2443
-  { method: 'GET',    re: /^\/api\/recurrences$/,          fn: (req, res) => handleRecurrences(req, res) },   // #2444
+  { method: 'GET',    re: /^\/api\/escapes$/,              fn: (req, res) => handleEscapes(req, res) },   // #2443   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/recurrences$/,          fn: (req, res) => handleRecurrences(req, res) },   // #2444   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/search\/all$/,           fn: (req, res) => handleSearchAll(req, res) },   // #1485
   { method: 'POST',   re: /^\/api\/search$/,               fn: (req, res) => handleSearch(req, res) },
-  { method: 'GET',    re: /^\/api\/graph\/vocabulary$/,    fn: (req, res) => handleGraphVocabulary(req, res) },   // #1104
-  { method: 'GET',    re: /^\/api\/graph\/neighbors$/,     fn: (req, res) => handleGraphNeighbors(req, res) },   // #1484
-  { method: 'GET',    re: /^\/api\/ready$/,                fn: (req, res) => handleReady(req, res) },       // #815
-  { method: 'GET',    re: /^\/api\/health$/,               fn: (req, res) => handleHealth(req, res) },      // #1404 — the door that costs nothing
-  { method: 'GET',    re: /^\/api\/auth\/would-refuse$/,    fn: (req, res) => sendJSON(res, 200, { mode: AUTH_MODE, ...WOULD_REFUSE.report() }) },   // #310
-  { method: 'GET',    re: /^\/api\/checks$/,               fn: (req, res) => handleChecks(req, res) },      // #792
-  { method: 'GET',    re: /^\/api\/misses$/,               fn: (req, res) => handleMisses(req, res) },      // #801
+  { method: 'GET',    re: /^\/api\/graph\/vocabulary$/,    fn: (req, res) => handleGraphVocabulary(req, res) },   // #1104   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/graph\/neighbors$/,     fn: (req, res) => handleGraphNeighbors(req, res) },   // #1484   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/ready$/,                fn: (req, res) => handleReady(req, res) },       // #815   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/health$/,               fn: (req, res) => handleHealth(req, res) },      // #1404 — the door that costs nothing   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/auth\/would-refuse$/,    fn: (req, res) => sendJSON(res, 200, { mode: AUTH_MODE, ...WOULD_REFUSE.report() }) },   // #310   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/checks$/,               fn: (req, res) => handleChecks(req, res) },      // #792   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/misses$/,               fn: (req, res) => handleMisses(req, res) },      // #801   // #2770 limit: refuses
   // #857 §IV — the controlled vocabulary. `collisions` is declared before the
   // bare aliases routes for the same reason the memory versions route is:
   // a static segment must not be swallowed as an id.
-  { method: 'GET',    re: /^\/api\/labels\/collisions$/,    fn: (req, res) => handleLabelCollisions(req, res) },
-  { method: 'GET',    re: /^\/api\/labels\/aliases$/,       fn: (req, res) => handleGetLabelAliases(req, res) },
+  { method: 'GET',    re: /^\/api\/labels\/collisions$/,    fn: (req, res) => handleLabelCollisions(req, res) },   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/labels\/aliases$/,       fn: (req, res) => handleGetLabelAliases(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/labels\/aliases$/,       fn: (req, res) => handleDeclareLabelAlias(req, res) },
   // #651 — memories. The versions route is declared BEFORE the bare :id route
   // so `/memories/<id>/versions` cannot be swallowed as an id containing a slash.
-  { method: 'GET',    re: /^\/api\/decisions$/,            fn: (req, res) => handleListDecisions(req, res) },
-  { method: 'GET',    re: /^\/api\/predicates$/,           fn: (req, res) => handleListPredicates(req, res) },
+  { method: 'GET',    re: /^\/api\/decisions$/,            fn: (req, res) => handleListDecisions(req, res) },   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/predicates$/,           fn: (req, res) => handleListPredicates(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/predicates$/,           fn: (req, res) => handleRegisterPredicate(req, res) },
-  { method: 'GET',    re: /^\/api\/kinds$/,                fn: (req, res) => handleListKinds(req, res) },
+  { method: 'GET',    re: /^\/api\/kinds$/,                fn: (req, res) => handleListKinds(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/kinds$/,                fn: (req, res) => handleRegisterKind(req, res) },
   { method: 'POST',   re: /^\/api\/assert$/,               fn: (req, res) => handleAssert(req, res) },
   { method: 'POST',   re: /^\/api\/decisions$/,            fn: (req, res) => handleCreateDecision(req, res) },
   { method: 'POST',   re: /^\/api\/decisions\/([^\/]+)\/relations$/, fn: (req, res, m) => handleRelateDecision(req, res, m[1]) },   // #1322
-  { method: 'GET',    re: /^\/api\/links$/,                fn: (req, res) => handleListLinks(req, res) },   // #1851
-  { method: 'GET',    re: /^\/api\/links\/counts$/,         fn: (req, res) => handleLinkCounts(req, res) },   // #1850
+  { method: 'GET',    re: /^\/api\/links$/,                fn: (req, res) => handleListLinks(req, res) },   // #1851   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/links\/counts$/,         fn: (req, res) => handleLinkCounts(req, res) },   // #1850   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/links\/attach$/,          fn: (req, res) => handleAttachLink(req, res) },   // #1905
   { method: 'POST',   re: /^\/api\/links\/([^\/]+)\/decide$/, fn: (req, res, m) => handleDecideLink(req, res, m[1]) },   // #1851
   { method: 'POST',   re: /^\/api\/recall$/,               fn: (req, res) => handleRecall(req, res) },   // #1689
   { method: 'POST',   re: /^\/api\/door$/,                 fn: (req, res) => handleDoor(req, res) },     // #2586
   { method: 'POST',   re: /^\/api\/recall\/opened$/,        fn: (req, res) => handleRecallOpened(req, res) },   // #1689
-  { method: 'GET',    re: /^\/api\/recall\/counts$/,        fn: (req, res) => handleRecallCounts(req, res) },   // #1689
-  { method: 'GET',    re: /^\/api\/readings$/,             fn: (req, res) => handleListReadings(req, res) },   // #1894
-  { method: 'GET',    re: /^\/api\/readings\/([^\/]+)$/,  fn: (req, res, m) => handleGetReading(req, res, m[1]) },   // #1894
-  { method: 'GET',    re: /^\/api\/models$/,               fn: (req, res) => handleListModels(req, res) },                       // #1197
+  { method: 'GET',    re: /^\/api\/recall\/counts$/,        fn: (req, res) => handleRecallCounts(req, res) },   // #1689   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/readings$/,             fn: (req, res) => handleListReadings(req, res) },   // #1894   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/readings\/([^\/]+)$/,  fn: (req, res, m) => handleGetReading(req, res, m[1]) },   // #1894   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/models$/,               fn: (req, res) => handleListModels(req, res) },                       // #1197   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/models$/,               fn: (req, res) => handleCreateModel(req, res) },                      // #1197
   { method: 'PATCH',  re: /^\/api\/models\/([^\/]+)$/,      fn: (req, res, m) => handlePatchModel(req, res, decodeURIComponent(m[1])) },          // #1197
   { method: 'POST',   re: /^\/api\/models\/([^\/]+)\/probe$/, fn: (req, res, m) => handleProbeModel(req, res, decodeURIComponent(m[1])) },        // #1197
-  { method: 'GET',    re: /^\/api\/tools$/,                fn: (req, res) => handleListTools(req, res) },                        // #1239
-  { method: 'GET',    re: /^\/api\/agents$/,               fn: (req, res) => handleListAgents(req, res) },                       // #1199
+  { method: 'GET',    re: /^\/api\/tools$/,                fn: (req, res) => handleListTools(req, res) },                        // #1239   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/agents$/,               fn: (req, res) => handleListAgents(req, res) },                       // #1199   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/agents$/,               fn: (req, res) => handleCreateAgent(req, res) },                      // #1199
   { method: 'PATCH',  re: /^\/api\/agents\/([^\/]+)$/,      fn: (req, res, m) => handlePatchAgent(req, res, decodeURIComponent(m[1])) },          // #1199
-  { method: 'GET',    re: /^\/api\/agents\/([^\/]+)\/constraints$/, fn: (req, res, m) => handleAgentConstraints(req, res, decodeURIComponent(m[1])) }, // #1350
+  { method: 'GET',    re: /^\/api\/agents\/([^\/]+)\/constraints$/, fn: (req, res, m) => handleAgentConstraints(req, res, decodeURIComponent(m[1])) }, // #1350   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/agents\/([^\/]+)\/prompt$/, fn: (req, res, m) => handleAgentPromptVersion(req, res, decodeURIComponent(m[1])) }, // #1199
-  { method: 'GET',    re: /^\/api\/model-calls$/,          fn: (req, res) => handleListModelCalls(req, res) },   // #1202
-  { method: 'GET',    re: /^\/api\/insights$/,             fn: (req, res) => handleInsights(req, res) },              // #1290 shadow
+  { method: 'GET',    re: /^\/api\/model-calls$/,          fn: (req, res) => handleListModelCalls(req, res) },   // #1202   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/insights$/,             fn: (req, res) => handleInsights(req, res) },              // #1290 shadow   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/model-calls$/,          fn: (req, res) => handleCreateModelCall(req, res) }, // #1202
   { method: 'POST',   re: /^\/api\/export$/,               fn: (req, res) => handleExport(req, res) },       // #1266
   { method: 'POST',   re: /^\/api\/export\/preview$/,       fn: (req, res) => handleExportPreview(req, res) },   // #1375 dry run
-  { method: 'GET',    re: /^\/api\/roles$/,                fn: (req, res) => handleListRoles(req, res) },        // #915
-  { method: 'GET',    re: /^\/api\/talks$/,                fn: (req, res) => handleListTalks(req, res) },        // #1401
-  { method: 'GET',    re: /^\/api\/talks\/([^\/]+)$/,       fn: (req, res, m) => handleGetTalk(req, res, decodeURIComponent(m[1])) },   // #1401
+  { method: 'GET',    re: /^\/api\/roles$/,                fn: (req, res) => handleListRoles(req, res) },        // #915   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/talks$/,                fn: (req, res) => handleListTalks(req, res) },        // #1401   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/talks\/([^\/]+)$/,       fn: (req, res, m) => handleGetTalk(req, res, decodeURIComponent(m[1])) },   // #1401   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/talks$/,                fn: (req, res) => handleCreateTalk(req, res) },       // #1401
   { method: 'PATCH',  re: /^\/api\/talks\/([^\/]+)$/,       fn: (req, res, m) => handleUpdateTalk(req, res, decodeURIComponent(m[1])) },  // #1409 — close / reopen
-  { method: 'GET',    re: /^\/api\/seats\/([^/]+)\/role-section$/, fn: (req, res, m) => handleSeatRoleSection(req, res, decodeURIComponent(m[1])) },   // #1376
+  { method: 'GET',    re: /^\/api\/seats\/([^/]+)\/role-section$/, fn: (req, res, m) => handleSeatRoleSection(req, res, decodeURIComponent(m[1])) },   // #1376   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/roles$/,                fn: (req, res) => handleCreateRole(req, res) },       // #915
   { method: 'PATCH',  re: /^\/api\/roles\/([^\/]+)$/,       fn: (req, res, m) => handleUpdateRole(req, res, decodeURIComponent(m[1])) },   // #1387
-  { method: 'GET',    re: /^\/api\/export\/spaces$/,      fn: (req, res) => handleExportSpaces(req, res) },   // #1321
-  { method: 'GET',    re: /^\/api\/wakes$/,                fn: (req, res) => handleListWakes(req, res) },
+  { method: 'GET',    re: /^\/api\/export\/spaces$/,      fn: (req, res) => handleExportSpaces(req, res) },   // #1321   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/wakes$/,                fn: (req, res) => handleListWakes(req, res) },   // #2770 limit: uses
   { method: 'POST',   re: /^\/api\/wakes$/,                fn: (req, res) => handleCreateWake(req, res) },
   { method: 'POST',   re: /^\/api\/deliveries$/,           fn: (req, res) => handleCreateDelivery(req, res) },                 // #1346
   { method: 'POST',   re: /^\/api\/deliveries\/events$/,     fn: (req, res) => handleBatchDeliveryEvents(req, res) },                 // #1617 — before the per-id route
   { method: 'POST',   re: /^\/api\/deliveries\/([^/]+)\/events$/, fn: (req, res, m) => handleCreateDeliveryEvent(req, res, decodeURIComponent(m[1])) },
-  { method: 'GET',    re: /^\/api\/deliveries$/,           fn: (req, res) => handleListDeliveries(req, res) },
+  { method: 'GET',    re: /^\/api\/deliveries$/,           fn: (req, res) => handleListDeliveries(req, res) },   // #2770 limit: uses
   // #1207 — the research write verbs. A card PATCH cannot say "this run
   // generated that file"; these can.
-  { method: 'GET',    re: /^\/api\/procedures$/,           fn: (req, res) => handleListProcedures(req, res) },
+  { method: 'GET',    re: /^\/api\/procedures$/,           fn: (req, res) => handleListProcedures(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/procedures$/,           fn: (req, res) => handleCreateProcedure(req, res) },
   { method: 'POST',   re: /^\/api\/procedure-versions$/,   fn: (req, res) => handleCreateProcedureVersion(req, res) },
-  { method: 'GET',    re: /^\/api\/runs$/,                 fn: (req, res) => handleListRuns(req, res) },
+  { method: 'GET',    re: /^\/api\/runs$/,                 fn: (req, res) => handleListRuns(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/runs$/,                 fn: (req, res) => handleCreateRun(req, res) },
   { method: 'POST',   re: /^\/api\/runs\/generated$/,      fn: (req, res) => handleRunGenerated(req, res) },
   { method: 'PATCH',  re: /^\/api\/runs\/([^\/]+)$/,         fn: (req, res, m) => handlePatchRun(req, res, decodeURIComponent(m[1])) },   // #2246 (a)
   { method: 'POST',   re: /^\/api\/artifacts$/,            fn: (req, res) => handleAddArtifact(req, res) },
-  { method: 'GET',    re: /^\/api\/obligations$/,          fn: (req, res) => handleListObligations(req, res) },
+  { method: 'GET',    re: /^\/api\/obligations$/,          fn: (req, res) => handleListObligations(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/obligations$/,          fn: (req, res) => handleCreateObligation(req, res) },
   { method: 'PATCH',  re: /^\/api\/obligations\/([^\/]+)$/, fn: (req, res, m) => handleUpdateObligation(req, res, m[1]) },
-  { method: 'GET',    re: /^\/api\/memories$/,             fn: (req, res) => handleListMemories(req, res) },
+  { method: 'GET',    re: /^\/api\/memories$/,             fn: (req, res) => handleListMemories(req, res) },   // #2770 limit: uses
   { method: 'POST',   re: /^\/api\/memories$/,             fn: (req, res) => handleCreateMemory(req, res) },
-  { method: 'GET',    re: /^\/api\/memories\/assemble$/,    fn: (req, res) => handleAssembleMemories(req, res) },   // #1406 — before :id
-  { method: 'GET',    re: /^\/api\/memories\/([^\/]+)\/versions$/, fn: (req, res, m) => handleMemoryVersions(req, res, m[1]) },
-  { method: 'GET',    re: /^\/api\/memories\/([^\/]+)$/,   fn: (req, res, m) => handleGetMemory(req, res, m[1]) },
+  { method: 'GET',    re: /^\/api\/memories\/assemble$/,    fn: (req, res) => handleAssembleMemories(req, res) },   // #1406 — before :id   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/memories\/([^\/]+)\/versions$/, fn: (req, res, m) => handleMemoryVersions(req, res, m[1]) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/memories\/([^\/]+)$/,   fn: (req, res, m) => handleGetMemory(req, res, m[1]) },   // #2770 limit: none
   { method: 'PATCH',  re: /^\/api\/memories\/([^\/]+)$/,   fn: (req, res, m) => handleUpdateMemory(req, res, m[1]) },
-  { method: 'GET',    re: /^\/api\/board\/status$/,         fn: (req, res) => handleBoardStatus(req, res) },
-  { method: 'GET',    re: /^\/api\/host-pressure$/,        fn: (req, res) => handleHostPressure(req, res) },
-  { method: 'GET',    re: /^\/api\/board$/,                fn: (req, res) => handleGetBoard(req, res) },
-  { method: 'GET',    re: /^\/api\/seats\/state$/,          fn: (req, res) => handleSeatStates(req, res) },
-  { method: 'GET',    re: /^\/api\/seats\/attention$/,      fn: (req, res) => handleSeatsAttention(req, res) },   // #1902
-  { method: 'GET',    re: /^\/api\/seats\/([^/]+)\/counts$/, fn: (req, res, m) => handleSeatCounts(req, res, decodeURIComponent(m[1])) },   // #2729 slice 2
+  { method: 'GET',    re: /^\/api\/board\/status$/,         fn: (req, res) => handleBoardStatus(req, res) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/host-pressure$/,        fn: (req, res) => handleHostPressure(req, res) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/board$/,                fn: (req, res) => handleGetBoard(req, res) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/seats\/state$/,          fn: (req, res) => handleSeatStates(req, res) },   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/seats\/attention$/,      fn: (req, res) => handleSeatsAttention(req, res) },   // #1902   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/seats\/([^/]+)\/counts$/, fn: (req, res, m) => handleSeatCounts(req, res, decodeURIComponent(m[1])) },   // #2729 slice 2   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/fetched$/, fn: (req, res, m) => handleSeatFetched(req, res, decodeURIComponent(m[1])) },   // #2154
-  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/waiting$/, fn: (req, res, m) => handleSeatWaiting(req, res, decodeURIComponent(m[1])) },   // #2154
-  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleGetSeatChat(req, res, decodeURIComponent(m[1])) },   // #2660
-  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups$/, fn: (req, res, m) => handleGetSeatLookups(req, res, decodeURIComponent(m[1])) },   // #2657
-  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups\/preview$/, fn: (req, res, m) => handleLookupsPreview(req, res, decodeURIComponent(m[1])) },   // #2657
-  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/cuts$/, fn: (req, res, m) => handleGetSeatCuts(req, res, decodeURIComponent(m[1])) },   // #1438
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/waiting$/, fn: (req, res, m) => handleSeatWaiting(req, res, decodeURIComponent(m[1])) },   // #2154   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleGetSeatChat(req, res, decodeURIComponent(m[1])) },   // #2660   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups$/, fn: (req, res, m) => handleGetSeatLookups(req, res, decodeURIComponent(m[1])) },   // #2657   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups\/preview$/, fn: (req, res, m) => handleLookupsPreview(req, res, decodeURIComponent(m[1])) },   // #2657   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/cuts$/, fn: (req, res, m) => handleGetSeatCuts(req, res, decodeURIComponent(m[1])) },   // #1438   // #2770 limit: uses
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/cuts$/, fn: (req, res, m) => handleRecordSeatCut(req, res, decodeURIComponent(m[1])) },   // #1438
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/cuts\/entry$/, fn: (req, res, m) => handleSeatCutEntry(req, res, decodeURIComponent(m[1]), 'entry') },   // #1438
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/cuts\/skip$/, fn: (req, res, m) => handleSeatCutEntry(req, res, decodeURIComponent(m[1]), 'skip') },   // #1438
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleSendChat(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat\/outcomes$/, fn: (req, res, m) => handleChatOutcome(req, res, decodeURIComponent(m[1])) },   // #2660
-  { method: 'GET',    re: /^\/api\/chat\/([^\/]+)$/,        fn: (req, res, m) => handleGetChatMessage(req, res, decodeURIComponent(m[1])) },   // #2660
+  { method: 'GET',    re: /^\/api\/chat\/([^\/]+)$/,        fn: (req, res, m) => handleGetChatMessage(req, res, decodeURIComponent(m[1])) },   // #2660   // #2770 limit: none
   { method: 'PUT',    re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatDeclare(req, res, decodeURIComponent(m[1])) },
   { method: 'DELETE', re: /^\/api\/seats\/([^\/]+)\/state$/, fn: (req, res, m) => handleSeatClear(req, res, decodeURIComponent(m[1])) },
-  { method: 'GET',    re: /^\/api\/roster$/,               fn: (req, res) => handleGetRoster(req, res) },
-  { method: 'GET',    re: /^\/api\/version$/,              fn: (req, res) => sendJSON(res, 200, versionReport()) },   // #1510 — `sha` read fresh: a deploy replaces the file, no restart needed; #2673 — `running` is what this process loaded
-  { method: 'GET',    re: /^\/api\/config\/limits$/,       fn: (req, res) => handleGetConfigLimits(req, res) },
-  { method: 'GET',    re: /^\/api\/config$/,               fn: (req, res) => handleGetConfig(req, res) },
-  { method: 'GET',    re: /^\/api\/channel-status$/,       fn: (req, res) => handleChannelStatus(req, res) },
+  { method: 'GET',    re: /^\/api\/roster$/,               fn: (req, res) => handleGetRoster(req, res) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/version$/,              fn: (req, res) => sendJSON(res, 200, versionReport()) },   // #1510 — `sha` read fresh: a deploy replaces the file, no restart needed; #2673 — `running` is what this process loaded   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/config\/limits$/,       fn: (req, res) => handleGetConfigLimits(req, res) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/config$/,               fn: (req, res) => handleGetConfig(req, res) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/channel-status$/,       fn: (req, res) => handleChannelStatus(req, res) },   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/config$/,               fn: (req, res) => handleSetConfig(req, res) },
   // #953 — the tending silence threshold, same trust model as /api/config.
-  { method: 'GET',    re: /^\/api\/tending-config$/,       fn: (req, res) => handleGetTendingConfig(req, res) },
-  { method: 'GET',    re: /^\/api\/tending\/whispers$/,     fn: (req, res) => handleGetWhispers(req, res) },
+  { method: 'GET',    re: /^\/api\/tending-config$/,       fn: (req, res) => handleGetTendingConfig(req, res) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/tending\/whispers$/,     fn: (req, res) => handleGetWhispers(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/tending\/whispers$/,     fn: (req, res) => applyTendingOp(req, res, (e, b, at) => createPrompt(e, { ...b, at }), (b) => assertSlug(b.slug)) },
   { method: 'PATCH',  re: /^\/api\/tending\/whispers\/([^\/]+)$/, fn: (req, res, m) => applyTendingOp(req, res, (e, b, at) => (
       b.enabled === undefined ? editPrompt(e, { ...b, slug: decodeURIComponent(m[1]), at })
@@ -18340,16 +18355,16 @@ const API_ROUTES = [
   { method: 'POST',   re: /^\/api\/tending\/mints$/,        fn: (req, res) => handleCreateMint(req, res) },
   { method: 'POST',   re: /^\/api\/tending\/windows$/,      fn: (req, res) => handleReserveWindow(req, res) },   // #1786
   { method: 'POST',   re: /^\/api\/tending\/claims$/,       fn: (req, res) => handleClaimWhisper(req, res) },    // #1786
-  { method: 'GET',    re: /^\/api\/tending\/claims$/,       fn: (req, res) => handleGetClaims(req, res) },       // #1786
+  { method: 'GET',    re: /^\/api\/tending\/claims$/,       fn: (req, res) => handleGetClaims(req, res) },       // #1786   // #2770 limit: uses
   { method: 'POST',   re: /^\/api\/ceremony-bells$/,       fn: (req, res) => handleReserveBell(req, res) },     // #1815
   { method: 'PATCH',  re: /^\/api\/ceremony-bells$/,       fn: (req, res) => handlePatchBell(req, res) },         // #1815
-  { method: 'GET',    re: /^\/api\/ceremony-bells$/,       fn: (req, res) => handleGetBell(req, res) },         // #1815
+  { method: 'GET',    re: /^\/api\/ceremony-bells$/,       fn: (req, res) => handleGetBell(req, res) },         // #1815   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/ceremony-bells\/events$/, fn: (req, res) => handleRecordBellEvent(req, res) }, // #1815
   { method: 'POST',   re: /^\/api\/tending-config$/,       fn: (req, res) => handleSetTendingConfig(req, res) },
   { method: 'POST',   re: /^\/api\/roster$/,               fn: (req, res) => handleSetRoster(req, res) },   // #506
-  { method: 'GET',    re: /^\/api\/people$/,               fn: (req, res) => handleListPeople(req, res) },       // #619
-  { method: 'GET',    re: /^\/api\/people\/([^\/]+)$/,     fn: (req, res, m) => handleGetPerson(req, res, m[1]) }, // #619
-  { method: 'GET',    re: /^\/api\/cards$/,                fn: (req, res) => handleListCards(req, res) },
+  { method: 'GET',    re: /^\/api\/people$/,               fn: (req, res) => handleListPeople(req, res) },       // #619   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/people\/([^\/]+)$/,     fn: (req, res, m) => handleGetPerson(req, res, m[1]) }, // #619   // #2770 limit: uses
+  { method: 'GET',    re: /^\/api\/cards$/,                fn: (req, res) => handleListCards(req, res) },   // #2770 limit: uses
   { method: 'POST',   re: /^\/api\/cards$/,                fn: (req, res) => handleCreateCard(req, res) },
   { method: 'POST',   re: /^\/api\/refusals$/,             fn: (req, res) => handleReportRefusal(req, res) },   // #1167
   { method: 'POST',   re: /^\/api\/cards\/([^\/]+)\/move-fence$/, fn: (req, res, m) => handleMoveFence(req, res, decodeURIComponent(m[1])) },   // #1584
@@ -18357,30 +18372,30 @@ const API_ROUTES = [
   { method: 'DELETE', re: /^\/api\/cards\/([^\/]+)\/claim$/, fn: (req, res, m) => handleReleaseCard(req, res, m[1]) },
   { method: 'POST',   re: /^\/api\/cards\/([^\/]+)\/claim\/wait$/, fn: (req, res, m) => handleClaimWait(req, res, m[1], false) },   // #2160
   { method: 'DELETE', re: /^\/api\/cards\/([^\/]+)\/claim\/wait$/, fn: (req, res, m) => handleClaimWait(req, res, m[1], true) },
-  { method: 'GET',    re: /^\/api\/outbox$/,              fn: (req, res) => handleGetOutbox(req, res) },                    // #1574 C3a
-  { method: 'GET',    re: /^\/api\/outbox\/summary$/,     fn: (req, res) => handleGetOutboxSummary(req, res) },             // #1751
+  { method: 'GET',    re: /^\/api\/outbox$/,              fn: (req, res) => handleGetOutbox(req, res) },                    // #1574 C3a   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/outbox\/summary$/,     fn: (req, res) => handleGetOutboxSummary(req, res) },             // #1751   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/outbox\/([^\/]+)\/complete$/, fn: (req, res, m) => handleCompleteOutbox(req, res, m[1]) }, // #1574 C3a
   { method: 'POST',   re: /^\/api\/outbox\/([^\/]+)\/publish$/,  fn: (req, res, m) => handlePublishOutbox(req, res, m[1]) },  // #1574 C3b
-  { method: 'GET',    re: /^\/api\/cards\/([^\/]+)$/,      fn: (req, res, m) => handleGetCard(req, res, m[1]) },
+  { method: 'GET',    re: /^\/api\/cards\/([^\/]+)$/,      fn: (req, res, m) => handleGetCard(req, res, m[1]) },   // #2770 limit: none
   { method: 'PATCH',  re: /^\/api\/cards\/([^\/]+)$/,      fn: (req, res, m) => handleUpdateCard(req, res, m[1]) },
   { method: 'DELETE', re: /^\/api\/cards\/([^\/]+)$/,      fn: (req, res, m) => handleDeleteCard(req, res, m[1]) },
-  { method: 'GET',    re: /^\/api\/columns$/,              fn: (req, res) => handleListColumns(req, res) },
+  { method: 'GET',    re: /^\/api\/columns$/,              fn: (req, res) => handleListColumns(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/columns$/,              fn: (req, res) => handleCreateColumn(req, res) },
-  { method: 'GET',    re: /^\/api\/columns\/([^\/]+)$/,    fn: (req, res, m) => handleGetColumn(req, res, m[1]) },
+  { method: 'GET',    re: /^\/api\/columns\/([^\/]+)$/,    fn: (req, res, m) => handleGetColumn(req, res, m[1]) },   // #2770 limit: none
   { method: 'PATCH',  re: /^\/api\/columns\/([^\/]+)$/,    fn: (req, res, m) => handleUpdateColumn(req, res, m[1]) },
   { method: 'DELETE', re: /^\/api\/columns\/([^\/]+)$/,    fn: (req, res, m) => handleDeleteColumn(req, res, m[1]) },
-  { method: 'GET',    re: /^\/api\/conversations$/,                fn: (req, res) => handleListConversations(req, res) },
+  { method: 'GET',    re: /^\/api\/conversations$/,                fn: (req, res) => handleListConversations(req, res) },   // #2770 limit: uses
   { method: 'POST',   re: /^\/api\/conversations$/,                fn: (req, res) => handleCreateConversation(req, res) },
-  { method: 'GET',    re: /^\/api\/conversations\/([^\/]+)$/,      fn: (req, res, m) => handleGetConversation(req, res, m[1]) },
+  { method: 'GET',    re: /^\/api\/conversations\/([^\/]+)$/,      fn: (req, res, m) => handleGetConversation(req, res, m[1]) },   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/conversations\/([^\/]+)\/reactions$/, fn: (req, res, m) => handleReactToConversation(req, res, decodeURIComponent(m[1])) },   // #449
-  { method: 'GET',    re: /^\/api\/reactions$/,                  fn: (req, res) => handleBatchReactions(req, res) },   // #449
-  { method: 'GET',    re: /^\/api\/reactions\/recent$/,           fn: (req, res) => handleRecentReactions(req, res) },   // #449
-  { method: 'GET',    re: /^\/api\/reactions\/top$/,              fn: (req, res) => handleTopReactions(req, res) },   // #2026
+  { method: 'GET',    re: /^\/api\/reactions$/,                  fn: (req, res) => handleBatchReactions(req, res) },   // #449   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/reactions\/recent$/,           fn: (req, res) => handleRecentReactions(req, res) },   // #449   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/reactions\/top$/,              fn: (req, res) => handleTopReactions(req, res) },   // #2026   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/attachments$/,                  fn: (req, res) => handleCreateAttachment(req, res) },
-  { method: 'GET',    re: /^\/api\/attachments\/([^\/]+)$/,        fn: (req, res, m) => serveAttachment(req, res, m[1]) },
-  { method: 'GET',    re: /^\/api\/nodes$/,                        fn: (req, res) => handleListNodes(req, res) },
+  { method: 'GET',    re: /^\/api\/attachments\/([^\/]+)$/,        fn: (req, res, m) => serveAttachment(req, res, m[1]) },   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/nodes$/,                        fn: (req, res) => handleListNodes(req, res) },   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/nodes$/,                        fn: (req, res) => handleCreateNode(req, res) },
-  { method: 'GET',    re: /^\/api\/nodes\/([^\/]+)$/,              fn: (req, res, m) => handleGetNode(req, res, m[1]) },
+  { method: 'GET',    re: /^\/api\/nodes\/([^\/]+)$/,              fn: (req, res, m) => handleGetNode(req, res, m[1]) },   // #2770 limit: none
   { method: 'PATCH',  re: /^\/api\/nodes\/([^\/]+)$/,              fn: (req, res, m) => handleUpdateNode(req, res, m[1]) },
 ];
 
@@ -18729,12 +18744,35 @@ function answerThrownHandler(res, e, method, urlPath) {
   else res.destroy?.();
 }
 
+// #2770 — GET routes that honour a positive integer `limit` themselves (their handlers bound the read or the answer).
+// Every other GET route that receives a `limit` refuses it (400 naming the limit) before its handler runs: a request
+// with a limit must never be answered with more rows than asked for (see the marks beside each GET row in API_ROUTES).
+const LIMIT_HONOURING_ROUTES = new Set([
+  /^\/api\/changes$/, /^\/api\/cursors\/pull$/, /^\/api\/graph\/neighbors$/, /^\/api\/ready$/,
+  /^\/api\/links$/, /^\/api\/readings$/, /^\/api\/model-calls$/, /^\/api\/wakes$/,
+  /^\/api\/deliveries$/, /^\/api\/memories$/, /^\/api\/seats\/([^\/]+)\/waiting$/,
+  /^\/api\/seats\/([^\/]+)\/chat$/, /^\/api\/seats\/([^\/]+)\/lookups$/, /^\/api\/seats\/([^\/]+)\/cuts$/,
+  /^\/api\/tending\/claims$/, /^\/api\/people\/([^\/]+)$/, /^\/api\/cards$/, /^\/api\/conversations$/,
+].map((re) => re.source));
+
+function hasLimitQuery(reqUrl) {
+  const qIdx = reqUrl.indexOf('?');
+  if (qIdx < 0) return false;
+  for (const [k] of new URLSearchParams(reqUrl.slice(qIdx + 1))) if (k === 'limit') return true;
+  return false;
+}
+
 function routeApi(method, urlPath, req, res) {
   for (const r of API_ROUTES) {
     if (r.method !== method) continue;
     const m = urlPath.match(r.re);
     // #1570 — every executor call made for this request, readiness checks included, is metered under its route pattern.
     if (m) return meterRoute.run({ route: `${method} ${r.re.source}`, method, path: urlPath, rid: crypto.randomUUID(), caller: req.headers['user-agent'], peer: req.socket?.remotePort, t0: performance.now() }, () => {
+      // #2770 — one rule for every list route: honour the limit, or refuse it by name.
+      if (method === 'GET' && hasLimitQuery(req.url) && !LIMIT_HONOURING_ROUTES.has(r.re.source)) {
+        sendJSON(res, 400, { error: 'limit is not accepted on this route: it returns its whole answer unless the route honours a limit', code: 'LIMIT_NOT_SUPPORTED' });
+        return true;
+      }
       EXECUTOR_METER?.request();   // #1650 — this request, counted under its own User-Agent on the callers line
       // #715 — the method decides the read kind for everything this handler
       // does, including after its awaits.

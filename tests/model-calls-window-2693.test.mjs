@@ -141,7 +141,8 @@ test('G1 on a real executor: a page answers the same calls, in the same order, a
       assert.equal(page.body.spent, null, 'a page is not a budget read');
     }
     const bare = await api(rest.baseUrl, 'GET', '/api/model-calls?agent=pip&limit=1');
-    assert.equal(typeof bare.body.spent, 'number', 'CONTROL: without page=1 the spend is still the seat\'s (#2656)');
+    assert.equal(bare.body.calls.length, 1, 'a limited read returns at most the limit');
+    assert.equal(bare.body.spent, null, 'a limited read is not a budget read, page or not (#2770)');
   } finally { await rest.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); }
 });
 
