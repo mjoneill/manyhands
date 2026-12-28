@@ -27,8 +27,9 @@ const dirs = [];
 const mk = (tag) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `hung1766-${tag}-`)); dirs.push(d); return d; };
 after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
 
+const LEDGER = path.join(mk('ledger'), 'ledger.jsonl');   // in a folder of its own, so it goes when the file ends
 function cleanEnv() {
-  const env = { ...process.env, SCRUM_VERDICT_LEDGER: path.join(os.tmpdir(), `ledger1766-${process.pid}.jsonl`) };
+  const env = { ...process.env, SCRUM_VERDICT_LEDGER: LEDGER };
   for (const k of Object.keys(env)) if (k.startsWith('NODE_TEST')) delete env[k];
   delete env.NODE_OPTIONS;
   return env;
