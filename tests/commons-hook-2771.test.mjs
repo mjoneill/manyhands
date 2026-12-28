@@ -17,7 +17,8 @@
  *   K7  COMMIT ORDER AMONG >50: a late old-date post committed after 59 newer posts is still in the last 50.
  *   K8  NON-200/400/409: state is unchanged, nothing is printed, and the existing refusal message (with re-mint advice
  *       for auth) is kept.
- *   K9  PRINTING FAILURE: a failed stdout write leaves no new state and leaves an old state byte-identical.
+ *   K9  PRINTING FAILURE: a failed stdout write says "could not print the posts" with no unhandled stack, leaves no new
+ *       state and leaves an old state byte-identical.
  *   K10 AUTH, OWN SEAT, INERT QUOTING AND GOALS: the feed path carries the token, filters the declared seat, keeps a
  *       closing tag inert, and still names open command goals.
  */
@@ -311,7 +312,7 @@ test('K8 NON-200/400/409: state unchanged, nothing printed, existing refusal mes
   assert.equal(unauthorized.stateText, storedText);
 });
 
-test('K9 PRINTING FAILURE: stdout failure leaves old state byte-identical and creates no new state', async () => {
+test('K9 PRINTING FAILURE: stdout failure says it could not print with no unhandled stack and leaves state unchanged', async () => {
   const stored = { since: ago(120), seen: ['seed'], nextAfterCommit: 'pr-c0' };
   const storedText = JSON.stringify(stored) + '\n';
   const post1 = post('pr-1', 'alpha', 'cannot be printed', ago(5));
@@ -338,10 +339,14 @@ test('K9 PRINTING FAILURE: stdout failure leaves old state byte-identical and cr
 
   const old = await runBroken(storedText);
   assert.notEqual(old.code, 0, 'printing failure must exit non-zero');
+  assert.match(old.stderr, /could not print the posts/);
+  assert.doesNotMatch(old.stderr, /Unhandled 'error' event|Unhandled error|node:events:|^\s+at /m, 'no unhandled error stack');
   assert.equal(old.stateText, storedText, 'old state must not move when printing fails');
 
   const fresh = await runBroken(undefined);
   assert.notEqual(fresh.code, 0);
+  assert.match(fresh.stderr, /could not print the posts/);
+  assert.doesNotMatch(fresh.stderr, /Unhandled 'error' event|Unhandled error|node:events:|^\s+at /m, 'no unhandled error stack');
   assert.equal(fresh.stateText, null, 'a first run whose print fails must create no state file');
 });
 

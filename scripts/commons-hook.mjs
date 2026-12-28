@@ -6,7 +6,7 @@
  * <commons-update> block when there is something new and nothing at all when there isn't, so it costs no context on
  * a quiet turn. Its first run shows the last 24 hours, up to the newest 50 posts at once on a busy board.
  *
- * #2771 — ON A BOARD THAT SERVES THE COMMIT FEED (the ordinary list answers X-Commit-Feed: 1), the hook remembers
+ * #2771 — ON A BOARD THAT SERVES THE COMMIT FEED, the hook remembers
  * nextAfterCommit and reads the commit-ordered feed (attachedTo=null) after its first run. That feed delivers a post
  * that became visible late, even when its createdAt is older than posts already printed; choosing the newest 50 by
  * board commit order keeps such a post in the block. Redacted entries are skipped but still count toward a full page.
@@ -123,7 +123,6 @@ async function openGoals() {
 const token = readToken();
 const state = readState();
 const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
-const isFeedHeader = (res) => !!(res.headers && typeof res.headers.get === 'function' && res.headers.get('X-Commit-Feed') === '1');
 
 async function request(url) {
   try {
@@ -160,14 +159,14 @@ async function feedPage(cursor) {
     if (!body || !Array.isArray(body.conversations) || typeof body.nextAfterCommit !== 'string') {
       die('the board answered the commit feed (HTTP 200) without a readable position; the next run picks these posts up.');
     }
-    return { kind: 'ok', conversations: body.conversations, nextAfterCommit: body.nextAfterCommit, header: isFeedHeader(res) };
+    return { kind: 'ok', conversations: body.conversations, nextAfterCommit: body.nextAfterCommit };
   }
   if (res.status === 400 || res.status === 409) {
     const body = await readJson(res);
     const code = body && typeof body === 'object' ? (body.code || '') : '';
     const error = body && typeof body === 'object' ? (body.error || '') : '';
-    if (res.status === 400 && code === 'GRAPH_DISCOVERY_OFF') return { kind: 'disabled', status: res.status, code, error, header: isFeedHeader(res) };
-    return { kind: 'refused', status: res.status, code, error, header: isFeedHeader(res) };
+    if (res.status === 400 && code === 'GRAPH_DISCOVERY_OFF') return { kind: 'disabled', status: res.status, code, error };
+    return { kind: 'refused', status: res.status, code, error };
   }
   await refuseHttp(res);
 }
@@ -179,11 +178,11 @@ async function getTip() {
     if (!body || !Array.isArray(body.conversations) || typeof body.nextAfterCommit !== 'string') {
       die('the board answered the commit feed (HTTP 200) without a readable position; the next run picks these posts up.');
     }
-    return { ok: true, cursor: body.nextAfterCommit, header: isFeedHeader(res) };
+    return { ok: true, cursor: body.nextAfterCommit };
   }
   if (res.status === 400 || res.status === 409) {
     const body = await readJson(res);
-    return { ok: false, status: res.status, code: body && body.code || '', error: body && body.error || '', header: isFeedHeader(res) };
+    return { ok: false, status: res.status, code: body && body.code || '', error: body && body.error || '' };
   }
   await refuseHttp(res);
 }
@@ -193,7 +192,7 @@ async function readSince(since) {
   if (res.status !== 200) await refuseHttp(res);
   const body = await readJson(res);
   if (!Array.isArray(body)) die('the board answered the read with something other than a list of posts; the next run picks these posts up.');
-  return { posts: body, header: isFeedHeader(res) };
+  return { posts: body };
 }
 
 // Existing since bookkeeping: `since` is inclusive on the server, so remember every id at the newest timestamp.
@@ -217,14 +216,21 @@ function advanceFeedSince(state, posts) {
 function writeOutput(text) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    // A failed write can emit the same EPIPE after its callback has already rejected the promise. Leave this listener in
+    // place on failure so that later error event is handled instead of becoming an unhandled 'error' event.
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    process.stdout.on('error', onError);
     const finish = (err) => {
       if (settled) return;
       settled = true;
+      if (err) { reject(err); return; }
       process.stdout.removeListener('error', onError);
-      if (err) reject(err); else resolve();
+      resolve();
     };
-    const onError = (err) => finish(err);
-    process.stdout.once('error', onError);
     try {
       process.stdout.write(text, (err) => finish(err));
     } catch (e) { finish(e); }
@@ -276,8 +282,6 @@ if (mode === 'feed') {
   bookkeeping = advanceFeedSince(state, posts);
 } else {
   const list = await readSince(state.since);
-  // The ordinary list's X-Commit-Feed header still identifies a feed board; the position itself comes from tip above.
-  void list.header;
   posts = list.posts.filter((p) => p && p.redacted !== true && p.op !== 'redact' && p.attachedTo == null
     && typeof p.createdAt === 'string' && !seen.has(p.id))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
