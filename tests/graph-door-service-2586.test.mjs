@@ -31,7 +31,7 @@ const tmp = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'door2586s-
 const CFG = { ok: true, minScore: 0.6, maxItems: 2, quietPosts: 20, minChars: 80, deadlineMs: 2000 };
 
 let ROWS_LIVE = [];
-function world(t, { embedDown = false, claimsReady = true, version = () => 'v1', now = undefined, staleRefuseMs = undefined } = {}) {
+function world(t, { embedDown = false, claimsReady = true, version = () => 'v1', now = undefined, staleRefuseMs = undefined, deadlineMs = 2000, beforeRead = null } = {}) {
   ROWS_LIVE = [...ROWS];
   const d = tmp(t);
   const st = { reads: 0, embeds: 0, ready: claimsReady };
@@ -40,10 +40,10 @@ function world(t, { embedDown = false, claimsReady = true, version = () => 'v1',
   const main = createRecallEngine({ readConfig: () => CFG, queryClaims: async () => [{ a: iri('urn:a:2'), gist: lit(ROWS[1].x.value) }], embed, model: 'fake',
     indexFile: path.join(d, 'recall.jsonl'), maxEmbed: 50, maxEmbedChars: 60000, log: () => {} });
   const svc = createDoorService({
-    readClaims: async () => { st.reads++; if (!st.ready) throw new Error('injected: the executor is not answering'); return [...ROWS_LIVE]; },
+    readClaims: async () => { st.reads++; if (beforeRead) await beforeRead(st.reads); if (!st.ready) throw new Error('injected: the executor is not answering'); return [...ROWS_LIVE]; },
     readTitles: async () => [{ src: iri(GUIDE), name: lit('The Scrum Guide') }],
     claimsVersion: async () => version(),
-    main, embed, model: 'fake', indexFile: path.join(d, 'door.jsonl'), deadlineMs: 2000, rebuildEveryMs: 0, log: () => {}, ...(now ? { now } : {}), ...(staleRefuseMs ? { staleRefuseMs } : {}),
+    main, embed, model: 'fake', indexFile: path.join(d, 'door.jsonl'), deadlineMs, rebuildEveryMs: 0, log: () => {}, ...(now ? { now } : {}), ...(staleRefuseMs ? { staleRefuseMs } : {}),
   });
   return { st, main, svc };
 }
@@ -206,4 +206,105 @@ test('S12 the door fills its own index gently: batches of at most 8, with a paus
   assert.ok(batches.length >= 4, `the fill took several batches (${calls.map((c) => c.n)})`);
   assert.ok(batches.every((c) => c.n <= 8), `no batch over 8 (${calls.map((c) => c.n)})`);
   for (let i = 1; i < batches.length; i++) assert.ok(batches[i].at - batches[i - 1].at >= 75, `a pause between batches (${batches[i].at - batches[i - 1].at} ms)`);
+});
+
+const EDITED = 'Only the Product Owner may end the Sprint early.';
+const editSprint = () => { ROWS_LIVE[0] = { ...ROWS_LIVE[0], o: lit(EDITED), x: lit(EDITED) }; };
+
+test('S13 the version matches and the copy is past the hard limit: the question waits for the new reading and is answered from it, unflagged', async (t) => {
+  let clock = 1_000_000;
+  let release; let secondStarted;
+  const gate = new Promise((r) => { release = r; });
+  const started = new Promise((r) => { secondStarted = r; });
+  const { svc, st } = world(t, {
+    version: () => 'v1', now: () => clock, staleRefuseMs: 60 * 60_000,
+    beforeRead: async (n) => { if (n === 2) { secondStarted(); await gate; } },
+  });
+  await svc.ask('who can cancel a sprint');
+  assert.equal(st.reads, 1);
+  editSprint();
+  clock += 61 * 60_000;
+  let done = false;
+  const asking = svc.ask('who may end the sprint early').then((r) => { done = true; return r; });
+  await started;
+  assert.equal(st.reads, 2);
+  assert.equal(done, false, 'the question waits for the new reading');
+  release();
+  const r = await asking;
+  assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
+  assert.equal(r.stale, undefined, 'answered from the new reading, unflagged');
+  assert.ok(JSON.stringify(r).includes('may end the Sprint early'), JSON.stringify(r.ideas).slice(0, 300));
+  assert.ok(!JSON.stringify(r).includes('authority to cancel'), 'the old copy is not the one answered from');
+  assert.equal(st.reads, 2, 'exactly one new reading');
+});
+
+test('S14 the version matches and the copy is past the hard limit, but the new reading outlasts the time left: refused as now, and the next question is answered once it lands', async (t) => {
+  let clock = 1_000_000;
+  let release; let secondStarted;
+  const gate = new Promise((r) => { release = r; });
+  const started = new Promise((r) => { secondStarted = r; });
+  const { svc, st } = world(t, {
+    version: () => 'v1', now: () => clock, staleRefuseMs: 60 * 60_000, deadlineMs: 400,
+    beforeRead: async (n) => { if (n === 2) { secondStarted(); await gate; } },
+  });
+  t.after(() => release());
+  const keepAlive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(keepAlive));
+  await svc.ask('cancel');
+  editSprint();
+  clock += 61 * 60_000;
+  let done = false;
+  const asking = svc.ask('who may end the sprint early').then((r) => { done = true; return r; });
+  await started;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(done, false, 'the question waits up to the time left for the new reading');
+  const r = await asking;
+  assert.equal(r.available, false, JSON.stringify(r).slice(0, 200));
+  assert.equal(r.reason, 'the graph could not be searched: the claims could not be re-read for over 60 minutes');
+  release();
+  await svc.idle();
+  const next = await svc.ask('who may end the sprint early');
+  assert.equal(next.available, true, JSON.stringify(next).slice(0, 200));
+  assert.equal(next.stale, undefined);
+  assert.ok(JSON.stringify(next).includes('may end the Sprint early'), JSON.stringify(next.ideas).slice(0, 300));
+  assert.equal(st.reads, 2);
+});
+
+test('S15 the version matches and the copy is past the hard limit, but the new reading fails: refused, and ask does not throw', async (t) => {
+  let clock = 1_000_000;
+  let failed = false;
+  const { svc, st } = world(t, {
+    version: () => 'v1', now: () => clock, staleRefuseMs: 60 * 60_000,
+    beforeRead: async (n) => { if (n === 2) { await new Promise((r) => setTimeout(r, 30)); failed = true; } },
+  });
+  await svc.ask('cancel');
+  st.ready = false;
+  clock += 61 * 60_000;
+  let r;
+  await assert.doesNotReject(async () => { r = await svc.ask('cancel'); });
+  assert.equal(failed, true, 'the refusal came after the new reading failed');
+  assert.equal(r.available, false, JSON.stringify(r).slice(0, 200));
+  assert.equal(r.reason, 'the graph could not be searched: the claims could not be re-read for over 60 minutes');
+  assert.equal(st.reads, 2);
+});
+
+test('S16 the version matches and the copy is past the re-read age but under the hard limit: answered at once with the flag, without waiting for the new reading', async (t) => {
+  let clock = 1_000_000;
+  let release; let secondStarted;
+  const gate = new Promise((r) => { release = r; });
+  const started = new Promise((r) => { secondStarted = r; });
+  const { svc, st } = world(t, {
+    version: () => 'v1', now: () => clock, staleRefuseMs: 60 * 60_000, deadlineMs: 300,
+    beforeRead: async (n) => { if (n === 2) { secondStarted(); await gate; } },
+  });
+  t.after(() => release());
+  await svc.ask('cancel');
+  clock += 20 * 60_000;
+  const r = await svc.ask('cancel');
+  assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
+  assert.match(r.stale ?? '', /claims as of .*: the 15-minute re-read is overdue, so an edit since may not show/);
+  await started;
+  assert.equal(st.reads, 2, 'the re-read was started');
+  release();
+  await svc.idle();
 });

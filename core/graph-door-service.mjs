@@ -111,10 +111,15 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     }
     if (version === kept.version) {
       if (now() - kept.at < maxClaimsAgeMs) return { k: kept };
-      // the backstop re-read is due: started off this question's time; while it has not landed the copy is past the stated
-      // limit, so it is flagged, and past staleRefuseMs (counted from the READ: a count match cannot vouch for content) refused
+      // past staleRefuseMs the copy is not used: wait for the new reading within this question's time and answer from it
+      // unflagged; if it is late or fails, refuse as before
+      if (now() - kept.at >= staleRefuseMs) {
+        const got = await within(read(version), left()).catch(() => LATE);
+        if (got !== LATE) return { k: got };
+        return { k: null, refuse: `the claims could not be re-read for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
+      }
+      // past maxClaimsAgeMs but under staleRefuseMs: start the re-read off this question's time and flag the copy
       read(version);
-      if (now() - kept.at >= staleRefuseMs) return { k: null, refuse: `the claims could not be re-read for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
       return { k: kept, stale: `claims as of ${asOf()}: the ${Math.round(maxClaimsAgeMs / 60_000)}-minute re-read is overdue, so an edit since may not show` };
     }
     // moved: give the re-read half of what is left; otherwise answer from the old copy and say so
