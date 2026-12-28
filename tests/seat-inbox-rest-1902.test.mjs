@@ -261,7 +261,7 @@ test('I7 the report: one unretrieved row with its age, latestFetched with its me
   for (const d of kitRows) if (d.conversation !== ask.id && !d.retrieved) await read(d.conversation, 'kit');
   await until(async () => (await call('GET', '/api/deliveries?to=kit&limit=1000')).json.deliveries.filter((d) => !d.retrieved).length === 1, 20000, 'kit\'s other rows marked');
   const r = await until(async () => {
-    const x = await call('GET', '/api/seats/attention');
+    const x = await call('GET', '/api/seats/attention?unretrieved=1');   // #2711: counted only when asked for
     return x.status === 200 && x.json?.seats?.kit?.unretrieved?.count === 1 && x.json.seats.kit.latestFetched?.seq ? x : null;
   }, 20000, 'the report showing kit');
   const kit = r.json.seats.kit;
@@ -357,7 +357,7 @@ test('I11 a resync that lands while the report is reading the graph: the report 
   px.held = [];
   try {
     await boot();
-    const pending = call('GET', '/api/seats/attention');
+    const pending = call('GET', '/api/seats/attention?unretrieved=1');   // the read the gate holds is made only when asked for (#2711)
     await until(() => px.held.includes('report'), 20000, 'the report is reading the graph');
     openMarker();
     await until(() => { try { return (JSON.parse(fs.readFileSync(file, 'utf8')).resyncs ?? []).length > (st.resyncs ?? []).length; } catch { return false; } }, 20000, 'the resync is on disk');

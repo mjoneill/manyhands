@@ -110,6 +110,7 @@ import { deliveryQuery, linksOfDeliveryRows, selectDeliverySet, firstShowings, d
 import * as READING from './core/knowledge-reading.mjs';   // #1894
 import * as GRAPH_DOOR from './core/graph-door.mjs';   // #2586
 import { createDoorService } from './core/graph-door-service.mjs';   // #2586
+import { newestPosts, runnerCounts } from './core/seat-report.mjs';   // #2711
 import { createQuestionVectors } from './core/question-vectors.mjs';   // #2593 — one question, one embedding
 import { createCardIndexer } from './core/card-index.mjs';   // #2572 — bounded single-flight background card indexing
 import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferProjection, createRecallHook, publicItem as recallPublicItem, RECALL_COUNTS_MEANS,
@@ -8140,8 +8141,8 @@ function flushLatestFetched(seat) {
 // ── #1902 — GET /api/seats/attention: what each seat is owed and what its credential has retrieved. READ-ONLY. ─────────────
 // It reports; it does not post, alarm or ask (the watch that asks is the next slice). Where it cannot see, it says
 // "not observable" with the reason, never zero. Every read is bounded: one aggregate over the rows offered since the
-// reconciler began observing, one read of the latestFetched nodes, one of the room's newest post, one per seat for its
-// last post, and the existing bounded delivery list for runner seats.
+// reconciler began observing (only when asked for, #2711), one read of the latestFetched nodes, one of the newest posts
+// (core/seat-report.mjs newestPosts), and one count and one short list for each runner seat (runnerCounts).
 const ATTENTION_MEANS = Object.freeze({
   unretrieved: 'Rows offered to this seat (since observingSince) that its OWN credential has not retrieved (GET of the post with its key). '
     + 'A row is a post that names or concerns this seat: a candidate concern, not proof an answer is owed (a post saying a seat\'s link was down names it '
@@ -8211,7 +8212,7 @@ async function handleSeatCounts(req, res, seat) {
     if (!res.headersSent) sendJSON(res, 500, { error: e.message });
   }
 }
-async function attentionReport() {
+async function attentionReport({ unretrieved: withUnretrieved = false } = {}) {
   const R = POSTS_BULK_READER || ANNOUNCE_EXECUTOR;
   const sel = async (sparql) => { const q = await R.query(sparql); if (!q.ok) throw Object.assign(new Error(q.reason || 'unreadable'), { unavailable: true }); return q.rows; };
   const v = (row, k) => row?.[k]?.value ?? null;
@@ -8223,21 +8224,17 @@ async function attentionReport() {
   const observingSince = inbox?.observingSince ?? null;
   const since = observingSince ?? new Date(Date.now() - 86400_000).toISOString();
   const now = Date.now();
-  const [unret, fetched, room] = await Promise.all([
-    sel(`SELECT ?to (COUNT(?d) AS ?n) (MIN(?oa) AS ?oldest) WHERE { ?d <${G.type}> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ?to ; <${SEAT_RS}offeredAt> ?oa . FILTER(?oa >= ${JSON.stringify(since)}) FILTER NOT EXISTS { ?d <${SEAT_RS}retrievedAt> ?xr } } GROUP BY ?to`),
-    sel(`SELECT ?n ?seq ?post ?pat ?at WHERE { ?n <${SEAT_RS}latestFetchedSeq> ?seq ; <${SEAT_RS}latestFetchedPost> ?post ; <${SEAT_RS}latestFetchedAt> ?at . OPTIONAL { ?n <${SEAT_RS}latestFetchedPostAt> ?pat } FILTER(STRSTARTS(STR(?n), ${JSON.stringify(U3.LATEST_FETCHED_PREFIX)})) }`),
-    sel(`SELECT ?p ?ps ?at WHERE { ?p <${G.type}> <${G.S}Comment> ; <${SEAT_RS}postSeq> ?ps ; <${G.S}dateCreated> ?at . FILTER NOT EXISTS { ?p <${G.S}about> ?xc } } ORDER BY DESC(?ps) LIMIT 1`),
-  ]);
-  const waitingBy = await pullOnlyWaiting(seats, sel, v);   // #2154
-  const lastPosts = await Promise.all(seats.map((k) => sel(`SELECT ?p ?ps ?at WHERE { ?p <${G.S}author> <${G.PERSON}${encodeURIComponent(k)}> ; <${SEAT_RS}postSeq> ?ps ; <${G.S}dateCreated> ?at } ORDER BY DESC(?ps) LIMIT 1`)));
   const board = readBoard();
-  const runners = new Set((Array.isArray(board?.agents) ? board.agents : []).filter((a) => a?.['scrum:state'] === 'invited' && a['scrum:deliveryMode'] === 'channel').map((a) => a['scrum:seatKey']));
-  const runnerCounts = new Map();
-  for (const k of seats.filter((x) => runners.has(x))) {
-    const r = await graphListDeliveries({ to: k });
-    runnerCounts.set(k, r.status === 200 ? classifyDeliveries(r.wire.deliveries) : { observable: false, why: r.wire?.error ?? `the rows could not be read (${r.status})` });
-  }
-  const roomLatest = room.length ? { seq: Number(v(room[0], 'ps')), at: v(room[0], 'at'), id: v(room[0], 'p').slice(G.ENTITY.length) } : null;
+  const runners = seats.filter((k) => (Array.isArray(board?.agents) ? board.agents : []).some((a) => a?.['scrum:seatKey'] === k && a['scrum:state'] === 'invited' && a['scrum:deliveryMode'] === 'channel'));
+  const [unret, fetched, posts, waitingBy, runnerBy] = await Promise.all([
+    // #2711 — this one walks every delivery the board ever made (over a second, and growing), so it is made only when asked for
+    !withUnretrieved ? [] : sel(`SELECT ?to (COUNT(?d) AS ?n) (MIN(?oa) AS ?oldest) WHERE { ?d <${G.type}> <${SEAT_RS}Delivery> ; <${SEAT_RS}deliveredTo> ?to ; <${SEAT_RS}offeredAt> ?oa . FILTER(?oa >= ${JSON.stringify(since)}) FILTER NOT EXISTS { ?d <${SEAT_RS}retrievedAt> ?xr } } GROUP BY ?to`),
+    sel(`SELECT ?n ?seq ?post ?pat ?at WHERE { ?n <${SEAT_RS}latestFetchedSeq> ?seq ; <${SEAT_RS}latestFetchedPost> ?post ; <${SEAT_RS}latestFetchedAt> ?at . OPTIONAL { ?n <${SEAT_RS}latestFetchedPostAt> ?pat } FILTER(STRSTARTS(STR(?n), ${JSON.stringify(U3.LATEST_FETCHED_PREFIX)})) }`),
+    newestPosts({ sel, people: seats.map((k) => `${G.PERSON}${encodeURIComponent(k)}`) }),
+    pullOnlyWaiting(seats, sel, v),   // #2154
+    Promise.all(runners.map(async (k) => [k, await runnerCounts({ sel, seat: k, listInTurn: () => graphListDeliveries({ to: k, inTurn: '1' }) })])).then((x) => new Map(x)),
+  ]);
+  const roomLatest = posts.room ? { seq: Number(v(posts.room, 'ps')), at: v(posts.room, 'at'), id: v(posts.room, 'p').slice(G.ENTITY.length) } : null;
   const unretBy = new Map(unret.map((r) => [v(r, 'to'), { n: Number(v(r, 'n')), oldest: v(r, 'oldest') }]));
   const fetchedBy = new Map(fetched.map((r) => [v(r, 'n').slice(U3.LATEST_FETCHED_PREFIX.length), r]));
   const out = {};
@@ -8257,15 +8254,15 @@ async function attentionReport() {
         behindMs: roomLatest?.at && postAt ? Math.max(0, Date.parse(roomLatest.at) - Date.parse(postAt)) : null,
         means: ATTENTION_MEANS.latestFetched };
     }
-    const lp = lastPosts[i][0];
+    const lp = posts.lastOf[i];
     const cred = SEAT_LAST_CREDENTIALED.get(k);
     out[k] = {
       name: roster[k]?.name ?? k, credential: key ? 'issued' : 'none',
-      unretrieved, latestFetched,
+      ...(withUnretrieved ? { unretrieved } : {}), latestFetched,
       lastPost: lp ? { id: v(lp, 'p').slice(G.ENTITY.length), seq: Number(v(lp, 'ps')), at: v(lp, 'at') } : null,
       lastCredentialedRequest: cred ? { at: cred, since: REST_STARTED_AT, means: ATTENTION_MEANS.lastCredentialedRequest }
         : { observable: false, why: key ? `no request with this seat's key since this REST process started (${REST_STARTED_AT})` : 'no key is issued to this seat', since: REST_STARTED_AT },
-      ...(runnerCounts.has(k) ? { runner: { ...runnerCounts.get(k), means: ATTENTION_MEANS.runner } } : {}),
+      ...(runnerBy.has(k) ? { runner: { ...runnerBy.get(k), means: ATTENTION_MEANS.runner } } : {}),
       ...(waitingBy.has(k) ? { waiting: waitingBy.get(k) } : {}),   // #2154
     };
   });
@@ -8290,6 +8287,7 @@ async function attentionReport() {
   }));
   return {
     at: new Date(now).toISOString(), observingSince,
+    ...(withUnretrieved ? {} : { unretrieved: 'not counted here: it reads every delivery this board has made. Ask with ?unretrieved=1 for each seat\'s count.' }),
     window: observingSince ? 'rows offered since observingSince, when this board began recording retrievals' : 'the seat inbox reconciler is not running here: rows offered in the last 24 hours',
     resyncs: inbox?.resyncs ?? [],
     resyncsMeans: 'Each time the reconciler\'s cursor belonged to another store or epoch (reason), it restarted at the feed\'s tip at that time: posts committed between the old cursor and the new tip got no row from this path, and observingSince restarted there.',
@@ -8313,15 +8311,17 @@ async function waitingReport() {
 }
 async function handleSeatsAttention(req, res) {
   // a parameter this route does not know is refused: a mistyped `only` would otherwise quietly run the whole report
-  const q = queryGuard(req, res, new Set(['only']));
+  const q = queryGuard(req, res, new Set(['only', 'unretrieved']));
   if (!q) return;
+  if (q.unretrieved !== undefined && q.unretrieved !== '1') return sendJSON(res, 400, { error: `unretrieved must be 1, or left out (got ${JSON.stringify(String(q.unretrieved).slice(0, 40))})`, code: 'UNKNOWN_ONLY' });
+  if (q.unretrieved && q.only) return sendJSON(res, 400, { error: '`only` and `unretrieved` cannot be asked for together: the counts belong to the whole report', code: 'UNKNOWN_ONLY' });
   if (q.only !== undefined && !ATTENTION_ONLY.includes(q.only)) return sendJSON(res, 400, { error: `only must be one of: ${ATTENTION_ONLY.join(', ')} (got ${JSON.stringify(String(q.only).slice(0, 40))}); leave it out for the whole report`, code: 'UNKNOWN_ONLY' });
-  const shape = q.only ?? 'all';
+  const shape = q.only ?? (q.unretrieved ? 'all+unretrieved' : 'all');
   try {
     if (!DELIVERIES_UNIT || !ANNOUNCE_EXECUTOR) return sendJSON(res, 503, { error: 'the attention report reads delivery rows from the graph executor; this server does not run the deliveries unit (SCRUM_GRAPH_UNIT_DELIVERIES)', code: 'GRAPH_UNAVAILABLE' });
     const kept = attentionKept.get(shape);
     if (kept && ATTENTION_MIN_MS > 0 && Date.now() - kept.atMs < ATTENTION_MIN_MS) return sendJSON(res, 200, { ...kept.report, cached: true });
-    if (!attentionFlights.has(shape)) attentionFlights.set(shape, (shape === 'waiting' ? waitingReport() : attentionReport()).finally(() => attentionFlights.delete(shape)));
+    if (!attentionFlights.has(shape)) attentionFlights.set(shape, (shape === 'waiting' ? waitingReport() : attentionReport({ unretrieved: q.unretrieved === '1' })).finally(() => attentionFlights.delete(shape)));
     const report = await attentionFlights.get(shape);
     attentionKept.set(shape, { report, atMs: Date.now() });
     sendJSON(res, 200, report);
