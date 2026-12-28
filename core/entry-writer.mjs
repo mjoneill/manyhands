@@ -1,0 +1,194 @@
+/**
+ * #1438 — THE ENTRY WRITER: one entry for one cut, written once from that cut's own turns.
+ *
+ * The page, the cut record and the check are built elsewhere (core/cut-entries.mjs, core/cut-record.mjs,
+ * core/cut-entries-read.mjs). This is the step that spends: it decides whether an entry may be written now, rebuilds the
+ * cut's turns from the seat's record, hands them to the seat's own model, checks what comes back, and records either the
+ * entry or why none was kept. Every outside call is handed in, so the tests run it with a stand-in model and no board.
+ *
+ * The rules, as settled on the card:
+ *   - TURNS COME FIRST. The runner calls this after the wake's reply is posted and its state saved, at most one entry a
+ *     wake, so an entry never makes a turn wait or be refused.
+ *   - ON THE SEAT'S OWN DAILY LIMIT. Above ENTRY_STOP_AT of the day's limit, or during a hold, no entry is tried; the
+ *     plain marker stands in, and the entry is written later from the same turns, oldest first, once there's room.
+ *   - ONLY CUTS MADE AT OR AFTER `entriesSince` (when the seat's writer was switched on). No writer: nothing is written.
+ *   - THE CUT'S OWN TURNS, CHECKED. The turns are rebuilt from the record with the page's own picker, and the cut's
+ *     address is a hash of exactly its calls, so a rebuilt set that is not the cut is caught before any paid call.
+ *   - ONE TRY. A refused entry is recorded as skipped with checkEntry's code; it is never tried again. A call that
+ *     fails (the provider, the network) records nothing, so the cut stays pending and is tried on a later wake.
+ */
+import { pageTurnRows, wakeUnit } from './guest-chat.mjs';
+import { checkEntry, writerMessages, renderEntry } from './cut-entries.mjs';
+import { cutIriOf } from './cut-record.mjs';
+import { writable } from './cut-entries-read.mjs';
+
+/** Entries stop above this share of the seat's day's limit (the card's starting number). */
+export const ENTRY_STOP_AT = 0.8;
+/** How many of the newest written entries the writer reads for context. */
+export const ENTRY_RECENT = 3;
+/** How long a cut whose writer call got no answer waits before it is tried again. */
+export const ENTRY_RETRY_MS = 3600_000;
+/** How many times one wake tries to save a paid-for entry (or its skip) before giving up. */
+export const ENTRY_SAVE_TRIES = 3;
+/** The reasons a cut is skipped for good, as recorded on the cut (the page's wording for each is in cut-entries.mjs). */
+export const SKIP_CODES = Object.freeze(['too-long', 'check-refused', 'turns-unmatched', 'no-answer']);
+
+const time = (t) => (typeof t === 'string' ? Date.parse(t) : NaN);
+
+/**
+ * May an entry be tried now? `budget` is budgetCheck's answer for this seat today; `held` is whether a hold is on.
+ * @returns {{go: boolean, why: string}}
+ */
+export function entryAllowed({ entriesSince = null, budget = null, held = false, waiting = false } = {}) {
+  if (!Number.isFinite(time(entriesSince))) return { go: false, why: 'no-writer' };
+  if (held) return { go: false, why: 'hold' };
+  // TURNS FIRST, for real: a call takes 15 s to a minute and the runner answers nobody meanwhile (review of 446846c5)
+  if (waiting) return { go: false, why: 'message-waiting' };
+  if (!budget || budget.allowed !== true) return { go: false, why: budget?.reason ?? 'budget-unreadable' };
+  if (budget.reason === 'no-budget') return { go: true, why: 'no-budget' };
+  const spent = Number(budget.spent); const limit = Number(budget.budget);
+  if (!Number.isFinite(spent) || !Number.isFinite(limit)) return { go: false, why: 'budget-unreadable' };
+  if (spent >= limit * ENTRY_STOP_AT) return { go: false, why: 'over-stop-share' };
+  return { go: true, why: 'within-budget' };
+}
+
+/** The oldest cut the writer may write: pending, and made at or after the writer was switched on. */
+export function nextCut(cuts = [], entriesSince = null) {
+  const since = time(entriesSince);
+  if (!Number.isFinite(since)) return null;
+  return (Array.isArray(cuts) ? cuts : []).filter((c) => writable(c) && time(c.at) >= since)
+    .sort((a, b) => time(a.at) - time(b.at) || String(a.iri).localeCompare(String(b.iri)))[0] ?? null;
+}
+
+/** The newest written entries before this cut, oldest of them first, for the writer's context. */
+export function recentEntries(cuts = [], cut, n = ENTRY_RECENT) {
+  return (Array.isArray(cuts) ? cuts : []).filter((c) => c.state === 'written' && c.text && time(c.at) < time(cut?.at))
+    .sort((a, b) => time(a.at) - time(b.at)).slice(-n).map((c) => ({ from: c.from, to: c.to, text: c.text }));
+}
+
+/**
+ * The cut's turns, rebuilt from the seat's record with the page's own picker: the turns between the cut's first and last
+ * call, built as the page builds them but without kept lookup text (the writer writes from the turns). They must be the
+ * cut's calls exactly: the cut's address is a hash of them.
+ * @returns {{ok: true, units} | {ok: false, why: 'turns-unmatched', detail}}
+ */
+export function cutTurns({ seat, cut, rows = [], posts = {} }) {
+  const from = time(cut?.from); const to = time(cut?.to);
+  const inside = (Array.isArray(rows) ? rows : []).filter((r) => time(r?.at) >= from && time(r?.at) <= to)
+    .map((r) => { if (!r || !Object.prototype.hasOwnProperty.call(r, 'lookups')) return r; const { lookups: _l, ...rest } = r; return rest; });
+  const picked = pageTurnRows({ rows: inside, posts });
+  const ids = picked.map((r) => r.id);
+  if (!ids.length || cutIriOf(seat, ids) !== cut?.iri) {
+    return { ok: false, why: 'turns-unmatched', detail: `${ids.length} turns found between ${cut?.from} and ${cut?.to}; the cut has ${cut?.turns}` };
+  }
+  return { ok: true, units: picked.map((r) => wakeUnit(r, posts)) };
+}
+
+/**
+ * Write the entry for one cut, or record why none was kept.
+ * @param {object} o
+ * @param {Function} o.callModel  (messages) => {text}: the seat's own model (a stand-in in tests)
+ * @param {Function} o.write      ({cut, text}) => any: records the entry on the board
+ * @param {Function} o.skip       ({cut, because}) => any: records that the cut gets no entry, and why
+ * @returns {Promise<{done: 'written'|'skipped'|'not-now', why: string, cut?: string}>}
+ */
+/**
+ * THE LAST LOOK, right before the paid call: is anyone waiting for the seat now? True, or the code of what stops it.
+ * Anything waiting counts, whenever it arrived: a run does ONE wake, so a room message already open when a chat wake
+ * starts (or a chat line when the room went first) is still waiting after it. A channel seat counts its open
+ * deliveries; any seat its unanswered chat lines (a seat with no chat box, 404 or 400, has none); a mention seat the
+ * mentions posted since the run began (`mentions()` → {complete, count}), since the ones it already owed are in its
+ * saved state and stopped the writer earlier. A read that fails throws, and the writer counts that as someone waiting.
+ */
+// A stop says WHERE and HOW MANY, and the oldest one's time, naming only the places it read: `message-waiting
+// deliveries=1 chat=0 oldest=<time>` for a channel seat, `message-waiting mentions=1 chat=0 …` for a mention seat. So a
+// busy room (a new one each wake) and a stuck message (the same oldest time every wake) look different in the log.
+export async function lastLook({ seat, channelMode, get, mentions }) {
+  const counts = []; const times = [];
+  if (channelMode) {
+    const open = (await get(`/api/deliveries?to=${encodeURIComponent(seat)}&open=1`))?.deliveries ?? [];
+    counts.push(['deliveries', open.length]); for (const d of open) times.push(d?.offeredAt);
+  } else {
+    const m = await mentions();
+    if (!m?.complete) return 'mention-scan-incomplete';
+    counts.push(['mentions', Number(m.count) || 0]); times.push(...(Array.isArray(m.times) ? m.times : []));
+  }
+  let chat = [];
+  try { chat = (await get(`/api/seats/${encodeURIComponent(seat)}/chat?unanswered=1&limit=200`))?.messages ?? []; }
+  catch (e) { if (!/→ (404|400)\b/.test(String(e?.message ?? e))) throw e; }
+  counts.push(['chat', chat.length]); for (const m of chat) times.push(m?.at);
+  if (counts.every(([, n]) => n === 0)) return true;
+  const ts = times.map((t) => Date.parse(t)).filter(Number.isFinite);
+  const oldest = ts.length ? ` oldest=${new Date(Math.min(...ts)).toISOString()}` : '';
+  return `message-waiting ${counts.map(([k, n]) => `${k}=${n}`).join(' ')}${oldest}`;
+}
+
+/**
+ * Write down the try in the runner's state file, keeping everything else in it. A file that is there but can't be read
+ * as an object THROWS, never becomes {}: writing {} back would erase the seat's saved place, owed mentions and pending
+ * cuts. writeEntry turns the throw into 'try-unrecorded', and nothing is paid. A file that isn't there yet holds
+ * nothing to lose, so it starts empty.
+ */
+export function noteTry({ read, write, cut, at = new Date().toISOString() }) {
+  let text = null;
+  try { text = read(); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+  const st = text == null ? {} : JSON.parse(text);
+  if (!st || typeof st !== 'object' || Array.isArray(st)) throw new Error('the state file does not hold an object');
+  write({ ...st, entryTry: { cut, at } });
+}
+
+export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable = [], recent = [], callModel, write, skip, stillClear = null, beforeCall = null,
+  saveTries = ENTRY_SAVE_TRIES, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  // a post or message that could not be read (not one that is gone): nothing this wake, so nothing is written from a part
+  if (Array.isArray(unreadable) && unreadable.length) return { done: 'not-now', why: 'posts-unreadable', cut: cut.iri, detail: `${unreadable.length} could not be read` };
+  // what is recorded after a paid call is tried again in this wake, so a busy board does not make the next wake pay again
+  const save = async (fn, body) => {
+    for (let i = 1; ; i++) {
+      try { return await fn(body); } catch (e) { if (i >= saveTries) throw e; await wait(1000 * i); }
+    }
+  };
+  const turns = cutTurns({ seat, cut, rows, posts });
+  if (!turns.ok) {
+    await save(skip, { cut: cut.iri, because: turns.why });
+    return { done: 'skipped', why: turns.why, cut: cut.iri, detail: turns.detail };
+  }
+  const messages = writerMessages({ cutTurns: turns.units, recent });
+  // TURNS FIRST, AT THE LAST MOMENT: a fresh read right before the paid call, since a message can arrive while the cut's
+  // turns are read. A read that fails counts as someone waiting. Nothing is recorded: the cut stays pending, with no wait.
+  // `stillClear` answers true, or the code of what stopped it ('message-waiting', 'mention-scan-incomplete', …); a throw
+  // is 'last-look-unreadable', and anything else 'message-waiting'.
+  if (typeof stillClear === 'function') {
+    let r; try { r = await stillClear(); } catch { r = 'last-look-unreadable'; }
+    if (r !== true) return { done: 'not-now', why: typeof r === 'string' && r ? r : 'message-waiting', cut: cut.iri };
+  }
+  // the try is written down BEFORE paying, so a wake whose saves all fail (or a runner stopped mid-call) waits its hour
+  // instead of paying again on the next wake; nothing written down, nothing paid
+  if (typeof beforeCall === 'function') {
+    try { await beforeCall(); } catch { return { done: 'not-now', why: 'try-unrecorded', cut: cut.iri }; }
+  }
+  let reply;
+  try { reply = await callModel(messages); }
+  catch (e) { return { done: 'not-now', why: `call-failed: ${e?.message ?? e}`, cut: cut.iri }; }
+  // A PAID CALL WITH NO USABLE ANSWER WAS ITS ONE TRY: nothing, or cut off by its length. Only a call that never got an
+  // answer (above) leaves the cut pending.
+  if (!String(reply?.text ?? '').trim() || ['length', 'max_tokens'].includes(reply?.stopReason)) {
+    await save(skip, { cut: cut.iri, because: 'no-answer' });
+    return { done: 'skipped', why: 'no-answer', cut: cut.iri };
+  }
+  const checked = checkEntry(reply.text, { cutTurns: turns.units });
+  if (!checked.ok) {
+    await save(skip, { cut: cut.iri, because: checked.code });
+    return { done: 'skipped', why: checked.code, cut: cut.iri, detail: checked.reason };
+  }
+  await save(write, { cut: cut.iri, text: renderEntry(checked.lines) });
+  return { done: 'written', why: 'written', cut: cut.iri, lines: checked.lines.length };
+}
+/**
+ * A call that never got an answer leaves its cut pending; the same cut is tried again only an hour later. `lastTry` is the
+ * runner's saved {cut, at} (its state file, which outlives a restart).
+ */
+export function retryDue({ lastTry = null, cut, now = Date.now() } = {}) {
+  if (!lastTry || lastTry.cut !== cut?.iri) return true;
+  const t = time(lastTry.at);
+  return !Number.isFinite(t) || now - t >= ENTRY_RETRY_MS;
+}

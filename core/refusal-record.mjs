@@ -44,7 +44,7 @@ INVALID_DAYS INVALID_EMOJI INVALID_ON INVALID_REACTOR INVALID_SINCE NO_POSTS NO_
 EVENT_SEQ_INVALID PULL_VIEW_INVALID
 ALREADY_FAST_FORWARDED FAST_FORWARD_UNEXPLAINED
 CHAT_BOX_OFF CHAT_NEEDS_GRAPH EMPTY_BODY INVALID_ANSWERS INVALID_AUTHOR INVALID_BEFORE INVALID_LIMIT INVALID_OUTCOME NOT_A_CHAT_SEAT NOT_IN_THIS_CHAT NO_SUCH_MESSAGE ONLY_THE_SEAT_ANSWERS TOO_LONG
-NOT_A_CALL NOT_RECORDED NOT_THIS_SEATS_CALL NO_CALLS NO_CUTS_KEPT TOO_MANY_CALLS`.split(/\s+/)));
+NOT_A_CALL NOT_RECORDED NOT_THIS_SEATS_CALL NO_CALLS NO_CUTS_KEPT TOO_MANY_CALLS NOT_THIS_SEATS_CUT NOT_WRITABLE NO_TEXT TEXT_TOO_LONG UNKNOWN_REASON`.split(/\s+/)));
 // (#1894: the readings routes' four codes are BAD_LIMIT…READING_NOT_FOUND; #1689: the recall routes' are BAD_TEXT…RECALL_OFFER_NOT_FOUND;
 // #449: the reaction routes' are INVALID_DAYS…TOO_MANY_POSTS; #2660: the next-to-last line's are a guest chat's; #1438: the last
 // line's are a seat's cuts route.)
@@ -76,7 +76,7 @@ export const ROUTE_TEMPLATES = Object.freeze(new Set([
   'POST /api/tending/claims', 'POST /api/tending/whispers', 'POST /api/tending/windows', 'POST /api/wakes', 'POST /api/seats/:p/fetched', 'PUT /api/seats/:p/state',
   'POST /api/ceremony-bells', 'PATCH /api/ceremony-bells', 'POST /api/ceremony-bells/events',   // #1815
   'POST /api/seats/:p/chat', 'POST /api/seats/:p/chat/outcomes',   // #2660
-  'POST /api/seats/:p/cuts',   // #1438
+  'POST /api/seats/:p/cuts', 'POST /api/seats/:p/cuts/entry', 'POST /api/seats/:p/cuts/skip',   // #1438 (a cut, its entry, its skip)
 ]));
 
 /** `METHOD <regex source>` (the router's meter label) → `METHOD /api/cards/:p/claim`; anything unlisted is `unlisted`. */

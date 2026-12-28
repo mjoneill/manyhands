@@ -439,8 +439,12 @@ function atOrBeforeLookupCut(row, lookupCut) {
  * @param {number|null} o.lookupShareTokens #2657 — what one wake's handed-back lookup text may take (lookupShareOf the seat's page); null = no cap
  * @returns {{ messages: object[], cut: {id, at}|null, lookupCut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
-export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null, lookupShareTokens = null,
-  blockFor = null }) {
+/**
+ * Every row of a seat's record that is a turn on its page, oldest first: the turns, and the wakes settled without a
+ * reply (#2660 chat, #2661 room). ONE function, so the page and #1438's entry writer, which rebuilds a cut's turns from
+ * the record, pick the same turns.
+ */
+export function pageTurnRows({ rows = [], posts = {}, holding = [], cut = null, freshFrom = null } = {}) {
   // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
@@ -450,7 +454,12 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
   const held = new Set((Array.isArray(holding) ? holding : []).filter((x) => typeof x === 'string' && x));
   const room = settledRoomTurns(rows).map((r) => ({ ...r, closes: r.closes.filter((id) => !held.has(id)) })).filter((r) => r.closes.length);
   const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent, ...room];
-  let picked = turnRows(all, { cut, freshFrom, keep: () => true });
+  return turnRows(all, { cut, freshFrom, keep: () => true });
+}
+
+export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null, lookupShareTokens = null,
+  blockFor = null }) {
+  let picked = pageTurnRows({ rows, posts, holding, cut, freshFrom });
   let next = cut ?? null; let dropped = 0; let shortened = null;
   let lookupCutNow = lookupCut ?? null;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);

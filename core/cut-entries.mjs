@@ -64,7 +64,9 @@ function citedNumbers(inner) {
  */
 export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_MAX_TOKENS } = {}) {
   // a loose guard on what was written, so a huge text is not parsed; the limit itself is on what the page shows (below)
-  if (estimateTokens(String(text ?? '')) > maxTokens * 4) return { ok: false, reason: `the entry is longer than ${maxTokens.toLocaleString('en-US')} tokens` };
+  // #1438 — every refusal carries a fixed code beside its reason: 'too-long' or 'check-refused' (the cut's skip record)
+  const no = (code, reason) => ({ ok: false, code, reason });
+  if (estimateTokens(String(text ?? '')) > maxTokens * 4) return no('too-long', `the entry is longer than ${maxTokens.toLocaleString('en-US')} tokens`);
   const unitOf = (k) => (Number.isInteger(k) && k >= 1 && k <= cutTurns.length ? cutTurns[k - 1] : null);
   const turnOf = (k) => unitOf(k)?.key ?? null;
   const openBy = new Map(open.map((r) => [r.n, r]));
@@ -88,24 +90,24 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
     const c = body.match(CITE);
     if (!c) {
       if (!bullet) { skipped += 1; continue; }   // an opening line or a heading: left out, and counted
-      return { ok: false, reason: `a line cites no turn: "${body.slice(0, 80)}"` };
+      return no('check-refused', `a line cites no turn: "${body.slice(0, 80)}"`);
     }
     const ks = citedNumbers(c[1]);
-    if (!ks) return { ok: false, reason: `a line's citation cannot be read in full: "(${c[1].slice(0, 40)})"` };
+    if (!ks) return no('check-refused', `a line's citation cannot be read in full: "(${c[1].slice(0, 40)})"`);
     const bad = ks.find((k) => !turnOf(k));
-    if (bad != null) return { ok: false, reason: `a line cites turn ${bad}, which is not in this cut (turns 1 to ${cutTurns.length})` };
+    if (bad != null) return no('check-refused', `a line cites turn ${bad}, which is not in this cut (turns 1 to ${cutTurns.length})`);
     const words = body.slice(0, c.index).trim();
-    if (!words) return { ok: false, reason: 'a line has a citation and no words' };
+    if (!words) return no('check-refused', 'a line has a citation and no words');
     // each turn keeps its place in the cut (k), so the page can print a run as its first and last
     lines.push({ text: words, turns: ks.map((k) => ({ id: turnOf(k).id, at: turnOf(k).at, k })) });
   }
-  if (!lines.length) return { ok: false, reason: 'the entry has no lines' };
+  if (!lines.length) return no('check-refused', 'the entry has no lines');
   // the limit is what the page pays: each cited turn's address and time is printed
   const onPage = estimateTokens(lines.map(lineText).join('\n'));
   if (onPage > maxTokens) {
     // its size, for the cut's record (the writer gets one try, so this reaches the record, not the writer)
     const cited = lines.reduce((k, l) => k + l.turns.length, 0);
-    return { ok: false, reason: `the entry is ${onPage.toLocaleString('en-US')} tokens on the page, more than ${maxTokens.toLocaleString('en-US')}: its ${lines.length} lines cite ${cited} turns, and each turn cited prints as its call id and time.` };
+    return no('too-long', `the entry is ${onPage.toLocaleString('en-US')} tokens on the page, more than ${maxTokens.toLocaleString('en-US')}: its ${lines.length} lines cite ${cited} turns, and each turn cited prints as its call id and time.`);
   }
   return { ok: true, lines, closes, refusedCloses, skipped };
 }
@@ -123,7 +125,10 @@ function turnsText(turns) {
   return out.join('; ');
 }
 const lineText = (l) => `- ${l.text} (${turnsText(l.turns)})`;
-const entryText = (e) => [`From ${e.from} to ${e.to}:`, ...e.lines.map(lineText)].join('\n');
+/** #1438 — what the board keeps of a checked entry: its lines, each with the call ids and times of its turns. */
+export const renderEntry = (lines) => lines.map(lineText).join('\n');
+// an entry as checked ({lines}) or as the board kept it ({text}, readCuts' written cuts), under its time range
+const entryText = (e) => [`From ${e.from} to ${e.to}:`, ...(Array.isArray(e.lines) ? e.lines.map(lineText) : [String(e.text ?? '')])].join('\n');
 
 /**
  * What the page shows of the entries: the newest that fit `shareTokens`, oldest of them first; how many older entries
@@ -165,12 +170,20 @@ export function writerMessages({ cutTurns = [], recent = [], open = [] } = {}) {
   ].join('\n');
   const ctx = recent.length ? `Earlier entries (context only):\n\n${recent.map(entryText).join('\n\n')}` : 'There are no earlier entries.';
   const req = open.length ? `Open requests:\n${open.map((r) => `${r.n}. ${r.who} at ${r.at}: "${r.words}" (post ${r.post})`).join('\n')}` : 'There are no open requests.';
-  const turns = numberTurns(cutTurns).flatMap((u) => u.messages).map((m) => `${m.role === 'assistant' ? 'You' : 'To you'}: ${m.content}`).join('\n\n');
+  // a lookup the seat made is on the reply's tool calls, not in its words: said as one line, so the writer can name what
+  // was done (its result follows as the board's line about it)
+  const argsOf = (a) => (typeof a === 'string' ? a : a == null ? '' : JSON.stringify(a));
+  const looked = (m) => (Array.isArray(m.tool_calls) ? m.tool_calls : [])
+    .map((t) => `You looked up: ${t.name ?? t.function?.name ?? 'a tool'} ${argsOf(t.arguments ?? t.function?.arguments).slice(0, 200)}`.trim());
+  const said = (m) => [...(m.role === 'assistant' && String(m.content ?? '').trim() ? [`You: ${m.content}`] : m.role === 'assistant' ? [] : [`To you: ${m.content}`]), ...looked(m)];
+  const turns = numberTurns(cutTurns).flatMap((u) => u.messages).flatMap(said).join('\n\n');
   return [{ role: 'system', content: sys }, { role: 'user', content: `${ctx}\n\n${req}\n\nThe turns to write about:\n\n${turns}` }];
 }
 
 // ── the page step: the block built from the board's own cut records (readCuts) ─────────────────────────────────────
-const NEVER_WHY = Object.freeze({ 'carried-gone': 'something they carried was taken out', 'too-long': 'the entry was too long', 'check-refused': 'the entry did not pass its check' });
+const NEVER_WHY = Object.freeze({ 'carried-gone': 'something they carried was taken out', 'too-long': 'the entry was too long', 'check-refused': 'the entry did not pass its check',
+  'turns-unmatched': 'their turns could not be found on the board as they were cut',
+  'no-answer': 'the writer gave no usable answer' });
 
 /**
  * #1438 — WHAT THE PAGE SAYS OF EVERY CUT THE BOARD RECORDED, oldest first, so each item says its from and to and a gap

@@ -119,7 +119,10 @@ export function chatTurn(row, posts, agent = {}) {
   // A turn that posted nothing says why, in the record's own words, never as an empty reply.
   // #2660 — a chat wake says it in the chat's words: a decline is "read, no reply" (never the token), a failure says only that this wake didn't answer (a model that is down uses no try)
   const chat = row.wake?.kind === 'chat';
-  const none = reply ? null : chat && row.ok === false ? `not answered this time: ${row.error || 'the call failed'}`
+  // #1438 — an entry call is not a turn: say what it was, never "no reply was posted"
+  const entry = row.wake?.kind === 'cut-entry';
+  const none = reply ? null : entry ? (row.ok === false ? `tried to write an entry for turns that left the page; it didn't work: ${row.error || 'the call failed'}` : 'was asked for an entry for turns that left the page')
+    : chat && row.ok === false ? `not answered this time: ${row.error || 'the call failed'}`
     // #2661 — the seat's own NO_REPLY reads the same in the room and in its chat, and as the seat's history says it
     : row.withheldReason === 'standalone-no-reply' ? 'read, no reply'
     // #2660 review — a wake that worked and posted nothing, whose lines the board settled as a silence (a note saved)

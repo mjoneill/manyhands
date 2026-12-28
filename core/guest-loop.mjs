@@ -48,7 +48,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, refusedFields, refusedText, toldOf } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657, #2755
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, refusedFields, refusedText, toldOf, toldPostIds } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657, #2755
 import { cutsBlock } from './cut-entries.mjs';   // #1438
 
 /**
@@ -2396,3 +2396,34 @@ export function acquireLock(lockPath, { pid = process.pid, now = Date.now(), sta
   return { acquired: true, broke: holder ?? { pid: null, at: null }, heldMs };
 }
 export function releaseLock(lockPath) { fs.rmSync(lockPath, { recursive: true, force: true }); }
+/**
+ * #2653 / #1438 — the posts and chat messages a list of call records answered or was told about, read by id. The seat's
+ * page (the runner's chat reader) and the entry writer read them alike. A read that fails for any reason but the message
+ * being gone (a 404) is UNREADABLE: the page shows it by id, as before; the writer writes nothing from a cut it could not
+ * read whole (review of 446846c5: a busy board answers 503).
+ * @returns {Promise<{posts: object, unreadable: string[]}>}
+ */
+const CHAT_POST = (m) => ({ id: m.id, author: m.author, body: m.body, createdAt: m.at, redacted: m.redacted === true, chatState: m.state, tries: m.tries });
+export async function postsOfCalls({ get, calls = [] }) {
+  const posts = {}; const unreadable = [];
+  // GONE is a 404 and nothing else: by its status where the reader attaches one (#2671's pageGet, whose "no answer" is
+  // status null, so unreadable), else by the plain get's message. Anything else could not be read.
+  const gone = (e) => (e && 'status' in e ? e.status === 404 : /→ 404\b/.test(String(e?.message ?? e)));
+  const failed = (id, e) => { if (!gone(e)) unreadable.push(id); };
+  // #2660 — one lookup for a message by id: a chat wake's lines are read from the chat (with the board's state for each,
+  // so a closed line is said once), every other wake's from the room
+  const chatIds = new Set(calls.filter((c) => c?.wake?.kind === 'chat').flatMap((c) => (Array.isArray(c.wake.messageIds) ? c.wake.messageIds : [])));
+  for (const id of new Set(calls.flatMap((c) => (Array.isArray(c?.wake?.messageIds) ? c.wake.messageIds : [c?.wake?.messageId])).filter((x) => typeof x === 'string' && x))) {
+    try {
+      if (chatIds.has(id)) { const m = await get(`/api/chat/${encodeURIComponent(id)}`); posts[id] = CHAT_POST(m); }
+      else posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`));
+    } catch (e) { failed(id, e); }   // shown as unreadable, by id
+  }
+  // #2672 — the board posts a turn was told about, read now so their lines are the posts' own (a post that is gone, or
+  // cannot be read, leaves no line: nothing is kept that would show it)
+  for (const id of toldPostIds(calls)) {
+    if (posts[id]) continue;
+    try { posts[id] = wakePostOf(await get(`/api/conversations/${encodeURIComponent(id)}`)); } catch (e) { failed(id, e); }
+  }
+  return { posts, unreadable: [...new Set(unreadable)] };
+}

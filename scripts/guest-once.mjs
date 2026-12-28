@@ -39,9 +39,11 @@ import { makeExecutor, readMissedAsks, toolsFor } from '../core/board-tools.mjs'
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
-import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, toldPostIds, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
+import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
 import { makePatientGet } from '../core/patient-get.mjs';   // #2671
+import { entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry } from '../core/entry-writer.mjs';   // #1438
+import { recordLedger, postsOfCalls } from '../core/guest-loop.mjs';   // #1438 — the entry call's own ledger row; the posts a cut's calls carried
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -771,6 +773,7 @@ if (changesError) console.error(`[#1201] changes unreadable — answering withou
 // file is the fallback if the board refuses, and the row says which happened.
 // #1441 — the builder lives in core/model-call-row.mjs so tests exercise the real one.
 
+const ledgerFile = process.env.SCRUM_MODEL_LEDGER_FILE || `${stateFile}.ledger.jsonl`;
 const ledgerSink = dry ? null : async (row) => {
   // #1582 — one requestId per ledger row, so a board with model calls in the graph records it once.
   const r = await fetch(`${BOARD}/api/model-calls`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...rowToBoard(row, agent), requestId: crypto.randomUUID() }) });
@@ -916,22 +919,8 @@ const r = await guestOnce({
     const after = [cut?.at, set.freshFrom].filter(Boolean).sort().at(-1) ?? null;
     const j = await pageGet(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);   // #2693
     const calls = Array.isArray(j?.calls) ? j.calls : [];
-    const posts = {};
-    // #2660 — one lookup for a message by id: a chat wake's lines are read from the chat (with the board's state for each,
-    // so a closed line is said once), every other wake's from the room
-    const chatIds = new Set(calls.filter((c) => c?.wake?.kind === 'chat').flatMap((c) => (Array.isArray(c.wake.messageIds) ? c.wake.messageIds : [])));
-    for (const id of new Set(calls.flatMap((c) => (Array.isArray(c?.wake?.messageIds) ? c.wake.messageIds : [c?.wake?.messageId])).filter((x) => typeof x === 'string' && x))) {
-      try {
-        if (chatIds.has(id)) { const m = await pageGet(`/api/chat/${encodeURIComponent(id)}`); posts[id] = { id: m.id, author: m.author, body: m.body, createdAt: m.at, redacted: m.redacted === true, chatState: m.state, tries: m.tries }; }
-        else posts[id] = wakePostOf(await pageGet(`/api/conversations/${encodeURIComponent(id)}`));
-      } catch { /* shown as unreadable, by id */ }
-    }
-    // #2672 — the board posts a turn was told about, read now so their lines are the posts' own (a post that is gone, or
-    // cannot be read, leaves no line: nothing is kept that would show it)
-    for (const id of toldPostIds(calls)) {
-      if (posts[id]) continue;
-      try { posts[id] = wakePostOf(await pageGet(`/api/conversations/${encodeURIComponent(id)}`)); } catch { /* left out */ }
-    }
+    // #2671 — the page's reads wait out a brief 503 (pageGet); the writer's reads and its last look stay plain get
+    const { posts } = await postsOfCalls({ get: pageGet, calls });
     // #2657 — what this seat's lookups returned, when the board kept it: attached to each call by its id, so a lookup is
     // handed back with its text (or why it is gone). A board that keeps none, or a read that fails, leaves today's lines.
     try {
@@ -968,7 +957,7 @@ const r = await guestOnce({
   // lives BESIDE THE STATE FILE, which is always writable. The default is next
   // to the module, and the serve copy is read-only: a refused sink there threw
   // EACCES and lost the row.
-  ledgerFile: process.env.SCRUM_MODEL_LEDGER_FILE || `${stateFile}.ledger.jsonl`,
+  ledgerFile,
   // #1567 PC5 — harness-only: SCRUM_HANDED_DUMP records every dispatch's exact
   // messages and tools BEFORE the key is added (core/handed-dump.mjs). Off by default.
   // #2530 — no key is read here: callModel takes it from the machine's model address list, for a listed address only.
@@ -1109,4 +1098,77 @@ if (!dry && chatSettings(agent).on) {
     if (left.length !== saved.cutPending.length || JSON.stringify(left) !== JSON.stringify(saved.cutPending)) writeStateAtomic(stateFile, { ...saved, cutPending: [...left] });
   }
 }
+// #1438 — THE ENTRY WRITER, after the seat has answered, its state is saved and its cuts are sent: turns come first, so
+// an entry never makes a turn wait or be refused. At most ONE entry a wake, the oldest pending cut made since the writer
+// was switched on (`entriesSince`), on the seat's own model and its own daily limit (core/entry-writer.mjs). Its call is
+// recorded as its own kind ('cut-entry', no text), so its cost shows apart from turns.
+if (!dry && chatSettings(agent).on && typeof agent.entriesSince === 'string') {
+  try { await writeOneEntry(); } catch (e) { console.error(`[#1438] ${agent.seatKey}: the entry writer stopped (${e?.message ?? e}); the cut stays as it was`); }
+}
 console.log(JSON.stringify({ posted: r.posted, reason: r.reason ?? 'delivered', postId: r.postId ?? null, wake: wake.id }));
+
+async function writeOneEntry() {
+  const seat = agent.seatKey;
+  let saved = null; try { saved = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { saved = null; }
+  // Every stop that writes nothing logs ONE line: the cut's id and a fixed code, never anyone's words (review of
+  // 446846c5). A cut pending for a day can then be counted, with why, from this log alone.
+  const stop = (c, why) => console.log(`[#1438] ${seat}: cut ${c.iri.split('/').pop()}: no entry this wake (${why})`);
+  if (!Number.isFinite(Date.parse(agent.entriesSince))) return;
+  const c = await get(`/api/seats/${encodeURIComponent(seat)}/cuts?limit=200`);
+  const cuts = Array.isArray(c?.cuts) ? c.cuts : [];
+  const cut = nextCut(cuts, agent.entriesSince);
+  if (!cut) return;
+  const held = Boolean(saved && planHoldActive(saved.failureEpisode) && planHoldApplies(saved.failureEpisode, agent));
+  // TURNS FIRST: a mention the runner still owes means no entry this wake. (Open deliveries are not counted here: a seat
+  // like one whose deliveries stay "offered" would never be clear. The last look below counts only what arrived since
+  // this run began.)
+  const waiting = Array.isArray(saved?.pending) && saved.pending.length > 0;
+  const budget = held || waiting ? null : await budgetCheck({ agent, spentToday });
+  const gate = entryAllowed({ entriesSince: agent.entriesSince, budget, held, waiting });
+  // the early stop says how many mentions the seat still owes (codes and numbers only)
+  if (!gate.go) return stop(cut, gate.why === 'message-waiting' ? `message-waiting owed=${saved.pending.length}` : gate.why);
+  if (!retryDue({ lastTry: saved?.entryTry ?? null, cut })) return stop(cut, 'retry-wait');
+  // the cut's own calls, by its first and last call's time (inclusive); the writer checks they are exactly the cut
+  const before = new Date(Date.parse(cut.to) + 1).toISOString();
+  const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=500&since=${encodeURIComponent(cut.from)}&before=${encodeURIComponent(before)}`);
+  const rows = Array.isArray(j?.calls) ? j.calls : [];
+  const { posts, unreadable } = await postsOfCalls({ get, calls: rows });
+  const send = (which) => async (body) => {
+    const r = await fetch(`${BOARD}/api/seats/${encodeURIComponent(seat)}/cuts/${which}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: seat, ...body }), signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(`POST /api/seats/:seat/cuts/${which} → ${r.status} ${(await r.json().catch(() => null))?.code ?? ''}`.trim());
+  };
+  const call = async (messages) => {
+    const started = Date.now();
+    const row = { ledger: 'pre-P6', agent: seat, model: agent.model.model, protocol: agent.model.protocol, provider: agent.model.baseUrl || null, backupFor: null,
+      promptVersion: agent.promptVersion ?? null, wake: { kind: 'cut-entry', messageId: null, cut: cut.iri }, postId: null, postedText: null };
+    try {
+      const out = await callModel(agent.model, messages, {});
+      await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
+      return out;
+    } catch (e) {
+      await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: false, error: String(e?.message ?? e).slice(0, 200), usage: null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
+      throw e;
+    }
+  };
+  // the last look before paying: a fresh read of what is waiting for the seat now (its open deliveries, or mentions
+  // posted since this run began), never the page this wake already built
+  // the last look before paying (core/entry-writer.mjs lastLook): whatever waits for the seat now, by fresh reads
+  const stillClear = () => lastLook({ seat, channelMode, get, mentions: async () => {
+    const w = await fetchMentionWindow(getPage, { lastAnsweredAt: NOW }, new Date().toISOString(), { maxPages: 2 });
+    const found = w.complete ? findMentions(w.messages, seat, { since: NOW, residents }) : [];
+    return { complete: w.complete, count: found.length, times: found.map((m) => m.createdAt) };
+  } });
+  const beforeCall = () => noteTry({ read: () => fs.readFileSync(stateFile, 'utf8'), write: (v) => writeStateAtomic(stateFile, v), cut: cut.iri });
+  const done = await writeEntry({ seat, cut, rows, posts, unreadable, recent: recentEntries(cuts, cut), callModel: call, write: send('entry'), skip: send('skip'), stillClear, beforeCall });
+  // which cut and how it went, by code and numbers only: a refusal's detail quotes the entry, and the log is not private
+  const why = String(done.why).startsWith('call-failed') ? 'call-failed' : done.why;
+  const numbers = done.why === 'turns-unmatched' || done.why === 'posts-unreadable' ? `: ${done.detail}` : '';
+  console.log(`[#1438] ${seat}: cut ${cut.iri.split('/').pop()}: ${done.done} (${why})${numbers}`);
+  // a call that never got an answer: this cut waits an hour (kept in the state file, which outlives a restart)
+  let now = null; try { now = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { now = null; }
+  if (now) {
+    if (why === 'call-failed') writeStateAtomic(stateFile, { ...now, entryTry: { cut: cut.iri, at: new Date().toISOString() } });
+    // written or skipped: the cut is done, so its try goes (a not-now before the call never set one)
+    else if (now.entryTry?.cut === cut.iri && done.done !== 'not-now') { const { entryTry: _t, ...rest } = now; writeStateAtomic(stateFile, rest); }
+  }
+}

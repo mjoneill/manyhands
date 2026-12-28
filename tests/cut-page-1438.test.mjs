@@ -128,13 +128,18 @@ test('P5 SEAM: after a cut on a real board, the next wake\'s page carries that c
         if ((await api(srv.baseUrl, 'GET', `/api/seats/${seat}/cuts`)).body.cuts.length) cutAt = i;
       }
       assert.ok(cutAt, `${seat}: a cut was recorded`);
-      const c = (await api(srv.baseUrl, 'GET', `/api/seats/${seat}/cuts`)).body.cuts[0];
       await api(srv.baseUrl, 'POST', '/api/conversations', { author: 'ada', body: `@${seat} AFTER-THE-CUT` });
       assert.equal((await run(env)).code, 0);
-      return { c, page: v.calls.at(-1).messages.map((m) => String(m.content)).join('\n') };
+      const c = (await api(srv.baseUrl, 'GET', `/api/seats/${seat}/cuts`)).body.cuts[0];
+      // the turn's page, never a writer call
+      const turnCalls = v.calls.filter((b) => !/You are writing one short entry/.test(String(b.messages?.[0]?.content ?? '')));
+      return { c, page: turnCalls.at(-1).messages.map((m) => String(m.content)).join('\n') };
     };
     const pip = await pageOf('pip');
-    assert.ok(pip.page.includes(`${pip.c.turns} turns from ${pip.c.from} to ${pip.c.to} were left off; their entry is not written yet.`), pip.page.slice(0, 1500));
+    // the writer runs in the same wake as the cut (entry-writer-1438 E9); this stand-in answers it with a plain reply, which
+    // fails the entry's check, so the cut is recorded as skipped and the page says so, with why
+    assert.equal(pip.c.state, 'skipped', 'the writer ran on the cut');
+    assert.ok(pip.page.includes(`${pip.c.turns} turns from ${pip.c.from} to ${pip.c.to} were left off, and no entry was kept for them (the entry did not pass its check).`), pip.page.slice(0, 1500));
     assert.match(pip.page, STANDING);
     // no writer: no block at all, so the page is today's, cut and all
     const quill = await pageOf('quill');

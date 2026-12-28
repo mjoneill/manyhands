@@ -11,6 +11,9 @@
  *   K5  A SEAT THE BOARD DOES NOT RUN has no cuts route (404), as for lookups.
  *   K6  WHAT THE BOARD TOLD A TURN (its `chat.told` posts, which the writer reads on that turn's page) is carried by the
  *       cut too, so taking one of those posts out takes the entry.
+ *   K7  A PENDING CUT SAYS SINCE WHEN AND WHAT IT WAITS FOR: `pendingSince` is the cut's own time; `waiting` is 'no-writer'
+ *       while the seat keeps no entries (no `entriesSince`, or the cut is older than it), else 'turn'. A cut that is not
+ *       pending carries neither.
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -128,5 +131,28 @@ test('K6 THE POSTS THE BOARD TOLD A TURN are carried by its cut, and taking one 
     assert.ok(c.posts.includes(`${ENTITY}${notice}`), JSON.stringify(c.posts));
     assert.equal((await w.redact(notice)).outcome, 'APPLIED');
     assert.equal((await api(w.base, 'GET', '/api/seats/pip/cuts')).body.cuts[0].state, 'taken-out');
+  });
+});
+
+test('K7 A PENDING CUT SAYS SINCE WHEN AND WHAT IT WAITS FOR: no-writer, then turn; a written cut carries neither', { skip: SKIP, timeout: 180000 }, async () => {
+  await world(async (w) => {
+    assert.equal((await agent(w.base, 'pip')).status, 201);
+    const t = await twoTurns(w);
+    assert.equal((await api(w.base, 'POST', '/api/seats/pip/cuts', { calls: [t.c1, t.c2] })).status, 201);
+    const read = async () => (await api(w.base, 'GET', '/api/seats/pip/cuts')).body.cuts[0];
+    let c = await read();
+    assert.equal(c.state, 'pending');
+    assert.equal(c.pendingSince, c.at, 'since the cut was made');
+    assert.equal(c.waiting, 'no-writer', 'a seat that keeps no entries');
+    // the writer switched on AFTER the cut: still no writer for this one
+    assert.equal((await api(w.base, 'PATCH', '/api/agents/pip', { by: 'ada', entriesSince: '2099-01-01T00:00:00.000Z' })).status, 200);
+    assert.equal((await read()).waiting, 'no-writer', 'a cut older than entriesSince is never written');
+    assert.equal((await api(w.base, 'PATCH', '/api/agents/pip', { by: 'ada', entriesSince: '2026-01-01T00:00:00.000Z' })).status, 200);
+    c = await read();
+    assert.equal(c.waiting, 'turn'); assert.equal(c.pendingSince, c.at);
+    assert.equal((await api(w.base, 'POST', '/api/seats/pip/cuts/entry', { by: 'pip', cut: c.iri, text: '- pip answered (turn 2)' })).status, 201);
+    c = await read();
+    assert.equal(c.state, 'written');
+    assert.equal(c.pendingSince, undefined); assert.equal(c.waiting, undefined);
   });
 });

@@ -457,6 +457,22 @@
           "at": "2026-12-28T08:01:38.319Z"
         }
       }
+    },
+    {
+      "file": "tests/lookup-room-2757.test.mjs",
+      "rows": [
+        "R1 19 small turns with a 12,791-character newest lookup all stay on a 5,281 page"
+      ],
+      "cards": {
+        "R1 19 small turns with a 12,791-character newest lookup all stay on a 5,281 page": 2757
+      },
+      "proven": {
+        "R1 19 small turns with a 12,791-character newest lookup all stay on a 5,281 page": {
+          "red": "1d62b4ad77f23b20f75c4b3a22521568e7a489fe",
+          "green": "1fdd375e7c9bfe9870f6afde886c5ef3cd585779",
+          "at": "2026-12-28T10:44:06.734Z"
+        }
+      }
     }
   ]
 }

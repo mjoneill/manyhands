@@ -1467,7 +1467,7 @@ export const ENTITY_IRI = 'https://scrumboard.local/entity/';   // #1574 C3c —
 export const CHAT_IRI = 'https://scrumboard.local/chat/';   // #2660 — a guest chat message (and, under outcome/, a chat outcome)
 export const CUT_IRI = 'https://scrumboard.local/cut/';   // #1438 — one cut of a guest's conversation
 // #1438 — why the runner skipped writing a cut's entry: a post or chat message the cut carried was already taken out
-export const CUT_SKIP_REASONS = Object.freeze(['carried-gone', 'too-long', 'check-refused']);   // final: a cut only waiting stays pending
+export const CUT_SKIP_REASONS = Object.freeze(['carried-gone', 'too-long', 'check-refused', 'turns-unmatched', 'no-answer']);   // final: a cut only waiting stays pending
 export const MAX_CUT_LINKS = 2000;   // #1438 — posts (or chat messages) one cut can carry; a cut is a few dozen turns
 const CHAT_OUTCOMES = Object.freeze(['silent', 'failed']);
 

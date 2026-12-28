@@ -352,5 +352,6 @@
   "tests/cut-record-route-1438.test.mjs",
   "tests/cut-runner-1438.test.mjs",
   "tests/hold-follows-provider-2753.test.mjs",
-  "tests/cut-page-1438.test.mjs"
+  "tests/cut-page-1438.test.mjs",
+  "tests/entry-writer-1438.test.mjs"
 ]

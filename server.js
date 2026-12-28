@@ -98,7 +98,8 @@ import * as U3 from './core/unit3-graph.mjs';   // #1582 — deliveries and mode
 import { lookupResultsFor, keepDaysOf, MAX_KEEP_DAYS, DEFAULT_KEEP_DAYS } from './core/lookup-results.mjs';   // #2657
 import { sweepLookupText, readLookups, previewRemoval } from './core/lookup-sweep.mjs';   // #2657
 import { readCuts } from './core/cut-entries-read.mjs';   // #1438
-import { buildCut } from './core/cut-record.mjs';   // #1438
+import { buildCut, CUT_PREFIX } from './core/cut-record.mjs';   // #1438
+import { CUT_SKIP_REASONS } from './core/graph-compiler.mjs';   // #1438
 import { makeCheckReuse, DONE_CARD_CHECK_EVERY_MS, cardCheckHolds, standingCheckHolds } from './core/check-cadence.mjs';   // #2633 — a check that cannot change in a minute does not run every minute
 import * as CPG from './core/check-posts-graph.mjs';   // #1885 — the decision-makers' posts, from the graph
 import { seatIndex as seatInboxIndex, concernedSeats, createSeatInboxReconciler, createRetrievalMarker } from './core/seat-inbox.mjs';   // #1902 — every seat's inbox
@@ -16592,7 +16593,13 @@ async function handleGetSeatCuts(req, res, seat) {
     // the newest `limit` cuts, oldest of them first; `total` is how many there are. links=1 adds what each cut carried.
     const r = await readCuts({ client: POSTS_READER, seat, keepDays, limit, links: q.links === '1' });
     if (!r.ok) return sendJSON(res, 503, { error: `the graph could not be read: ${r.reason}`, code: 'GRAPH_UNAVAILABLE' });
-    sendJSON(res, 200, { seat, keepDays, keeps: true, total: r.total, cuts: r.cuts });
+    // a pending cut says since when, and what it waits for: 'no-writer' while the seat keeps no entries for it (no
+    // entriesSince, or the cut is older than it), else 'turn'. A hold or the day's budget lives in the runner's own
+    // state, not here: those show as its log line for the cut ("no entry this wake (<code>)").
+    const since = Date.parse(target.agent['scrum:entriesSince'] ?? '');
+    const cuts = r.cuts.map((c) => (c.state !== 'pending' ? c
+      : { ...c, pendingSince: c.at, waiting: Number.isFinite(since) && Date.parse(c.at) >= since ? 'turn' : 'no-writer' }));
+    sendJSON(res, 200, { seat, keepDays, keeps: true, total: r.total, cuts });
   } catch (e) {
     console.error('GET /api/seats/:seat/cuts:', e.message);
     sendJSON(res, 500, { error: 'Failed to read the cuts' });
@@ -16604,6 +16611,45 @@ async function handleGetSeatCuts(req, res, seat) {
  * the calls it dropped; what they carried is read from the board (core/cut-record.mjs). The same calls are the same cut, so
  * a retry is 200 and records nothing new. Holds no text: an entry is written separately, once.
  */
+/**
+ * #1438 — POST /api/seats/:seat/cuts/entry {cut, text, by}: the cut's entry, written ONCE by the seat's runner after
+ * core/entry-writer.mjs has checked it. Its text goes to the private text graph. Refused (409 NOT_WRITABLE) once the cut
+ * has an entry or a skip, or when a post or chat message the cut carried has been removed.
+ * POST /api/seats/:seat/cuts/skip {cut, because, by}: the cut gets no entry, and why (one of CUT_SKIP_REASONS), recorded
+ * once on a cut with no entry.
+ */
+const ENTRY_TEXT_MAX = 16_000;
+function cutOfSeat(seat, cut) {
+  return typeof cut === 'string' && cut.startsWith(`${CUT_PREFIX}${encodeURIComponent(seat)}/`) && cut.length <= 300;
+}
+async function handleSeatCutEntry(req, res, seat, which) {
+  try {
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    if (!DELIVERIES_UNIT) return sendJSON(res, 400, { error: 'this board keeps its call records in the document, so it keeps no cuts', code: 'NO_CUTS_KEPT' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    if (!cutOfSeat(seat, body.cut)) return sendJSON(res, 400, { error: `cut must be one of ${seat}'s cuts (${CUT_PREFIX}${encodeURIComponent(seat)}/…)`, code: 'NOT_THIS_SEATS_CUT' });
+    let op;
+    if (which === 'entry') {
+      if (typeof body.text !== 'string' || !body.text.trim()) return sendJSON(res, 400, { error: 'text must be the entry, not empty', code: 'NO_TEXT' });
+      if (body.text.length > ENTRY_TEXT_MAX) return sendJSON(res, 400, { error: `an entry is at most ${ENTRY_TEXT_MAX.toLocaleString('en-US')} characters`, code: 'TEXT_TOO_LONG' });
+      // kept text is run through the one secret scrub first, as every other kept text is (#2749)
+      op = { kind: 'cutentry.write', entry: { iri: body.cut, text: redactSecrets(body.text), at: new Date().toISOString() } };
+    } else {
+      if (!CUT_SKIP_REASONS.includes(body.because)) return sendJSON(res, 400, { error: `because must be one of ${CUT_SKIP_REASONS.join(', ')}`, code: 'UNKNOWN_REASON' });
+      op = { kind: 'cutentry.skip', entry: { iri: body.cut }, because: body.because };
+    }
+    const r = await ANNOUNCE_EXECUTOR.update({ ...op, opId: `urn:ex:op/cut${which}/${body.cut.split('/').slice(-2).join('/')}`, actor: graphActor(body.by ?? 'board') });
+    if (r.outcome === 'APPLIED') return sendJSON(res, 201, { cut: body.cut, recorded: which });
+    if (r.outcome === 'PRECONDITION_FAILED' || r.reason === 'intent-collision') {
+      return sendJSON(res, 409, { error: 'this cut already has an entry or a skip, is not a recorded cut, or drew on a post or message that was removed', code: 'NOT_WRITABLE' });
+    }
+    sendJSON(res, r.outcome === 'REJECTED' ? 400 : 503, { error: `the graph did not record it: ${r.outcome} ${r.reason ?? ''}`.trim(), code: 'NOT_RECORDED' });
+  } catch (e) {
+    console.error(`POST /api/seats/:seat/cuts/${which}:`, e.message);
+    sendJSON(res, 500, { error: `Failed to record the cut's ${which}` });
+  }
+}
 async function handleRecordSeatCut(req, res, seat) {
   try {
     const target = chatSeatOf(seat);
@@ -18168,6 +18214,8 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups\/preview$/, fn: (req, res, m) => handleLookupsPreview(req, res, decodeURIComponent(m[1])) },   // #2657
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/cuts$/, fn: (req, res, m) => handleGetSeatCuts(req, res, decodeURIComponent(m[1])) },   // #1438
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/cuts$/, fn: (req, res, m) => handleRecordSeatCut(req, res, decodeURIComponent(m[1])) },   // #1438
+  { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/cuts\/entry$/, fn: (req, res, m) => handleSeatCutEntry(req, res, decodeURIComponent(m[1]), 'entry') },   // #1438
+  { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/cuts\/skip$/, fn: (req, res, m) => handleSeatCutEntry(req, res, decodeURIComponent(m[1]), 'skip') },   // #1438
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleSendChat(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat\/outcomes$/, fn: (req, res, m) => handleChatOutcome(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'GET',    re: /^\/api\/chat\/([^\/]+)$/,        fn: (req, res, m) => handleGetChatMessage(req, res, decodeURIComponent(m[1])) },   // #2660
