@@ -8,8 +8,8 @@
  *   K1  FIRST RUN, THEN FEED: first run asks tip before since, prints the since window, and saves nextAfterCommit;
  *       the second run reads the feed only and shows a late old-date post; since does not move backwards.
  *   K2  OLD STATE FILE: gets tip first, reads since from the saved time, skips seen, saves the position after printing.
- *   K3  REFUSED POSITION: 400/409 position falls back to stored since, gets tip first and warns a few posts may be
- *       missing; the new position is saved.
+ *   K3  REFUSED POSITION: 400/409 position falls back to stored since, gets tip first and warns inside the block
+ *       that a few posts may be missing; the new position is saved.
  *   K4  FEED-DISABLED BOARD: GRAPH_DISCOVERY_OFF falls back to since, both with no state and with a stored position.
  *   K5  PAGINATION, REDACTION, OMITTED COUNT: 200+ new posts span pages, redacted entries count toward a full page
  *       but are skipped, the newest 50 are shown and the omitted count is exact.
@@ -21,6 +21,11 @@
  *       state and leaves an old state byte-identical.
  *   K10 AUTH, OWN SEAT, INERT QUOTING AND GOALS: the feed path carries the token, filters the declared seat, keeps a
  *       closing tag inert, and still names open command goals.
+ *   K13 REFUSED POSITION WITH NO NEW POSTS: the warning is inside a printed block even when the block has no posts.
+ *   K14 FEED OFF FORGETS POSITION: feed on -> off with two new posts -> on again takes a fresh tip before the since
+ *       read and never repeats the two posts.
+ *   K15 REFUSED POSITION WITH NO REPLACEMENT: when the tip gives no new position the refused one is forgotten, so
+ *       the next run takes a fresh tip instead of repeating the refusal.
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -147,7 +152,7 @@ test('K2 OLD STATE FILE: tip first, since from the saved time, seen skipped, pos
 });
 
 for (const status of [409, 400]) {
-  test(`K3 REFUSED POSITION (${status}): tip first, stored since, warns a few posts may be missing, saves new position`, () => {
+  test(`K3 REFUSED POSITION (${status}): tip first, stored since, warns inside the block a few posts may be missing, saves new position`, () => {
     const storedSince = ago(48 * 60);
     const fresh = post('refused-new', 'beta', 'after a refused position', ago(5));
     const scenario = {
@@ -160,8 +165,12 @@ for (const status of [409, 400]) {
     };
     const run = hook({ scenario, state: { since: storedSince, seen: ['old-seen'], nextAfterCommit: 'old-cursor' } });
     assert.equal(run.r.status, 0, run.r.stderr);
-    assert.match(run.r.stderr, /a few posts may be missing/i);
     assert.match(run.r.stdout, /after a refused position/);
+    const openAt = run.r.stdout.indexOf('<commons-update');
+    const closeAt = run.r.stdout.indexOf('</commons-update>');
+    assert.ok(openAt >= 0 && closeAt > openAt, run.r.stdout);
+    assert.match(run.r.stdout.slice(openAt, closeAt), /A few posts may be missing/);
+    assert.doesNotMatch(run.r.stderr, /few posts may be missing/i, 'the warning belongs inside the block');
     const seq = conversationRequests(run.requests);
     assert.equal(seq.length, 3, seq.join(' | '));
     assert.match(seq[0], /afterCommit=old-cursor/);
@@ -431,4 +440,125 @@ test('K10 AUTH, OWN SEAT, INERT QUOTING AND GOALS: all hold on the feed path', (
   assert.equal(cardsReq.headers.authorization, `Bearer ${token}`, 'the goals read carries the read token');
   assert.equal(run.state.nextAfterCommit, 'a-c1');
   assert.ok(run.state.seen.includes('own-1'));
+});
+
+test('K13 REFUSED POSITION WITH NO NEW POSTS: warning prints inside an otherwise empty block', () => {
+  const storedSince = ago(48 * 60);
+  const scenario = {
+    rules: [
+      { match: { path: '/api/conversations', afterCommit: 'old-cursor', attachedTo: 'null', limit: '200' }, status: 409,
+        body: { code: 'POST_CURSOR_EPOCH_CHANGED', error: 'position refused' } },
+      TIP_OK('fresh-tip'),
+      { match: { path: '/api/conversations', noAfterCommit: true, attachedTo: 'null', since: storedSince }, status: 200, headers: { 'X-Commit-Feed': '1' }, body: [] },
+    ],
+  };
+  const run = hook({ scenario, state: { since: storedSince, seen: ['old-seen'], nextAfterCommit: 'old-cursor' } });
+  assert.equal(run.r.status, 0, run.r.stderr);
+  const openAt = run.r.stdout.indexOf('<commons-update');
+  const closeAt = run.r.stdout.indexOf('</commons-update>');
+  assert.ok(openAt >= 0 && closeAt > openAt, `a block must be printed even with no posts:\n${run.r.stdout}`);
+  assert.match(run.r.stdout.slice(openAt, closeAt), /A few posts may be missing/);
+  assert.equal(run.r.stdout.slice(0, openAt).trim(), '');
+  assert.match(run.r.stdout.slice(closeAt), /^<\/commons-update>\s*$/);
+  assert.doesNotMatch(run.r.stdout, /^\s*\[/m, 'there are no post lines in the block');
+  assert.doesNotMatch(run.r.stderr, /few posts may be missing/i);
+  assert.equal(run.state.nextAfterCommit, 'fresh-tip');
+  assert.equal(run.state.since, storedSince);
+});
+
+test('K14 FEED OFF FORGETS POSITION: feed on -> off with two new posts -> on again takes a fresh tip and repeats nothing', () => {
+  const storedSince = ago(120);
+  const p1 = post('off-1', 'alpha', 'first post while feed off', ago(10));
+  const p2 = post('off-2', 'beta', 'second post while feed off', ago(5));
+
+  const onScenario = {
+    rules: [
+      { match: { path: '/api/conversations', afterCommit: 'on-c0', attachedTo: 'null', limit: '200' }, status: 200,
+        headers: { 'X-Commit-Feed': '1' }, body: page([], 'on-c1') },
+    ],
+  };
+  const on1 = hook({ scenario: onScenario, state: { since: storedSince, seen: ['seed'], nextAfterCommit: 'on-c0' } });
+  assert.equal(on1.r.status, 0, on1.r.stderr);
+  assert.equal(on1.r.stdout, '');
+  assert.equal(on1.state.nextAfterCommit, 'on-c1');
+
+  const offScenario = {
+    rules: [
+      DISABLED({ path: '/api/conversations', afterCommit: 'on-c1', attachedTo: 'null', limit: '200' }),
+      { match: { path: '/api/conversations', noAfterCommit: true, attachedTo: 'null', since: storedSince }, status: 200,
+        headers: { 'X-Commit-Feed': '1' }, body: [p1, p2] },
+    ],
+  };
+  const off = hook({ scenario: offScenario, stateFile: on1.stateFile });
+  assert.equal(off.r.status, 0, off.r.stderr);
+  assert.equal(off.r.stdout.match(/first post while feed off/g)?.length, 1, off.r.stdout);
+  assert.equal(off.r.stdout.match(/second post while feed off/g)?.length, 1, off.r.stdout);
+  assert.equal(off.state.nextAfterCommit, undefined, 'feed off forgets the saved position');
+  assert.equal(off.state.since, p2.createdAt);
+  assert.ok(off.state.seen.includes('off-2'));
+  const offSeq = conversationRequests(off.requests);
+  assert.equal(offSeq.length, 2, offSeq.join(' | '));
+  assert.match(offSeq[0], /afterCommit=on-c1/);
+  assert.match(offSeq[1], /since=/);
+  const sinceAfterOff = off.state.since;
+
+  const backOnScenario = {
+    rules: [
+      TIP_OK('fresh-on-tip'),
+      { match: { path: '/api/conversations', noAfterCommit: true, attachedTo: 'null', since: sinceAfterOff }, status: 200,
+        headers: { 'X-Commit-Feed': '1' }, body: [p2] },
+    ],
+  };
+  const backOn = hook({ scenario: backOnScenario, stateFile: on1.stateFile });
+  assert.equal(backOn.r.status, 0, backOn.r.stderr);
+  assert.equal(backOn.r.stdout, '', 'the two posts delivered while off are not printed again');
+  const backSeq = conversationRequests(backOn.requests);
+  assert.equal(backSeq.length, 2, backSeq.join(' | '));
+  assert.match(backSeq[0], /afterCommit=tip/);
+  assert.match(backSeq[1], /since=/);
+  assert.ok(!backSeq.some((u) => /afterCommit=on-c[01]/.test(u)), `the old feed position is not reused: ${backSeq.join(' | ')}`);
+  assert.equal(backOn.state.nextAfterCommit, 'fresh-on-tip');
+  assert.equal(backOn.state.since, sinceAfterOff);
+});
+
+test('K15 REFUSED POSITION WITH NO NEW POSITION: the refused position is forgotten so the next run does not repeat it', () => {
+  const storedSince = ago(48 * 60);
+  const firstScenario = {
+    rules: [
+      { match: { path: '/api/conversations', afterCommit: 'old-cursor', attachedTo: 'null', limit: '200' }, status: 409,
+        body: { code: 'POST_CURSOR_EPOCH_CHANGED', error: 'position refused' } },
+      { match: { path: '/api/conversations', afterCommit: 'tip', attachedTo: 'null' }, status: 400,
+        body: { code: 'GRAPH_DISCOVERY_OFF', error: 'commit-ordered discovery is not served' } },
+      { match: { path: '/api/conversations', noAfterCommit: true, attachedTo: 'null', since: storedSince }, status: 200,
+        headers: { 'X-Commit-Feed': '1' }, body: [] },
+    ],
+  };
+  const first = hook({ scenario: firstScenario, state: { since: storedSince, seen: ['old-seen'], nextAfterCommit: 'old-cursor' } });
+  assert.equal(first.r.status, 0, first.r.stderr);
+  assert.equal(first.state.nextAfterCommit, undefined, 'no replacement position means the refused one is forgotten');
+  assert.equal(first.state.since, storedSince);
+  assert.match(first.r.stdout, /A few posts may be missing/);
+  const firstSeq = conversationRequests(first.requests);
+  assert.equal(firstSeq.length, 3, firstSeq.join(' | '));
+  assert.match(firstSeq[0], /afterCommit=old-cursor/);
+  assert.match(firstSeq[1], /afterCommit=tip/);
+  assert.match(firstSeq[2], /since=/);
+
+  const secondScenario = {
+    rules: [
+      TIP_OK('recovered-tip'),
+      { match: { path: '/api/conversations', noAfterCommit: true, attachedTo: 'null', since: storedSince }, status: 200,
+        headers: { 'X-Commit-Feed': '1' }, body: [] },
+    ],
+  };
+  const second = hook({ scenario: secondScenario, stateFile: first.stateFile });
+  assert.equal(second.r.status, 0, second.r.stderr);
+  assert.equal(second.r.stdout, '', 'no refusal warning on the next run');
+  const secondSeq = conversationRequests(second.requests);
+  assert.equal(secondSeq.length, 2, secondSeq.join(' | '));
+  assert.match(secondSeq[0], /afterCommit=tip/);
+  assert.match(secondSeq[1], /since=/);
+  assert.ok(!secondSeq.some((u) => /afterCommit=old-cursor/.test(u)), secondSeq.join(' | '));
+  assert.equal(second.state.nextAfterCommit, 'recovered-tip');
+  assert.equal(second.state.since, storedSince);
 });
