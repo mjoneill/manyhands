@@ -90,6 +90,36 @@ export function lastQualifyingActivity(messages) {
   return latest;
 }
 
+/**
+ * #2634 — remember the newest qualifying room activity a caller has read, so a
+ * minute-by-minute digest tick can skip its activity GET while the kept time is
+ * still inside the quiet window. `stillActive` uses the same strict less-than
+ * as the quiet rule in `tendingTick` below.
+ */
+export function createActivityMemory() {
+  let latest = null;
+  return {
+    note(iso) {
+      if (typeof iso !== 'string') return;
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return;
+      if (latest == null || ms > Date.parse(latest)) latest = iso;
+    },
+    stillActive(nowIso, minutes) {
+      if (latest == null) return null;
+      if (minutes == null || typeof minutes !== 'number' || !Number.isFinite(minutes)) return null;
+      const nowMs = Date.parse(nowIso);
+      const keptMs = Date.parse(latest);
+      if (!Number.isFinite(nowMs) || !Number.isFinite(keptMs)) return null;
+      if (keptMs > nowMs) return null;
+      const quietMs = nowMs - keptMs;
+      const thresholdMs = minutes * 60_000;
+      if (!Number.isFinite(thresholdMs)) return null;
+      return quietMs < thresholdMs ? latest : null;
+    },
+  };
+}
+
 export async function tendingTick({
   now, mint, post, reachedSeats = () => [], log = () => {}, onError = () => {}, onMinted = null,
   quietAfterMinutes = null, lastActivityAt = null, eligibility = null,

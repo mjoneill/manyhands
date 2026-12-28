@@ -77,7 +77,7 @@ import { deliveryStaleMs, classifyDeliveries, boundedResidentReader } from './co
 // #1786 — the whisper guards are GRAPH state (REST: /api/tending/windows, /api/tending/claims); this process keeps no
 // whisper-state.json and reads no whisper-pool.json. Only the pure prompt pick is local.
 import { mintFromPool } from './whisper-store.mjs';
-import { tendingTick, lastQualifyingActivity } from './core/tending-tick.mjs';
+import { tendingTick, lastQualifyingActivity, createActivityMemory } from './core/tending-tick.mjs';
 import { validateTendingConfig, DEFAULT_TENDING_CONFIG } from './tending-config.mjs';
 // #1785 — the tending switch and quiet threshold are GRAPH state (TendingState), read through REST, never from a file. A cached
 // copy answers the synchronous callers (the per-session tool surface, the ticks); it is refreshed from REST on a short timer
@@ -2994,28 +2994,33 @@ const firstTendingRead = refreshTendingConfig();   // #1785 — awaited before l
 // #1388 — `checks` arrives from the ONE guarded read per tick (checksTick
 // below); this consumer never fetches. An unreadable surface never reaches
 // here — the tick skips and says so.
+const digestActivityMemory = createActivityMemory();
 const digestTickOnce = async (checks) => {
   const standing = Array.isArray(checks?.standing) ? checks.standing : null;
   if (!standing) return null;
   // #2633 — the read is LAZY: digestTick calls it only on a tick that can still post (today's window not minted, and
   // something to say). Read eagerly here it ran every minute and was thrown away on nearly every tick.
   const readLastActivity = async () => {
-  let activityAt = null;
-  try {
-    const recent = await apiCall('GET', '/api/conversations?attachedTo=null&limit=40');
-    activityAt = lastQualifyingActivity(Array.isArray(recent) ? recent : (recent?.conversations ?? []));
-  // #953 — SECOND SITE OF THE SAME DEFECT. The old comment said this "fails
-  // OPEN, like the whisper's gate", and it did — including the half that was
-  // wrong. "I could not ask" is not "the room is busy", TRUE; but it is also
-  // not "the room is quiet", and returning null said exactly that.
-  //
-  // ⚠️ Found only by checking the neighbouring caller after fixing the whisper
-  // path. One fix would have left the digest firing blind and #953 closed.
-  } catch { activityAt = ACTIVITY_UNREADABLE; }
-  return () => {
-    if (activityAt === ACTIVITY_UNREADABLE) throw new Error('activity unreadable');
-    return activityAt;
-  };
+    // #2634 — while the kept activity is still inside the quiet window, answer from memory with no GET at all.
+    const remembered = digestActivityMemory.stillActive(new Date().toISOString(), quietAfterMinutes());
+    if (remembered != null) return () => remembered;
+    let activityAt = null;
+    try {
+      const recent = await apiCall('GET', '/api/conversations?attachedTo=null&limit=40');
+      activityAt = lastQualifyingActivity(Array.isArray(recent) ? recent : (recent?.conversations ?? []));
+      digestActivityMemory.note(activityAt);
+    // #953 — SECOND SITE OF THE SAME DEFECT. The old comment said this "fails
+    // OPEN, like the whisper's gate", and it did — including the half that was
+    // wrong. "I could not ask" is not "the room is busy", TRUE; but it is also
+    // not "the room is quiet", and returning null said exactly that.
+    //
+    // ⚠️ Found only by checking the neighbouring caller after fixing the whisper
+    // path. One fix would have left the digest firing blind and #953 closed.
+    } catch { activityAt = ACTIVITY_UNREADABLE; }
+    return () => {
+      if (activityAt === ACTIVITY_UNREADABLE) throw new Error('activity unreadable');
+      return activityAt;
+    };
   };
   return digestTick({
     now: new Date().toISOString(),
