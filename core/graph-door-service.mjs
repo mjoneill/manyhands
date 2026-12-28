@@ -221,5 +221,18 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     return { ...(rf ? { read_first: rf } : {}), available: true, ...(got.stale ? { stale: got.stale } : {}), ...rest };
   }
 
-  return { ask, idle: async () => { while (filling || reading) await (filling ?? reading).catch(() => {}); } };
+  /**
+   * #2591 — start the first claims reading now, so the first question after a start is not the one that pays for it. A question
+   * that arrives meanwhile shares that reading. Nothing to do when there is a copy, or a reading already. Never throws: after
+   * a failure the first question reads, as it did before this existed.
+   */
+  async function warm() {
+    if (kept || reading) return;
+    try {
+      const version = claimsVersion ? await claimsVersion() : null;
+      if (!kept) await read(version ?? null);
+    } catch (e) { log(`[#2591] the claims were not read at start (the first question will read them): ${e?.message ?? e}`); }
+  }
+
+  return { ask, warm, idle: async () => { while (filling || reading) await (filling ?? reading).catch(() => {}); } };
 }

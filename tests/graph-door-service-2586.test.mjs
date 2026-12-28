@@ -6,6 +6,7 @@
  *   S2  the embedder down: words still answer, and the answer says meaning could not be searched and why
  *   S3  a claim recall never embedded is embedded by the door's own index and found by meaning on a later ask
  *   S4  the claims are read once and kept; a moved version reads them again
+ *   S17-S19  #2591: warmed at start, the first question has a copy, or shares the reading, or (it failed) reads as before
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -307,4 +308,41 @@ test('S16 the version matches and the copy is past the re-read age but under the
   assert.equal(st.reads, 2, 'the re-read was started');
   release();
   await svc.idle();
+});
+
+test('S17 warmed at start: the first question is answered from that reading, and starts none of its own', async (t) => {
+  const { svc, st } = world(t);
+  await svc.warm();
+  assert.equal(st.reads, 1, 'the warm-up read the claims');
+  const r = await svc.ask('who can cancel a sprint');
+  assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
+  assert.equal(r.stale, undefined);
+  assert.equal(st.reads, 1, 'no further claims reading');
+  await svc.warm();
+  assert.equal(st.reads, 1, 'warming again with a copy in hand reads nothing');
+});
+
+test('S18 a question that arrives during the warm-up shares its reading', async (t) => {
+  let release; const gate = new Promise((r) => { release = r; });
+  const { svc, st } = world(t, { beforeRead: () => gate });
+  t.after(() => release());
+  const warming = svc.warm();
+  for (let i = 0; i < 200 && st.reads === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(st.reads, 1, 'PRECONDITION: the warm-up is reading');
+  const asked = svc.ask('who can cancel a sprint');
+  setTimeout(release, 50);
+  const r = await asked;
+  assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
+  await warming;
+  assert.equal(st.reads, 1, 'one reading for both');
+});
+
+test('S19 a warm-up that fails does not throw, and the first question reads the claims itself', async (t) => {
+  const { svc, st } = world(t, { claimsReady: false });
+  await svc.warm();
+  assert.equal(st.reads, 1);
+  st.ready = true;
+  const r = await svc.ask('who can cancel a sprint');
+  assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
+  assert.equal(st.reads, 2);
 });

@@ -7,13 +7,21 @@
  *   W3  the embedder down: words still answer, and the answer says meaning could not be searched
  *   W4  /api/search carries `graph` beside the cards; `graph: false` leaves it out; a missing q is a 400
  *   W5  a claim withdrawn after the claims were read is gone on the next ask (no new extraction ran: the version must move)
+ *   W7-W9  #2591: a fresh server reads the claims before anyone asks, whether or not recall's reading worked; with no
+ *       embedder it reads nothing at start
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { HAVE_PY } from './helpers/graph-executor-proc.mjs';
-import { wholeBoardWorld } from './helpers/whole-board-1645.mjs';
+import { wholeBoardWorld, WB_DATASET } from './helpers/whole-board-1645.mjs';
+import { startRestServer } from './helpers/harness.mjs';
+import { doorClaimsQuery } from '../core/graph-door.mjs';
+import { recallClaimsQuery } from '../core/knowledge-reading.mjs';
 import { WRITE_PROTOCOL, WRITE_PROTOCOL_HEADER } from '../core/graph-client.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
@@ -118,3 +126,73 @@ test('W6 the door\'s answer opens with read_first, and board_search puts graph b
   if (keys.includes('results')) assert.ok(keys.indexOf('graph') < keys.indexOf('results'), keys.join(','));
   assert.ok(keys.indexOf('graph') <= 1, `graph comes first (after available at most): ${keys.join(',')}`);
 });
+
+// ── #2591: the claims are read when the server starts, not on the first question ─────────────────────────────────────
+/** A proxy to the executor that counts the door's claims readings, and can fail recall's. */
+function countingFront() {
+  const seen = { door: 0, doorDone: 0, recall: 0, failRecall: false };
+  const srv = http.createServer((req, res) => {
+    const chunks = []; req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      const body = Buffer.concat(chunks); const text = body.toString();
+      const door = text.includes(doorClaimsQuery()); const recall = text.includes(recallClaimsQuery());
+      if (door) seen.door += 1;
+      if (recall) { seen.recall += 1; if (seen.failRecall) { res.writeHead(502); return res.end('injected'); } }
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'connection', 'content-length'].includes(k)));
+      try {
+        const f = await fetch(`${w.exec.baseUrl}${req.url}`, { method: req.method, headers, body: req.method === 'GET' ? undefined : body });
+        const t = await f.text();
+        res.writeHead(f.status, { 'content-type': f.headers.get('content-type') || 'application/json' }); res.end(t);
+        if (door) seen.doorDone += 1;
+      } catch { req.socket.destroy(); }
+    });
+  });
+  return { seen, start: () => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${srv.address().port}`))), stop: () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }) };
+}
+/** A second server on the same store, freshly started: `body(base, seen)` runs against it. */
+async function freshServer({ failRecall = false, embedder = true }, body) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'door2591-')); const boardFile = path.join(dir, 'board.json');
+  fs.copyFileSync(w.boardFile, boardFile);
+  const front = countingFront(); front.seen.failRecall = failRecall;
+  let rest = null;
+  try {
+    const url = await front.start();
+    rest = await startRestServer({ boardFile, env: { SCRUM_GRAPH_DATASET_ID: WB_DATASET, SCRUM_GRAPH_EXECUTOR_URL: url, SCRUM_GRAPH_UNIT_CARDS: '1', SCRUM_GRAPH_UNIT_COLUMNS: '1',
+      SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', ...(embedder ? { SEARCH_EMBED_URL: `http://127.0.0.1:${emb.address().port}/api/embed`, SEARCH_EMBED_MODEL: 'fake-embed' } : {}) } });
+    return await body(rest.baseUrl, front.seen);
+  } finally { if (rest) await rest.stop(); await front.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+const readPosts = async (base) => assert.equal((await fetch(`${base}/api/conversations?limit=1`)).status, 200);
+const ask = async (base) => (await (await fetch(`${base}/api/door`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: 'how long is the daily scrum' }) })).json());
+async function until(fn, what, ms = 20000) { const end = Date.now() + ms; while (!fn()) { assert.ok(Date.now() < end, `${what} within ${ms} ms`); await new Promise((r) => setTimeout(r, 25)); } }
+
+test('W7 #2591: a fresh server reads the door\'s claims before anyone asks, after recall\'s, and the first question starts no other reading', T, async () => {
+  await freshServer({}, async (base, seen) => {
+    await readPosts(base);   // what every client does first: it starts recall, whose warm-up the door's follows
+    await until(() => seen.doorDone === 1, 'the door\'s claims were read with no question asked');
+    assert.equal(seen.recall, 1, 'after recall\'s own reading');
+    const r = await ask(base);
+    assert.equal(r.available, true, JSON.stringify(r).slice(0, 300));
+    assert.equal(r.ideas[0].idea, 'daily scrum');
+    assert.equal(seen.door, 1, 'no further reading');
+  });
+});
+
+test('W8 #2591: recall\'s reading fails, and the door still tries its own', T, async () => {
+  await freshServer({ failRecall: true }, async (base, seen) => {
+    await readPosts(base);
+    await until(() => seen.doorDone === 1, 'the door\'s claims were read');
+    assert.ok(seen.recall >= 1, 'CONTROL: recall tried, and was refused');
+  });
+});
+
+test('W9 #2591: with no embedder there is no recall, and nothing is read at start', T, async () => {
+  await freshServer({ embedder: false }, async (base, seen) => {
+    await readPosts(base);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.deepEqual([seen.recall, seen.door], [0, 0]);
+    assert.equal((await ask(base)).available, true, 'CONTROL: the graph is on here: a question reads and is answered');
+    assert.equal(seen.door, 1);
+  });
+});
+

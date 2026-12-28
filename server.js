@@ -8922,7 +8922,12 @@ function recallUnit() {
     embed: (texts, o) => embedTexts(texts, o), model: SEARCH_EMBED_MODEL,
     indexFile: RECALL_INDEX_FILE, maxEmbed: SEARCH_MAX_EMBED, maxEmbedChars: SEARCH_MAX_EMBED_CHARS,
   });
-  if (!recallOffReason()) engine.warm();   // #2568 — the first claims read starts now, not on the first post
+  // #2568 — the first claims read starts now, not on the first post. #2591 — then the door's own, once this one has settled
+  // either way, so the two never read the store together. Only where recall runs: a board with no embedder starts neither.
+  if (!recallOffReason()) {
+    const thenDoor = () => { doorUnit().warm(); };
+    engine.warm().then(thenDoor, thenDoor).catch((e) => console.error(`[#2591] the door was not warmed: ${e?.message ?? e}`));
+  }
   const queue = createRecallQueue({ file: RECALL_QUEUE_FILE });
   const loaded = queue.load();
   if (!loaded.ok) console.error(`[#1689] ${loaded.error}`);
