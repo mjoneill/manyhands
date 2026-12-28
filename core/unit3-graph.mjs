@@ -308,6 +308,44 @@ export function modelCallFromRow(r) {
 }
 
 /**
+ * #2770 — THE COMPACT TOTALS QUESTION: one seat's calls in a window, each call's IRI, time and raw `scrum:cost` literal.
+ * No entityJson, no posted text, no lookup results, and NO SPARQL SUM: the costs are plain text and the code sums them
+ * exactly as the full list does. The seat/window are checked against SEAT_RE/SINCE_RE by the caller before reaching SPARQL.
+ * A row with no cost triple still matches (OPTIONAL) so it counts as zero, as the full list counts it. More than one cost
+ * triple returns more than one row for that call, which modelCallTotalsFromRows refuses rather than choosing a total.
+ */
+export function modelCallTotalsQuery({ agent, since, before } = {}) {
+  const pat = [];
+  if (agent) pat.push(`${t('agent')} ${lit(agent)}`);
+  pat.push(`${t('calledAt')} ?at`);
+  pat.push(`<${RDF_TYPE}> ${t('ModelCall')}`);
+  const filters = `${since ? ` FILTER(?at >= ${lit(since)})` : ''}${before ? ` FILTER(?at < ${lit(before)})` : ''}`;
+  return `SELECT ?c ?at ?cost WHERE { ?c ${pat.join(' ; ')} .${filters} OPTIONAL { ?c ${t('cost')} ?cost } }`;
+}
+
+/**
+ * #2770 — one totals row per call → { count, spent } | { unavailable }. The sum is the full list's own: rows in the same
+ * newest-first time order, then `(Number(cost) || 0)` reduced (a missing cost is zero). A repeated call IRI means the
+ * graph held more than one cost (or time/agent) for that call: ambiguous, never a lowered or doubled total, so unavailable.
+ */
+export function modelCallTotalsFromRows(rows) {
+  const seen = new Set();
+  const calls = [];
+  for (const r of rows ?? []) {
+    const id = val(r.c);
+    if (typeof id !== 'string' || !id) return { unavailable: 'a model-call total row has no call id' };
+    if (seen.has(id)) return { unavailable: `more than one cost row for model call ${id}` };
+    seen.add(id);
+    const at = val(r.at);
+    if (typeof at !== 'string') return { unavailable: `model-call total row ${id} has no readable time` };
+    calls.push({ at, cost: r.cost ? val(r.cost) : undefined });
+  }
+  calls.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const spent = calls.reduce((n, c) => n + (Number(c.cost) || 0), 0);
+  return { count: calls.length, spent };
+}
+
+/**
  * #1438 — one seat's calls since a time whose record mentions `cut-entry`, for the day's count of summary calls. A call's
  * kind is not a triple of its own: it is only in the kept record (entityJson), so a query on scrum:wakeKind answers 0 on a
  * board that has them. The text match only narrows the rows; cutEntryCallsIn reads each record and decides.

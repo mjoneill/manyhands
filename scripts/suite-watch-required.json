@@ -358,5 +358,6 @@
   "tests/hold-follows-provider-2753.test.mjs",
   "tests/cut-page-1438.test.mjs",
   "tests/entry-writer-1438.test.mjs",
-  "tests/commons-hook-feed-integration-2771.test.mjs"
+  "tests/commons-hook-feed-integration-2771.test.mjs",
+  "tests/model-call-totals-api-2770.test.mjs"
 ]

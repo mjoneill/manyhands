@@ -7253,6 +7253,16 @@ async function graphModelCalls(filter = {}, reader = POSTS_BULK_READER) {
   return { calls: q.rows.map(U3.modelCallFromRow).filter(Boolean) };
 }
 
+/** #2770 — a seat's count and spend from the compact call+cost question: {unavailable} | {count, spent}. */
+async function graphModelCallTotals(filter = {}, reader = POSTS_BULK_READER) {
+  if (!reader) return { unavailable: 'no graph reader' };
+  let q;
+  try { q = await reader.query(U3.modelCallTotalsQuery(filter)); }
+  catch (e) { return { unavailable: e?.message || String(e) }; }
+  if (!q?.ok) return { unavailable: q?.reason || 'unreadable' };
+  return U3.modelCallTotalsFromRows(q.rows);
+}
+
 /**
  * #2657 — the lookup results to keep with one call, ready for the compiler: only for a seat the board runs (an agent record
  * that is not retired, chatSeatOf's rule), for as many days as its record says (0 keeps nothing), scrubbed and capped by
@@ -7475,12 +7485,20 @@ async function handleListModelCalls(req, res) {
 }
 async function handleListModelCallsInner(req, res) {
   const q = parseQuery(req.url);
+  // #2770 — `totals=1` asks only for the day's count and spend: the compact call+cost question, no rows at all.
+  const totalsOnly = q.totals === '1';
+  const emptyTotals = { calls: [], count: 0, spent: 0, ...(totalsOnly ? { totals: true } : {}) };
   const paged = q.page === '1' && typeof q.agent === 'string' && q.agent !== '';
   let rows;
   if (DELIVERIES_UNIT) {
-    if (q.agent && !U3.SEAT_RE.test(q.agent)) return sendJSON(res, 200, { calls: [], count: 0, spent: 0 });
+    if (q.agent && !U3.SEAT_RE.test(q.agent)) return sendJSON(res, 200, emptyTotals);
     if (q.since && !U3.SINCE_RE.test(q.since)) return sendJSON(res, 400, { error: `since must be an ISO-8601 timestamp (got ${JSON.stringify(q.since)})` });
     if (q.before && !U3.SINCE_RE.test(q.before)) return sendJSON(res, 400, { error: `before must be an ISO-8601 timestamp (got ${JSON.stringify(q.before)})` });
+    if (totalsOnly) {
+      const t = await graphModelCallTotals({ agent: q.agent, since: q.since, before: q.before });
+      if (t.unavailable) { const d = modelCallGraphDown(t.unavailable); return sendJSON(res, d.status, d.wire); }
+      return sendJSON(res, 200, { calls: [], count: t.count, spent: t.spent, totals: true });
+    }
     const lim = Number.parseInt(q.limit, 10);
     // #2656 — `page=1` asks for ONE PAGE of a seat's rows: the limit goes into the query, so a seat with a long ledger is
     // not read whole (one seat's was 281 MB on 12-25). Its `spent` is then not the seat's spend, so it answers null.
@@ -7498,6 +7516,7 @@ async function handleListModelCallsInner(req, res) {
   // #2656 — older pages for the seat's chat: strictly before a time (the oldest row already shown)
   if (q.before) { if (!U3.SINCE_RE.test(q.before)) return sendJSON(res, 400, { error: `before must be an ISO-8601 timestamp (got ${JSON.stringify(q.before)})` }); out = out.filter((c) => typeof c.at === 'string' && c.at < q.before); }
   const spent = out.reduce((n, c) => n + (Number(c.cost) || 0), 0);
+  if (totalsOnly) return sendJSON(res, 200, { calls: [], count: out.length, spent, totals: true });
   const limit = Number.parseInt(q.limit, 10);
   if (Number.isInteger(limit) && limit > 0) out = out.slice(0, limit);
   // The SUM rides the response so a budget check is one GET, not a client-side fold over pages. A page is not a budget read.

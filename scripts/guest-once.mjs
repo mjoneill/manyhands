@@ -391,7 +391,9 @@ if ((agent.wakeOn || []).includes('assignment')) {
 // a bounded wait, and one retry, before "unreadable" is allowed to mean halt.
 const spentToday = async (seat) => {
   const since = new Date(); since.setUTCHours(0, 0, 0, 0);
-  const url = `${BOARD}/api/model-calls?agent=${encodeURIComponent(seat)}&since=${since.toISOString()}`;
+  // #2770 — ask for the compact totals (count and spend only). A board that predates `totals` ignores the param and still
+  // answers its full list, whose spent/count are all this budget check reads; an unreadable answer still stops the guest.
+  const url = `${BOARD}/api/model-calls?agent=${encodeURIComponent(seat)}&since=${since.toISOString()}&totals=1`;
   let last;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
