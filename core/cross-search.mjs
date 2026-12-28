@@ -70,20 +70,25 @@ const escape = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * `2026-09-17` and `retro` finds `retrospective` — but not the reverse. Length
  * normalisation is by characters, not tokens.
  */
-export function scanRank(items, q, { k = 10 } = {}) {
+export function scanRank(items, q, { k = 10, total, totalLength } = {}) {
   const terms = [...new Set(tokenize(q))];
   // Talk posts are searched like any other: a talk is room-visible by design,
   // a filter for the human's scrolling, not a wall (the owner, 2026-09-26, #1491).
   const docs = (items || []).filter((m) => typeof textOf(m) === 'string' && idOf(m));
-  const N = docs.length;
+  // #2054 — a narrowed read hands in only the posts holding a term. The corpus
+  // size and text length still come from EVERY searched post, so IDF and the
+  // length normalisation are the ones the whole-corpus scan computed. Non-
+  // matching posts have zero term frequency, so they only affect these totals.
+  const N = total ?? docs.length;
   if (!terms.length || !N) return { hits: [], searched: N };
   const res = terms.map((t) => new RegExp(escape(t), 'gi'));
   const df = new Array(terms.length).fill(0);
-  let totalLen = 0;
+  const presampledLen = typeof totalLength === 'number' && Number.isFinite(totalLength);
+  let totalLen = presampledLen ? totalLength : 0;
   const cand = [];
   for (const m of docs) {
     const text = textOf(m);
-    totalLen += text.length;
+    if (!presampledLen) totalLen += text.length;
     let tfs = null;
     for (let i = 0; i < res.length; i += 1) {
       const hits = text.match(res[i]);

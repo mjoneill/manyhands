@@ -113,7 +113,7 @@ import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferPro
 import { createBackupAgeWatch } from './core/backup-age-watch.mjs';   // #2539 — is there a recent backup of the graph store?
 import { createExecutorMeter, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
 import { postFeed, DiscoveryError } from './core/post-discovery.mjs';   // #1574 R3
-import { createReadGate } from './core/read-admission.mjs';   // #1574 A1–A5
+import { createReadGate, NO_ABORT_MS } from './core/read-admission.mjs';   // #1574 A1–A5
 import { RESERVATIONS_FIELD, postWriteId, findReservation, reservationKey, pruneReservations, validRequestId, validAttachmentSize, postWriteIntention } from './core/post-write.mjs';   // #1574 R2
 import { NEXT_POST_SEQ, POST_SEQ_EPOCH, isEpoch, mintEpoch, stampPostSeq, postSeqState, assertPostSeqWritable, PostSeqStateCorrupt, migrationRequiredBody, parseSeqSyntax, checkSeqEpoch, selectSeqPage, SEQ_PARAMS } from './core/post-seq.mjs';   // #1592 — the document path's post sequence
 import { verifyShaIntegrity, readShaStamp, collectShas, SHA_POPULATION } from './core/sha-integrity.mjs';
@@ -2652,6 +2652,8 @@ async function loadCrossSearch() {
   if (!_crossSearch) _crossSearch = await import('./core/cross-search.mjs');
   return _crossSearch;
 }
+// #2054 — plain words for a failed or timed-out search read (never a silent empty answer).
+const SEARCH_TRY_AGAIN_MESSAGE = 'the search is busy right now; please try again in a minute.';
 async function handleSearchAll(req, res) {
   try {
     const body = JSON.parse(await readBody(req));
@@ -2665,10 +2667,42 @@ async function handleSearchAll(req, res) {
 
     // Posts — BM25 by scan over this read of the board: no index held, so
     // nothing to sync and nothing stale (see core/cross-search.mjs for why).
+    // #2054 — on the graph path only matching texts are read, corpus totals
+    // come from one cached graph query, and full fields are read for top k.
+    // The document path (unit off) stays exactly as before.
     const t0 = performance.now();
     let conversations;
-    try { conversations = await postsView(data); } catch (e) { if (postsUnavailable(res, e)) return; throw e; }   // #1574
-    const scanned = X.scanRank(conversations, q, { k });
+    let scanned;
+    let postTotalAll = null;
+    if (!ANNOUNCE_EXECUTOR) {
+      try { conversations = await postsView(data); } catch (e) { if (postsUnavailable(res, e)) return; throw e; }   // #1574
+      scanned = X.scanRank(conversations, q, { k });
+    } else {
+      try {
+        const rawTerms = [...new Set(X.tokenize(q))];
+        const rankTerms = rawTerms.filter((t) => searchPattern(t) !== null);
+        const docPosts = Array.isArray(data?.conversations) ? data.conversations : [];
+        const totals = await searchGraphTotals();
+        const matches = await searchPostTexts(docPosts, rawTerms);
+        const held = await docHeldIds(docPosts);
+        const docOnly = docPosts.filter((p) => p && !held.has(p.id));
+        let docCount = 0, docLength = 0;
+        for (const p of docOnly) {
+          const text = p.text ?? p.body;
+          if (typeof text === 'string' && (p['@id'] ?? p.id)) { docCount += 1; docLength += text.length; }
+        }
+        scanned = X.scanRank(matches, rankTerms.join(' '), { k, total: totals.count + docCount, totalLength: totals.length + docLength });
+        postTotalAll = totals.count + docOnly.length;
+        if (scanned.hits.length) {
+          const docById = new Map(docOnly.map((p) => [p.id ?? p['@id'], p]));
+          const details = await searchPostDetails(scanned.hits.map((h) => h.id), docById);
+          scanned = { ...scanned, hits: scanned.hits.map((h) => ({ ...h, item: details.get(h.id) })).filter((h) => h.item) };
+        }
+      } catch (e) {
+        if (e && e.unavailable) return sendJSON(res, 503, { error: SEARCH_TRY_AGAIN_MESSAGE, code: 'GRAPH_UNAVAILABLE' });
+        throw e;
+      }
+    }
     const scanMs = Math.round(performance.now() - t0);
     const postHits = scanned.hits.map(({ id, score, item: c }) => ({
       id: `entity:${id}`, score, author: c.author ?? null, dateCreated: c.createdAt ?? null,
@@ -2723,7 +2757,7 @@ async function handleSearchAll(req, res) {
       coverage: {
         cards: cardCoverage,
         sources: sourceCoverage,
-        posts: { method: 'bm25-scan', searched: scanned.searched, total: conversations.length, ms: scanMs },
+        posts: { method: 'bm25-scan', searched: scanned.searched, total: postTotalAll ?? conversations.length, ms: scanMs },
         decisions: decisionError ? { method: 'bm25-scan', searched: 0, error: decisionError } : { method: 'bm25-scan', searched: wires.length, total: wires.length },
       },
       means: 'Each surface is ranked by its own method; scores are NOT comparable across surfaces. `searched: 0` with an `error` means that surface was NOT searched — never read it as "nothing found". sources.hits are Sources the extraction service published, addressed by IRI (not a graph_neighbors id), each with the shared url and its synopsis. Talk posts are included; a hit inside a talk carries `talk`. Card, post and decision hit ids are in graph_neighbors\' grammar; a Source hit is its IRI. A card or source hit marked stale:true was ranked on old words after an edit — it is out of date.',
@@ -14822,6 +14856,9 @@ const POSTS_READ_TIMEOUT_MS = 3000;
 // #1574 T1–T6 — the BULK read (every post's triples: the unlimited list, load, people, search) is legitimately ~2 s on a
 // 36k corpus, so it gets its own longer per-request bound. The hot pages no longer take this path.
 let POSTS_BULK_READER = null;
+// #2054 — search/all's narrowed text read: ONE at a time, holding its slot until the graph really answers (even after
+// the caller's deadline), on top of the shared read gate.
+let POSTS_SEARCH_READER = null;
 // #1574 attempt 2 — the shared gate itself, so OTHER recurring reads (the badge's discovery feed, the /api/changes feed
 // query through the log-born unit) take a slot too instead of reaching the executor around the cap.
 let READ_GATE = null;
@@ -16153,6 +16190,93 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
   if (order === 'created') merged = [...merged].sort((a, b) => String(a?.createdAt ?? '').localeCompare(String(b?.createdAt ?? '')));
   if (bounded) merged = limit <= 0 ? [] : oldest ? merged.slice(0, limit) : merged.slice(-limit);
   return { posts: merged, total: docVisible.length + graphCount };
+}
+
+// #2054 — search/all reads posts in three narrow pieces instead of the whole board:
+//   - searchPostTexts: only {id, text} for graph posts matching a term, plus matching
+//     document posts the graph does not hold;
+//   - searchGraphTotals: the corpus count and total text length, one query cached for
+//     60 seconds and shared by simultaneous searches (a failed read is not cached);
+//   - searchPostDetails: full fields for only the top k hits, through the ordinary reader.
+// The search text read goes through POSTS_SEARCH_READER (one at a time, holding its
+// slot until the executor really answers even after the caller's deadline).
+const SEARCH_TOTALS_TTL_MS = 60_000;
+let SEARCH_TOTALS_CACHE = null;   // { count, length, expiresAt }
+let SEARCH_TOTALS_PENDING = null;
+async function searchGraphTotals() {
+  if (SEARCH_TOTALS_CACHE && Date.now() < SEARCH_TOTALS_CACHE.expiresAt) {
+    return { count: SEARCH_TOTALS_CACHE.count, length: SEARCH_TOTALS_CACHE.length };
+  }
+  if (SEARCH_TOTALS_PENDING) return SEARCH_TOTALS_PENDING;
+  const run = (async () => {
+    const q = await POSTS_SEARCH_READER.query(
+      `SELECT (COUNT(?s) AS ?c) (SUM(IF(BOUND(?tt), STRLEN(STR(?tt)), 0)) AS ?l) WHERE { ?s <${G.type}> <${G.S}Comment> ; <${G.NS}postSeq> ?tn . OPTIONAL { ?s <${G.S}text> ?tt } }`
+    );
+    if (!q.ok) throw Object.assign(new Error('graph unavailable'), { unavailable: q.reason || 'unreadable' });
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+    const result = { count: num(q.rows[0]?.c?.value), length: num(q.rows[0]?.l?.value) };
+    SEARCH_TOTALS_CACHE = { ...result, expiresAt: Date.now() + SEARCH_TOTALS_TTL_MS };
+    return result;
+  })();
+  const p = run.finally(() => { if (SEARCH_TOTALS_PENDING === p) SEARCH_TOTALS_PENDING = null; });
+  SEARCH_TOTALS_PENDING = p;
+  return p;
+}
+async function searchPostTexts(docPosts, terms) {
+  const list = Array.isArray(docPosts) ? docPosts : [];
+  const accepted = [];
+  const pats = [];
+  for (const term of Array.isArray(terms) ? terms : []) {
+    const pat = searchPattern(term);
+    if (pat === null) continue;   // searchPattern refuses this term: leave it out
+    accepted.push(term);
+    pats.push(pat);
+  }
+  if (!pats.length) return [];
+  const held = await docHeldIds(list);
+  const q = await POSTS_SEARCH_READER.query(
+    `SELECT ?s ?text WHERE { ?s <${G.type}> <${G.S}Comment> ; <${G.NS}postSeq> ?n ; <${G.S}text> ?text . FILTER(${pats.map((p) => `REGEX(STR(?text), ${p}, "i")`).join(' || ')}) }`
+  );
+  if (!q.ok) throw Object.assign(new Error('graph unavailable'), { unavailable: q.reason || 'unreadable' });
+  const graphPosts = [];
+  const seen = new Set();
+  for (const r of q.rows) {
+    const iri = r?.s?.value;
+    if (typeof iri !== 'string' || !iri.startsWith(G.ENTITY)) continue;
+    const id = iri.slice(G.ENTITY.length);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    graphPosts.push({ id, text: r.text?.value ?? '' });
+  }
+  const needles = accepted.map((t) => t.toLowerCase());
+  const docMatches = list.filter((p) => {
+    if (!p || held.has(p.id)) return false;
+    const text = p.text ?? p.body;
+    return typeof text === 'string' && needles.some((n) => text.toLowerCase().includes(n));
+  });
+  return [...docMatches, ...graphPosts];
+}
+async function searchPostDetails(ids, docById) {
+  if (!ids.length) return new Map();
+  const values = ids.map((id) => `<${G.ENTITY}${id}>`).join(' ');
+  const reader = POSTS_BULK_READER || POSTS_READER;
+  const q = await reader.query(`SELECT ?s ?p ?o WHERE { VALUES ?s { ${values} } ?s ?p ?o }`);
+  if (!q.ok) throw Object.assign(new Error('graph unavailable'), { unavailable: q.reason || 'unreadable' });
+  const own = new Map();
+  for (const r of q.rows) {
+    const k = r.s.value;
+    if (!own.has(k)) own.set(k, []);
+    own.get(k).push(r);
+  }
+  const out = new Map();
+  for (const id of ids) {
+    const iri = `${G.ENTITY}${id}`;
+    const g = graphPostFrom(id, own.get(iri) || [], []);
+    if (g.post) out.set(id, g.post);
+    else if (g.absent && docById.has(id)) out.set(id, docById.get(id));
+    // redacted (or absent with no document copy): drop the hit
+  }
+  return out;
 }
 
 /**
@@ -17978,6 +18102,18 @@ if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
   POSTS_READER = gate.reader(raw, POSTS_READ_TIMEOUT_MS);
   POSTS_BULK_READER = gate.reader(raw, POSTS_BULK_READ_TIMEOUT_MS);
   POSTS_SNAPSHOT_READER = gate.reader(raw, POSTS_SNAPSHOT_READ_TIMEOUT_MS);   // #1779
+  // #2054 — the one-slot search gate is not the lost-read ledger. Replacing a failed reader answer's
+  // reason with the exact constant hides every raw failure (including truncated JSON) from the outer
+  // gate so it frees its slot; the old reason stays in detail. The shared gate underneath still saw
+  // the raw failure and keeps the lost read counted and occupied.
+  const searchSharedReader = gate.reader(raw, NO_ABORT_MS);
+  const searchReader = {
+    query: async (sparql) => {
+      const r = await searchSharedReader.query(sparql);
+      return r && r.ok === false ? { ...r, reason: 'search read failed (the shared gate counts a lost read)', detail: r.reason } : r;
+    },
+  };
+  POSTS_SEARCH_READER = createReadGate({ max: 1, queueMax: 8 }).reader(searchReader, POSTS_BULK_READ_TIMEOUT_MS);   // #2054
   console.error(`${new Date().toISOString()} #1574 conversations unit ON: publisher-mode announcements go through the graph executor (lock released during the call)`);
   console.error(`${new Date().toISOString()} #1574 conversations unit ON: standing checks stale-claims and role-expiry read their posts from the graph (#1885)`);
 }
