@@ -57,7 +57,7 @@
  *               until explicit recovery, and a gate with every slot lost fails closed). The proxy dispatches each query, then DROPS the REST-side socket 300 ms later while the executor
  *               goes on for 20 s. Cap-many reads fill the gate and are answered 503 (their connection is lost); at 3 s, with the executor still computing, 12 more distinct reads
  *               arrive. Not one is served; and the executor's outstanding queries NEVER exceed C: the gate did not take a lost connection for a finished query. After that no claim is made
- *               (the build clears lost slots by a REST restart; recovery is not pinned here). A TODO until C and Q are declared.
+ *               (a lost slot comes back when the executor says its read is closed: lost-slot-back-1667; not pinned here). A TODO until C and Q are declared.
  *   A7b PREMATURE EOF, NOT FINISHED (the contract owner's 01:05Z: "a truncated response is not proof of completion; premature EOF or connection loss after headers remains ambiguous"). The same row, but the
  *               proxy sends a status line and the start of a body with NO length and then closes the connection cleanly: the client sees a short body and no transport error (the case a
  *               dropped socket does not reach: a first version of this row destroyed the socket mid-body, and a mutant that treated a short body as complete survived it). The executor's

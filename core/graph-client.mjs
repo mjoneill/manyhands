@@ -3,6 +3,7 @@
  * Boundary agreed with a reviewer (#1558 03:10Z–03:14Z):
  *
  *   query(sparql)  SELECT only → {ok:true, head, rows} | {ok:false, status:'UNAVAILABLE', reason}
+ *                  with {readId}: a failure also carries closeRead() → 'closed' | 'running' | null (#1667)
  *   ask(sparql)    ASK only    → {ok:true, boolean}    | {ok:false, status:'UNAVAILABLE', reason}
  *   update(intention)          → {outcome, receipt?, reason?, digest?}
  *   reconcile(intention)       → the same, from the stored receipt alone (no write)
@@ -87,10 +88,10 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
     }
   }
 
-  async function readJson(path, body, opts) {
+  async function readJson(path, body, opts, headers = {}) {
     let res;
     try {
-      res = await send(path, body, {}, opts);
+      res = await send(path, body, headers, opts);
     } catch (e) {
       // #1667 — a connection that failed while it was being MADE carried nothing: the executor never saw this request
       const during = e?.cause?.syscall ?? null;   // 'connect' or 'read'; not every error says
@@ -105,9 +106,17 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
     }
   }
 
-  async function query(sparql, opts) {
-    const r = await readJson('/query', sparql, opts);
-    if (!r.ok) return r;
+  // #1667 — is this question over? 'closed' only when the executor says so for this very id: it isn't running, and it can never
+  // start. No answer, an executor that doesn't know the question, or anything else is null, which proves nothing.
+  async function closeRead(readId) {
+    const r = await readJson('/close', '', { timeoutMs: 5000 }, { 'x-read-id': readId });
+    if (!r.ok || r.json?.id !== readId) return null;
+    return r.json.read === 'closed' || r.json.read === 'running' ? r.json.read : null;
+  }
+
+  async function query(sparql, { readId = null, ...opts } = {}) {
+    const r = await readJson('/query', sparql, opts, readId ? { 'x-read-id': readId } : {});
+    if (!r.ok) return readId ? { ...r, closeRead: () => closeRead(readId) } : r;
     const j = r.json;
     if (!j?.head || !Array.isArray(j.head.vars) || !j.head.vars.every((v) => typeof v === 'string')) {
       return { ok: false, status: 'UNAVAILABLE', reason: 'not a SELECT result: head.vars missing' };

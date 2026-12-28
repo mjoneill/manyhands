@@ -17,6 +17,7 @@ usage: python executor.py --store DIR --port N --dataset-id ID [--create] [--log
 import argparse, errno, hashlib, json, os, re, socket, sys, threading, time, urllib.parse, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import pyoxigraph as px
+import read_ids   # #1667 which questions are running, and which may never start (beside this file)
 import sparql_scan   # #2527 the pre-parse scan (beside this file; the twin of core/sparql-scan.mjs)
 
 NS = 'urn:ex:'
@@ -1580,6 +1581,7 @@ ALLOWED_HOSTS = parse_allowed_hosts(os.environ.get('SCRUM_ALLOWED_HOSTS'))
 
 
 def make_handler(ex):
+    reads = read_ids.ReadIds()   # #1667 for as long as this process lives
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -1748,6 +1750,13 @@ def make_handler(ex):
                     return self._send(500, {'error': str(e)[:300]})
                 ex.log(op, 'checkpoint', 'OK', (time.perf_counter() - t0) * 1000, sha)
                 return self._send(200, cp)
+            if self.path == '/close':   # #1667 may the board have this question's slot back?
+                read_id = self.headers.get('x-read-id')
+                if not read_ids.valid(read_id):
+                    return self._send(400, {'error': 'BAD_READ_ID', 'reason': 'x-read-id must be 8 to 64 letters, digits or dashes (#1667)'})
+                state = reads.close(read_id)
+                ex.log(op, 'close', state.upper(), (time.perf_counter() - t0) * 1000, sha)
+                return self._send(200, {'id': read_id, 'read': state})
             if self.path in ('/query', '/query?dataset=public'):
                 # #2527 BEFORE the parser: a query nested or chained past what its stack survives kills the process (measured:
                 # braces 100k deep), and SERVICE makes this executor call out of the machine. Both refused here, never parsed.
@@ -1755,11 +1764,21 @@ def make_handler(ex):
                 if refused:
                     ex.log(op, 'query', 'REFUSED-' + refused[0], (time.perf_counter() - t0) * 1000, sha)
                     return self._send(400, {'error': refused[0], 'reason': refused[1] + ' (#2527)'})
+                read_id = self.headers.get('x-read-id')
+                if read_id is not None and not read_ids.valid(read_id):
+                    ex.log(op, 'query', 'REFUSED-READ-ID', (time.perf_counter() - t0) * 1000, sha)
+                    return self._send(400, {'error': 'BAD_READ_ID', 'reason': 'x-read-id must be 8 to 64 letters, digits or dashes (#1667)'})
+                if read_id is not None and not reads.start(read_id):   # #1667 the last step before the work
+                    ex.log(op, 'query', 'REFUSED-CLOSED', (time.perf_counter() - t0) * 1000, sha)
+                    return self._send(409, {'error': 'READ_CLOSED', 'reason': 'this question was closed, or is already running; nothing was computed (#1667)'})
                 try:
                     out = ex.query(body, public=self.path == '/query?dataset=public')
                 except Exception as e:
                     ex.log(op, 'query', 'ERROR', (time.perf_counter() - t0) * 1000, sha)
                     return self._send(400, {'error': str(e)[:300]})
+                finally:
+                    if read_id is not None:
+                        reads.finish(read_id)   # before the reply: whether anyone can still take it says nothing about the work
                 ex.log(op, 'query', 'OK', (time.perf_counter() - t0) * 1000, sha)
                 return self._send(200, out)
             self._send(404, {'error': 'not found'})

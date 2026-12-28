@@ -18475,7 +18475,9 @@ if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
   const gate = createReadGate({ max: 8, queueMax: 128, onLost: ({ reason, during, ms, lost, max }) => {
     const warning = lostSlotsWarning({ lost, max });   // #1667 — each loss with its reason; from half of them on, what to do about it
     console.error(`${new Date().toISOString()} read-gate slot lost: ${lost} of ${max} after ${ms}ms reason=${reason.slice(0, 200)} during=${during ?? 'not-said'} route=${meterRoute.getStore()?.route || 'background'}${warning ? ` WARNING: ${warning}` : ''}`);
-  }, onNotSent: ({ reason, ms }) => {
+  }, onBack: ({ ms, lost, max }) => {
+    console.error(`${new Date().toISOString()} read-gate slot back: ${lost} of ${max} still lost after ${ms}ms`);   // #1667
+  }, closeEveryMs: Number(process.env.SCRUM_READ_CLOSE_EVERY_MS) || 30_000, onNotSent: ({ reason, ms }) => {
     if (/ECONNREFUSED/.test(reason)) return;   // the executor is down: every read says so, and the meter counts them
     console.error(`${new Date().toISOString()} read-gate read never sent after ${ms}ms: reason=${reason.slice(0, 200)} while connecting, its slot is free again route=${meterRoute.getStore()?.route || 'background'}`);
   } });

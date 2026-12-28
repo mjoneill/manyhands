@@ -1,5 +1,5 @@
 /**
- * A LOST READ SLOT SAYS WHY (#1667). A read slot whose connection to the graph breaks after the question was sent stays lost until a restart; with every slot lost each graph read is refused and
+ * A LOST READ SLOT SAYS WHY (#1667). A read slot whose connection to the graph breaks after the question was sent is lost until the graph says the question is over (lost-slot-back-1667); with every slot lost each graph read is refused and
  * the room looks empty. Before this the only trace was a number on /api/health: no line said a slot had been lost, or why.
  *
  *   L1 GATE     Each loss is told once, with the reason the read failed, its count, and how long after sending. An answer, a refusal the graph itself sent, and a connection that was never made are
@@ -24,7 +24,7 @@ import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
-const WAY_OUT = /restart the graph executor, then REST/;
+const WAY_OUT = /getting its slots back by itself; if this is still here in five minutes, restart the graph, then the board/;
 
 test('L1 each lost slot is told once, with its reason and count; an answer or a connection never made is not a loss', async () => {
   const told = [];
