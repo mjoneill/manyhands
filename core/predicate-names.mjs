@@ -156,6 +156,7 @@ export const PREDICATE_SOURCE = Object.freeze({
   'scrum:deskCard': 'scrum:deskCard', // #2502
   'scrum:chatBudgetTokens': 'scrum:chatBudgetTokens', 'scrum:chatFreshFrom': 'scrum:chatFreshFrom', // #2653
   'scrum:keepDays': 'scrum:keepDays', // #2657
+  'scrum:entriesSince': 'scrum:entriesSince', // #1438
   'scrum:seed': 'scrum:sampling', 'scrum:temperature': 'scrum:sampling', 'scrum:maxTokens': 'scrum:sampling', // #1203 finding: from the sampling object
   'scrum:wakeKind': 'scrum:wakeKind', 'scrum:memoryHanded': 'scrum:memoryHanded',
   // #1196 — the tool record

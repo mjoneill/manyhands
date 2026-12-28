@@ -40,6 +40,7 @@ import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
 import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
 import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, toldPostIds, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
+import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
 // file, and without a time on each line a streak (holds, unreadable context, deliveries 503s) could be counted but not
@@ -105,6 +106,7 @@ if (seatArg) {
     // #2653 — the conversation setting. Same seam: a runner that drops it wakes the seat on a fresh page whatever the board says.
     ...(Number.isInteger(a.chatBudgetTokens) ? { chatBudgetTokens: a.chatBudgetTokens } : {}),
     ...(typeof a.chatFreshFrom === 'string' ? { chatFreshFrom: a.chatFreshFrom } : {}),
+    ...(typeof a.entriesSince === 'string' ? { entriesSince: a.entriesSince } : {}),   // #1438 — same seam: dropped, the seat has no writer
     // #1196 — the seat's own hop ceiling. Carried from the board or left off
     // entirely: `undefined` lets the loop keep its default, where a `null` would
     // read as "a ceiling of nothing" one layer down.
@@ -150,6 +152,18 @@ const post = async (body) => {
   if (dry) { console.log(`[dry-run] would post as ${body.author}:\n${body.body}`); return { id: null }; }
   const r = await fetch(`${BOARD}/api/conversations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`POST /api/conversations → ${r.status}`);
+  return r.json();
+};
+
+// #1438 — record a cut of this seat's conversation on the board: the calls it dropped. The board reads what they carried.
+// A refusal no retry can fix (a 4xx other than 429) is marked permanent, so it is not kept to try again.
+const recordCut = async (seat, calls) => {
+  if (dry) { console.log(`[dry-run] would record a cut of ${calls.length} turn(s) for ${seat}`); return { recorded: false }; }
+  const r = await fetch(`${BOARD}/api/seats/${encodeURIComponent(seat)}/cuts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: seat, calls }), signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) {
+    const code = (await r.json().catch(() => null))?.code ?? null;
+    throw Object.assign(new Error(`POST /api/seats/:seat/cuts → ${r.status}${code ? ` ${code}` : ''}`), { permanent: r.status >= 400 && r.status < 500 && r.status !== 429, noCutsKept: code === 'NO_CUTS_KEPT' });
+  }
   return r.json();
 };
 
@@ -921,7 +935,14 @@ const r = await guestOnce({
       }
       for (const c of calls) if (byCall.has(c.id)) c.lookups = byCall.get(c.id);
     } catch { /* no kept lookups: the lines say the text isn't kept */ }
-    return { rows: calls, posts, cut, lookupCut };
+    // #1438 — what the board recorded of this seat's earlier cuts, for the page's block. A read that fails is said on the
+    // page (never read as "no cuts"); the count of cuts the board never recorded comes from this runner's own state.
+    let record = { cuts: [], lost: Number.isInteger(state.cutsLost) ? state.cutsLost : 0, unreadable: false };
+    try {
+      const c = await get(`/api/seats/${encodeURIComponent(seat)}/cuts?limit=200`);
+      record = { ...record, cuts: Array.isArray(c?.cuts) ? c.cuts : [] };
+    } catch (e) { record = { ...record, unreadable: true }; console.error(`[#1438] ${seat}: the board's record of earlier cuts could not be read (${e?.message ?? e}); the page says so`); }
+    return { rows: calls, posts, cut, lookupCut, record };
   } : null,
   // #2448 — the open `/goal` goals, the same filter and line every wake uses. A failed read throws, and guestOnce
   // wakes without the line and logs it.
@@ -1056,10 +1077,28 @@ if (!dry && shouldMarkAnswered(r)) {
   if (wake.kind === 'schedule') next.lastScheduledAt = wake.createdAt;
   if (wake.kind === 'channel') next.lastChannelDrainAt = new Date().toISOString();   // #1346
   if (r.ledger?.chat?.cut) next.chatCut = r.ledger.chat.cut;
+  // #1438 — THE CUT IS OWED IN THE SAME WRITE THAT SAVES ITS PLACE: this wake's dropped calls join cutPending here, so the
+  // place and the debt are saved together or not at all. A wake that isn't settled saves neither, and the next one cuts
+  // again from the old place: one cut, not two with different turns. They are sent after the write (below).
+  const dropped = r.ledger?.chat?.droppedCalls;
+  const pendingNow = trimPending([...(Array.isArray(state.cutPending) ? state.cutPending : []), ...(Array.isArray(dropped) && dropped.length ? [dropped] : [])], agent.seatKey, (m) => console.error(m));
+  next.cutPending = [...pendingNow];
+  // what was dropped past the limit, counted for good (said as it happened), so a day's count can show it
+  if (pendingNow.lost) next.cutsLost = (Number.isInteger(state.cutsLost) ? state.cutsLost : 0) + pendingNow.lost;
   if (r.ledger?.chat && Object.prototype.hasOwnProperty.call(r.ledger.chat, 'lookupCut')) next.lookupCut = r.ledger.chat.lookupCut ?? null;
   if (r.ledger?.chat) { const at = nextReadAt(state.chatReadAt, contextReadAt, Boolean(changesError)); if (at) next.chatReadAt = at; }   // #2653 audit — where the next wake's news starts; a failed read leaves it   // #2653 — the cut is recorded where it happened, and moves only in a jump
   Object.assign(next, advanceReactionsCursor(next, handedReactions));   // #2029 — only past what was handed, only on a settled wake
   writeStateAtomic(stateFile, wake.kind === 'mention' ? { ...settlePending(next, wake.id, { at: wake.createdAt ?? null }), outbox: null } : next);   // #1631 — settled leaves pending; a confirmed or settled publication clears the outbox
 }
 else if (!dry) console.log(`[#1201] ${agent.seatKey}: mention ${wake.id} still owed (${r.reason ?? 'halted'}) — cursor not advanced`);
+// #1438 — SEND WHAT IS OWED, after the seat has answered and its state is saved: every cut in cutPending, through the one
+// retry function, within its time budget; what's left is saved for the next wake. A runner stopped before this sends it
+// next time, because the debt was already on disk.
+if (!dry && chatSettings(agent).on) {
+  let saved = null; try { saved = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { saved = null; }
+  if (saved && Array.isArray(saved.cutPending) && saved.cutPending.length) {
+    const left = await retryPendingCuts({ seat: agent.seatKey, pending: saved.cutPending, recordCut, onError: (m) => console.error(m) });
+    if (left.length !== saved.cutPending.length || JSON.stringify(left) !== JSON.stringify(saved.cutPending)) writeStateAtomic(stateFile, { ...saved, cutPending: [...left] });
+  }
+}
 console.log(JSON.stringify({ posted: r.posted, reason: r.reason ?? 'delivered', postId: r.postId ?? null, wake: wake.id }));

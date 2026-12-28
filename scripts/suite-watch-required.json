@@ -347,5 +347,10 @@
   "tests/timer-job-wording-2640.test.mjs",
   "tests/fanout-state-checks-2723.test.mjs",
   "tests/extract-reader-record-2742.test.mjs",
-  "tests/hold-follows-provider-2753.test.mjs"
+  "tests/cut-entries-read-1438.test.mjs",
+  "tests/cut-entries-store-1438.test.mjs",
+  "tests/cut-record-route-1438.test.mjs",
+  "tests/cut-runner-1438.test.mjs",
+  "tests/hold-follows-provider-2753.test.mjs",
+  "tests/cut-page-1438.test.mjs"
 ]

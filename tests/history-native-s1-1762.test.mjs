@@ -115,6 +115,10 @@ const NOT_HISTORY = ['person.import', 'post.import', 'delivery.import', 'origin.
   // #2657: lookuptext.remove is the keep-period sweep taking a guest's lookup text out. Not history, for the same reason: nothing
   // of a guest's lookups goes in the changes feed. The result node keeps its own record (textRemovedAt, textRemovedBecause)
   'lookuptext.remove',
+  // #1438: cut.record, cutentry.write and entrytext.remove are a guest's own conversation being cut, its entry written once, and
+  // that entry's text swept. Not history, for the same reason: nothing of a guest's conversation goes in the changes feed. The
+  // cut node keeps its own record (cutAt, entryWrittenAt, entrySkippedAt, textRemovedAt, textRemovedBecause)
+  'cut.record', 'cutentry.write', 'cutentry.skip', 'entrytext.remove',
   // #1902: delivery.retrieved is a mark ON a delivery row (what the seat's own credential retrieved), beside its steps; seat.latestFetched
   // is one small per-seat value replaced upward. Neither changes a card, column or collection, so there is no ChangeActivity to describe
   'delivery.retrieved', 'seat.latestFetched',

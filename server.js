@@ -97,6 +97,8 @@ import { OUTBOX_FIELD, outboxOf, withAnnouncement, listOutbox, auditOutbox, mode
 import * as U3 from './core/unit3-graph.mjs';   // #1582 — deliveries and model calls in the graph
 import { lookupResultsFor, keepDaysOf, MAX_KEEP_DAYS, DEFAULT_KEEP_DAYS } from './core/lookup-results.mjs';   // #2657
 import { sweepLookupText, readLookups, previewRemoval } from './core/lookup-sweep.mjs';   // #2657
+import { readCuts } from './core/cut-entries-read.mjs';   // #1438
+import { buildCut } from './core/cut-record.mjs';   // #1438
 import { makeCheckReuse, DONE_CARD_CHECK_EVERY_MS, cardCheckHolds, standingCheckHolds } from './core/check-cadence.mjs';   // #2633 — a check that cannot change in a minute does not run every minute
 import * as CPG from './core/check-posts-graph.mjs';   // #1885 — the decision-makers' posts, from the graph
 import { seatIndex as seatInboxIndex, concernedSeats, createSeatInboxReconciler, createRetrievalMarker } from './core/seat-inbox.mjs';   // #1902 — every seat's inbox
@@ -6075,6 +6077,7 @@ function agentToWire(data, e) {
     // chatFreshFrom (#2653): the seat's own fresh start, nothing before it is shown. chatBox (#2660): someone may write to
     // this seat from its chat page; off until turned on.
     chatFreshFrom: e['scrum:chatFreshFrom'] ?? null, chatBox: e['scrum:chatBox'] === true,
+    entriesSince: e['scrum:entriesSince'] ?? null,   // #1438 — when the seat's entry writer was switched on; null: no writer
     // #2695 — the model the seat uses when its own refuses for a used-up plan or credit, or is down. A registered model,
     // resolved here on every read; one taken out of the registry reads as gone, and the runner never calls it.
     backupModel: backupModelWire(data, e),
@@ -6249,7 +6252,7 @@ async function handleAgentPromptVersion(req, res, seat) {
 // nobody happened to read the value back.
 const AGENT_PATCH_FIELDS = new Set(['by', 'state', 'contextPolicy', 'toolGrants', 'budgetPerDay', 'model', 'modelKey',
   'name', 'emoji', 'color', 'residency', 'wakeOn', 'everyMinutes', 'thinking', 'maxHops', 'prompt', 'sampling',
-  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom', 'chatBox', 'backupModelKey', 'keepDays']);   // #1346, #1473, #2258, #2502, #2653, #2660, #2657
+  'participationClause', 'deliveryMode', 'memoryBudgetBytes', 'aliases', 'deskCard', 'chatBudgetTokens', 'chatFreshFrom', 'chatBox', 'backupModelKey', 'keepDays', 'entriesSince']);   // #1346, #1473, #2258, #2502, #2653, #2660, #2657
 // #1258 — sampling is BEHAVIOUR and lives on the agent: two seats can share one
 // registered model and run different temperatures. Until this field existed the
 // only ways to write it replaced the whole model spec (`model`, which also
@@ -6450,6 +6453,15 @@ async function handlePatchAgent(req, res, seat) {
           return { status: 400, wire: { error: `chatFreshFrom must be a time (ISO 8601), or null for no fresh start (got ${JSON.stringify(t)})` } };
         }
         updated['scrum:chatFreshFrom'] = t === null ? null : new Date(t).toISOString();
+      }
+      // #1438 — when the seat's entry writer was switched on: only cuts made at or after it are written, or marked as
+      // waiting for an entry (no backlog). null switches the writer off; switching it on again sets a new time.
+      if (body.entriesSince !== undefined) {
+        const t = body.entriesSince;
+        if (t !== null && !(typeof t === 'string' && !Number.isNaN(Date.parse(t)))) {
+          return { status: 400, wire: { error: `entriesSince must be a time (ISO 8601), or null for no entry writer (got ${JSON.stringify(t)})` } };
+        }
+        updated['scrum:entriesSince'] = t === null ? null : new Date(t).toISOString();
       }
       // #2695 — the backup model: a registered model's key, or null for none. Not the seat's own model.
       if (body.backupModelKey !== undefined) {
@@ -16563,6 +16575,54 @@ async function handleGetSeatLookups(req, res, seat) {
     sendJSON(res, 500, { error: 'Failed to read the lookups' });
   }
 }
+/**
+ * #1438 — GET /api/seats/:seat/cuts: the seat's cuts, oldest first, each with its one state (core/cut-entries-read.mjs). The
+ * seat's page and its runner read the same thing. An entry's text is in it only while the entry is kept; read per seat,
+ * never part of the room, the changes feed or search.
+ */
+async function handleGetSeatCuts(req, res, seat) {
+  try {
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    if (!DELIVERIES_UNIT) return sendJSON(res, 200, { seat, keepDays: keepDaysOf(target.agent), keeps: false, cuts: [] });
+    const q = parseQuery(req.url);
+    const limit = q.limit === undefined ? 200 : Number(q.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 2000) return sendJSON(res, 400, { error: 'limit must be a whole number from 1 to 2000', code: 'INVALID_LIMIT' });
+    const keepDays = keepDaysOf(target.agent);
+    // the newest `limit` cuts, oldest of them first; `total` is how many there are. links=1 adds what each cut carried.
+    const r = await readCuts({ client: POSTS_READER, seat, keepDays, limit, links: q.links === '1' });
+    if (!r.ok) return sendJSON(res, 503, { error: `the graph could not be read: ${r.reason}`, code: 'GRAPH_UNAVAILABLE' });
+    sendJSON(res, 200, { seat, keepDays, keeps: true, total: r.total, cuts: r.cuts });
+  } catch (e) {
+    console.error('GET /api/seats/:seat/cuts:', e.message);
+    sendJSON(res, 500, { error: 'Failed to read the cuts' });
+  }
+}
+
+/**
+ * #1438 — POST /api/seats/:seat/cuts {calls:[call address…]}: record one cut of the seat's conversation. The runner names
+ * the calls it dropped; what they carried is read from the board (core/cut-record.mjs). The same calls are the same cut, so
+ * a retry is 200 and records nothing new. Holds no text: an entry is written separately, once.
+ */
+async function handleRecordSeatCut(req, res, seat) {
+  try {
+    const target = chatSeatOf(seat);
+    if (target.error) return sendJSON(res, 404, { error: target.error, code: 'NOT_A_CHAT_SEAT' });
+    if (!DELIVERIES_UNIT) return sendJSON(res, 400, { error: 'this board keeps its call records in the document, so it keeps no cuts', code: 'NO_CUTS_KEPT' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const built = await buildCut({ client: POSTS_READER, seat, calls: body.calls });
+    if (!built.ok) return sendJSON(res, built.status, { error: built.error, code: built.code });
+    const r = await ANNOUNCE_EXECUTOR.update({ kind: 'cut.record', opId: `urn:ex:op/cut/${built.cut.iri.split('/').slice(-2).join('/')}`, actor: graphActor(body.by ?? 'board'), cut: built.cut });
+    if (r.outcome === 'APPLIED') return sendJSON(res, 201, { iri: built.cut.iri, recorded: true });
+    // already recorded: the same calls make the same cut
+    if (r.outcome === 'PRECONDITION_FAILED' || r.reason === 'intent-collision') return sendJSON(res, 200, { iri: built.cut.iri, recorded: false });
+    sendJSON(res, r.outcome === 'REJECTED' ? 400 : 503, { error: `the graph did not record the cut: ${r.outcome} ${r.reason ?? ''}`.trim(), code: 'NOT_RECORDED' });
+  } catch (e) {
+    console.error('POST /api/seats/:seat/cuts:', e.message);
+    sendJSON(res, 500, { error: 'Failed to record the cut' });
+  }
+}
+
 /** #2657 — GET /api/seats/:seat/lookups/preview?keepDays=N: what N would remove at the next sweep, before anyone sets it. */
 async function handleLookupsPreview(req, res, seat) {
   try {
@@ -18106,6 +18166,8 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleGetSeatChat(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups$/, fn: (req, res, m) => handleGetSeatLookups(req, res, decodeURIComponent(m[1])) },   // #2657
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/lookups\/preview$/, fn: (req, res, m) => handleLookupsPreview(req, res, decodeURIComponent(m[1])) },   // #2657
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/cuts$/, fn: (req, res, m) => handleGetSeatCuts(req, res, decodeURIComponent(m[1])) },   // #1438
+  { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/cuts$/, fn: (req, res, m) => handleRecordSeatCut(req, res, decodeURIComponent(m[1])) },   // #1438
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleSendChat(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/chat\/outcomes$/, fn: (req, res, m) => handleChatOutcome(req, res, decodeURIComponent(m[1])) },   // #2660
   { method: 'GET',    re: /^\/api\/chat\/([^\/]+)$/,        fn: (req, res, m) => handleGetChatMessage(req, res, decodeURIComponent(m[1])) },   // #2660

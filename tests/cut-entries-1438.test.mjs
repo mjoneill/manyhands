@@ -1,0 +1,290 @@
+/**
+ * #1438 — ONE ENTRY PER CUT, WRITTEN ONCE (core/cut-entries.mjs). Pure: no model call, no board.
+ *
+ *   C1  THE PAGE NUMBERS ITS TURNS from the current cut: turn 1 is the first shown. The same turns number the same way
+ *       on every wake until the next cut (the page only grows at the end).
+ *   C2  AN ENTRY IS CHECKED BEFORE IT IS KEPT. Each line cites turns by number; every number must be a turn of THIS cut.
+ *       A line citing a turn outside the cut, or citing nothing, refuses the whole entry (the plain marker stays).
+ *   C3  A CLOSED REQUEST names an open request and a turn of this cut. A wrong request number or a turn outside the cut
+ *       is refused for that closure only: the request stays open, the entry is kept.
+ *   C4  THE ENTRY KEEPS IDS, NOT NUMBERS: each cited turn is stored as its call id and time, so the entry still reads
+ *       after its numbers are gone.
+ *   C5  THE PAGE SHOWS THE NEWEST ENTRIES that fit their share (the newest always, however small the share), oldest of them first, and says how many older ones are
+ *       left on the board and from when. A cut whose entry is not written yet shows the plain marker, naming its turns.
+ *   C6  THE WRITER'S PAGE reads the newest few entries for context and the open requests by number, and asks only about
+ *       this cut's turns.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { numberTurns, checkEntry, entriesBlock, cutsBlock, writerMessages } from '../core/cut-entries.mjs';
+import { estimateTokens as tokensOf } from '../core/guest-chat.mjs';
+
+const T = (i) => ({ key: { id: `https://scrumboard.local/model-call/c${i}`, at: `2026-12-28T05:${String(i).padStart(2, '0')}:00.000Z` },
+  messages: [{ role: 'user', content: `post ${i}` }, { role: 'assistant', content: `reply ${i}` }], tokens: 10, posted: true });
+
+test('C1 THE PAGE NUMBERS ITS TURNS from the current cut, the same way on every wake', () => {
+  const a = numberTurns([T(1), T(2), T(3)]);
+  assert.match(a[0].messages[0].content, /^\[Turn 1 · 2026-12-28T05:01:00\.000Z\]\n/);
+  assert.match(a[2].messages[0].content, /^\[Turn 3 · /);
+  assert.equal(a[0].messages[1].content, 'reply 1', 'only the first message of a turn carries the number');
+  // the next wake adds a turn at the end: nothing earlier changes
+  const b = numberTurns([T(1), T(2), T(3), T(4)]);
+  assert.deepEqual(b.slice(0, 3).map((u) => u.messages), a.map((u) => u.messages));
+  assert.equal(a[1].number, 2);
+});
+
+const cutTurns = [T(4), T(5), T(6)];   // this cut, numbered 1..3 on the page it was cut from
+const open = [{ n: 1, who: 'ada', at: '2026-12-27T20:00:00Z', words: 'please read #2721', post: 'p1' },
+  { n: 2, who: 'kit', at: '2026-12-28T01:00:00Z', words: 'is the hold over?', post: 'p2' }];
+
+test('C2 AN ENTRY IS CHECKED: every cited turn must be in this cut; one bad line refuses the whole entry', () => {
+  const ok = checkEntry('- Kit asked about the hold; I said it ends at 04:15Z. (turns 1, 2)\n- I decided to wait for Pip. (turn 3)', { cutTurns, open: [] });
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal(ok.lines.length, 2);
+  const outside = checkEntry('- Something. (turn 4)', { cutTurns, open: [] });
+  assert.equal(outside.ok, false);
+  assert.match(outside.reason, /turn 4/);
+  const none = checkEntry('- Something with no source.', { cutTurns, open: [] });
+  assert.equal(none.ok, false);
+  assert.match(none.reason, /cites no turn/);
+  assert.equal(checkEntry('', { cutTurns, open: [] }).ok, false, 'an empty entry is refused');
+});
+
+test('C3 A CLOSED REQUEST is checked on its own: a wrong one keeps the request open, the entry stays', () => {
+  const r = checkEntry('- Ada\'s ask was answered. (turn 2)\nANSWERED: 1 in turn 2\nANSWERED: 7 in turn 2\nANSWERED: 2 in turn 9', { cutTurns, open });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.closes.map((c) => [c.n, c.turn.id]), [[1, cutTurns[1].key.id]]);
+  assert.equal(r.refusedCloses.length, 2);
+  assert.match(r.refusedCloses.map((x) => x.reason).join(' | '), /request 7 is not open.*turn 9 is not in this cut/);
+});
+
+test('C4 THE ENTRY KEEPS IDS, NOT NUMBERS', () => {
+  const r = checkEntry('- I decided to wait. (turn 3)', { cutTurns, open: [] });
+  // the id and time are what it reads by; k is the turn's place in its OWN cut, fixed once the cut is made (a page's turn
+  // numbers change at every cut, k never does). The page uses it only to print a run as its first and last.
+  assert.deepEqual(r.lines[0].turns, [{ id: cutTurns[2].key.id, at: cutTurns[2].key.at, k: 3 }]);
+  assert.equal(r.lines[0].text, 'I decided to wait.', 'the citation is taken off the text and kept as ids');
+});
+
+const entry = (i, at) => ({ id: `e${i}`, at, from: `2026-12-28T0${i}:00:00Z`, to: `2026-12-28T0${i}:30:00Z`,
+  lines: [{ text: `what happened in cut ${i}`, turns: [{ id: `c${i}`, at: `2026-12-28T0${i}:10:00Z` }] }] });
+
+test('C5 THE PAGE SHOWS THE NEWEST ENTRIES that fit, says what is left on the board, and marks a cut with no entry yet', () => {
+  const entries = [entry(1, 'a'), entry(2, 'b'), entry(3, 'c'), entry(4, 'd')];
+  const one = entriesBlock({ entries, pending: [], shareTokens: 1000 });
+  assert.match(one.text, /cut 1[\s\S]*cut 2[\s\S]*cut 3[\s\S]*cut 4/, 'oldest of those shown first');
+  assert.equal(one.shown, 4);
+  const small = entriesBlock({ entries, pending: [], shareTokens: 70 });
+  assert.ok(small.shown >= 1 && small.shown < 4, `shown ${small.shown}`);
+  assert.match(small.text, /cut 4/, 'the newest is the one kept');
+  assert.doesNotMatch(small.text, /cut 1\b/);
+  assert.match(small.text, new RegExp(`${4 - small.shown} older entr(y|ies) .*on the board.*from 2026-12-28T01:00:00Z`));
+  const tiny = entriesBlock({ entries, pending: [], shareTokens: 1 });
+  assert.equal(tiny.shown, 1, 'a share smaller than one entry still shows the newest');
+  assert.match(tiny.text, /cut 4/);
+  const pend = entriesBlock({ entries: [entry(1, 'a')], pending: [{ from: '2026-12-28T06:00:00Z', to: '2026-12-28T06:30:00Z', count: 10 }], shareTokens: 1000 });
+  assert.match(pend.text, /10 turns from 2026-12-28T06:00:00Z to 2026-12-28T06:30:00Z were left off; their entry is not written yet\. The board still keeps them\./);
+  assert.match(pend.text, /\(c1 at 2026-12-28T01:10:00Z\)/, 'a line names its turns by id and time');
+  assert.equal(entriesBlock({ entries: [], pending: [], shareTokens: 1000 }).text, '', 'nothing to say: nothing on the page');
+});
+
+test('C6 THE WRITER\'S PAGE: the newest entries for context, open requests by number, only this cut to write about', () => {
+  const m = writerMessages({ cutTurns, recent: [entry(2, 'b'), entry(3, 'c')], open });
+  const all = m.map((x) => x.content).join('\n');
+  assert.match(all, /cut 3/, 'recent entries are given as context');
+  assert.match(all, /1\. ada at 2026-12-27T20:00:00Z: "please read #2721"/);
+  assert.match(all, /\[Turn 1 · 2026-12-28T05:04:00\.000Z\][\s\S]*\[Turn 3 · /, 'the cut turns are numbered 1..n');
+  assert.match(all, /ANSWERED: <request> in turn <n>/);
+  assert.match(all, /Write only about turns 1 to 3/);
+});
+
+// ── review fixes (early review of 4383091c) ─────────────────────────────────────────────────────────────────────────────
+// A turn that posted a reply, and one that posted nothing (a failed or silent wake)
+const P = (i, posted = true) => ({ ...T(i), posted });
+
+test('C7 A CLOSURE IS REFUSED for a turn older than the request, or a turn that posted nothing', () => {
+  const turns = [P(1), P(2, false), P(3)];   // 05:01, 05:02 (silent), 05:03
+  const asked = [{ n: 1, who: 'ada', at: '2026-12-28T05:01:30.000Z', words: 'please look', post: 'p1' }];   // after turn 1, before turn 2
+  const r = checkEntry('- I looked. (turn 3)\nANSWERED: 1 in turn 1\nANSWERED: 1 in turn 2', { cutTurns: turns, open: asked });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(r.closes, [], 'neither closes it');
+  assert.deepEqual(r.refusedCloses.map((x) => x.reason), ['turn 1 is from before request 1 was asked', 'turn 2 posted nothing']);
+  const good = checkEntry('- I looked. (turn 3)\nANSWERED: 1 in turn 3', { cutTurns: turns, open: asked });
+  assert.deepEqual(good.closes.map((c) => c.n), [1], 'CONTROL: a later turn that posted closes it');
+});
+
+test('C8 ORDINARY WORDING IS KEPT: a full stop, "turn 2, turn 3", a bulleted or bold ANSWERED, an opening line', () => {
+  const turns = [P(1), P(2), P(3)];
+  const asked = [{ n: 2, who: 'kit', at: '2026-12-28T05:00:00.000Z', words: 'is it over?', post: 'p2' }];
+  const r = checkEntry([
+    'Here is my entry:',
+    '## Summary',
+    '- I waited (turn 3).',
+    '- Kit asked and I answered (turn 2, turn 3)',
+    '- ANSWERED: 2 in turn 3',
+  ].join('\n'), { cutTurns: turns, open: asked });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(r.lines.map((l) => [l.text, l.turns.length]), [['I waited', 1], ['Kit asked and I answered', 2]]);
+  assert.deepEqual(r.closes.map((c) => c.n), [2]);
+  assert.equal(r.skipped, 2, 'the opening line and the heading are left out, and counted');
+  for (const a of ['ANSWERED: 2 in turn 3.', '**ANSWERED:** 2 in turn 3', '- **ANSWERED: 2 in turn 3**']) {
+    assert.deepEqual(checkEntry(`- I answered. (turn 3)\n${a}`, { cutTurns: turns, open: asked }).closes.map((c) => c.n), [2], a);
+  }
+  assert.equal(checkEntry('- a bullet with no citation\n- I waited. (turn 3)', { cutTurns: turns }).ok, false, 'a bullet with no citation still refuses');
+});
+
+test('C9 A CITATION THAT CANNOT BE READ IN FULL refuses the line', () => {
+  const turns = [P(1), P(2), P(3)];
+  const r = checkEntry('- I waited. (turns 2, 3 1)', { cutTurns: turns });
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.match(r.reason, /cannot be read/);
+});
+
+test('C10 AN ENTRY HAS A SIZE LIMIT, and the writer is told it', () => {
+  const turns = [P(1)];
+  const long = `- ${'word '.repeat(8000)}(turn 1)`;
+  const r = checkEntry(long, { cutTurns: turns });
+  assert.equal(r.ok, false); assert.match(r.reason, /longer than 1,000 tokens/);
+  assert.equal(checkEntry('- short. (turn 1)', { cutTurns: turns }).ok, true, 'CONTROL');
+  // the writer is told a limit it can count while writing; the token check is code's own, and not told
+  const sys = writerMessages({ cutTurns: turns })[0].content;
+  assert.match(sys, /at most 12 lines, each one or two sentences/);
+  assert.doesNotMatch(sys, /1,000/);
+  // and it is not told that runs are cheaper: a line must say which turns it came from (going back), not the cheapest range
+  assert.doesNotMatch(sys, /turns 3-9|cheaper|prints once/);
+  assert.match(sys, /name the turns each line comes from/i);
+});
+
+test('C11 A PAGE UNIT SAYS WHETHER ITS TURN POSTED, so a closure can be checked against the real turn', async () => {
+  const { wakeUnit } = await import('../core/guest-chat.mjs');
+  const row = (extra) => ({ id: 'call-1', at: '2026-12-28T05:01:00.000Z', wake: { kind: 'mention', messageId: 'q1' }, ...extra });
+  const posts = { q1: { id: 'q1', author: 'ada', body: 'question', createdAt: '2026-12-28T05:00:00.000Z' } };
+  assert.equal(wakeUnit(row({ ok: true, producedPost: 'r1', postedText: 'answer' }), posts).posted, true);
+  assert.equal(wakeUnit(row({ ok: true, producedPost: null }), posts).posted, false, 'a silent turn');
+  assert.equal(wakeUnit(row({ ok: false, producedPost: 'r1' }), posts).posted, false, 'a failed turn');
+});
+
+// ── review fix: the size the page pays (review of 485254b6) ─────────────────────────────────────────────────────────────
+// real-length call addresses: the page shows each cited turn's id and time
+const R = (i) => ({ key: { id: `https://scrumboard.local/model-call/${'0'.repeat(8)}-0000-5000-8000-${String(i).padStart(12, '0')}`, at: `2026-12-28T05:${String(i).padStart(2, '0')}:00.000Z` },
+  messages: [], tokens: 10, posted: true });
+
+test('C12 THREE OR MORE TURNS IN A ROW show on the page as the first and the last; the entry still keeps every one', () => {
+  const turns = Array.from({ length: 11 }, (_, i) => R(i + 1));
+  const r = checkEntry('- I worked through the list. (turns 1-11)\n- I answered twice. (turns 2, 3)', { cutTurns: turns });
+  assert.equal(r.ok, true, JSON.stringify(r).slice(0, 300));
+  assert.equal(r.lines[0].turns.length, 11, 'every turn is kept');
+  const { text } = entriesBlock({ entries: [{ id: 'e1', from: 'a', to: 'b', lines: r.lines }], shareTokens: 4000 });
+  const line = text.split('\n').find((l) => l.includes('worked through'));
+  assert.match(line, /000000000001 at 2026-12-28T05:01:00\.000Z to \S*000000000011 at 2026-12-28T05:11:00\.000Z/);
+  assert.doesNotMatch(line, /000000000005/, 'the middle of the run is not printed');
+  const two = text.split('\n').find((l) => l.includes('answered twice'));
+  assert.match(two, /000000000002 at [^;]*; \S*000000000003 at /, 'two in a row are both shown');
+});
+
+test('C13 THE SIZE LIMIT MEASURES WHAT THE PAGE SHOWS, not only what the seat wrote', () => {
+  const turns = Array.from({ length: 12 }, (_, i) => R(i + 1));
+  // short lines, each citing turns that are NOT in a row, so the page prints every address
+  const text = Array.from({ length: 12 }, (_, i) => `- note ${i}. (turns 1, 3, 5, 7, 9, 11)`).join('\n');
+  const r = checkEntry(text, { cutTurns: turns, maxTokens: 1000 });
+  assert.equal(r.ok, false, 'small as written, too big on the page');
+  assert.match(r.reason, /on the page/);
+  assert.match(r.reason, /12 lines cite 72 turns/, 'its size, for the cut\'s record');
+  assert.doesNotMatch(r.reason, /Cite a run/, 'no advice to cite ranges');
+  assert.equal(checkEntry('- note. (turns 1, 3, 5)', { cutTurns: turns, maxTokens: 1000 }).ok, true, 'CONTROL');
+});
+
+// ── the page step: the block is built from the board's cut records (readCuts), in time order ────────────────────────
+const H = (h) => `2026-12-28T${String(h).padStart(2, '0')}:00:00.000Z`;
+const cut = (h, state, extra = {}) => ({ iri: `c${h}`, from: H(h), to: H(h).replace(':00:00', ':30:00'), turns: 10, at: H(h).replace(':00:00', ':31:00'), state, text: null, skipped: null, removed: null, ...extra });
+const ON = '2026-12-28T00:00:00.000Z';   // the writer was on before every cut here
+
+test('C14 EVERY CUT THE BOARD RECORDED SAYS WHAT BECAME OF IT, in time order: written, waiting, never, or taken out', () => {
+  const cuts = [cut(1, 'written', { text: '- what happened (turn 1)' }), cut(2, 'pending'), cut(3, 'skipped', { skipped: { because: 'too-long' } }),
+    cut(4, 'taken-out'), cut(5, 'skipped', { skipped: { because: 'carried-gone' } }), cut(6, 'skipped', { skipped: { because: 'check-refused' } })];
+  const { text } = cutsBlock({ cuts, shareTokens: 4000, entriesSince: ON });
+  const at = (re) => { const m = text.match(re); assert.ok(m, `${re} in:\n${text}`); return m.index; };
+  const i1 = at(/From 2026-12-28T01:00:00\.000Z to 2026-12-28T01:30:00\.000Z:\n- what happened \(turn 1\)/);
+  const i2 = at(/10 turns from 2026-12-28T02:00:00\.000Z to 2026-12-28T02:30:00\.000Z were left off; their entry is not written yet\. The board still keeps them\./);
+  const i3 = at(/10 turns from 2026-12-28T03:00:00\.000Z to 2026-12-28T03:30:00\.000Z were left off, and no entry was kept for them \(the entry was too long\)\. The board still keeps them\./);
+  const i4 = at(/The entry for 10 turns from 2026-12-28T04:00:00\.000Z to 2026-12-28T04:30:00\.000Z was taken out, because a post or message it drew on was removed\. The board still keeps the turns\./);
+  const i5 = at(/no entry was kept for them \(something they carried was taken out\)/);
+  const i6 = at(/no entry was kept for them \(the entry did not pass its check\)/);
+  assert.deepEqual([i1, i2, i3, i4, i5, i6], [i1, i2, i3, i4, i5, i6].slice().sort((a, b) => a - b), 'oldest first');
+  assert.equal(text.match(/not written yet/g).length, 1, 'only the pending one waits');
+  assert.doesNotMatch(cutsBlock({ cuts: [cut(7, 'expired')], shareTokens: 4000, entriesSince: ON }).text, /2026-12-28T07/, 'an expired cut says nothing of its own');
+});
+
+test('C15 THE STANDING SENTENCE (the new half only, no date) ends a writer seat\'s block once the page has been cut', () => {
+  const sentence = 'If no line above covers a time, those turns were left off without an entry; the board still keeps them.';
+  assert.ok(cutsBlock({ cuts: [], shareTokens: 4000, afterCut: true, entriesSince: ON }).text.endsWith(sentence));
+  assert.ok(cutsBlock({ cuts: [cut(1, 'pending')], shareTokens: 4000, afterCut: true, entriesSince: ON }).text.endsWith(sentence));
+  assert.doesNotMatch(cutsBlock({ cuts: [], shareTokens: 4000, afterCut: true, entriesSince: ON }).text, /\d{4}-\d\d-\d\dT/, 'no date of its own: #2675\'s line gives the one boundary');
+  assert.equal(cutsBlock({ cuts: [], shareTokens: 4000, afterCut: false, entriesSince: ON }).text, '', 'the start of the conversation: nothing to say');
+});
+
+test('C16 CUTS THE BOARD NEVER RECORDED are counted (cutsLost), beside the standing sentence', () => {
+  assert.match(cutsBlock({ cuts: [], shareTokens: 4000, lost: 2, afterCut: true, entriesSince: ON }).text, /2 earlier cuts have no entry: the board never recorded them\./);
+  assert.match(cutsBlock({ cuts: [], shareTokens: 4000, lost: 1, afterCut: true, entriesSince: ON }).text, /1 earlier cut has no entry: the board never recorded it\./);
+  assert.doesNotMatch(cutsBlock({ cuts: [], shareTokens: 4000, lost: 0, afterCut: true, entriesSince: ON }).text, /never recorded/);
+});
+
+test('C17 EVERYTHING COUNTS TOWARD THE SHARE, newest first; one line counts what older is left, of either kind', () => {
+  const long = '- ' + 'word '.repeat(300) + '(turn 1)';   // one entry is about 393 tokens
+  const cuts = [cut(1, 'written', { text: long }), cut(2, 'pending'), cut(3, 'written', { text: long }), cut(4, 'written', { text: long })];
+  const b = cutsBlock({ cuts, shareTokens: 800, entriesSince: ON });
+  assert.equal(b.shown, 2); assert.equal(b.older, 2);
+  assert.match(b.text, /1 older entry and 1 older note about cuts are not shown here; they stay on the board, from 2026-12-28T01:00:00\.000Z to 2026-12-28T02:30:00\.000Z\./);
+  assert.doesNotMatch(b.text, /From 2026-12-28T01:00|2026-12-28T02:00:00\.000Z to/);
+  assert.match(cutsBlock({ cuts: [cut(1, 'written', { text: long })], shareTokens: 1, entriesSince: ON }).text, /From 2026-12-28T01:00/, 'the newest is always shown');
+});
+
+test('C18 NEIGHBOURS IN THE SAME STATE ARE ONE LINE: 200 waiting cuts stay inside the share', () => {
+  const cuts = Array.from({ length: 200 }, (_, i) => ({ ...cut(1, 'pending'), iri: `w${i}`, from: new Date(Date.parse(H(1)) + i * 60_000).toISOString(), to: new Date(Date.parse(H(1)) + i * 60_000 + 30_000).toISOString(), at: new Date(Date.parse(H(1)) + i * 60_000 + 40_000).toISOString(), turns: 11 }));
+  const b = cutsBlock({ cuts, shareTokens: 1000, afterCut: true, entriesSince: ON });
+  assert.ok(tokensOf(b.text) <= 1000, `${tokensOf(b.text)} tokens`);
+  assert.match(b.text, new RegExp(`2200 turns in 200 cuts, from ${cuts[0].from.replace(/\./g, '\\.')} to ${cuts[199].to.replace(/\./g, '\\.')}, were left off; their entries are not written yet\\.`));
+  assert.equal(b.text.match(/not written yet/g).length, 1);
+});
+
+test('C19 A MIXED LIST KEEPS ITS ORDER: only neighbours merge, and skipped ones only with the same reason', () => {
+  const sk = (h, why) => cut(h, 'skipped', { skipped: { because: why } });
+  const cuts = [cut(1, 'pending'), cut(2, 'pending'), cut(3, 'written', { text: '- x (turn 1)' }), cut(4, 'pending'), sk(5, 'too-long'), sk(6, 'too-long'), sk(7, 'check-refused')];
+  const { text } = cutsBlock({ cuts, shareTokens: 4000, entriesSince: ON });
+  const order = [/20 turns in 2 cuts, from 2026-12-28T01:00:00\.000Z to 2026-12-28T02:30:00\.000Z, were left off; their entries/, /From 2026-12-28T03:00/,
+    /10 turns from 2026-12-28T04:00:00\.000Z to 2026-12-28T04:30:00\.000Z were left off; their entry is not/, /20 turns in 2 cuts, from 2026-12-28T05:00:00\.000Z to 2026-12-28T06:30:00\.000Z, were left off, and no entry was kept for them \(the entry was too long\)/,
+    /10 turns from 2026-12-28T07:00:00\.000Z .* \(the entry did not pass its check\)/].map((re) => { const m = text.match(re); assert.ok(m, `${re}\n${text}`); return m.index; });
+  assert.deepEqual(order, order.slice().sort((a, b) => a - b));
+});
+
+test('C20 A SEAT WITH NO WRITER gets an empty block: no marker promises an entry, and the page is today\'s', () => {
+  const cuts = [cut(1, 'pending'), cut(2, 'skipped', { skipped: { because: 'too-long' } })];
+  // NO WRITER AND NOTHING WRITTEN OR TAKEN OUT: the block is EMPTY, so the page is today's, cut or not (09:09Z)
+  assert.equal(cutsBlock({ cuts, shareTokens: 4000, lost: 3, afterCut: true, entriesSince: null }).text, '');
+  assert.equal(cutsBlock({ cuts, shareTokens: 4000, lost: 3, afterCut: true, entriesSince: null, unreadable: true }).text, '');
+  // the standing sentence's exact words end a writer seat's block (C15 holds them too: a change turns two rows red)
+  assert.equal(cutsBlock({ cuts, shareTokens: 4000, afterCut: true, entriesSince: ON }).text.split('\n\n').at(-1), 'If no line above covers a time, those turns were left off without an entry; the board still keeps them.');
+  // what was written while a writer was on still shows, and so does a taken-out line
+  assert.match(cutsBlock({ cuts: [cut(1, 'written', { text: '- kept (turn 1)' }), cut(2, 'taken-out')], shareTokens: 4000, entriesSince: null }).text, /From 2026-12-28T01:00[\s\S]*was taken out/);
+});
+
+test('C21 THE SWITCH TIME DECIDES: a cut one second before it has no line, one second after has its line', () => {
+  const on = '2026-12-28T05:00:00.000Z';
+  const early = { ...cut(4, 'pending'), at: '2026-12-28T04:59:59.000Z' };
+  // made one second after the switch, though its turns began before it: what decides is when the cut was MADE
+  const late = { ...cut(4, 'pending'), iri: 'late', from: '2026-12-28T04:40:00.000Z', to: '2026-12-28T04:59:00.000Z', at: '2026-12-28T05:00:01.000Z' };
+  const { text } = cutsBlock({ cuts: [early, late], shareTokens: 4000, entriesSince: on });
+  assert.doesNotMatch(text, /2026-12-28T04:00:00\.000Z to/);
+  assert.match(text, /10 turns from 2026-12-28T04:40:00\.000Z to 2026-12-28T04:59:00\.000Z were left off; their entry is not written yet/);
+});
+
+test('C22 THE HEADING SAYS "SUMMARIES" ONLY ABOVE ONE, and an unreadable record never claims the turns have no entry', () => {
+  const head = /These are summaries/;
+  assert.doesNotMatch(cutsBlock({ cuts: [cut(1, 'pending')], shareTokens: 4000, afterCut: true, entriesSince: ON }).text, head, 'markers only: no heading');
+  assert.match(cutsBlock({ cuts: [cut(1, 'written', { text: '- x (turn 1)' })], shareTokens: 4000, entriesSince: ON }).text, head);
+  for (const entriesSince of [ON, null]) {
+    const u = cutsBlock({ cuts: [], shareTokens: 4000, afterCut: true, entriesSince, unreadable: true }).text;
+    if (entriesSince) assert.ok(u.endsWith("The board's record of earlier cuts could not be read this wake."), u); else assert.equal(u, '');
+    assert.doesNotMatch(u, /without an entry/, `${entriesSince}: on that wake nobody knows`);
+  }
+});

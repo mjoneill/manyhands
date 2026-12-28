@@ -232,6 +232,7 @@ export const GRAPH_VOCABULARY = new Set([
   'scrum:deskCard', // #2502
   'scrum:chatBudgetTokens', 'scrum:chatFreshFrom', // #2653
   'scrum:keepDays', // #2657
+  'scrum:entriesSince', // #1438
   'scrum:seed', 'scrum:temperature', 'scrum:maxTokens', 'scrum:wakeKind', 'scrum:memoryHanded', // #1203 finding on #1202
   // #1196 — the tool record: what a colleague was allowed to reach, what it
   // actually called, how far it went and how much came back.

@@ -556,7 +556,7 @@ export function staticCheck(sparql, opId) {
 export const RECORD_V = 2;   // 2: memory.revise records the identity it replaces (a MemoryRevision node)
 /** #1905 — a hand link's reason is one line: the line the claim would add to the card. */
 export const ATTACH_REASON_MAX = 300;
-export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen', 'delivery.markInTurn', 'chat.redact', 'lookuptext.remove']);
+export const RECORD_KINDS = Object.freeze(['memory.create', 'memory.revise', 'decision.create', 'decision.relate', 'seat.declare', 'seat.clear', 'person.import', 'post.create', 'post.import', 'post.write', 'post.redact', 'delivery.create', 'delivery.step', 'delivery.import', 'modelcall.create', 'card.write', 'entity.put', 'origin.prepare', 'refusal.record', 'extraction.publish', 'extraction.part', 'link.propose', 'link.attach', 'link.decide', 'link.show', 'recall.offer', 'recall.open', 'recall.read', 'delivery.retrieved', 'seat.latestFetched', 'delivery.received', 'consolidation.publish', 'consolidation.withdraw', 'delivery.markOpen', 'delivery.markInTurn', 'chat.redact', 'lookuptext.remove', 'cut.record', 'cutentry.write', 'cutentry.skip', 'entrytext.remove']);
 
 const RS = 'https://scrumboard.local/ns#';
 const RSC = 'https://schema.org/';
@@ -667,6 +667,12 @@ export const LOGBORN_TERMS = Object.freeze({
   LookupResult: `${RS}LookupResult`, resultOf: `${RS}resultOf`, hopIndex: `${RS}hopIndex`, hopId: `${RS}hopId`,
   resultBytes: `${RS}resultBytes`, resultHasPost: `${RS}resultHasPost`, resultHasChat: `${RS}resultHasChat`, resultText: `${RS}resultText`,
   textRemovedAt: `${RS}textRemovedAt`, textRemovedBecause: `${RS}textRemovedBecause`,
+  // #1438 — one node per cut of a guest's conversation: whose, the time range, how many turns, and every post and chat
+  // message those turns carried. Its ENTRY's text is in the private text graph, written once; taking out a post or message
+  // the cut carried takes the text (the node stays, so the page can say an entry was there and why it is gone).
+  CutEntry: `${RS}CutEntry`, cutOf: `${RS}cutOf`, cutFrom: `${RS}cutFrom`, cutTo: `${RS}cutTo`, cutTurns: `${RS}cutTurns`,
+  cutAt: `${RS}cutAt`, cutHasPost: `${RS}cutHasPost`, cutHasChat: `${RS}cutHasChat`, entryText: `${RS}entryText`, entryWrittenAt: `${RS}entryWrittenAt`,
+  entrySkippedAt: `${RS}entrySkippedAt`, entrySkippedBecause: `${RS}entrySkippedBecause`,
 });
 const TM = LOGBORN_TERMS;
 
@@ -708,6 +714,10 @@ const RECORD_FIELDS = {
   'delivery.markInTurn': ['target', 'seat', 'version'],   // #1776 — the backfill: the in-turn marker on a delivery written before stage A; ADDS only, guarded on version and state
   'chat.redact': ['chat', 'authorityRef', 'occurredAt'],   // #2660 — a guest chat message's text taken out; never a post.redact, never RedactedPost
   'lookuptext.remove': ['result', 'because'],   // #2657 — one lookup result's text taken out (its keep period ran out); the node stays
+  'cut.record': ['cut'],                     // #1438 — one cut of a guest's conversation: its node, no text
+  'cutentry.write': ['entry'],               // #1438 — the cut's entry text, written once, into the private text graph
+  'cutentry.skip': ['entry', 'because'],     // #1438 — the runner skipped the writer for this cut, and why; never written after
+  'entrytext.remove': ['entry', 'because'],  // #1438 — an entry's text taken out (its keep period ran out); the node stays
 };
 
 // #1762 S1b — the record kinds whose write records ONE ChangeActivity (part 0) when the intention carries `history`. The
@@ -1250,6 +1260,37 @@ function canonicalizeRecord(i) {
     const p = obj(i.post, ['id'], 'post');
     record = { post: { iri: checkIri(`${ENTITY_IRI}${rStr(p.id, 'post.id')}`, 'post.id') },
       authorityRef: rStr(i.authorityRef, 'authorityRef'), occurredAt: rStr(i.occurredAt, 'occurredAt') };
+  } else if (i.kind === 'cut.record') {
+    // #1438 — content-free: who, when, how many turns, and what the turns carried (posts and chat messages, by IRI)
+    const c = obj(i.cut, ['iri', 'seat', 'from', 'to', 'turns', 'at', 'posts', 'chats'], 'cut');
+    const iri = checkIri(c.iri, 'cut.iri');
+    if (!iri.startsWith(CUT_IRI)) fail(`cut.iri must be a cut (${CUT_IRI}…)`);
+    const list = (v, what, prefix) => {
+      if (!Array.isArray(v)) fail(`${what} must be a list`);
+      if (v.length > MAX_CUT_LINKS) fail(`${what} holds at most ${MAX_CUT_LINKS}`);
+      return [...new Set(v.map((x, j) => {
+        const u = checkIri(x, `${what}[${j}]`);
+        if (prefix && (!u.startsWith(prefix) || u.startsWith(`${CHAT_IRI}outcome/`))) fail(`${what}[${j}] must start with ${prefix}`);
+        return u;
+      }))].sort();
+    };
+    record = { cut: { iri, seat: rStr(c.seat, 'cut.seat'), from: rStr(c.from, 'cut.from'), to: rStr(c.to, 'cut.to'), turns: rCount(c.turns, 'cut.turns'),
+      at: rStr(c.at, 'cut.at'), posts: list(c.posts ?? [], 'cut.posts', ENTITY_IRI), chats: list(c.chats ?? [], 'cut.chats', CHAT_IRI) } };
+  } else if (i.kind === 'cutentry.write') {
+    const e = obj(i.entry, ['iri', 'text', 'at'], 'entry');
+    const iri = checkIri(e.iri, 'entry.iri');
+    if (!iri.startsWith(CUT_IRI)) fail(`entry.iri must be a cut (${CUT_IRI}…)`);
+    record = { entry: { iri, text: rStr(e.text, 'entry.text'), at: rStr(e.at, 'entry.at') } };
+  } else if (i.kind === 'cutentry.skip') {
+    const e = obj(i.entry, ['iri'], 'entry');
+    const iri = checkIri(e.iri, 'entry.iri');
+    if (!iri.startsWith(CUT_IRI)) fail(`entry.iri must be a cut (${CUT_IRI}…)`);
+    if (!CUT_SKIP_REASONS.includes(i.because)) fail(`because must be one of ${CUT_SKIP_REASONS.join(', ')}`);
+    record = { entry: { iri }, because: i.because };
+  } else if (i.kind === 'entrytext.remove') {
+    const e = obj(i.entry, ['iri'], 'entry');
+    if (!LOOKUP_REMOVAL_REASONS.includes(i.because)) fail(`because must be one of ${LOOKUP_REMOVAL_REASONS.join(', ')}`);
+    record = { entry: { iri: checkIri(e.iri, 'entry.iri') }, because: i.because };
   } else if (i.kind === 'lookuptext.remove') {
     // #2657 — content-free: it names the result and why its text goes ('expired': the guest's keep period ran out)
     const r = obj(i.result, ['iri'], 'result');
@@ -1424,6 +1465,10 @@ export const PERSON_PAYLOAD_FIELDS = Object.freeze(['@type', '@id', 'identifier'
 export const PERSON_IRI = 'https://scrumboard.local/person/';
 export const ENTITY_IRI = 'https://scrumboard.local/entity/';   // #1574 C3c — a post node
 export const CHAT_IRI = 'https://scrumboard.local/chat/';   // #2660 — a guest chat message (and, under outcome/, a chat outcome)
+export const CUT_IRI = 'https://scrumboard.local/cut/';   // #1438 — one cut of a guest's conversation
+// #1438 — why the runner skipped writing a cut's entry: a post or chat message the cut carried was already taken out
+export const CUT_SKIP_REASONS = Object.freeze(['carried-gone', 'too-long', 'check-refused']);   // final: a cut only waiting stays pending
+export const MAX_CUT_LINKS = 2000;   // #1438 — posts (or chat messages) one cut can carry; a cut is a few dozen turns
 const CHAT_OUTCOMES = Object.freeze(['silent', 'failed']);
 
 /** #2660 — a chat message ({kind:'chat'}) or a chat outcome ({kind:'chatOutcome'}), in canonical form. */
@@ -1998,6 +2043,39 @@ function planRecord(c) {
       if (gone.length) condIns.push({ s: r.iri, p: TM.resultText, o: L(r.text), unlessAny: gone });
       else add(r.iri, TM.resultText, L(r.text));
     }
+  } else if (c.kind === 'cut.record') {
+    // #1438 — a fresh node: recording the same cut twice is refused, so a retried cut never makes a second one
+    const X = R.cut.iri; target = X; fresh.push(X);
+    add(X, TM.type, I(TM.CutEntry)); add(X, TM.cutOf, I(`${PERSON_IRI}${encodeURIComponent(R.cut.seat)}`));
+    add(X, TM.cutFrom, L(R.cut.from)); add(X, TM.cutTo, L(R.cut.to)); add(X, TM.cutTurns, L(R.cut.turns)); add(X, TM.cutAt, L(R.cut.at));
+    for (const p of R.cut.posts) add(X, TM.cutHasPost, I(p));
+    for (const ch of R.cut.chats) add(X, TM.cutHasChat, I(ch));
+    add(X, TM.recordedBy, ref(c.opId));
+  } else if (c.kind === 'cutentry.write') {
+    // #1438 — WRITTEN ONCE. The precondition is a recorded cut with no text and no removal, none of whose posts or chat
+    // messages has been taken out: a second write, a write after removal, or a write drawing on a removed post is refused.
+    const X = R.entry.iri; target = X;
+    pre.push(`    ${I(X)} ${I(TM.type)} ${I(TM.CutEntry)} .`,
+      `    FILTER NOT EXISTS { GRAPH ${PT} { ${I(X)} ${I(TM.entryText)} ?xet . } }`,
+      `    FILTER NOT EXISTS { ${I(X)} ${I(TM.textRemovedAt)} ?xer . }`,
+      `    FILTER NOT EXISTS { ${I(X)} ${I(TM.entrySkippedAt)} ?xes . }`,
+      `    FILTER NOT EXISTS { ${I(X)} ${I(TM.cutHasPost)} ?xep . ?xep ${I(TM.type)} ${I(TM.RedactedPost)} . }`,
+      `    FILTER NOT EXISTS { ${I(X)} ${I(TM.cutHasChat)} ?xec . ?xec ${I(TM.type)} ${I(TM.RedactedChatMessage)} . }`);
+    add(X, TM.entryText, L(R.entry.text)); add(X, TM.entryWrittenAt, L(R.entry.at));
+  } else if (c.kind === 'cutentry.skip') {
+    // #1438 — recorded once, only on a cut with no text: a skipped cut is then never written (cutentry.write refuses it)
+    const X = R.entry.iri; target = X;
+    pre.push(`    ${I(X)} ${I(TM.type)} ${I(TM.CutEntry)} .`,
+      `    FILTER NOT EXISTS { GRAPH ${PT} { ${I(X)} ${I(TM.entryText)} ?xet . } }`,
+      `    FILTER NOT EXISTS { ${I(X)} ${I(TM.entrySkippedAt)} ?xes . }`);
+    add(X, TM.entrySkippedBecause, L(R.because));
+    insAt.push([X, TM.entrySkippedAt]);
+  } else if (c.kind === 'entrytext.remove') {
+    const X = R.entry.iri; target = X;
+    pre.push(`    ${I(X)} ${I(TM.type)} ${I(TM.CutEntry)} .`, `    GRAPH ${PT} { ${I(X)} ${I(TM.entryText)} ?xet . }`);
+    delAll.push({ s: X, p: TM.entryText });
+    add(X, TM.textRemovedBecause, L(R.because));
+    insAt.push([X, TM.textRemovedAt]);
   } else if (c.kind === 'lookuptext.remove') {
     // #2657 — the text goes and the node stays, marked when and why. The precondition is a result whose text is still there,
     // so a second removal is PRECONDITION_FAILED and never adds a second marker.
@@ -2049,6 +2127,8 @@ function planRecord(c) {
     delLinked.push({ link: TM.producedPost, owner: C, type: TM.ModelCall, pred: TM.postedText });
     // #2657 review — and every kept lookup result that held this message loses its text (its node, which says so, stays)
     delLinked.push({ link: TM.resultHasChat, owner: C, type: TM.LookupResult, pred: TM.resultText });
+    // #1438 — and every cut entry whose turns carried it
+    delLinked.push({ link: TM.cutHasChat, owner: C, type: TM.CutEntry, pred: TM.entryText });
     add(C, TM.type, I(TM.RedactedChatMessage));
     add(C, TM.redactedBy, ref(c.opId));
   } else if (c.kind === 'post.redact') {
@@ -2075,6 +2155,8 @@ function planRecord(c) {
     delLinked.push({ link: TM.producedPost, owner: P, type: TM.ModelCall, pred: TM.postedText });
     // #2657 — and every kept lookup result that held this post loses its text (its node, which says it held the post, stays)
     delLinked.push({ link: TM.resultHasPost, owner: P, type: TM.LookupResult, pred: TM.resultText });
+    // #1438 — and every cut entry whose turns carried this post loses its text (its node stays)
+    delLinked.push({ link: TM.cutHasPost, owner: P, type: TM.CutEntry, pred: TM.entryText });
     // #1689 — the post's recall records go too. An offer holds no text, but "this post touched that source" says what the post
     // was about, which is what a redaction exists to stop. Offer and read IRIs are HASHES of the post (offerIri, readIri in
     // core/knowledge-recall.mjs), so the proof that a node is the post's is its IRI's own derivation, recomputed here among the

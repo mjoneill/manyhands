@@ -1,0 +1,255 @@
+/**
+ * #1438 — ONE ENTRY PER CUT, WRITTEN ONCE.
+ *
+ * When a guest's conversation outgrows its page, its oldest turns are cut (core/guest-chat.mjs, #2653). This module is
+ * the part of the cut's entry that needs no model and no board: how turns are numbered, how an entry the seat wrote is
+ * checked before it is kept, what the page shows of the entries, and what the writer is handed.
+ *
+ *   - Turns are numbered from the current cut: turn 1 is the first shown. The page only changes at a cut, so the numbers
+ *     hold from wake to wake until then.
+ *   - An entry is written ONCE from its own cut's turns and never rewritten (a summary of a summary fades). The writer
+ *     reads the newest few entries for context, but every line it writes must cite turns of THIS cut, by number.
+ *   - Code, not the model, keeps what matters: each cited number is turned into the turn's call id and time, so the entry
+ *     still reads after its numbers are gone. A line citing a turn outside the cut, or citing nothing, refuses the entry.
+ *   - A closed request ("ANSWERED: 2 in turn 7") is checked on its own. A wrong one is refused and the request stays open:
+ *     the worst case is a request that stays too long, never one that quietly disappears.
+ */
+import { estimateTokens } from './guest-chat.mjs';
+
+const head = (n, at) => `[Turn ${n} · ${at}]`;
+
+/** The units of a page (wakeUnit output), each opened with its number and time. Pure: same units, same text. */
+export function numberTurns(units = []) {
+  return units.map((u, i) => {
+    const messages = (u.messages ?? []).map((m) => ({ ...m }));
+    if (messages.length) messages[0] = { ...messages[0], content: `${head(i + 1, u.key?.at ?? 'unknown time')}\n${messages[0].content ?? ''}` };
+    return { ...u, number: i + 1, messages };
+  });
+}
+
+// A line's citation: "(turn 2)", "(turns 2, 3)", "(turn 2, turn 3)", "(turns 1-3)", with an optional full stop after it
+const CITE = /\((turns?\s+[^)]*)\)\s*[.;]?\s*$/i;
+// "ANSWERED: 2 in turn 3", bulleted, in bold, or with a full stop: the marks are taken off before it is read
+const ANSWERED = /^ANSWERED:\s*(\d+)\s+in\s+turn\s+(\d+)$/i;
+// a bullet is "- ", "• " or a single "* "; "**" opens bold, not a bullet
+const BULLET = /^(?:[-•]|\*(?!\*))\s*/;
+const unmark = (s) => s.replace(BULLET, '').replace(/\*\*|__/g, '').trim().replace(/[.;]\s*$/, '').trim();
+export const ENTRY_MAX_LINES = 12;   // #1438 review: what the writer is told (12 lines measured 510-936 tokens on the page)
+export const ENTRY_MAX_TOKENS = 1000;   // #1438 review: one entry's size, checked here and told to the writer
+
+/** The numbers a citation names, or null when any part of it can't be read (a part we can't read refuses the line). */
+function citedNumbers(inner) {
+  const out = [];
+  for (const raw of inner.split(/\s*(?:,|\band\b)\s*/)) {
+    const part = raw.replace(/^turns?\s+/i, '').trim();
+    if (!part) continue;
+    const r = part.match(/^(\d+)\s*[–-]\s*(\d+)$/);
+    if (r) { for (let k = Number(r[1]); k <= Number(r[2]) && out.length < 200; k++) out.push(k); }
+    else if (/^\d+$/.test(part)) out.push(Number(part));
+    else return null;
+  }
+  return out.length ? [...new Set(out)].sort((a, b) => a - b) : null;
+}
+
+/**
+ * Check an entry the seat wrote.
+ * @param {string} text        the model's entry: lines starting "- ", each ending "(turn N)" / "(turns N, M)"; plus any
+ *                             "ANSWERED: <request> in turn <n>" lines. A line that is neither a bullet nor cited (an
+ *                             opening line, a heading) is left out and counted; a bullet with no citation refuses.
+ * @param {object} o
+ * @param {object[]} o.cutTurns  the cut's units, oldest first (their numbers are 1..n), each with `posted`: did it reply
+ * @param {object[]} o.open      the open requests, each {n, who, at, words, post}
+ * @returns {{ok:true, lines:{text, turns:{id,at}[]}[], closes:{n, turn:{id,at}}[], refusedCloses:{line, reason}[], skipped}
+ *          | {ok:false, reason}}
+ */
+export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_MAX_TOKENS } = {}) {
+  // a loose guard on what was written, so a huge text is not parsed; the limit itself is on what the page shows (below)
+  if (estimateTokens(String(text ?? '')) > maxTokens * 4) return { ok: false, reason: `the entry is longer than ${maxTokens.toLocaleString('en-US')} tokens` };
+  const unitOf = (k) => (Number.isInteger(k) && k >= 1 && k <= cutTurns.length ? cutTurns[k - 1] : null);
+  const turnOf = (k) => unitOf(k)?.key ?? null;
+  const openBy = new Map(open.map((r) => [r.n, r]));
+  const lines = []; const closes = []; const refusedCloses = []; let skipped = 0;
+  for (const raw of String(text ?? '').split('\n')) {
+    const s = raw.trim();
+    if (!s) continue;
+    const a = unmark(s).match(ANSWERED);
+    if (a) {
+      const n = Number(a[1]); const k = Number(a[2]); const u = unitOf(k); const req = openBy.get(n);
+      if (!req) refusedCloses.push({ line: s, reason: `request ${n} is not open` });
+      else if (!u) refusedCloses.push({ line: s, reason: `turn ${k} is not in this cut` });
+      // a turn from before the request was asked can't have answered it, and neither can one that posted nothing
+      else if (Date.parse(u.key?.at) < Date.parse(req.at)) refusedCloses.push({ line: s, reason: `turn ${k} is from before request ${n} was asked` });
+      else if (u.posted !== true) refusedCloses.push({ line: s, reason: `turn ${k} posted nothing` });
+      else if (!closes.some((c) => c.n === n)) closes.push({ n, turn: { id: u.key.id, at: u.key.at } });
+      continue;
+    }
+    const bullet = BULLET.test(s);
+    const body = s.replace(BULLET, '');
+    const c = body.match(CITE);
+    if (!c) {
+      if (!bullet) { skipped += 1; continue; }   // an opening line or a heading: left out, and counted
+      return { ok: false, reason: `a line cites no turn: "${body.slice(0, 80)}"` };
+    }
+    const ks = citedNumbers(c[1]);
+    if (!ks) return { ok: false, reason: `a line's citation cannot be read in full: "(${c[1].slice(0, 40)})"` };
+    const bad = ks.find((k) => !turnOf(k));
+    if (bad != null) return { ok: false, reason: `a line cites turn ${bad}, which is not in this cut (turns 1 to ${cutTurns.length})` };
+    const words = body.slice(0, c.index).trim();
+    if (!words) return { ok: false, reason: 'a line has a citation and no words' };
+    // each turn keeps its place in the cut (k), so the page can print a run as its first and last
+    lines.push({ text: words, turns: ks.map((k) => ({ id: turnOf(k).id, at: turnOf(k).at, k })) });
+  }
+  if (!lines.length) return { ok: false, reason: 'the entry has no lines' };
+  // the limit is what the page pays: each cited turn's address and time is printed
+  const onPage = estimateTokens(lines.map(lineText).join('\n'));
+  if (onPage > maxTokens) {
+    // its size, for the cut's record (the writer gets one try, so this reaches the record, not the writer)
+    const cited = lines.reduce((k, l) => k + l.turns.length, 0);
+    return { ok: false, reason: `the entry is ${onPage.toLocaleString('en-US')} tokens on the page, more than ${maxTokens.toLocaleString('en-US')}: its ${lines.length} lines cite ${cited} turns, and each turn cited prints as its call id and time.` };
+  }
+  return { ok: true, lines, closes, refusedCloses, skipped };
+}
+
+const shortId = (id) => String(id ?? '').split('/').pop() || 'unknown';
+const one = (t) => `${shortId(t.id)} at ${t.at}`;
+/** A line's turns as the page prints them: three or more in a row in the cut (by k) as the first and the last. */
+function turnsText(turns) {
+  const out = []; let i = 0;
+  while (i < turns.length) {
+    let j = i;
+    while (j + 1 < turns.length && Number.isInteger(turns[j].k) && turns[j + 1].k === turns[j].k + 1) j++;
+    if (j - i >= 2) { out.push(`${one(turns[i])} to ${one(turns[j])}`); i = j + 1; } else { out.push(one(turns[i])); i += 1; }
+  }
+  return out.join('; ');
+}
+const lineText = (l) => `- ${l.text} (${turnsText(l.turns)})`;
+const entryText = (e) => [`From ${e.from} to ${e.to}:`, ...e.lines.map(lineText)].join('\n');
+
+/**
+ * What the page shows of the entries: the newest that fit `shareTokens`, oldest of them first; how many older entries
+ * stay on the board and from when; and a plain marker for each cut whose entry is not written yet.
+ * @param {object} o
+ * @param {object[]} o.entries  kept entries, oldest first: {id, from, to, lines:[{text, turns:[{id, at}]}]}
+ * @param {object[]} o.pending  cuts with no entry yet, oldest first: {from, to, count}
+ */
+export function entriesBlock({ entries = [], pending = [], shareTokens = 0 } = {}) {
+  const share = Math.max(0, Number(shareTokens) || 0);
+  const shown = [];
+  let used = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const t = entryText(entries[i]); const cost = estimateTokens(t);
+    if (shown.length && used + cost > share) break;   // the newest is always shown
+    shown.unshift(t); used += cost;
+  }
+  const older = entries.length - shown.length;
+  const parts = [];
+  if (older > 0) parts.push(`${older} older entr${older === 1 ? 'y is' : 'ies are'} not shown here; they stay on the board, from ${entries[0].from}.`);
+  parts.push(...shown);
+  for (const p of pending) parts.push(`${p.count} turns from ${p.from} to ${p.to} were left off; their entry is not written yet. The board still keeps them.`);
+  if (!parts.length) return { text: '', shown: 0, older: 0 };
+  return { text: `(What happened before the turns below, kept by the board as one entry per cut. These are summaries, not anyone's words.)\n\n${parts.join('\n\n')}`, shown: shown.length, older };
+}
+
+/** The writer's page: recent entries for context, open requests by number, and this cut's turns numbered 1..n. */
+export function writerMessages({ cutTurns = [], recent = [], open = [] } = {}) {
+  const n = cutTurns.length;
+  const sys = [
+    'You are writing one short entry about your own earlier turns, which are about to leave your page. It is written once and never rewritten.',
+    `Write only about turns 1 to ${n} below. Earlier entries are given for context only: do not repeat them.`,
+    'Write lines starting "- ". End every line with the turns it comes from, like "(turn 2)" or "(turns 2, 3)". A line without one is refused, and so is a turn number outside 1 to ' + n + '.',
+    'Keep: what people asked and what you owe, decisions and who made them, and what you did, with the card or post it was about. Say "said" for what you only said, and name the card or post when one shows it.',
+    'If a turn below answered one of the open requests, add a line: ANSWERED: <request> in turn <n>.',
+    // a limit the writer can count while writing (it gets one try); the page-size check stays code's own (ENTRY_MAX_TOKENS).
+    // Not told that a run of turns prints cheaper: a line must say which turns it came from, so it can be gone back to.
+    `Write at most ${ENTRY_MAX_LINES} lines, each one or two sentences, and name the turns each line comes from.`,
+  ].join('\n');
+  const ctx = recent.length ? `Earlier entries (context only):\n\n${recent.map(entryText).join('\n\n')}` : 'There are no earlier entries.';
+  const req = open.length ? `Open requests:\n${open.map((r) => `${r.n}. ${r.who} at ${r.at}: "${r.words}" (post ${r.post})`).join('\n')}` : 'There are no open requests.';
+  const turns = numberTurns(cutTurns).flatMap((u) => u.messages).map((m) => `${m.role === 'assistant' ? 'You' : 'To you'}: ${m.content}`).join('\n\n');
+  return [{ role: 'system', content: sys }, { role: 'user', content: `${ctx}\n\n${req}\n\nThe turns to write about:\n\n${turns}` }];
+}
+
+// ── the page step: the block built from the board's own cut records (readCuts) ─────────────────────────────────────
+const NEVER_WHY = Object.freeze({ 'carried-gone': 'something they carried was taken out', 'too-long': 'the entry was too long', 'check-refused': 'the entry did not pass its check' });
+
+/**
+ * #1438 — WHAT THE PAGE SAYS OF EVERY CUT THE BOARD RECORDED, oldest first, so each item says its from and to and a gap
+ * can be seen (the page never has to detect one):
+ *   written    its entry, under its time range
+ *   pending    the plain marker: left off, entry not written yet
+ *   skipped    left off, and no entry was kept, with why (final: never said to be waiting)
+ *   taken-out  the entry was taken out because a post or message it drew on was removed
+ *   expired    nothing of its own (the standing sentence covers it)
+ * Neighbours in the same state are ONE line (skipped ones only with the same reason too): until the writer is on, every
+ * cut is a marker, and 200 of them one by one were 7,224 tokens (review of 725f81b6). Then EVERYTHING counts toward
+ * `shareTokens`, newest first; the newest item is always shown, and one line counts what older is left on the board.
+ * Then `lost` (cuts the board never recorded) and, where a writer is on and the page has been cut (`afterCut`), the
+ * standing sentence, or on an unreadable record the line saying so. With no writer and nothing written or taken out to
+ * show, the block is EMPTY: the page is byte for byte today's, cut or not (09:09Z).
+ * ONLY CUTS THE WRITER WILL COVER GET A MARKER (decided 09:04Z, no backlog): `entriesSince` is when the seat's writer was
+ * switched on (null: no writer). A pending or skipped cut gets a line only if it was made at or after it; an earlier one
+ * gets none, and the standing sentence covers it truthfully. Written entries and taken-out lines always count. Switched
+ * off and on again, the time is the new one, so what was left waiting from before goes quiet.
+ * @param {object} o
+ * @param {object[]} o.cuts  readCuts' cuts, oldest first
+ */
+export function cutsBlock({ cuts = [], shareTokens = 0, lost = 0, afterCut = false, entriesSince = null, unreadable = false, freshFrom = null } = {}) {
+  // THE STANDING SENTENCE, the half that is new (09:09Z): #2675's line below already says the oldest turns were left off
+  // and gives the one boundary, so this names no date of its own. Only where a writer is on and the page has been cut;
+  // on an unreadable record it is replaced by saying so, since on that wake nobody knows whether those turns have an entry.
+  const writerOn = typeof entriesSince === 'string' && Number.isFinite(Date.parse(entriesSince));
+  const standing = writerOn && afterCut ? (unreadable ? "The board's record of earlier cuts could not be read this wake."
+    : 'If no line above covers a time, those turns were left off without an entry; the board still keeps them.') : null;
+  // the heading says the block holds summaries, so it is there only when one is shown: a guest with no writer read it
+  // first, above a page with none (review of a0a4d952)
+  const wrap = (parts, withEntry) => (parts.length ? `${withEntry ? "(What happened before the turns below, kept by the board as one entry per cut. These are summaries, not anyone's words.)\n\n" : ''}${parts.join('\n\n')}` : '');
+  const since = typeof entriesSince === 'string' && Number.isFinite(Date.parse(entriesSince)) ? Date.parse(entriesSince) : null;
+  const covered = (c) => since !== null && Date.parse(c.at) >= since;   // the writer was on when this cut was made
+  // A FRESH START HOLDS FOR ENTRIES: a cut whose turns all end at or before it gives nothing (a guest who asked to start
+  // over is not handed the old conversation in summary). The count of cuts never recorded cannot be dated, so it is not
+  // said after a fresh start either (review of 7fb7212b).
+  const fresh = typeof freshFrom === 'string' && Number.isFinite(Date.parse(freshFrom)) ? Date.parse(freshFrom) : null;
+  const afterFresh = (c) => fresh === null || Date.parse(c.to) > fresh;
+  const said = (c) => c && c.state !== 'expired' && afterFresh(c) && ((c.state === 'pending' || c.state === 'skipped') ? covered(c) : true);
+  // group: written cuts stand alone; neighbours in the same marker state (and reason) are one item
+  const groups = [];
+  for (const c of cuts.filter(said)) {
+    const key = c.state === 'written' ? null : `${c.state}|${c.state === 'skipped' ? (c.skipped?.because ?? '') : ''}`;
+    const last = groups.at(-1);
+    if (key && last?.key === key) { last.cuts.push(c); continue; }
+    groups.push({ key, state: c.state, cuts: [c] });
+  }
+  const textOf = (g) => {
+    const first = g.cuts[0]; const lastC = g.cuts.at(-1);
+    const n = g.cuts.reduce((k, c) => k + (Number(c.turns) || 0), 0);
+    const span = g.cuts.length === 1 ? `${n} turns from ${first.from} to ${lastC.to}` : `${n} turns in ${g.cuts.length} cuts, from ${first.from} to ${lastC.to},`;
+    const many = g.cuts.length > 1;
+    if (g.state === 'written') return `From ${first.from} to ${first.to}:\n${first.text ?? ''}`;
+    if (g.state === 'pending') return `${span} were left off; ${many ? 'their entries are' : 'their entry is'} not written yet. The board still keeps them.`;
+    if (g.state === 'skipped') return `${span} were left off, and no entry was kept for them (${NEVER_WHY[first.skipped?.because] ?? 'no reason was recorded'}). The board still keeps them.`;
+    return `The ${many ? 'entries' : 'entry'} for ${span} ${many ? 'were' : 'was'} taken out, because a post or message ${many ? 'they' : 'it'} drew on was removed. The board still keeps the turns.`;
+  };
+  const share = Math.max(0, Number(shareTokens) || 0);
+  const shown = new Set();
+  let used = 0;
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const cost = estimateTokens(textOf(groups[i]));
+    if (shown.size && used + cost > share) break;   // the newest is always shown
+    shown.add(groups[i]); used += cost;
+  }
+  const hidden = groups.filter((g) => !shown.has(g));
+  const parts = [];
+  if (hidden.length) {
+    const e = hidden.filter((g) => g.state === 'written').length; const m = hidden.length - e;
+    const what = [e ? `${e} older entr${e === 1 ? 'y' : 'ies'}` : null, m ? `${m} older note${m === 1 ? '' : 's'} about cuts` : null].filter(Boolean).join(' and ');
+    const end = hidden.at(-1).cuts.at(-1).to;
+    parts.push(`${what} ${hidden.length === 1 ? 'is' : 'are'} not shown here; ${hidden.length === 1 ? 'it stays' : 'they stay'} on the board, from ${hidden[0].cuts[0].from} to ${end}.`);
+  }
+  for (const g of groups) if (shown.has(g)) parts.push(textOf(g));
+  // the count of cuts never recorded, and an unreadable record, are only said where the writer would have covered them
+  const k = since !== null && fresh === null && Number.isInteger(lost) && lost > 0 ? lost : 0;
+  if (k) parts.push(`${k} earlier cut${k === 1 ? ' has' : 's have'} no entry: the board never recorded ${k === 1 ? 'it' : 'them'}.`);
+  if (standing) parts.push(standing);
+  const shownEntries = [...shown].filter((g) => g.state === 'written').length;
+  return { text: wrap(parts, shownEntries > 0), shown: shownEntries, older: hidden.length };
+}

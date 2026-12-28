@@ -83,6 +83,7 @@ const DECLARED_SINCE_GOLDEN = [
   'scrum:doneWithoutBuiltByAtMoveStamped', 'scrum:regressionBuiltByAtMoveStamped',   // #2444 — and its presence marker (stamped-empty ≠ unknown)
   'scrum:goalWithdrawnBy', 'scrum:goalWithdrawnAt', 'scrum:goalWithdrawnReason', 'scrum:goalWithdrawnPost',   // #2466 — a /goal withdrawn, not met
   'scrum:notesNotKept', 'scrum:failedLookups', 'scrum:failedWake',   // #2729 slice 2 — the numbers a saved model-call row carries
+  'scrum:entriesSince',   // #1438 — when a seat's entry writer was switched on
 ];
 const PREFIX = { scrum: 'https://scrumboard.local/ns#', schema: 'https://schema.org/', entity: 'https://scrumboard.local/entity/', column: 'https://scrumboard.local/column/' };
 const iri = (pfx) => { const [p, l] = pfx.split(':'); return PREFIX[p] ? `<${PREFIX[p]}${l}>` : null; };

@@ -49,6 +49,7 @@ import { stripCode } from './people.mjs';   // #1954 — the fallback regex igno
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
 import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, refusedFields, refusedText, toldOf } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657, #2755
+import { cutsBlock } from './cut-entries.mjs';   // #1438
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -1411,7 +1412,11 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       const nowMs = Date.parse(now());
       const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, lookupCut: rec.lookupCut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve, holding, now: Number.isFinite(nowMs) ? nowMs : null,
         lookupShareTokens: lookupShareOf(chatSet.budgetTokens),   // #2657 — from the seat's page setting alone, never this wake's reserve
-        lookup: toolsFor(agent).some((t) => t.function.name === 'conversation_get') ? 'conversation_get' : null });   // #2714 — offered only when the seat has it
+        lookup: toolsFor(agent).some((t) => t.function.name === 'conversation_get') ? 'conversation_get' : null,   // #2714 — offered only when the seat has it
+        // #1438 — what the board recorded of earlier cuts, from the runner's chat reader; the seat's writer switch-on time
+        // the window hands the builder its share (of the room it is given) and the seat's fresh start
+        blockFor: rec.record ? (afterCut, shareTokens, freshFrom) => cutsBlock({ cuts: Array.isArray(rec.record.cuts) ? rec.record.cuts : [], lost: rec.record.lost ?? 0, unreadable: rec.record.unreadable === true,
+          entriesSince: typeof agent.entriesSince === 'string' ? agent.entriesSince : null, shareTokens, freshFrom, afterCut }).text : null });
       chatOut = { state: 'read', ...w, historyBudget: chatSet.budgetTokens - reserve };
       // #2705 — a post that is already one of the shown turns (a hello, or each post a channel seat answered) is not news
       // as well. Taking rows out only shrinks the news, so the page stays inside the budget the window was given.
@@ -1470,6 +1475,9 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut,
       ...(chatOut.lookupCut !== undefined ? { lookupCut: chatOut.lookupCut } : {}), historyBudget: chatOut.historyBudget ?? null,
       ...(chatOut.shortened ? { shortened: chatOut.shortened } : {}),   // #2714 — what the newest turn lost to fit, ids and counts only
+      // #1438 — the calls this wake's jump dropped (ids only). The runner records the cut where it saves the place (chatCut),
+      // in the same state write, so a wake that isn't settled records nothing and the next one cuts again from the old place.
+      ...(chatOut.cutMoved && chatOut.droppedCalls?.length ? { droppedCalls: chatOut.droppedCalls } : {}),
       pageTokens: messages.reduce((n, m) => n + estimateTokens(m.content), 0) + estimateTokens(toolsFor(agent)),
       // #2672 — the events this page told the seat (ids and short board lines), kept so later pages show them with this turn
       told: toldOf(Array.isArray(pageArgs.changes) ? pageArgs.changes : []).told } } : {}),

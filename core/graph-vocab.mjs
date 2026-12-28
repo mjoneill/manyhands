@@ -227,7 +227,7 @@ export const BK = `<${BOOKKEEPING_GRAPH}>`;
  */
 export const PRIVATE_TEXT_GRAPH = 'urn:scrum:private-text';
 export const PT = `<${PRIVATE_TEXT_GRAPH}>`;
-export const PRIVATE_TEXT_PREDICATES = Object.freeze(['<https://scrumboard.local/ns#resultText>']);
+export const PRIVATE_TEXT_PREDICATES = Object.freeze(['<https://scrumboard.local/ns#resultText>', '<https://scrumboard.local/ns#entryText>']);   // #1438 entryText
 const PT_PRED_SET = new Set(PRIVATE_TEXT_PREDICATES.map((p) => p.replace(/^<|>$/g, '')));
 /** Does this predicate (bare or <angle>) belong in the private text graph? */
 export function isPrivateText(predicate) {

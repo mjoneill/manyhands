@@ -71,8 +71,9 @@ function keptLine(kept) {
 }
 // #2657 review — A FIXED SHARE PER TURN. One wake's handed-back lookup text takes at most a quarter of the seat's page,
 // shared across that wake's lookups: four 12 KB searches were over a 12,000-token page by themselves, and a turn that can't
-// fit empties the page. The share depends only on the seat's page setting and that wake, so a turn's words never change
-// between wakes (the page still only grows at the end). The chat page shows the full text; only what the seat is handed is cut.
+// fit empties the page. The share depends only on the seat's page setting and that wake. A turn's words change between
+// wakes at one point only: when the page goes over, #2757 takes every older turn's lookup text off (lookupCut moves), and
+// from then on those turns read the same again. The chat page shows the full text; only what the seat is handed is cut.
 export const LOOKUP_SHARE = 0.25;
 export const lookupShareOf = (pageTokens) => (Number.isFinite(pageTokens) && pageTokens > 0 ? Math.floor(pageTokens * LOOKUP_SHARE) : null);
 // Each text gets an equal part; one shorter than its part keeps all of it and the rest goes to the others, in a fixed order
@@ -325,6 +326,8 @@ export function toldBlock(row, posts, { now = null } = {}) {
  * One earlier wake as its turns. `posts` maps a post id to the post. Pure: the same row and posts give the same turns.
  * @returns {{ key: {id, at}, messages: object[], tokens: number }}
  */
+/** #1438 — did this turn post a reply? A failed or silent turn can't have answered anybody (a cut entry's closures). */
+const postedOf = (row) => row?.ok === true && typeof row?.producedPost === 'string' && row.producedPost !== '';
 export function wakeUnit(row, posts, { now = null, lookupShareTokens = null } = {}) {
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   // a closing try is told only the lines IT closed (#2660 review: batches can share lines)
@@ -337,7 +340,7 @@ export function wakeUnit(row, posts, { now = null, lookupShareTokens = null } = 
   const lines = (told ? `${told}\n\n` : '') + (isChat ? `${asked.map(chatLine).join('\n')}\n\n${CHAT_PRIVATE_NOTE}` : asked.map(postLine).join('\n'));
   if (settled) {
     const content = `${lines}\n\n${settledLine(settled.outcome, { tries: settled.tries ?? null })}`;
-    return { key: { id: row.id ?? null, at: row.at ?? null }, messages: [{ role: 'user', content }], tokens: estimateTokens(content) };
+    return { key: { id: row.id ?? null, at: row.at ?? null }, messages: [{ role: 'user', content }], tokens: estimateTokens(content), posted: postedOf(row) };
   }
   // #2670 — the seat's own post's id, in the board's voice and the user role: never inside the seat's own words
   const own = !isChat && typeof row.producedPost === 'string' && row.producedPost ? `\n\n(The board: your reply to this was posted as post ${row.producedPost}.)` : '';
@@ -356,7 +359,7 @@ export function wakeUnit(row, posts, { now = null, lookupShareTokens = null } = 
     hops.forEach((h, i) => messages.push({ role: 'tool', name: h?.name ?? 'unknown', tool_call_id: ids[i], content: hopLine(h, kept.get(i) ?? null) }));
   }
   messages.push({ role: 'assistant', content: row.postedText });
-  return { key: { id: row.id ?? null, at: row.at ?? null }, messages, tokens: messages.reduce((n, m) => n + estimateTokens(m.content) + (m.tool_calls ? estimateTokens(m.tool_calls) : 0), 0) };
+  return { key: { id: row.id ?? null, at: row.at ?? null }, messages, tokens: messages.reduce((n, m) => n + estimateTokens(m.content) + (m.tool_calls ? estimateTokens(m.tool_calls) : 0), 0), posted: postedOf(row) };
 }
 
 /**
@@ -406,6 +409,9 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
     .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
 }
 
+/** #1438 — the most the block of entries and markers may take of a conversation's page (the card's starting number). */
+export const ENTRIES_SHARE_TOKENS = 4000;
+
 const withoutLookups = (row) => {
   if (!row || !Object.prototype.hasOwnProperty.call(row, 'lookups')) return row;
   const { lookups: _lookups, ...rest } = row;
@@ -433,7 +439,8 @@ function atOrBeforeLookupCut(row, lookupCut) {
  * @param {number|null} o.lookupShareTokens #2657 — what one wake's handed-back lookup text may take (lookupShareOf the seat's page); null = no cap
  * @returns {{ messages: object[], cut: {id, at}|null, lookupCut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
-export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null, lookupShareTokens = null }) {
+export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null, lookupShareTokens = null,
+  blockFor = null }) {
   // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
@@ -447,7 +454,22 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
   let next = cut ?? null; let dropped = 0; let shortened = null;
   let lookupCutNow = lookupCut ?? null;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
-  const budget = Math.max(0, Number(budgetTokens) || 0);
+  const droppedCalls = [];   // #1438 — the calls this jump dropped, oldest first: what the runner records as the cut
+  // #1438 — THE BLOCK IS PAID FOR FIRST. `blockFor(afterCut)` gives the text of the block of entries and markers built
+  // from the board's record of earlier cuts (the runner supplies it, so the browser's pages load nothing new). It is
+  // measured before the jump, in the form this page will have if its saved place stands, so the page with its block still
+  // fits. With no saved place and nothing recorded it is empty and nothing is reserved: the page is exactly today's. A
+  // wake that makes the FIRST cut jumps to half the budget, so its block has room without a reserve.
+  // The block's share is a quarter of the room THIS window is given, at most 4,000 tokens, never of the page setting: a
+  // 12,000 setting left the conversation 5,281, and a share of 3,000 pushed 14 of 19 turns off (review of 7fb7212b).
+  // Kept lookup text gives way before any turn (#2757); THE BLOCK DOES NOT: it is the one thing that isn't a turn and is
+  // still paid for before the turns, at its measured size, so the earlier conversation doesn't come and go from wake to
+  // wake (decided on #1438, 09:47Z). A full block makes a cut come a little sooner, and that cut gets its own entry.
+  // The fresh start goes with it: nothing from before it is summarized either.
+  const entriesShare = Math.max(0, Math.min(ENTRIES_SHARE_TOKENS, Math.floor((Number(budgetTokens) || 0) / 4)));
+  const blockText = typeof blockFor === 'function' ? (afterCut) => String(blockFor(afterCut, entriesShare, freshFrom ?? null) ?? '') : null;
+  const blockReserve = blockText ? estimateTokens(blockText(Boolean(cut))) : 0;
+  const budget = Math.max(0, (Number(budgetTokens) || 0) - blockReserve);
   // #2757 — a turn at or before lookupCut is built as if it had no lookups.
   const unitFor = (r, cutAt, share = lookupShareTokens) => {
     const noLookups = Boolean(cutAt && atOrBeforeLookupCut(r, cutAt));
@@ -458,7 +480,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
   // recorded and would outlive the wake that caused it. The seat is told its turns are not shown.
   if (budget <= 0) {
     return { messages: units.length || cut ? [{ role: 'user', content: '(Your conversation so far is not shown here: this page had no room for it. The board still keeps it.)' }] : [],
-      cut: cut ?? null, lookupCut: lookupCut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0, shownIds: [] };
+      cut: cut ?? null, lookupCut: lookupCut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0, shownIds: [], droppedCalls: [] };
   }
   if (total(units) > budget) {
     // #2757 — LOOKUP TEXT LEAVES BEFORE ANY TURN. All older turns are built with no lookups; only the newest may keep
@@ -495,12 +517,12 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
       // ONLY WITH NO KEPT TEXT AT ALL DO TURNS FALL, by the unchanged rule: down to half, oldest first, then #2714
       // shortens the newest turn instead of dropping it.
       const half = Math.floor(budget / 2);
-      while (bare.length > 1 && total(bare) > half) { next = bare[0].key; bare = bare.slice(1); picked = picked.slice(1); dropped += 1; }
+      while (bare.length > 1 && total(bare) > half) { next = bare[0].key; droppedCalls.push(bare[0].key?.id); bare = bare.slice(1); picked = picked.slice(1); dropped += 1; }
       let newestShortened = false;
       if (bare.length === 1 && bare[0].tokens > budget) {
         const short = shortenedUnit(withoutLookups(picked[0]), posts, { budget, now, lookup, lookupShareTokens: null });
         if (short) { bare = [short]; shortened = short.shortened; newestShortened = true; }
-        else { next = bare[0].key; bare = []; picked = []; dropped += 1; }
+        else { next = bare[0].key; droppedCalls.push(bare[0].key?.id); bare = []; picked = []; dropped += 1; }
       }
       // Then the newest text rule, now that there may be room again.
       const afterText = newestShortened ? { units: bare } : withNewestText(bare, picked);
@@ -528,9 +550,18 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
     if (messages.length) messages[0] = { ...messages[0], content: `${line}\n\n${messages[0].content}` };
     else messages.push({ role: 'user', content: line });
   }
+  // #1438 — the block opens the page, before the first turn and #2675's line, which gives the one boundary
+  if (blockText) {
+    const block = blockText(Boolean(next));
+    if (block) {
+      if (messages.length) messages[0] = { ...messages[0], content: `${block}\n\n${messages[0].content}` };
+      else messages.push({ role: 'user', content: block });
+    }
+  }
   // #2705 — the posts the shown turns carry, so "what is new" does not repeat one as news
   const shownIds = [...new Set(picked.flatMap((r) => (r.settled && Array.isArray(r.closes) ? r.closes : wakeMessageIds(r))))];
-  return { messages, cut: next, lookupCut: lookupCutNow, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units), shownIds, ...(shortened ? { shortened } : {}) };
+  return { messages, cut: next, lookupCut: lookupCutNow, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units), shownIds,
+    droppedCalls: droppedCalls.filter((id) => typeof id === 'string' && id), ...(shortened ? { shortened } : {}) };
 }
 
 /**
