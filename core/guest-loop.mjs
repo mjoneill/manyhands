@@ -1407,7 +1407,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       const rec = (await chat(agent.seatKey)) || {};
       const holding = [...(Array.isArray(wake.messageIds) ? wake.messageIds : []), wake.id].filter((x) => typeof x === 'string' && x);   // #2661 review
       const nowMs = Date.parse(now());
-      const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve, holding, now: Number.isFinite(nowMs) ? nowMs : null,
+      const w = chatWindow({ rows: rec.rows, posts: rec.posts, cut: rec.cut ?? null, lookupCut: rec.lookupCut ?? null, freshFrom: chatSet.freshFrom, budgetTokens: chatSet.budgetTokens - reserve, holding, now: Number.isFinite(nowMs) ? nowMs : null,
         lookupShareTokens: lookupShareOf(chatSet.budgetTokens),   // #2657 — from the seat's page setting alone, never this wake's reserve
         lookup: toolsFor(agent).some((t) => t.function.name === 'conversation_get') ? 'conversation_get' : null });   // #2714 — offered only when the seat has it
       chatOut = { state: 'read', ...w, historyBudget: chatSet.budgetTokens - reserve };
@@ -1465,7 +1465,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // #2653 — what conversation this wake carried: how many earlier wakes, how many dropped by a cut, and where the cut is.
     // #2656 — and how big the first page was (estimated, like the budget it is held to). A wake's tokensIn is summed over
     // every call in its tool loop, so it is not the page's size once a seat looks something up.
-    ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut, historyBudget: chatOut.historyBudget ?? null,
+    ...(chatOut ? { chat: { state: chatOut.state, shown: chatOut.shown, dropped: chatOut.dropped, tokens: chatOut.tokens, cut: chatOut.cut,
+      ...(chatOut.lookupCut !== undefined ? { lookupCut: chatOut.lookupCut } : {}), historyBudget: chatOut.historyBudget ?? null,
       ...(chatOut.shortened ? { shortened: chatOut.shortened } : {}),   // #2714 — what the newest turn lost to fit, ids and counts only
       pageTokens: messages.reduce((n, m) => n + estimateTokens(m.content), 0) + estimateTokens(toolsFor(agent)),
       // #2672 — the events this page told the seat (ids and short board lines), kept so later pages show them with this turn

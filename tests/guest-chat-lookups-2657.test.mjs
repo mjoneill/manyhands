@@ -57,9 +57,10 @@ test('H5 one wake\'s lookups take at most a quarter of the page, and a big wake 
     wake: { kind: 'mention', messageId: 'm2' }, toolHops: hops, lookups: hops.map((_, i) => ({ index: i, text: search(i), removed: null })) };
   const before = row(null);
   const ps = { ...posts, m2: { id: 'm2', author: 'bo', body: 'look everything up', createdAt: '2026-12-27T10:59:00Z' } };
-  // CONTROL: without the share, the big wake alone is over the page and the window shows nothing
+  // #2757 — without a share cap, over budget the older lookup text still leaves before any turn does: both turns stay
   const bare = chatWindow({ rows: [before, big], posts: ps, budgetTokens: PAGE });
-  assert.equal(bare.shown, 0, 'the fault this fixes: the page showed no turns');
+  assert.equal(bare.shown, 2, 'lookup text leaves before any turn does');
+  assert.ok(bare.tokens <= PAGE, `and the page fits: ${bare.tokens}`);
   const w = chatWindow({ rows: [before, big], posts: ps, budgetTokens: PAGE, lookupShareTokens: share });
   assert.equal(w.shown, 2, 'the big wake AND the turn before it');
   assert.ok(w.tokens <= PAGE);

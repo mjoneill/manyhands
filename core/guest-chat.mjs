@@ -386,6 +386,20 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
     .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
 }
 
+const withoutLookups = (row) => {
+  if (!row || !Object.prototype.hasOwnProperty.call(row, 'lookups')) return row;
+  const { lookups: _lookups, ...rest } = row;
+  return rest;
+};
+const turnKey = (row) => ({ id: row?.id ?? null, at: row?.at ?? null });
+// Turn order is the same (at, id) order turnRows sorts by: a turn at or before the recorded lookup cut has lost its text.
+function atOrBeforeLookupCut(row, lookupCut) {
+  if (!lookupCut || typeof lookupCut.at !== 'string') return false;
+  const at = typeof row?.at === 'string' ? row.at : '';
+  if (at !== lookupCut.at) return at < lookupCut.at;
+  if (typeof lookupCut.id === 'string' && lookupCut.id) return String(row?.id ?? '') <= lookupCut.id;
+  return true;
+}
 /**
  * The conversation so far, inside `budgetTokens`.
  *
@@ -393,12 +407,13 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
  * @param {object[]} o.rows       the seat's call records (any order)
  * @param {Map|object} o.posts    post id → post, for every post those records answered
  * @param {{id, at}|null} o.cut   the recorded cut: the last dropped wake. null: nothing dropped yet
+ * @param {{id, at}|null} o.lookupCut #2757 — the last turn whose kept lookup text left the page. null: none
  * @param {string|null} o.freshFrom  the seat's own fresh start: nothing at or before it is shown
  * @param {number} o.budgetTokens what the conversation may take
  * @param {number|null} o.lookupShareTokens #2657 — what one wake's handed-back lookup text may take (lookupShareOf the seat's page); null = no cap
- * @returns {{ messages: object[], cut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
+ * @returns {{ messages: object[], cut: {id, at}|null, lookupCut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
-export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null, lookupShareTokens = null }) {
+export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null, freshFrom = null, budgetTokens = 0, holding = [], now = null, lookup = null, lookupShareTokens = null }) {
   // #2660 — the turns, and the chat wakes settled without a reply (a chosen silence; the try that closed a message)
   const get = (id) => (posts instanceof Map ? posts.get(id) : posts?.[id]) ?? null;
   const closed = closedChatTurns(rows, posts).map((r) => ({ ...r, settled: { outcome: 'closed', tries: Math.max(...r.closes.map((id) => get(id)?.tries ?? 0)) || null } }));
@@ -409,29 +424,67 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   const room = settledRoomTurns(rows).map((r) => ({ ...r, closes: r.closes.filter((id) => !held.has(id)) })).filter((r) => r.closes.length);
   const all = [...(Array.isArray(rows) ? rows : []).filter((r) => isTurn(r) || (r.withheldReason === 'standalone-no-reply' && isSilentChatTurn(r))), ...closed, ...silent, ...room];
   let picked = turnRows(all, { cut, freshFrom, keep: () => true });
-  let units = picked.map((r) => wakeUnit(r, posts, { now, lookupShareTokens }));
   let next = cut ?? null; let dropped = 0; let shortened = null;
+  let lookupCutNow = lookupCut ?? null;
   const total = (us) => us.reduce((n, u) => n + u.tokens, 0);
   const budget = Math.max(0, Number(budgetTokens) || 0);
+  // #2757 — a turn at or before lookupCut is built as if it had no lookups.
+  const unitFor = (r, cutAt, share = lookupShareTokens) => {
+    const noLookups = Boolean(cutAt && atOrBeforeLookupCut(r, cutAt));
+    return wakeUnit(noLookups ? withoutLookups(r) : r, posts, { now, lookupShareTokens: noLookups ? null : share });
+  };
+  let units = picked.map((r) => unitFor(r, lookupCutNow));
   // No room at all (the fixed parts of the page took the budget): nothing is shown and NOTHING IS CUT, because a cut is
   // recorded and would outlive the wake that caused it. The seat is told its turns are not shown.
   if (budget <= 0) {
     return { messages: units.length || cut ? [{ role: 'user', content: '(Your conversation so far is not shown here: this page had no room for it. The board still keeps it.)' }] : [],
-      cut: cut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0, shownIds: [] };
+      cut: cut ?? null, lookupCut: lookupCut ?? null, cutMoved: false, shown: 0, dropped: 0, tokens: 0, shownIds: [] };
   }
   if (total(units) > budget) {
-    // THE JUMP: down to half, in whole wakes, oldest first. Recorded, so it holds until the next one.
-    const half = Math.floor(budget / 2);
-    // The newest wake is kept if it fits the whole budget on its own: one long reply must not empty the conversation.
-    while (units.length > 1 && total(units) > half) { next = units[0].key; units = units.slice(1); picked = picked.slice(1); dropped += 1; }
-    // #2714 — the newest turn is ALWAYS shown. One long message used to empty the page (12-27: a 10,866-character essay and
-    // the seat's own review of it were both left off, and its next answer was "I'd need to see the document"). It is
-    // shortened instead: the longest message that reached the seat, then (only if that is not enough) the seat's reply.
-    // A shortened turn is not dropped: the cut does not move for it.
-    if (units.length === 1 && units[0].tokens > budget) {
-      const short = shortenedUnit(picked[0], posts, { budget, now, lookup, lookupShareTokens });
-      if (short) { units = [short]; shortened = short.shortened; }
-      else { next = units[0].key; units = []; picked = []; dropped += 1; }
+    // #2757 — LOOKUP TEXT LEAVES BEFORE ANY TURN. All older turns are built with no lookups; only the newest may keep
+    // its text, out of the room left after every turn is built without text.
+    lookupCutNow = picked.length >= 2 ? turnKey(picked[picked.length - 2]) : null;
+    let bare = picked.map((r) => wakeUnit(withoutLookups(r), posts, { now, lookupShareTokens: null }));
+    const shareCap = Number.isFinite(lookupShareTokens) ? Math.max(0, lookupShareTokens) : null;
+    const withNewestText = (list, listRows) => {
+      if (!list.length) return { units: list, hasText: false };
+      const room = budget - total(list);
+      if (room < 200) return { units: list, hasText: false };
+      let allow = shareCap == null ? room : Math.min(room, shareCap);
+      if (!(allow > 0)) return { units: list, hasText: false };
+      const newestRow = listRows[listRows.length - 1];
+      const beforeNewest = total(list) - list[list.length - 1].tokens;
+      let candidate = wakeUnit(newestRow, posts, { now, lookupShareTokens: allow });
+      let tokens = beforeNewest + candidate.tokens;
+      // The cut note rides on top of the share: if that leaves the page over, trim the share until the page fits.
+      for (let i = 0; i < 64 && tokens > budget && allow > 0; i++) {
+        const step = Math.max(1, tokens - budget);
+        if (allow - step <= 0) { allow = 0; break; }
+        allow -= step;
+        candidate = wakeUnit(newestRow, posts, { now, lookupShareTokens: allow });
+        tokens = beforeNewest + candidate.tokens;
+      }
+      if (allow > 0 && tokens <= budget) {
+        return { units: [...list.slice(0, -1), candidate], hasText: true };
+      }
+      return { units: list, hasText: false };
+    };
+    const withText = withNewestText(bare, picked);
+    units = withText.units;
+    if (total(units) > budget) {
+      // ONLY WITH NO KEPT TEXT AT ALL DO TURNS FALL, by the unchanged rule: down to half, oldest first, then #2714
+      // shortens the newest turn instead of dropping it.
+      const half = Math.floor(budget / 2);
+      while (bare.length > 1 && total(bare) > half) { next = bare[0].key; bare = bare.slice(1); picked = picked.slice(1); dropped += 1; }
+      let newestShortened = false;
+      if (bare.length === 1 && bare[0].tokens > budget) {
+        const short = shortenedUnit(withoutLookups(picked[0]), posts, { budget, now, lookup, lookupShareTokens: null });
+        if (short) { bare = [short]; shortened = short.shortened; newestShortened = true; }
+        else { next = bare[0].key; bare = []; picked = []; dropped += 1; }
+      }
+      // Then the newest text rule, now that there may be room again.
+      const afterText = newestShortened ? { units: bare } : withNewestText(bare, picked);
+      units = afterText.units;
     }
   }
   const lastHidden = next?.at ?? null;
@@ -457,7 +510,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, freshFrom = null
   }
   // #2705 — the posts the shown turns carry, so "what is new" does not repeat one as news
   const shownIds = [...new Set(picked.flatMap((r) => (r.settled && Array.isArray(r.closes) ? r.closes : wakeMessageIds(r))))];
-  return { messages, cut: next, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units), shownIds, ...(shortened ? { shortened } : {}) };
+  return { messages, cut: next, lookupCut: lookupCutNow, cutMoved: (next?.id ?? null) !== (cut?.id ?? null) || (next?.at ?? null) !== (cut?.at ?? null), shown: units.length, dropped, tokens: total(units), shownIds, ...(shortened ? { shortened } : {}) };
 }
 
 /**

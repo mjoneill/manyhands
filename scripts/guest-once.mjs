@@ -890,6 +890,7 @@ const r = await guestOnce({
   chat: chatSettings(agent).on ? async (seat) => {
     const set = chatSettings(agent);
     const cut = state.chatCut && typeof state.chatCut.at === 'string' ? state.chatCut : null;
+    const lookupCut = state.lookupCut && typeof state.lookupCut.at === 'string' ? state.lookupCut : null;
     const after = [cut?.at, set.freshFrom].filter(Boolean).sort().at(-1) ?? null;
     const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=200${after ? `&since=${encodeURIComponent(after)}` : ''}`);   // #2693
     const calls = Array.isArray(j?.calls) ? j.calls : [];
@@ -920,7 +921,7 @@ const r = await guestOnce({
       }
       for (const c of calls) if (byCall.has(c.id)) c.lookups = byCall.get(c.id);
     } catch { /* no kept lookups: the lines say the text isn't kept */ }
-    return { rows: calls, posts, cut };
+    return { rows: calls, posts, cut, lookupCut };
   } : null,
   // #2448 — the open `/goal` goals, the same filter and line every wake uses. A failed read throws, and guestOnce
   // wakes without the line and logs it.
@@ -1055,6 +1056,7 @@ if (!dry && shouldMarkAnswered(r)) {
   if (wake.kind === 'schedule') next.lastScheduledAt = wake.createdAt;
   if (wake.kind === 'channel') next.lastChannelDrainAt = new Date().toISOString();   // #1346
   if (r.ledger?.chat?.cut) next.chatCut = r.ledger.chat.cut;
+  if (r.ledger?.chat && Object.prototype.hasOwnProperty.call(r.ledger.chat, 'lookupCut')) next.lookupCut = r.ledger.chat.lookupCut ?? null;
   if (r.ledger?.chat) { const at = nextReadAt(state.chatReadAt, contextReadAt, Boolean(changesError)); if (at) next.chatReadAt = at; }   // #2653 audit — where the next wake's news starts; a failed read leaves it   // #2653 — the cut is recorded where it happened, and moves only in a jump
   Object.assign(next, advanceReactionsCursor(next, handedReactions));   // #2029 — only past what was handed, only on a settled wake
   writeStateAtomic(stateFile, wake.kind === 'mention' ? { ...settlePending(next, wake.id, { at: wake.createdAt ?? null }), outbox: null } : next);   // #1631 — settled leaves pending; a confirmed or settled publication clears the outbox
