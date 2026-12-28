@@ -4132,10 +4132,29 @@ async function handleListMemories(req, res) {
   let out = [...all.values()].map(({ identity, versions }) => memoryToWire(identity, versions));
   if (q.owner) { const owner = seatKeyOf(q.owner); out = out.filter((m) => m.owner === owner); }   // #2258 — owner is the seat's key now
   if (q.tag) out = out.filter((m) => m.tags.includes(q.tag));
-  // #2770 — a positive integer limit caps the returned rows after the filters; total stays the filtered count.
+  // #2770 — a positive integer limit returns the newest rows first (then by id, missing dates last) before capping;
+  // without a limit the original order is unchanged. Total stays the filtered count before the limit.
   const total = out.length;
   const limit = positiveIntegerLimit(q.limit);
-  if (limit !== null) out = out.slice(0, limit);
+  if (limit !== null) {
+    const updatedAt = (m) => {
+      const raw = m.updatedAt;
+      if (typeof raw !== 'string' || !raw) return null;
+      const t = Date.parse(raw);
+      return Number.isFinite(t) ? t : null;
+    };
+    out = out
+      .map((m, i) => ({ m, i, t: updatedAt(m), id: String(m.id ?? '') }))
+      .sort((a, b) => {
+        if (a.t === null && b.t !== null) return 1;
+        if (a.t !== null && b.t === null) return -1;
+        if (a.t !== null && b.t !== null && a.t !== b.t) return b.t - a.t;
+        if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+        return a.i - b.i;
+      })
+      .map(({ m }) => m)
+      .slice(0, limit);
+  }
   // #971 — rows an older document still carries: counted, never read (#1143's
   // shape). Slice 3 drives this to zero; until then it is the migration's meter.
   const legacyRows = memoriesOf(readBoard()).length;

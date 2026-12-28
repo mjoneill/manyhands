@@ -819,9 +819,14 @@ const memories = async (seat) => {
   const notes = list.filter((m) => (m.tags || []).includes('agent-memory'))
     .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
   const shown = notes.slice(-10);
-  // A larger advertised total means this response was incomplete; don't invent a count.
-  if (Number.isInteger(j?.total) && j.total > list.length) shown.olderNotes = 'unknown';
-  else if (notes.length > shown.length) shown.olderNotes = notes.length - shown.length;
+  // #2770 — a whole-number total is the full filtered count before the limit, so older notes are what it leaves
+  // beyond the ones actually shown. Without a valid total the count stays unknown rather than invented.
+  if (Number.isInteger(j?.total) && j.total >= 0) {
+    const older = j.total - shown.length;
+    if (older > 0) shown.olderNotes = older;
+  } else if (notes.length > shown.length) {
+    shown.olderNotes = 'unknown';
+  }
   return shown;
 };
 // #2502 — the desk is one card read whole; a failed read throws, and the loop reports it as unreadable, never empty.
