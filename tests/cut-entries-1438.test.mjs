@@ -132,6 +132,17 @@ test('C6d WHAT IS SETTLED COMES FIRST, in lines the open requests cannot use; an
   assert.equal(many.ok, true, many.reason); assert.equal(many.lines.length, 7);
 });
 
+test('C6e WHO OWES IT, AND WHETHER IT WAS DONE: the writer is told how to read "you", and that a promise is not a deed', () => {
+  // two written entries of two named the wrong seat, each from a message that said "you" or "please", and one told a promise as done
+  const sys = writerMessages({ cutTurns })[0].content;
+  assert.match(sys, /"You", "your" and "please" in a message mean the one it was written to, often named in its first words: check who wrote it and to whom before you name who owes what\./);
+  assert.match(sys, /"I'll do it" and "that's mine" are not done: write it as still to do, unless a later turn shows it happened\./);
+  const at = (words) => { const i = sys.indexOf(words); assert.ok(i >= 0, words); return i; };
+  // each stands with the lines it is about: done or not with the settled ones, who owes it with the open ones
+  assert.ok(at('First, up to') < at('are not done') && at('are not done') < at('Last, at most'));
+  assert.ok(at('Last, at most') < at('mean the one it was written to'));
+});
+
 test('C6c AN OPEN LINE IS AN ORDINARY LINE; one that only says nothing is open is left out, and refuses nothing', () => {
   const kept = checkEntry('- OPEN: ada asked bo for the list, 05:01Z (turn 2)\n- **OPEN:** none of the four asks is answered (turn 3)\n- bo sent it (turn 3)', { cutTurns });
   assert.equal(kept.ok, true, kept.reason);
