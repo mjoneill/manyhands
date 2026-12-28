@@ -13,7 +13,8 @@
  */
 // NO abort timer underneath (the contract owner's ruling, 2026-10-06 01:01Z): a timer is not evidence that executor work stopped. A slot is freed only by the
 // executor's answer or by the connection actually failing (the executor gone). The client below is built with a timeout so
-// long it never fires in practice; if completion becomes unknowable the capacity stays occupied and the gate fails closed.
+// long it never fires in practice, and the gate says so again with every read it sends (#2772: one client with a limit of 5 s
+// lost a slot for each slower read), so a wrapper around a client must pass the options on; if completion becomes unknowable the capacity stays occupied and the gate fails closed.
 import { AsyncResource } from 'node:async_hooks';
 
 export const NO_ABORT_MS = 2147483647;
@@ -64,7 +65,7 @@ export function createReadGate({ max = 8, queueMax = 128, onLost = null, onNotSe
               // connection AFTER dispatch proves nothing about the executor (attempt 1's BrokenPipe case): the slot stays
               // occupied, counted as lost, until explicit recovery: restart the EXECUTOR (ending the abandoned work), then REST. A REST restart alone forgets the lost slots while the executor may still be computing. With every slot lost the gate fails closed.
               const sentAt = performance.now();
-              Promise.resolve(client.query(sparql)).then((r) => {
+              Promise.resolve(client.query(sparql, { timeoutMs: NO_ABORT_MS })).then((r) => {
                 const reason = String((r && r.reason) || '');
                 // never dispatched (the executor is down, or #1667: more connections were waiting than it holds, and this one was
                 // reset at the door), so nothing can still be running: free the slot

@@ -56,6 +56,7 @@ import {
   memoryCreateIntention, memoryReviseIntention, decisionCreateIntention, decisionRelateIntention,
   seatDeclareIntention, seatClearIntention, SEAT_DECL_BASE,
   collapseIdentities, identitiesFromEvents, identityOf,
+  unavailable as logbornUnavailable,   // #2772
   Q_POSITION,   // #1643 — the executor's commit marker, read for the checks' stated currency
 } from './core/logborn-unit.mjs';
 import { createSmallkindsUnit, wakeCreateIntention, wakeIri, REACTION_PALETTE, reactionIntention, reactionIri } from './core/smallkinds-unit.mjs';   // #1624, #449
@@ -16188,15 +16189,18 @@ async function mergedConversations(docPosts) {
   return merged.map((c, i) => [c, i]).sort((a, b) => (seqOf(a[0]) - seqOf(b[0])) || (a[1] - b[1])).map(([c]) => c);
 }
 
-// #1574 attempt 2 — the log-born unit's feed query, through the shared read gate when there is one. LOGBORN.query keeps
-// its own fence and throws its own GRAPH_EXECUTOR_UNAVAILABLE error; the adapter hands the gate the transport reason so a
-// connection lost after dispatch keeps its slot, exactly as for the posts readers.
+// #1574 attempt 2 — the log-born unit's feed query, through the shared read gate when there is one: the same store check as
+// LOGBORN.query, then the question with the gate's own limit. #2772 — it used to go through LOGBORN.query, whose client stops
+// waiting after 5 s: the gate read that as a broken connection, and every slower feed read (or slower check, with nothing
+// asked yet) lost a slot until a restart. A failed check is told in words the gate can't take for a broken connection.
 async function logbornFeedQuery(sparql) {
   if (!READ_GATE) return LOGBORN.query(sparql);
   LOGBORN_FEED_READER ??= READ_GATE.reader({
-    async query(q) {
-      try { return { ok: true, rows: await LOGBORN.query(q) }; }
-      catch (e) { const m = /:\s(transport:.*)$/.exec(String(e?.message || '')); return { ok: false, status: 'UNAVAILABLE', reason: m ? m[1] : String(e?.message || e), error: e }; }
+    async query(q, opts) {
+      const t0 = Date.now();
+      const fenced = await GRAPH_SLICE.fence();
+      if (fenced) return { ok: false, status: 'UNAVAILABLE', reason: 'the store check failed, nothing was asked', error: logbornUnavailable(fenced, t0) };
+      return GRAPH_SLICE.client.query(q, opts);   // opts: the gate's own limit, not this client's 5 s
     },
   }, POSTS_BULK_READ_TIMEOUT_MS);
   const r = await LOGBORN_FEED_READER.query(sparql);
