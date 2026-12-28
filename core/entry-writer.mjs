@@ -185,9 +185,10 @@ export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable 
   }
   const checked = checkEntry(reply.text, { cutTurns: turns.units });
   if (!checked.ok) {
-    const size = checked.size ? { size: checked.size } : {};   // a too-long entry's numbers, on the cut's record and in the log
-    await save(skip, { cut: cut.iri, because: checked.code, ...size });
-    return { done: 'skipped', why: checked.code, cut: cut.iri, detail: checked.reason, ...size };
+    // a refused entry's numbers, on the cut's record and in the log: a too-long one's size, or which rule another one broke
+    const said = { ...(checked.size ? { size: checked.size } : {}), ...(checked.fault ? { fault: checked.fault } : {}) };
+    await save(skip, { cut: cut.iri, because: checked.code, ...said });
+    return { done: 'skipped', why: checked.code, cut: cut.iri, detail: checked.reason, ...said };
   }
   await save(write, { cut: cut.iri, text: renderEntry(checked.lines) });
   return { done: 'written', why: 'written', cut: cut.iri, lines: checked.lines.length };

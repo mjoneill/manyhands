@@ -92,7 +92,8 @@ test('E4 REFUSED: an entry that fails its check is skipped with its fixed code',
     assert.equal(r.done, 'skipped'); assert.equal(r.why, code, r.detail);
     // a too-long one is recorded with its numbers, so the next limit is set from what was measured; the others with none
     const size = { tokens: r.size?.tokens, words: 1800, lines: 1, cited: 1 };
-    assert.deepEqual(rec.skips, [{ cut: cutOf(rows).iri, because: code, ...(code === 'too-long' ? { size } : {}) }]);
+    const fault = { code: /nine/.test(text) ? 'turn-outside' : 'no-citation', line: 1, lines: 1, bad: 1, words: /nine/.test(text) ? 6 : 4, turn: /nine/.test(text) ? 9 : null, turns: /nine/.test(text) ? 2 : null };
+    assert.deepEqual(rec.skips, [{ cut: cutOf(rows).iri, because: code, ...(code === 'too-long' ? { size } : { fault }) }]);
     if (code === 'too-long') assert.ok(size.tokens > 2000, `${size.tokens}`); else assert.equal(r.size, undefined);
     assert.equal(rec.writes.length, 0);
   }
@@ -307,7 +308,7 @@ test('E11 A POST THAT COULD NOT BE READ: no entry this wake, the cut stays pendi
   assert.doesNotMatch(t, /taken out|removed/);
 });
 
-test('E12 THE LOG NAMES NO PRIVATE WORDS: a refused line is logged by its code only', { skip: SKIP, timeout: 300000 }, async () => {
+test('E12 A REFUSED ENTRY SAYS WHICH RULE IT BROKE, in the log and on the cut, and none of its words', { skip: SKIP, timeout: 300000 }, async () => {
   const b = await board();
   const calls = [];
   const srv = http.createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
@@ -329,8 +330,17 @@ test('E12 THE LOG NAMES NO PRIVATE WORDS: a refused line is logged by its code o
       cuts = (await api(base, 'GET', '/api/seats/pip/cuts')).body.cuts;
     }
     assert.equal(cuts[0]?.state, 'skipped', 'CONTROL: the writer ran and its line was refused');
-    assert.match(all, /check-refused/, 'CONTROL: the outcome is logged');
-    assert.doesNotMatch(all, /PRIVATE-WORDS/);
+    // the log and the cut say which rule it broke and where, in a code and numbers
+    assert.match(all, /skipped \(check-refused\): fault=no-citation line=1 lines=1 bad=1 words=4$/m);
+    assert.deepEqual({ ...cuts[0].skipped, at: null }, { at: null, because: 'check-refused', fault: { code: 'no-citation', line: 1, lines: 1, bad: 1, words: 4, turn: null, turns: null } });
+    assert.doesNotMatch(all + JSON.stringify(cuts), /PRIVATE-WORDS/);
+    // the route takes a fault only for this refusal, only a known code, and only whole numbers beside it
+    const fault = cuts[0].skipped.fault;
+    for (const bad of [{ because: 'too-long', fault }, { because: 'check-refused', fault: { ...fault, code: 'PRIVATE-WORDS' } }, { because: 'check-refused', fault: { line: 1 } }, { because: 'check-refused', fault: { ...fault, line: 'one' } },
+      { because: 'check-refused', fault: { ...fault, turn: -1 } }, { because: 'check-refused', fault: { ...fault, quote: 'PRIVATE-WORDS' } }, { because: 'check-refused', fault: { ...fault, more: 1 } }, { because: 'check-refused', fault: 'no-citation' }]) {
+      const r = await api(base, 'POST', '/api/seats/pip/cuts/skip', { cut: cuts[0].iri, by: 'pip', ...bad });
+      assert.deepEqual([r.status, r.body.code], [400, 'INVALID_FAULT'], JSON.stringify(bad));
+    }
   } finally { await new Promise((r) => srv.close(r)); await b.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

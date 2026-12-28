@@ -98,9 +98,10 @@ import { OUTBOX_FIELD, outboxOf, withAnnouncement, listOutbox, auditOutbox, mode
 import * as U3 from './core/unit3-graph.mjs';   // #1582 — deliveries and model calls in the graph
 import { lookupResultsFor, keepDaysOf, MAX_KEEP_DAYS, DEFAULT_KEEP_DAYS } from './core/lookup-results.mjs';   // #2657
 import { sweepLookupText, readLookups, previewRemoval } from './core/lookup-sweep.mjs';   // #2657
+import { ENTRY_FAULTS } from './core/cut-entries.mjs';   // #1438
 import { readCuts, waitingFor, dayStart, ENTRY_DAY_CAP } from './core/cut-entries-read.mjs';   // #1438
 import { buildCut, CUT_PREFIX } from './core/cut-record.mjs';   // #1438
-import { CUT_SKIP_REASONS, CUT_SKIP_SIZES } from './core/graph-compiler.mjs';   // #1438
+import { CUT_SKIP_REASONS, CUT_SKIP_SIZES, CUT_SKIP_FAULT_NUMBERS } from './core/graph-compiler.mjs';   // #1438
 import { makeCheckReuse, DONE_CARD_CHECK_EVERY_MS, cardCheckHolds, standingCheckHolds } from './core/check-cadence.mjs';   // #2633 — a check that cannot change in a minute does not run every minute
 import * as CPG from './core/check-posts-graph.mjs';   // #1885 — the decision-makers' posts, from the graph
 import { seatIndex as seatInboxIndex, concernedSeats, createSeatInboxReconciler, createRetrievalMarker } from './core/seat-inbox.mjs';   // #1902 — every seat's inbox
@@ -16701,8 +16702,9 @@ async function handleGetSeatCuts(req, res, seat) {
  * #1438 — POST /api/seats/:seat/cuts/entry {cut, text, by}: the cut's entry, written ONCE by the seat's runner after
  * core/entry-writer.mjs has checked it. Its text goes to the private text graph. Refused (409 NOT_WRITABLE) once the cut
  * has an entry or a skip, or when a post or chat message the cut carried has been removed.
- * POST /api/seats/:seat/cuts/skip {cut, because, size?, by}: the cut gets no entry, and why (one of CUT_SKIP_REASONS),
- * recorded once on a cut with no entry. `size` ({tokens, words, lines, cited}, whole numbers) only with 'too-long'.
+ * POST /api/seats/:seat/cuts/skip {cut, because, size?, fault?, by}: the cut gets no entry, and why (one of CUT_SKIP_REASONS),
+ * recorded once on a cut with no entry. `size` ({tokens, words, lines, cited}, whole numbers) only with 'too-long'; `fault`
+ * ({code, line, lines, bad, words, turn, turns}: one of ENTRY_FAULTS, and whole numbers) only with 'check-refused'.
  */
 const ENTRY_TEXT_MAX = 16_000;
 function cutOfSeat(seat, cut) {
@@ -16729,7 +16731,13 @@ async function handleSeatCutEntry(req, res, seat, which) {
           && Object.entries(size).every(([k, v]) => CUT_SKIP_SIZES.includes(k) && (v === null || (Number.isSafeInteger(v) && v >= 0)));
         if (!ok) return sendJSON(res, 400, { error: `size goes only with 'too-long': whole numbers for ${CUT_SKIP_SIZES.join(', ')}`, code: 'INVALID_SIZE' });
       }
-      op = { kind: 'cutentry.skip', entry: { iri: body.cut }, because: body.because, ...(size ? { size } : {}) };
+      const fault = body.fault ?? null;
+      if (fault !== null) {
+        const ok = body.because === 'check-refused' && typeof fault === 'object' && !Array.isArray(fault) && ENTRY_FAULTS.includes(fault.code)
+          && Object.entries(fault).every(([k, v]) => k === 'code' || (CUT_SKIP_FAULT_NUMBERS.includes(k) && (v === null || (Number.isSafeInteger(v) && v >= 0))));
+        if (!ok) return sendJSON(res, 400, { error: `fault goes only with 'check-refused': a code (${ENTRY_FAULTS.join(', ')}) and whole numbers for ${CUT_SKIP_FAULT_NUMBERS.join(', ')}`, code: 'INVALID_FAULT' });
+      }
+      op = { kind: 'cutentry.skip', entry: { iri: body.cut }, because: body.because, ...(size ? { size } : {}), ...(fault ? { fault } : {}) };
     }
     const r = await ANNOUNCE_EXECUTOR.update({ ...op, opId: `urn:ex:op/cut${which}/${body.cut.split('/').slice(-2).join('/')}`, actor: graphActor(body.by ?? 'board') });
     if (r.outcome === 'APPLIED') return sendJSON(res, 201, { cut: body.cut, recorded: which });

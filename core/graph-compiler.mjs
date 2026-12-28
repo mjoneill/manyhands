@@ -35,6 +35,7 @@ import { announcePostId, opIdFor as announceOpIdFor, postCreateIntention as anno
 import { CRI, cardNames, jsonDigest, namesListOf } from './card-ref-index.mjs';   // #1744 — the derived card reference index
 import { isOpenDelivery, IN_TURN_STATES } from './delivery.mjs';   // #2380 — the open marker is the drain rule, computed in ONE place
 const IN_TURN = new Set(IN_TURN_STATES);   // #1776 — the in-turn marker's rule: the latest step's state, nothing else
+import { ENTRY_FAULTS } from './cut-entries.mjs';   // #1438 — the rules an entry can break, as fixed codes
 import { sameWords } from './passage-match.mjs';   // #2589 — the writer holds a statement span to the exact same source words
 
 export const DIGEST_V = 1;
@@ -674,6 +675,8 @@ export const LOGBORN_TERMS = Object.freeze({
   cutAt: `${RS}cutAt`, cutHasPost: `${RS}cutHasPost`, cutHasChat: `${RS}cutHasChat`, entryText: `${RS}entryText`, entryWrittenAt: `${RS}entryWrittenAt`,
   entrySkippedAt: `${RS}entrySkippedAt`, entrySkippedBecause: `${RS}entrySkippedBecause`,
   // a too-long entry's numbers, kept though its text is not: tokens as the page prints it, words, lines, turns cited
+  refusedEntryFault: `${RS}refusedEntryFault`, refusedEntryFaultLine: `${RS}refusedEntryFaultLine`, refusedEntryFaultLines: `${RS}refusedEntryFaultLines`, refusedEntryFaultCount: `${RS}refusedEntryFaultCount`,
+  refusedEntryFaultWords: `${RS}refusedEntryFaultWords`, refusedEntryFaultTurn: `${RS}refusedEntryFaultTurn`, refusedEntryFaultTurns: `${RS}refusedEntryFaultTurns`,
   refusedEntryTokens: `${RS}refusedEntryTokens`, refusedEntryWords: `${RS}refusedEntryWords`, refusedEntryLines: `${RS}refusedEntryLines`, refusedEntryCited: `${RS}refusedEntryCited`,
 });
 const TM = LOGBORN_TERMS;
@@ -718,7 +721,7 @@ const RECORD_FIELDS = {
   'lookuptext.remove': ['result', 'because'],   // #2657 — one lookup result's text taken out (its keep period ran out); the node stays
   'cut.record': ['cut'],                     // #1438 — one cut of a guest's conversation: its node, no text
   'cutentry.write': ['entry'],               // #1438 — the cut's entry text, written once, into the private text graph
-  'cutentry.skip': ['entry', 'because', 'size'],   // #1438 — the runner skipped the writer for this cut, and why (a too-long entry with its numbers); never written after
+  'cutentry.skip': ['entry', 'because', 'size', 'fault'],   // #1438 — the runner skipped the writer for this cut, and why (a refused entry with its numbers); never written after
   'entrytext.remove': ['entry', 'because'],  // #1438 — an entry's text taken out (its keep period ran out); the node stays
 };
 
@@ -1288,7 +1291,7 @@ function canonicalizeRecord(i) {
     const iri = checkIri(e.iri, 'entry.iri');
     if (!iri.startsWith(CUT_IRI)) fail(`entry.iri must be a cut (${CUT_IRI}…)`);
     if (!CUT_SKIP_REASONS.includes(i.because)) fail(`because must be one of ${CUT_SKIP_REASONS.join(', ')}`);
-    // the refused entry's numbers, never its words; only a too-long refusal has any. Left out when absent, so an intention
+    // the refused entry's numbers, never its words: a too-long one's size, another one's fault. Left out when absent, so an intention
     // without them is the same record it was before this field existed
     let size = null;
     if (i.size !== undefined && i.size !== null) {
@@ -1296,7 +1299,14 @@ function canonicalizeRecord(i) {
       const z = obj(i.size, CUT_SKIP_SIZES, 'size');
       size = Object.fromEntries(CUT_SKIP_SIZES.map((k) => [k, rCount(z[k], `size.${k}`)]));
     }
-    record = { entry: { iri }, because: i.because, ...(size ? { size } : {}) };
+    let fault = null;
+    if (i.fault !== undefined && i.fault !== null) {
+      if (i.because !== 'check-refused') fail("fault goes only with because 'check-refused'");
+      const f = obj(i.fault, ['code', ...CUT_SKIP_FAULT_NUMBERS], 'fault');
+      if (!ENTRY_FAULTS.includes(f.code)) fail(`fault.code must be one of ${ENTRY_FAULTS.join(', ')}`);
+      fault = { code: f.code, ...Object.fromEntries(CUT_SKIP_FAULT_NUMBERS.map((k) => [k, rCount(f[k], `fault.${k}`)])) };
+    }
+    record = { entry: { iri }, because: i.because, ...(size ? { size } : {}), ...(fault ? { fault } : {}) };
   } else if (i.kind === 'entrytext.remove') {
     const e = obj(i.entry, ['iri'], 'entry');
     if (!LOOKUP_REMOVAL_REASONS.includes(i.because)) fail(`because must be one of ${LOOKUP_REMOVAL_REASONS.join(', ')}`);
@@ -1478,6 +1488,7 @@ export const CHAT_IRI = 'https://scrumboard.local/chat/';   // #2660 — a guest
 export const CUT_IRI = 'https://scrumboard.local/cut/';   // #1438 — one cut of a guest's conversation
 // #1438 — why the runner skipped writing a cut's entry: a post or chat message the cut carried was already taken out
 export const CUT_SKIP_SIZES = Object.freeze(['tokens', 'words', 'lines', 'cited']);
+export const CUT_SKIP_FAULT_NUMBERS = Object.freeze(['line', 'lines', 'bad', 'words', 'turn', 'turns']);   // beside a fault's code (ENTRY_FAULTS)
 export const CUT_SKIP_REASONS = Object.freeze(['carried-gone', 'too-long', 'check-refused', 'turns-unmatched', 'no-answer']);   // final: a cut only waiting stays pending
 export const MAX_CUT_LINKS = 2000;   // #1438 — posts (or chat messages) one cut can carry; a cut is a few dozen turns
 const CHAT_OUTCOMES = Object.freeze(['silent', 'failed']);
@@ -2081,6 +2092,7 @@ function planRecord(c) {
       `    FILTER NOT EXISTS { ${I(X)} ${I(TM.entrySkippedAt)} ?xes . }`);
     add(X, TM.entrySkippedBecause, L(R.because));
     if (R.size) for (const [k, p] of [['tokens', TM.refusedEntryTokens], ['words', TM.refusedEntryWords], ['lines', TM.refusedEntryLines], ['cited', TM.refusedEntryCited]]) if (R.size[k] != null) add(X, p, L(R.size[k]));
+    if (R.fault) for (const [k, p] of [['code', TM.refusedEntryFault], ['line', TM.refusedEntryFaultLine], ['lines', TM.refusedEntryFaultLines], ['bad', TM.refusedEntryFaultCount], ['words', TM.refusedEntryFaultWords], ['turn', TM.refusedEntryFaultTurn], ['turns', TM.refusedEntryFaultTurns]]) if (R.fault[k] != null) add(X, p, L(R.fault[k]));
     insAt.push([X, TM.entrySkippedAt]);
   } else if (c.kind === 'entrytext.remove') {
     const X = R.entry.iri; target = X;

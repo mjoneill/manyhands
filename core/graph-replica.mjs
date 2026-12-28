@@ -2791,6 +2791,7 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   // #1438 — one node per cut of a guest's conversation; its entry's text is private, like resultText
   'scrum:CutEntry', 'scrum:cutOf', 'scrum:cutFrom', 'scrum:cutTo', 'scrum:cutTurns', 'scrum:cutAt', 'scrum:cutHasPost', 'scrum:cutHasChat', 'scrum:entryText', 'scrum:entryWrittenAt', 'scrum:entrySkippedAt', 'scrum:entrySkippedBecause',
   'scrum:refusedEntryTokens', 'scrum:refusedEntryWords', 'scrum:refusedEntryLines', 'scrum:refusedEntryCited',
+  'scrum:refusedEntryFault', 'scrum:refusedEntryFaultLine', 'scrum:refusedEntryFaultLines', 'scrum:refusedEntryFaultCount', 'scrum:refusedEntryFaultWords', 'scrum:refusedEntryFaultTurn', 'scrum:refusedEntryFaultTurns',
   // #2396 — a large run's claims and rejections before its finalising publish: labelled partial data, which a seat must be
   // able to NAME in graph_query (the orphan-run count on #2396 does), and which the vocabulary census must not call drift
   'scrum:PendingAssertion', 'scrum:PendingRejectedProposal',

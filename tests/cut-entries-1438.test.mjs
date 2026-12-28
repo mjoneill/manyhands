@@ -374,3 +374,30 @@ test('C22 THE HEADING SAYS "SUMMARIES" ONLY ABOVE ONE, and an unreadable record 
     assert.doesNotMatch(u, /without an entry/, `${entriesSince}: on that wake nobody knows`);
   }
 });
+
+test('C27 A REFUSAL SAYS WHY WITHOUT QUOTING: a fixed code and numbers, the first fault and how many lines had one', () => {
+  const turn = (k) => ({ key: { id: `call-${k}`, at: `2026-12-28T10:0${k}:00.000Z` }, posted: true });
+  const cutTurns = [turn(1), turn(2), turn(3)];
+  const none = { turn: null, turns: null };
+  for (const [text, want] of [
+    ['- SECRET went out. (turn 1)\n\n- SECRET came back', { code: 'no-citation', line: 2, lines: 2, bad: 1, words: 3, ...none }],
+    ['- SECRET went (turn 1), then came back.', { code: 'citation-not-last', line: 1, lines: 1, bad: 1, words: 7, ...none }],
+    ['- SECRET went out. **(turn 1)**', { code: 'citation-not-last', line: 1, lines: 1, bad: 1, words: 5, ...none }],
+    ['- SECRET went out. (turn 1, at SECRET)', { code: 'citation-unreadable', line: 1, lines: 1, bad: 1, words: 7, ...none }],
+    ['- SECRET went out. (turns 1, 4)', { code: 'turn-outside', line: 1, lines: 1, bad: 1, words: 6, turn: 4, turns: 3 }],
+    ['- (turn 2)', { code: 'citation-only', line: 1, lines: 1, bad: 1, words: 2, ...none }],
+    ['SECRET heading\n- OPEN: none', { code: 'no-lines', line: null, lines: 2, bad: 0, words: null, ...none }],
+    ['---\n- SECRET went out. (turn 1)', { code: 'no-citation', line: 1, lines: 2, bad: 1, words: 0, ...none }],
+    // a habit and one bad line look different: every line is looked at, and the first fault is the one named
+    ['- SECRET (turn 1)\n- SECRET one\n- SECRET two (turn 9)\n- SECRET three', { code: 'no-citation', line: 2, lines: 4, bad: 3, words: 2, ...none }],
+  ]) {
+    const r = checkEntry(text, { cutTurns });
+    assert.equal(r.ok, false, text); assert.equal(r.code, 'check-refused', text);
+    assert.deepEqual(r.fault, want, text);
+    assert.doesNotMatch(JSON.stringify(r.fault), /SECRET/);
+  }
+  // the turn it named is said only when it could be a turn's number: digits the writer copied from a message are not
+  assert.equal(checkEntry('- SECRET (turn 5550142)', { cutTurns }).fault.turn, null);
+  assert.equal(checkEntry('- SECRET (turn 1)', { cutTurns }).fault, undefined, 'CONTROL: an entry that passes has none');
+  assert.equal(checkEntry(`- ${'word '.repeat(8000)}(turn 1)`, { cutTurns }).fault, undefined, 'a too-long one has its size instead');
+});

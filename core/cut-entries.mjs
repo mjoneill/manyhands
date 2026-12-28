@@ -61,6 +61,11 @@ function citedNumbers(inner) {
   return out.length ? [...new Set(out)].sort((a, b) => a - b) : null;
 }
 
+/** #1438 — the rules an entry can break ('check-refused'), as fixed codes: 'citation-not-last' names a turn, but not where one is read. */
+export const ENTRY_FAULTS = Object.freeze(['no-citation', 'citation-not-last', 'citation-unreadable', 'turn-outside', 'citation-only', 'no-lines']);
+const NAMES_A_TURN = /\bturns?\s+\d/i;
+const TURN_SAID_MAX = 9999;   // past this the digits are not a turn's number but something copied, so they are not repeated
+
 /**
  * Check an entry the seat wrote.
  * @param {string} text        the model's entry: lines starting "- ", each ending "(turn N)" / "(turns N, M)"; plus any
@@ -70,12 +75,17 @@ function citedNumbers(inner) {
  * @param {object[]} o.cutTurns  the cut's units, oldest first (their numbers are 1..n), each with `posted`: did it reply
  * @param {object[]} o.open      the open requests, each {n, who, at, words, post}
  * @returns {{ok:true, lines:{text, turns:{id,at}[]}[], closes:{n, turn:{id,at}}[], refusedCloses:{line, reason}[], skipped}
- *          | {ok:false, code, reason, size?:{tokens, words, lines, cited}}}  size: a 'too-long' refusal's numbers, never words
+ *          | {ok:false, code, reason, size?:{tokens, words, lines, cited}, fault?:{code, line, lines, bad, words, turn, turns}}}
+ *          size: a 'too-long' refusal's numbers. fault: a 'check-refused' one's: which rule (ENTRY_FAULTS) the first bad line
+ *          broke, that line's place and how many words it has, how many lines there were and how many were bad, and for
+ *          'turn-outside' the turn it named and how many the cut has. `reason` quotes the entry; neither of these does.
  */
 export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_MAX_TOKENS } = {}) {
   // a loose guard on what was written, so a huge text is not parsed; the limit itself is on what the page shows (below)
   // #1438 — every refusal carries a fixed code beside its reason: 'too-long' or 'check-refused' (the cut's skip record)
   const no = (code, reason, size) => ({ ok: false, code, reason, ...(size ? { size } : {}) });
+  const faults = []; let at = 0;   // `at`: the line being read, blank ones not counted
+  const fault = (code, body, reason, { turn = null, turns = null } = {}) => faults.push({ reason, code, line: at, words: body.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length, turn, turns });
   const countWords = (s) => s.split(/\s+/).filter(Boolean).length;
   const written = estimateTokens(String(text ?? ''));
   if (written > maxTokens * 4) {
@@ -90,6 +100,7 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
   for (const raw of String(text ?? '').split('\n')) {
     const s = raw.trim();
     if (!s) continue;
+    at += 1;
     const a = unmark(s).match(ANSWERED);
     if (a) {
       const n = Number(a[1]); const k = Number(a[2]); const u = unitOf(k); const req = openBy.get(n);
@@ -109,18 +120,25 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
     const c = body.match(CITE);
     if (!c) {
       if (!bullet) { skipped += 1; continue; }   // an opening line or a heading: left out, and counted
-      return no('check-refused', `a line cites no turn: "${body.slice(0, 80)}"`);
+      fault(NAMES_A_TURN.test(body) ? 'citation-not-last' : 'no-citation', body, `a line cites no turn: "${body.slice(0, 80)}"`);
+      continue;
     }
     const ks = citedNumbers(c[1]);
-    if (!ks) return no('check-refused', `a line's citation cannot be read in full: "(${c[1].slice(0, 40)})"`);
+    if (!ks) { fault('citation-unreadable', body, `a line's citation cannot be read in full: "(${c[1].slice(0, 40)})"`); continue; }
     const bad = ks.find((k) => !turnOf(k));
-    if (bad != null) return no('check-refused', `a line cites turn ${bad}, which is not in this cut (turns 1 to ${cutTurns.length})`);
+    if (bad != null) {
+      fault('turn-outside', body, `a line cites turn ${bad}, which is not in this cut (turns 1 to ${cutTurns.length})`, { turn: bad <= TURN_SAID_MAX ? bad : null, turns: cutTurns.length });
+      continue;
+    }
     const words = body.slice(0, c.index).trim();
-    if (!words) return no('check-refused', 'a line has a citation and no words');
+    if (!words) { fault('citation-only', body, 'a line has a citation and no words'); continue; }
     // each turn keeps its place in the cut (k), so the page can print a run as its first and last
     lines.push({ text: words, turns: ks.map((k) => ({ id: turnOf(k).id, at: turnOf(k).at, k })) });
   }
-  if (!lines.length) return no('check-refused', 'the entry has no lines');
+  if (faults.length || !lines.length) {
+    const { reason, ...first } = faults[0] ?? { reason: 'the entry has no lines', code: 'no-lines', line: null, words: null, turn: null, turns: null };
+    return { ...no('check-refused', reason), fault: { ...first, lines: at, bad: faults.length } };
+  }
   // the limit is what the page pays: each cited turn's address and time is printed
   const onPage = estimateTokens(lines.map(lineText).join('\n'));
   if (onPage > maxTokens) {

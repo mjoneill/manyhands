@@ -1171,7 +1171,8 @@ async function writeOneEntry() {
   // which cut and how it went, by code and numbers only: a refusal's detail quotes the entry, and the log is not private
   const why = String(done.why).startsWith('call-failed') ? 'call-failed' : done.why;
   const numbers = done.why === 'turns-unmatched' || done.why === 'posts-unreadable' ? `: ${done.detail}`
-    : done.size ? `: ${['tokens', 'words', 'lines', 'cited'].filter((k) => done.size[k] != null).map((k) => `${k}=${done.size[k]}`).join(' ')}` : '';
+    : done.size ? `: ${['tokens', 'words', 'lines', 'cited'].filter((k) => done.size[k] != null).map((k) => `${k}=${done.size[k]}`).join(' ')}`
+      : done.fault ? `: fault=${done.fault.code} ${['line', 'lines', 'bad', 'words', 'turn', 'turns'].filter((k) => done.fault[k] != null).map((k) => `${k}=${done.fault[k]}`).join(' ')}` : '';
   console.log(`[#1438] ${seat}: cut ${cut.iri.split('/').pop()}: ${done.done} (${why})${numbers}`);
   // a call that never got an answer: this cut waits an hour (kept in the state file, which outlives a restart)
   let now = null; try { now = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { now = null; }

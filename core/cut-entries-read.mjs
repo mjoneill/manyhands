@@ -43,7 +43,7 @@ export function waitingFor({ cut, entriesSince = null, callsToday = null }) {
 export const writable = (cut) => cut?.state === 'pending';
 
 /**
- * Returns {ok, total, cuts:[{iri, from, to, turns, at, state, text, writtenAt, skipped:{at, because, size?:{tokens, words, lines, cited}}|null,
+ * Returns {ok, total, cuts:[{iri, from, to, turns, at, state, text, writtenAt, skipped:{at, because, size?:{tokens, words, lines, cited}, fault?:{code, line, lines, bad, words, turn, turns}}|null,
  * removed:{at, because}|null, posts?, chats?}]}: of the cuts inside the seat's keep days, the NEWEST `limit`, oldest of
  * them first, and `total`, how many there are inside the keep days (so "N older entries stay on the board" is a count, never the length of a cut-off list). Each
  * state is worked out with EXISTS, one row per cut; the posts and chat messages a cut carried are read only with
@@ -58,13 +58,16 @@ export async function readCuts({ client, seat, keepDays, now = Date.now(), limit
   // 1,300 a month at the counted rate; an older cut always reads as expired, so the page and the runner lose nothing.
   const inside = `FILTER(<${XSD_DT}>(?at) >= ${lit(cutoff)}^^<${XSD_DT}>)`;
   const n = Math.max(1, Math.min(2000, limit | 0));
-  const sparql = `SELECT ?c ?from ?to ?n ?at ?x ?wAt ?sAt ?sWhy ?zT ?zW ?zL ?zC ?rmAt ?rmWhy ?gone WHERE {
+  const sparql = `SELECT ?c ?from ?to ?n ?at ?x ?wAt ?sAt ?sWhy ?zT ?zW ?zL ?zC ?fC ?fL ?fN ?fB ?fW ?fT ?fU ?rmAt ?rmWhy ?gone WHERE {
     ?c a <${NS}CutEntry> ; <${NS}cutOf> ${who} ; <${NS}cutFrom> ?from ; <${NS}cutTo> ?to ; <${NS}cutTurns> ?n ; <${NS}cutAt> ?at .
     ${inside}
     BIND(EXISTS { { ?c <${NS}cutHasPost> ?gp . ?gp a <${NS}RedactedPost> } UNION { ?c <${NS}cutHasChat> ?gc . ?gc a <${NS}RedactedChatMessage> } } AS ?gone)
     OPTIONAL { ?c <${NS}entryWrittenAt> ?wAt }
     OPTIONAL { ?c <${NS}entrySkippedAt> ?sAt } OPTIONAL { ?c <${NS}entrySkippedBecause> ?sWhy }
     OPTIONAL { ?c <${NS}refusedEntryTokens> ?zT } OPTIONAL { ?c <${NS}refusedEntryWords> ?zW } OPTIONAL { ?c <${NS}refusedEntryLines> ?zL } OPTIONAL { ?c <${NS}refusedEntryCited> ?zC }
+    OPTIONAL { ?c <${NS}refusedEntryFault> ?fC
+      OPTIONAL { ?c <${NS}refusedEntryFaultLine> ?fL } OPTIONAL { ?c <${NS}refusedEntryFaultLines> ?fN } OPTIONAL { ?c <${NS}refusedEntryFaultCount> ?fB }
+      OPTIONAL { ?c <${NS}refusedEntryFaultWords> ?fW } OPTIONAL { ?c <${NS}refusedEntryFaultTurn> ?fT } OPTIONAL { ?c <${NS}refusedEntryFaultTurns> ?fU } }
     OPTIONAL { ?c <${NS}textRemovedAt> ?rmAt } OPTIONAL { ?c <${NS}textRemovedBecause> ?rmWhy }
     OPTIONAL { GRAPH <${PT}> { ?c <${NS}entryText> ?x } }
   } ORDER BY DESC(?at) DESC(?c) LIMIT ${n}`;
@@ -82,7 +85,9 @@ export async function readCuts({ client, seat, keepDays, now = Date.now(), limit
     const num = (k) => (v(row, k) === null ? null : Number(v(row, k)));
     // a too-long refusal's numbers, when they were recorded
     const size = v(row, 'zT') === null ? {} : { size: { tokens: num('zT'), words: num('zW'), lines: num('zL'), cited: num('zC') } };
-    const skipped = v(row, 'sAt') ? { at: v(row, 'sAt'), because: v(row, 'sWhy'), ...size } : null;
+    // which rule another refused entry broke, when it was recorded
+    const fault = v(row, 'fC') === null ? {} : { fault: { code: v(row, 'fC'), line: num('fL'), lines: num('fN'), bad: num('fB'), words: num('fW'), turn: num('fT'), turns: num('fU') } };
+    const skipped = v(row, 'sAt') ? { at: v(row, 'sAt'), because: v(row, 'sWhy'), ...size, ...fault } : null;
     const state = gone ? 'taken-out'
       : (overdue || removed?.because === 'expired') ? 'expired'
         : skipped ? 'skipped'
