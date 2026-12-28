@@ -31,6 +31,8 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import { redactSecrets } from './secret-shapes.mjs';   // #2749 — one implementation shared with server.js
+export { redactSecrets };
 
 export const DEFAULT_HEARTBEAT_S = 60;
 export const SCOPES = ['read', 'act', 'admin'];
@@ -38,7 +40,7 @@ export const AUTH_MODES = ['observe', 'required'];
 const RANK = { read: 0, act: 1, admin: 2 };
 const H = 3600_000;
 
-/** The value shape — mirrored by server.js SECRET_SHAPES and the push gate's scan. */
+/** The value shape — mirrored by core/secret-shapes.mjs SECRET_SHAPES and the push gate's scan. */
 export const TOKEN_SHAPE = /\bmh_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/;
 
 export function mintToken() {
@@ -47,10 +49,6 @@ export function mintToken() {
 
 export function hashToken(plain) {
   return createHash('sha256').update(String(plain)).digest('hex');
-}
-
-export function redactSecrets(s) {
-  return typeof s === 'string' ? s.replace(new RegExp(TOKEN_SHAPE.source, 'g'), 'mh_[REDACTED]') : s;
 }
 
 /**

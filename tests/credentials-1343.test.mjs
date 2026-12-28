@@ -405,7 +405,7 @@ test('#1343 scripts/credential.mjs — mint prints the plaintext ONCE and stores
   assert.equal(resolveBearer(`Bearer ${guestPlain}`, creds, { now: new Date().toISOString() }).seat, 'guest');
 });
 
-test('#1343 SECRET_SHAPES — server.js carries the mh_ shape so the push gate\'s mirror can', () => {
-  const src = fs.readFileSync(path.join(PROJECT_DIR, 'server.js'), 'utf8');
+test('#1343 SECRET_SHAPES — core/secret-shapes.mjs carries the mh_ shape so the push gate\'s mirror can', () => {
+  const src = fs.readFileSync(path.join(PROJECT_DIR, 'core', 'secret-shapes.mjs'), 'utf8');
   assert.match(src, /mh_\[A-Za-z0-9_-\]\{43\}/, 'SECRET_SHAPES carries the mh_ shape');
 });

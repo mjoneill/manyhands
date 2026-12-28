@@ -31,6 +31,7 @@
  *     on the roster until P4 exists (restart-to-invite is the constraint this
  *     slice proves the loop under).
  */
+import { scrubErrorText } from './secret-shapes.mjs';   // #2749 — one implementation shared with server.js
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError } from './plan-hold.mjs';   // #2688
@@ -1152,18 +1153,9 @@ export async function budgetCheck({ agent, spentToday }) {
 }
 
 // #1420 — provider error text, made safe for a board post: no at-signs (a wake),
-// no credential-shaped values (the shapes server.js SECRET_SHAPES redacts).
-const ERROR_SECRET_SHAPES = [
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g, /\bsk-or-v1-[A-Za-z0-9]{32,}/g, /\bsk-[A-Za-z0-9]{32,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}/g, /\bxox[baprs]-[A-Za-z0-9-]{10,}/g, /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bmh_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, /\bey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /Bearer\s+\S+/g,
-];
-export function scrubErrorText(error) {
-  let t = String(error || 'unknown').replace(/@/g, '');
-  for (const re of ERROR_SECRET_SHAPES) t = t.replace(re, '[REDACTED]');
-  return t.slice(0, 120);
-}
+// no credential-shaped values (the one list in core/secret-shapes.mjs, #2749).
+// #2749 — scrubErrorText is implemented in core/secret-shapes.mjs and re-exported here.
+export { scrubErrorText };
 
 /**
  * #1420 — one line where the mention came from, naming nobody. Returns the
@@ -1182,7 +1174,7 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError, h
   const secs = Number.isFinite(latencyMs) ? ` after ${Math.round(latencyMs / 1000)} s` : '';
   // The error text is the PROVIDER's, not ours: it may echo a name (strip the
   // at-sign so the line wakes nobody) or a credential (scrub it — the same
-  // shapes server.js redacts, #1217/#1343 — before it lands on the board).
+  // shapes core/secret-shapes.mjs redacts, #1217/#1343/#2749 — before it lands on the board).
   // #2660 — a chat wake's failure is never said in the room: the chat page shows the try, and the room has not seen the line.
   // #2744 — except a HOLD: the room's one notice that the seat is on hold goes out whichever door the message came through
   // (it says nothing about the chat line itself, and the room's posts wait on the same hold).

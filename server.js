@@ -32,6 +32,7 @@ import './core/private-umask.mjs';   // #2531 slice B — first, so the umask is
 import { parseGoalCommand, goalCardPayload, goalStatusBody, goalClearTarget, isCommandGoal } from './core/goal-command.mjs';   // #2448, #2466
 import { dataFolderOpenLine } from './core/private-mode.mjs';   // #2531 slice B
 import { collectionFamilies } from './core/collection-families.mjs';   // #1624
+import { redactSecrets } from './core/secret-shapes.mjs';   // #2749 — one implementation shared with core/guest-loop.mjs
 import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -1064,33 +1065,10 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
 // process, with the same operator, minus any recoverability) — and it is stated
 // here rather than implied, because a scrubber trusted past its list is worse
 // than no scrubber at all.
-const SECRET_SHAPES = [
-  [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, 'sk-ant-[REDACTED]'],            // Anthropic
-  [/\bsk-or-v1-[A-Za-z0-9]{32,}/g, 'sk-or-[REDACTED]'],             // OpenRouter — NOT matched by the OpenAI shape (hyphens), found 2026-09-06
-  [/\bsk-[A-Za-z0-9]{32,}/g, 'sk-[REDACTED]'],                      // OpenAI-shaped
-  [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, 'gh_[REDACTED]'],               // GitHub
-  [/\bxox[baprs]-[A-Za-z0-9-]{10,}/g, 'xox-[REDACTED]'],            // Slack
-  [/\bAKIA[0-9A-Z]{16}\b/g, 'AKIA[REDACTED]'],                      // AWS key id
-  [/\bmh_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, 'mh_[REDACTED]'],     // #1343 — this board's own seat credentials (core/credentials.mjs TOKEN_SHAPE)
-  [/\bey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[REDACTED-JWT]'],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED-PRIVATE-KEY]'],
-];
-
-function redactSecrets(value) {
-  if (typeof value === 'string') {
-    let out = value;
-    for (const [re, sub] of SECRET_SHAPES) out = out.replace(re, sub);
-    return out;
-  }
-  if (Array.isArray(value)) return value.map(redactSecrets);
-  if (value && typeof value === 'object') {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = redactSecrets(v);
-    return out;
-  }
-  return value;
-}
-
+// #2749 — the shapes and redactSecrets live in core/secret-shapes.mjs, imported
+// above, so this path and the guest-loop error scrubber share one list and one
+// implementation.
+//
 // Which entity a route is about, so a refusal is queryable next to the writes
 // that succeeded on the same collection. Unknown write routes record `request`
 // — an honest "we refused something and kept it" beats inventing a kind.
