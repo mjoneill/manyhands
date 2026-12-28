@@ -71,7 +71,8 @@ async function startCuttingProxy(execUrl) {
 test('L3 a board that loses its connections says so in its log and on /api/health', { skip: SKIP, timeout: 120000 }, async () => {
   const roster = path.join(os.tmpdir(), `lsr-roster-${process.pid}.json`);
   fs.writeFileSync(roster, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' } } }));
-  const exec = await startExecutor({ store: tmpStore('lsr-'), datasetId: 'lsr-test', create: true });
+  const store = tmpStore('lsr-');
+  const exec = await startExecutor({ store, datasetId: 'lsr-test', create: true });
   const proxy = await startCuttingProxy(exec.baseUrl);
   const rest = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: roster, SCRUM_GRAPH_DATASET_ID: 'lsr-test', SCRUM_GRAPH_EXECUTOR_URL: proxy.url, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1' } });
   const get = async (route) => { const r = await fetch(`${rest.baseUrl}${route}`, { signal: AbortSignal.timeout(20000) }); return { status: r.status, body: await r.json() }; };
@@ -100,7 +101,7 @@ test('L3 a board that loses its connections says so in its log and on /api/healt
       assert.match(l, /route=GET /, 'and which route asked');
       assert.equal(WAY_OUT.test(l), i + 1 >= 4, `the way out from the fourth on: ${l}`);
     }
-  } finally { await rest.stop(); await proxy.stop(); await killExecutor(exec); fs.rmSync(roster, { force: true }); }
+  } finally { await rest.stop(); await proxy.stop(); await killExecutor(exec); fs.rmSync(roster, { force: true }); fs.rmSync(store, { recursive: true, force: true }); }
 
   const off = await startRestServer({ board: makeBoardFixture() });
   try { const h = await (await fetch(`${off.baseUrl}/api/health`)).json(); assert.deepEqual([h.readGate, h.readGateWarning], [null, null]); } finally { await off.stop(); }
