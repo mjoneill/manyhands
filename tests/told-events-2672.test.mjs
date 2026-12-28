@@ -59,7 +59,7 @@ test('T1 the rule: every change that is not a card, a post or a memory, plus pos
 
 test('T2 what is kept: a refused request is what, for whom and why; a board post is its id; the made-up sentence is nowhere', () => {
   const { told } = toldOf(EVENTS);
-  assert.deepEqual(told[0], { at: at(1), kind: 'seat-state', op: 'refused', id: 'pip', by: 'ada', route: 'POST /api/seats/pip/chat', status: 409, code: 'CHAT_BOX_OFF' });
+  assert.deepEqual(told[0], { at: at(1), kind: 'seat-state', op: 'refused', id: 'pip', by: 'ada', route: 'POST /api/seats/pip/chat', status: 409, code: 'CHAT_BOX_OFF', reasonKept: true });   // #2755: that a reason was left out, never its words
   assert.deepEqual(told[1], { at: at(2), kind: 'run', op: 'update', id: 'https://scrumboard.local/activity/run-1', by: 'ada' }, 'what, who, when, the id: no title');
   assert.deepEqual(told[2], { post: 'bpost-1' }, 'a board post: its id only');
   assert.equal(JSON.stringify(told).includes(M), false, 'the sentence is nowhere in what is kept');
@@ -195,4 +195,7 @@ test('T7b the same with model calls in the graph', { skip: HAVE_PY ? false : 'UN
 
 // Taken from today's code (6fcd480e) before this change: the conversation-off page with these changes.
 // #2655 added the recall sentence; the conversation-off page is otherwise unchanged.
-const OFF_HASH = '6a48003da464eca698297cc467d23a84a02cc9f5cb5aaa2392f048756733988f';
+// #2755: the refused change's line now ends ": refused 409 CHAT_BOX_OFF (POST /api/seats/pip/chat); reason not shown here",
+// as the kept notice's does. With that suffix taken out the page hashes to the earlier value (6a48003d…), so it is the
+// only change.
+const OFF_HASH = 'a7747f46a144d5e09ec689b4a11c25e52a9d112af8d2d579b08d70f7e5962bd7';

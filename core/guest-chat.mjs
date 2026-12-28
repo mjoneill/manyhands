@@ -258,16 +258,36 @@ export function isToldEvent(c) {
  * what, who, when and the id. A refused request adds what was refused (the route), its status and its code: never its
  * reason sentence, request or response. Each field is kept only if it looks like an identifier; otherwise it is left out.
  */
+/**
+ * #2755 — DID THE BOARD KEEP A REASON for this refusal that the page leaves out? Yes only for a sentence beyond what the
+ * line already says: not a missing reason, not one that is only the refusal's code, not "HTTP <status>" (the event log's
+ * fallback), and not the graph's refusal record, whose reason is its code. The words themselves never reach the page.
+ */
+export function refusalReasonKept(c) {
+  if (!c || c.op !== 'refused' || typeof c.reason !== 'string') return false;
+  const r = c.reason.trim();
+  const code = c.response?.code ?? c.code ?? null;
+  return Boolean(r) && r !== code && !/^HTTP \d{3}$/.test(r);
+}
+/** #2755 — what a refused line says about its reason: left out, or none recorded. Unknown (a notice kept before this): nothing. */
+export const reasonNote = (kept) => (kept === true ? '; reason not shown here' : kept === false ? '; no reason was recorded' : '');
+/**
+ * #2755 — what a refused request's line may show: the route, the status and the code, each only if it looks like an
+ * identifier (#2672), and whether a reason was left out. The kept notice stores exactly this; the live list shows the same.
+ */
+export function refusedFields(c) {
+  const code = TOLD_ID(c?.response?.code ?? c?.code, 60);
+  return { route: TOLD_ROUTE(c?.route), status: Number.isInteger(c?.status) ? c.status : null, ...(code ? { code } : {}), reasonKept: refusalReasonKept(c) };
+}
+/** #2755 — the refused part of a line, the same words in the live list and the kept notice */
+export const refusedText = (f) => `: refused${f.status != null ? ` ${f.status}` : ''}${f.code ? ` ${f.code}` : ''}${f.route ? ` (${f.route})` : ''}${reasonNote(f.reasonKept)}`;
 export function toldOf(rows) {
   const told = (Array.isArray(rows) ? rows : []).filter(isToldEvent).slice(-TOLD_CAP).map((c) => {
     if (c.kind === 'conversation') { const id = TOLD_ID(c.id, 200); return id ? { post: id } : null; }
     const kind = TOLD_ID(c.kind, 40);
     if (!kind) return null;
     const e = { at: TOLD_ID(c.at, 40), kind, op: TOLD_ID(c.op, 40), id: c.shortId != null ? TOLD_ID(`#${c.shortId}`, 20) : TOLD_ID(c.id, 200), by: TOLD_ID(c.by, 60) };
-    if (c.op === 'refused') {
-      const code = TOLD_ID(c.response?.code ?? c.code, 60);
-      Object.assign(e, { route: TOLD_ROUTE(c.route), status: Number.isInteger(c.status) ? c.status : null, ...(code ? { code } : {}) });
-    }
+    if (c.op === 'refused') Object.assign(e, refusedFields(c));
     return e;
   }).filter(Boolean);
   return { told };
@@ -279,7 +299,7 @@ export function toldPostIds(rows) {
   return [...new Set(ids)];
 }
 const toldEventLine = (e) => `- ${e.at ?? ''} ${e.kind} ${e.op ?? ''} ${e.id ?? ''}${e.by ? ` (by ${e.by})` : ''}`
-  + (e.op === 'refused' ? `: refused${e.status != null ? ` ${e.status}` : ''}${e.code ? ` ${e.code}` : ''}${e.route ? ` (${e.route})` : ''}` : '');
+  + (e.op === 'refused' ? refusedText(e) : '');
 /** The told block for a turn, or '' when there is nothing to say. A post that cannot be read leaves no line. */
 export function toldBlock(row, posts, { now = null } = {}) {
   // #2705 — a notice kept with a turn over an hour old is not shown: the page cannot say whether a restart it announced has

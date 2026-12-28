@@ -6819,7 +6819,7 @@ function modelCallEntityFrom(body) {
 // #2672 — a call record's `chat.told`, validated to the exact shape toldOf() writes, or null. Every string is bounded;
 // an entry is a board post's id ({post}) or an event's what/who/when/id, plus route/status/code for a refusal. 40 is a
 // guard that refuses an oversized write whole, never a cap a page meets (a page shows at most 20 news rows).
-const TOLD_KEYS = new Set(['at', 'kind', 'op', 'id', 'by', 'route', 'status', 'code']);
+const TOLD_KEYS = new Set(['at', 'kind', 'op', 'id', 'by', 'route', 'status', 'code', 'reasonKept']);   // #2755 reasonKept: true or false only
 const TOLD_MAX = { at: 40, kind: 40, op: 40, id: 200, by: 60, route: 200, code: 60 };
 function toldListOf(v) {
   if (!Array.isArray(v) || v.length > 40) return null;
@@ -6836,6 +6836,7 @@ function toldListOf(v) {
     for (const k of keys) {
       const x = e[k];
       if (k === 'status') { if (x !== null && !Number.isInteger(x)) return null; r.status = x; continue; }
+      if (k === 'reasonKept') { if (typeof x !== 'boolean') return null; r.reasonKept = x; continue; }
       if (x !== null && (typeof x !== 'string' || x.length > TOLD_MAX[k])) return null;
       // identifiers only: words typed where a name or an address goes are not stored (the runner leaves them out too)
       if (x !== null && !(k === 'route' ? /^[A-Z]{3,7} [A-Za-z0-9._:/#@-]{1,190}$/ : /^[A-Za-z0-9._:/#@-]+$/).test(x)) return null;

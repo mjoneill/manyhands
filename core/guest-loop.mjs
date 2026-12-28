@@ -48,7 +48,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, toldOf } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, refusedFields, refusedText, toldOf } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657, #2755
 
 /**
  * #1294 — add two usage blocks, keeping NULL when neither reported anything.
@@ -753,7 +753,9 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
 }
 
 /** One row of "what changed", as the page shows it. */
-const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`;
+const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`
+  // #2755 — a refused change shows what the kept notice shows: status, code, route, and whether a reason was left out
+  + (c.op === 'refused' ? refusedText(refusedFields(c)) : '');
 
 export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null, seen = [], stopNotice = '' }) {
   const policy = agent.contextPolicy || 'thread';
