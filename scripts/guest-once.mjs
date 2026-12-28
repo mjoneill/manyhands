@@ -42,7 +42,7 @@ import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
 import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
 import { makePatientGet } from '../core/patient-get.mjs';   // #2671
-import { entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry } from '../core/entry-writer.mjs';   // #1438
+import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry } from '../core/entry-writer.mjs';   // #1438
 import { recordLedger, postsOfCalls } from '../core/guest-loop.mjs';   // #1438 — the entry call's own ledger row; the posts a cut's calls carried
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
@@ -1119,14 +1119,16 @@ async function writeOneEntry() {
   const cut = nextCut(cuts, agent.entriesSince);
   if (!cut) return;
   const held = Boolean(saved && planHoldActive(saved.failureEpisode) && planHoldApplies(saved.failureEpisode, agent));
-  // TURNS FIRST: a mention the runner still owes means no entry this wake. (Open deliveries are not counted here: a seat
-  // like one whose deliveries stay "offered" would never be clear. The last look below counts only what arrived since
-  // this run began.)
+  // TURNS FIRST: a mention the runner still owes means no entry this wake. This early check reads only the saved state.
+  // Open deliveries and unanswered chat lines are counted by the last look below, whenever they arrived.
   const waiting = Array.isArray(saved?.pending) && saved.pending.length > 0;
   const budget = held || waiting ? null : await budgetCheck({ agent, spentToday });
   const gate = entryAllowed({ entriesSince: agent.entriesSince, budget, held, waiting });
   // the early stop says how many mentions the seat still owes (codes and numbers only)
   if (!gate.go) return stop(cut, gate.why === 'message-waiting' ? `message-waiting owed=${saved.pending.length}` : gate.why);
+  // the day's cap on summary calls, counted by the board; a cut it stops stays pending and is written on a later day
+  const day = dayStop(cut);
+  if (day) return stop(cut, day === 'day-cap' ? `day-cap calls=${c.entryCallsToday} cap=${c.entryDayCap}` : day);
   if (!retryDue({ lastTry: saved?.entryTry ?? null, cut })) return stop(cut, 'retry-wait');
   // the cut's own calls, by its first and last call's time (inclusive); the writer checks they are exactly the cut
   const before = new Date(Date.parse(cut.to) + 1).toISOString();
@@ -1150,9 +1152,8 @@ async function writeOneEntry() {
       throw e;
     }
   };
-  // the last look before paying: a fresh read of what is waiting for the seat now (its open deliveries, or mentions
-  // posted since this run began), never the page this wake already built
-  // the last look before paying (core/entry-writer.mjs lastLook): whatever waits for the seat now, by fresh reads
+  // the last look before paying (core/entry-writer.mjs lastLook): whatever waits for the seat now, by fresh reads, never
+  // the page this wake already built. Every open delivery and unanswered chat line; mentions posted since this run began.
   const stillClear = () => lastLook({ seat, channelMode, get, mentions: async () => {
     const w = await fetchMentionWindow(getPage, { lastAnsweredAt: NOW }, new Date().toISOString(), { maxPages: 2 });
     const found = w.complete ? findMentions(w.messages, seat, { since: NOW, residents }) : [];
@@ -1162,7 +1163,8 @@ async function writeOneEntry() {
   const done = await writeEntry({ seat, cut, rows, posts, unreadable, recent: recentEntries(cuts, cut), callModel: call, write: send('entry'), skip: send('skip'), stillClear, beforeCall });
   // which cut and how it went, by code and numbers only: a refusal's detail quotes the entry, and the log is not private
   const why = String(done.why).startsWith('call-failed') ? 'call-failed' : done.why;
-  const numbers = done.why === 'turns-unmatched' || done.why === 'posts-unreadable' ? `: ${done.detail}` : '';
+  const numbers = done.why === 'turns-unmatched' || done.why === 'posts-unreadable' ? `: ${done.detail}`
+    : done.size ? `: ${['tokens', 'words', 'lines', 'cited'].filter((k) => done.size[k] != null).map((k) => `${k}=${done.size[k]}`).join(' ')}` : '';
   console.log(`[#1438] ${seat}: cut ${cut.iri.split('/').pop()}: ${done.done} (${why})${numbers}`);
   // a call that never got an answer: this cut waits an hour (kept in the state file, which outlives a restart)
   let now = null; try { now = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { now = null; }

@@ -673,6 +673,8 @@ export const LOGBORN_TERMS = Object.freeze({
   CutEntry: `${RS}CutEntry`, cutOf: `${RS}cutOf`, cutFrom: `${RS}cutFrom`, cutTo: `${RS}cutTo`, cutTurns: `${RS}cutTurns`,
   cutAt: `${RS}cutAt`, cutHasPost: `${RS}cutHasPost`, cutHasChat: `${RS}cutHasChat`, entryText: `${RS}entryText`, entryWrittenAt: `${RS}entryWrittenAt`,
   entrySkippedAt: `${RS}entrySkippedAt`, entrySkippedBecause: `${RS}entrySkippedBecause`,
+  // a too-long entry's numbers, kept though its text is not: tokens as the page prints it, words, lines, turns cited
+  refusedEntryTokens: `${RS}refusedEntryTokens`, refusedEntryWords: `${RS}refusedEntryWords`, refusedEntryLines: `${RS}refusedEntryLines`, refusedEntryCited: `${RS}refusedEntryCited`,
 });
 const TM = LOGBORN_TERMS;
 
@@ -716,7 +718,7 @@ const RECORD_FIELDS = {
   'lookuptext.remove': ['result', 'because'],   // #2657 — one lookup result's text taken out (its keep period ran out); the node stays
   'cut.record': ['cut'],                     // #1438 — one cut of a guest's conversation: its node, no text
   'cutentry.write': ['entry'],               // #1438 — the cut's entry text, written once, into the private text graph
-  'cutentry.skip': ['entry', 'because'],     // #1438 — the runner skipped the writer for this cut, and why; never written after
+  'cutentry.skip': ['entry', 'because', 'size'],   // #1438 — the runner skipped the writer for this cut, and why (a too-long entry with its numbers); never written after
   'entrytext.remove': ['entry', 'because'],  // #1438 — an entry's text taken out (its keep period ran out); the node stays
 };
 
@@ -1286,7 +1288,15 @@ function canonicalizeRecord(i) {
     const iri = checkIri(e.iri, 'entry.iri');
     if (!iri.startsWith(CUT_IRI)) fail(`entry.iri must be a cut (${CUT_IRI}…)`);
     if (!CUT_SKIP_REASONS.includes(i.because)) fail(`because must be one of ${CUT_SKIP_REASONS.join(', ')}`);
-    record = { entry: { iri }, because: i.because };
+    // the refused entry's numbers, never its words; only a too-long refusal has any. Left out when absent, so an intention
+    // without them is the same record it was before this field existed
+    let size = null;
+    if (i.size !== undefined && i.size !== null) {
+      if (i.because !== 'too-long') fail("size goes only with because 'too-long'");
+      const z = obj(i.size, CUT_SKIP_SIZES, 'size');
+      size = Object.fromEntries(CUT_SKIP_SIZES.map((k) => [k, rCount(z[k], `size.${k}`)]));
+    }
+    record = { entry: { iri }, because: i.because, ...(size ? { size } : {}) };
   } else if (i.kind === 'entrytext.remove') {
     const e = obj(i.entry, ['iri'], 'entry');
     if (!LOOKUP_REMOVAL_REASONS.includes(i.because)) fail(`because must be one of ${LOOKUP_REMOVAL_REASONS.join(', ')}`);
@@ -1467,6 +1477,7 @@ export const ENTITY_IRI = 'https://scrumboard.local/entity/';   // #1574 C3c —
 export const CHAT_IRI = 'https://scrumboard.local/chat/';   // #2660 — a guest chat message (and, under outcome/, a chat outcome)
 export const CUT_IRI = 'https://scrumboard.local/cut/';   // #1438 — one cut of a guest's conversation
 // #1438 — why the runner skipped writing a cut's entry: a post or chat message the cut carried was already taken out
+export const CUT_SKIP_SIZES = Object.freeze(['tokens', 'words', 'lines', 'cited']);
 export const CUT_SKIP_REASONS = Object.freeze(['carried-gone', 'too-long', 'check-refused', 'turns-unmatched', 'no-answer']);   // final: a cut only waiting stays pending
 export const MAX_CUT_LINKS = 2000;   // #1438 — posts (or chat messages) one cut can carry; a cut is a few dozen turns
 const CHAT_OUTCOMES = Object.freeze(['silent', 'failed']);
@@ -2069,6 +2080,7 @@ function planRecord(c) {
       `    FILTER NOT EXISTS { GRAPH ${PT} { ${I(X)} ${I(TM.entryText)} ?xet . } }`,
       `    FILTER NOT EXISTS { ${I(X)} ${I(TM.entrySkippedAt)} ?xes . }`);
     add(X, TM.entrySkippedBecause, L(R.because));
+    if (R.size) for (const [k, p] of [['tokens', TM.refusedEntryTokens], ['words', TM.refusedEntryWords], ['lines', TM.refusedEntryLines], ['cited', TM.refusedEntryCited]]) if (R.size[k] != null) add(X, p, L(R.size[k]));
     insAt.push([X, TM.entrySkippedAt]);
   } else if (c.kind === 'entrytext.remove') {
     const X = R.entry.iri; target = X;

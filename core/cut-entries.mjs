@@ -34,8 +34,13 @@ const ANSWERED = /^ANSWERED:\s*(\d+)\s+in\s+turn\s+(\d+)$/i;
 // a bullet is "- ", "• " or a single "* "; "**" opens bold, not a bullet
 const BULLET = /^(?:[-•]|\*(?!\*))\s*/;
 const unmark = (s) => s.replace(BULLET, '').replace(/\*\*|__/g, '').trim().replace(/[.;]\s*$/, '').trim();
-export const ENTRY_MAX_LINES = 12;   // #1438 review: what the writer is told (12 lines measured 510-936 tokens on the page)
-export const ENTRY_MAX_TOKENS = 1000;   // #1438 review: one entry's size, checked here and told to the writer
+// What the writer is told: limits it can count while writing.
+export const ENTRY_MAX_LINES = 12;
+export const ENTRY_MAX_WORDS = 600;
+// What the check measures: the entry as the page prints it, every cited turn written out as its call id and time. It must
+// leave room for all the writer was told (row C10b). At 1,000 it did not: 12 lines of 45 words citing two turns each are
+// 1,106 tokens, and the first real entry was refused (2026-12-28).
+export const ENTRY_MAX_TOKENS = 2000;
 
 /** The numbers a citation names, or null when any part of it can't be read (a part we can't read refuses the line). */
 function citedNumbers(inner) {
@@ -60,13 +65,19 @@ function citedNumbers(inner) {
  * @param {object[]} o.cutTurns  the cut's units, oldest first (their numbers are 1..n), each with `posted`: did it reply
  * @param {object[]} o.open      the open requests, each {n, who, at, words, post}
  * @returns {{ok:true, lines:{text, turns:{id,at}[]}[], closes:{n, turn:{id,at}}[], refusedCloses:{line, reason}[], skipped}
- *          | {ok:false, reason}}
+ *          | {ok:false, code, reason, size?:{tokens, words, lines, cited}}}  size: a 'too-long' refusal's numbers, never words
  */
 export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_MAX_TOKENS } = {}) {
   // a loose guard on what was written, so a huge text is not parsed; the limit itself is on what the page shows (below)
   // #1438 — every refusal carries a fixed code beside its reason: 'too-long' or 'check-refused' (the cut's skip record)
-  const no = (code, reason) => ({ ok: false, code, reason });
-  if (estimateTokens(String(text ?? '')) > maxTokens * 4) return no('too-long', `the entry is longer than ${maxTokens.toLocaleString('en-US')} tokens`);
+  const no = (code, reason, size) => ({ ok: false, code, reason, ...(size ? { size } : {}) });
+  const countWords = (s) => s.split(/\s+/).filter(Boolean).length;
+  const written = estimateTokens(String(text ?? ''));
+  if (written > maxTokens * 4) {
+    // never parsed, so its citations are not counted
+    return no('too-long', `the entry is longer than ${maxTokens.toLocaleString('en-US')} tokens`,
+      { tokens: written, words: countWords(String(text)), lines: String(text).split('\n').filter((l) => l.trim()).length, cited: null });
+  }
   const unitOf = (k) => (Number.isInteger(k) && k >= 1 && k <= cutTurns.length ? cutTurns[k - 1] : null);
   const turnOf = (k) => unitOf(k)?.key ?? null;
   const openBy = new Map(open.map((r) => [r.n, r]));
@@ -107,7 +118,8 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
   if (onPage > maxTokens) {
     // its size, for the cut's record (the writer gets one try, so this reaches the record, not the writer)
     const cited = lines.reduce((k, l) => k + l.turns.length, 0);
-    return no('too-long', `the entry is ${onPage.toLocaleString('en-US')} tokens on the page, more than ${maxTokens.toLocaleString('en-US')}: its ${lines.length} lines cite ${cited} turns, and each turn cited prints as its call id and time.`);
+    return no('too-long', `the entry is ${onPage.toLocaleString('en-US')} tokens on the page, more than ${maxTokens.toLocaleString('en-US')}: its ${lines.length} lines cite ${cited} turns, and each turn cited prints as its call id and time.`,
+      { tokens: onPage, words: lines.reduce((k, l) => k + countWords(l.text), 0), lines: lines.length, cited });
   }
   return { ok: true, lines, closes, refusedCloses, skipped };
 }
@@ -166,7 +178,7 @@ export function writerMessages({ cutTurns = [], recent = [], open = [] } = {}) {
     'If a turn below answered one of the open requests, add a line: ANSWERED: <request> in turn <n>.',
     // a limit the writer can count while writing (it gets one try); the page-size check stays code's own (ENTRY_MAX_TOKENS).
     // Not told that a run of turns prints cheaper: a line must say which turns it came from, so it can be gone back to.
-    `Write at most ${ENTRY_MAX_LINES} lines, each one or two sentences, and name the turns each line comes from.`,
+    `Write at most ${ENTRY_MAX_LINES} lines and at most ${ENTRY_MAX_WORDS} words in all, each line one or two sentences, and name the turns each line comes from.`,
   ].join('\n');
   const ctx = recent.length ? `Earlier entries (context only):\n\n${recent.map(entryText).join('\n\n')}` : 'There are no earlier entries.';
   const req = open.length ? `Open requests:\n${open.map((r) => `${r.n}. ${r.who} at ${r.at}: "${r.words}" (post ${r.post})`).join('\n')}` : 'There are no open requests.';
@@ -188,7 +200,7 @@ const NEVER_WHY = Object.freeze({ 'carried-gone': 'something they carried was ta
 /**
  * #1438 — WHAT THE PAGE SAYS OF EVERY CUT THE BOARD RECORDED, oldest first, so each item says its from and to and a gap
  * can be seen (the page never has to detect one):
- *   written    its entry, under its time range
+ *   written    its entry, under its turn count and time range (the count shows whether or not there is a summary)
  *   pending    the plain marker: left off, entry not written yet
  *   skipped    left off, and no entry was kept, with why (final: never said to be waiting)
  *   taken-out  the entry was taken out because a post or message it drew on was removed
@@ -237,7 +249,7 @@ export function cutsBlock({ cuts = [], shareTokens = 0, lost = 0, afterCut = fal
     const n = g.cuts.reduce((k, c) => k + (Number(c.turns) || 0), 0);
     const span = g.cuts.length === 1 ? `${n} turns from ${first.from} to ${lastC.to}` : `${n} turns in ${g.cuts.length} cuts, from ${first.from} to ${lastC.to},`;
     const many = g.cuts.length > 1;
-    if (g.state === 'written') return `From ${first.from} to ${first.to}:\n${first.text ?? ''}`;
+    if (g.state === 'written') return `${span}, left off and summarized:\n${first.text ?? ''}`;   // written cuts are never merged: one cut's span
     if (g.state === 'pending') return `${span} were left off; ${many ? 'their entries are' : 'their entry is'} not written yet. The board still keeps them.`;
     if (g.state === 'skipped') return `${span} were left off, and no entry was kept for them (${NEVER_WHY[first.skipped?.because] ?? 'no reason was recorded'}). The board still keeps them.`;
     return `The ${many ? 'entries' : 'entry'} for ${span} ${many ? 'were' : 'was'} taken out, because a post or message ${many ? 'they' : 'it'} drew on was removed. The board still keeps the turns.`;

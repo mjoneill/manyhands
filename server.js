@@ -97,9 +97,9 @@ import { OUTBOX_FIELD, outboxOf, withAnnouncement, listOutbox, auditOutbox, mode
 import * as U3 from './core/unit3-graph.mjs';   // #1582 — deliveries and model calls in the graph
 import { lookupResultsFor, keepDaysOf, MAX_KEEP_DAYS, DEFAULT_KEEP_DAYS } from './core/lookup-results.mjs';   // #2657
 import { sweepLookupText, readLookups, previewRemoval } from './core/lookup-sweep.mjs';   // #2657
-import { readCuts } from './core/cut-entries-read.mjs';   // #1438
+import { readCuts, waitingFor, dayStart, ENTRY_DAY_CAP } from './core/cut-entries-read.mjs';   // #1438
 import { buildCut, CUT_PREFIX } from './core/cut-record.mjs';   // #1438
-import { CUT_SKIP_REASONS } from './core/graph-compiler.mjs';   // #1438
+import { CUT_SKIP_REASONS, CUT_SKIP_SIZES } from './core/graph-compiler.mjs';   // #1438
 import { makeCheckReuse, DONE_CARD_CHECK_EVERY_MS, cardCheckHolds, standingCheckHolds } from './core/check-cadence.mjs';   // #2633 — a check that cannot change in a minute does not run every minute
 import * as CPG from './core/check-posts-graph.mjs';   // #1885 — the decision-makers' posts, from the graph
 import { seatIndex as seatInboxIndex, concernedSeats, createSeatInboxReconciler, createRetrievalMarker } from './core/seat-inbox.mjs';   // #1902 — every seat's inbox
@@ -16598,13 +16598,18 @@ async function handleGetSeatCuts(req, res, seat) {
     // the newest `limit` cuts, oldest of them first; `total` is how many there are. links=1 adds what each cut carried.
     const r = await readCuts({ client: POSTS_READER, seat, keepDays, limit, links: q.links === '1' });
     if (!r.ok) return sendJSON(res, 503, { error: `the graph could not be read: ${r.reason}`, code: 'GRAPH_UNAVAILABLE' });
-    // a pending cut says since when, and what it waits for: 'no-writer' while the seat keeps no entries for it (no
-    // entriesSince, or the cut is older than it), else 'turn'. A hold or the day's budget lives in the runner's own
-    // state, not here: those show as its log line for the cut ("no entry this wake (<code>)").
-    const since = Date.parse(target.agent['scrum:entriesSince'] ?? '');
-    const cuts = r.cuts.map((c) => (c.state !== 'pending' ? c
-      : { ...c, pendingSince: c.at, waiting: Number.isFinite(since) && Date.parse(c.at) >= since ? 'turn' : 'no-writer' }));
-    sendJSON(res, 200, { seat, keepDays, keeps: true, total: r.total, cuts });
+    // a pending cut says since when, and what it waits for (waitingFor). The runner reads the day's cap from here, so the
+    // count is made once. A hold or the day's budget lives in the runner's own state, not here: those show as its log line
+    // for the cut ("no entry this wake (<code>)"). The day's calls are counted only when a cut the writer covers waits.
+    const entriesSince = target.agent['scrum:entriesSince'] ?? null;
+    let callsToday = null; let counted = false;
+    if (r.cuts.some((c) => c.state === 'pending' && waitingFor({ cut: c, entriesSince }) !== 'no-writer')) {
+      const k = await POSTS_READER.query(U3.cutEntryCallsQuery({ agent: seat, since: dayStart() })).catch((e) => ({ ok: false, reason: e?.message }));
+      counted = true; callsToday = k.ok ? U3.cutEntryCallsIn(k.rows) : null;
+      if (!k.ok) console.error(`GET /api/seats/${seat}/cuts: today's summary calls could not be counted: ${k.reason}`);
+    }
+    const cuts = r.cuts.map((c) => (c.state !== 'pending' ? c : { ...c, pendingSince: c.at, waiting: waitingFor({ cut: c, entriesSince, callsToday }) }));
+    sendJSON(res, 200, { seat, keepDays, keeps: true, total: r.total, cuts, ...(counted ? { entryCallsToday: callsToday, entryDayCap: ENTRY_DAY_CAP } : {}) });
   } catch (e) {
     console.error('GET /api/seats/:seat/cuts:', e.message);
     sendJSON(res, 500, { error: 'Failed to read the cuts' });
@@ -16620,8 +16625,8 @@ async function handleGetSeatCuts(req, res, seat) {
  * #1438 — POST /api/seats/:seat/cuts/entry {cut, text, by}: the cut's entry, written ONCE by the seat's runner after
  * core/entry-writer.mjs has checked it. Its text goes to the private text graph. Refused (409 NOT_WRITABLE) once the cut
  * has an entry or a skip, or when a post or chat message the cut carried has been removed.
- * POST /api/seats/:seat/cuts/skip {cut, because, by}: the cut gets no entry, and why (one of CUT_SKIP_REASONS), recorded
- * once on a cut with no entry.
+ * POST /api/seats/:seat/cuts/skip {cut, because, size?, by}: the cut gets no entry, and why (one of CUT_SKIP_REASONS),
+ * recorded once on a cut with no entry. `size` ({tokens, words, lines, cited}, whole numbers) only with 'too-long'.
  */
 const ENTRY_TEXT_MAX = 16_000;
 function cutOfSeat(seat, cut) {
@@ -16642,7 +16647,13 @@ async function handleSeatCutEntry(req, res, seat, which) {
       op = { kind: 'cutentry.write', entry: { iri: body.cut, text: redactSecrets(body.text), at: new Date().toISOString() } };
     } else {
       if (!CUT_SKIP_REASONS.includes(body.because)) return sendJSON(res, 400, { error: `because must be one of ${CUT_SKIP_REASONS.join(', ')}`, code: 'UNKNOWN_REASON' });
-      op = { kind: 'cutentry.skip', entry: { iri: body.cut }, because: body.because };
+      const size = body.size ?? null;
+      if (size !== null) {
+        const ok = body.because === 'too-long' && typeof size === 'object' && !Array.isArray(size) && Object.keys(size).length > 0
+          && Object.entries(size).every(([k, v]) => CUT_SKIP_SIZES.includes(k) && (v === null || (Number.isSafeInteger(v) && v >= 0)));
+        if (!ok) return sendJSON(res, 400, { error: `size goes only with 'too-long': whole numbers for ${CUT_SKIP_SIZES.join(', ')}`, code: 'INVALID_SIZE' });
+      }
+      op = { kind: 'cutentry.skip', entry: { iri: body.cut }, because: body.because, ...(size ? { size } : {}) };
     }
     const r = await ANNOUNCE_EXECUTOR.update({ ...op, opId: `urn:ex:op/cut${which}/${body.cut.split('/').slice(-2).join('/')}`, actor: graphActor(body.by ?? 'board') });
     if (r.outcome === 'APPLIED') return sendJSON(res, 201, { cut: body.cut, recorded: which });

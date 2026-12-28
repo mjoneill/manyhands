@@ -307,6 +307,16 @@ export function modelCallFromRow(r) {
   return { ...e, '@id': val(r.c), 'scrum:postedText': r.t ? val(r.t) : null, 'scrum:requestId': e['scrum:requestId'] ?? (r.r ? val(r.r) : null) };
 }
 
+/**
+ * #1438 — one seat's calls since a time whose record mentions `cut-entry`, for the day's count of summary calls. A call's
+ * kind is not a triple of its own: it is only in the kept record (entityJson), so a query on scrum:wakeKind answers 0 on a
+ * board that has them. The text match only narrows the rows; cutEntryCallsIn reads each record and decides.
+ */
+export const cutEntryCallsQuery = ({ agent, since }) => `SELECT ?c ?j WHERE { ?c ${t('agent')} ${lit(agent)} ; ${t('calledAt')} ?at . FILTER(?at >= ${lit(since)})`
+  + ` GRAPH ${BK} { ?c ${t('entityJson')} ?j } FILTER(CONTAINS(STR(?j), "cut-entry")) }`;
+/** How many of those rows are summary calls. A row that cannot be read counts as one: the cap never reads high as low. */
+export const cutEntryCallsIn = (rows) => new Set(rows.filter((r) => { const e = modelCallFromRow(r); return e === null || e['scrum:wakeKind'] === 'cut-entry'; }).map((r) => val(r.c))).size;
+
 // ---------------------------------------------------------------- #2729 slice 2 — the compact counts aggregate
 //
 // The guest page's numbers must not cost a read of the whole ledger: `modelCallsQuery` above parses every row's

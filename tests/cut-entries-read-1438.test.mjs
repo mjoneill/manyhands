@@ -135,6 +135,12 @@ test('R8 A REFUSED ENTRY IS A FINAL OUTCOME of its own: "too-long" and "check-re
       assert.equal(r.outcome, 'APPLIED', JSON.stringify(r));
     }
     const cuts = (await w.read('pip')).cuts;
+    assert.ok(cuts.every((c) => !('size' in c.skipped)), 'a refusal recorded without numbers says nothing about its size');
+    await w.record('pip', 'sized', 1);
+    const size = { tokens: 2106, words: 640, lines: 12, cited: 24 };
+    const z = await w.gc.update({ kind: 'cutentry.skip', opId: `urn:ex:op/r8/sized-${process.pid}`, actor: `${PERSON}board`, entry: { iri: `${CUT}pip/sized` }, because: 'too-long', size });
+    assert.equal(z.outcome, 'APPLIED', JSON.stringify(z));
+    assert.deepEqual((await w.read('pip')).cuts.find((c) => c.iri.endsWith('/sized')).skipped.size, size);
     // both made at the same time: order by reason, not by when they were written
     assert.deepEqual(cuts.map((c) => [c.state, c.skipped?.because]).sort(), [['skipped', 'check-refused'], ['skipped', 'too-long']]);
     await assert.rejects(Promise.resolve(w.gc.update({ kind: 'cutentry.skip', opId: `urn:ex:op/r8/x-${process.pid}`, actor: `${PERSON}board`, entry: { iri: `${CUT}pip/too-long` }, because: 'made-up' })).then((r) => { if (r.outcome === 'REJECTED' || r.outcome === 'INVALID') throw new Error(r.reason ?? 'refused'); return r; }), 'an unknown reason is refused');

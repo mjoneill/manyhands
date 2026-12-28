@@ -25,7 +25,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { noteTry, lastLook, entryAllowed, nextCut, recentEntries, writeEntry, cutTurns, ENTRY_STOP_AT, retryDue, ENTRY_RETRY_MS } from '../core/entry-writer.mjs';
+import { dayStop, noteTry, lastLook, entryAllowed, nextCut, recentEntries, writeEntry, cutTurns, ENTRY_STOP_AT, retryDue, ENTRY_RETRY_MS } from '../core/entry-writer.mjs';
 import { postsOfCalls } from '../core/guest-loop.mjs';
 import { cutsBlock } from '../core/cut-entries.mjs';
 import { chatTurn } from '../core/seat-chat-view.mjs';
@@ -85,11 +85,14 @@ test('E3 WRITTEN: from the cut\'s own turns, numbered; the kept entry is the che
 
 test('E4 REFUSED: an entry that fails its check is skipped with its fixed code', async () => {
   const rows = [row(1), row(2)];
-  for (const [text, code] of [['- something about turn nine (turn 9)', 'check-refused'], ['- no citation at all', 'check-refused'], [`- ${'long words '.repeat(600)}(turn 1)`, 'too-long']]) {
+  for (const [text, code] of [['- something about turn nine (turn 9)', 'check-refused'], ['- no citation at all', 'check-refused'], [`- ${'long words '.repeat(900)}(turn 1)`, 'too-long']]) {
     const rec = recorder();
     const r = await writeEntry({ seat: 'pip', cut: cutOf(rows), rows, posts: postsFor(2), ...rec, callModel: async () => ({ text }) });
     assert.equal(r.done, 'skipped'); assert.equal(r.why, code, r.detail);
-    assert.deepEqual(rec.skips, [{ cut: cutOf(rows).iri, because: code }]);
+    // a too-long one is recorded with its numbers, so the next limit is set from what was measured; the others with none
+    const size = { tokens: r.size?.tokens, words: 1800, lines: 1, cited: 1 };
+    assert.deepEqual(rec.skips, [{ cut: cutOf(rows).iri, because: code, ...(code === 'too-long' ? { size } : {}) }]);
+    if (code === 'too-long') assert.ok(size.tokens > 2000, `${size.tokens}`); else assert.equal(r.size, undefined);
     assert.equal(rec.writes.length, 0);
   }
 });
@@ -328,6 +331,90 @@ test('E12 THE LOG NAMES NO PRIVATE WORDS: a refused line is logged by its code o
     assert.match(all, /check-refused/, 'CONTROL: the outcome is logged');
     assert.doesNotMatch(all, /PRIVATE-WORDS/);
   } finally { await new Promise((r) => srv.close(r)); await b.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('E28 A TOO-LONG ENTRY LEAVES ITS NUMBERS in the log and on the cut, and none of its words', { skip: SKIP, timeout: 300000 }, async () => {
+  const b = await board();
+  const srv = http.createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
+    const body = JSON.parse(raw); const writer = /You are writing one short entry/.test(String(body.messages?.[0]?.content ?? ''));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: writer ? `- ${'PRIVATE-WORDS '.repeat(700)}(turn 1)` : `REPLY ${'y'.repeat(2400)}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }));
+  }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e28-1438-'));
+  try {
+    const base = b.srv.baseUrl;
+    await newSeat(base, 'pip', { model: 'fake', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${srv.address().port}` }, { entriesSince: '2026-01-01T00:00:00.000Z' });
+    const env = { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, 'pip.state.json') };
+    let all = ''; let cuts = [];
+    for (let i = 1; i <= 8 && !cuts.length; i++) {
+      await api(base, 'POST', '/api/conversations', { author: 'ada', body: `@pip QUESTION-${i}` });
+      const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      p.stdout.on('data', (x) => { all += x; }); p.stderr.on('data', (x) => { all += x; }); await new Promise((r) => p.on('close', r));
+      cuts = (await api(base, 'GET', '/api/seats/pip/cuts')).body.cuts;
+    }
+    const s = cuts[0]?.skipped;
+    assert.equal(s?.because, 'too-long', 'CONTROL: the writer ran and its entry was too long');
+    assert.deepEqual({ ...s.size, tokens: null }, { tokens: null, words: 700, lines: 1, cited: 1 });
+    assert.ok(s.size.tokens > 2000, `${s.size.tokens}`);
+    assert.match(all, new RegExp(`skipped \\(too-long\\): tokens=${s.size.tokens} words=700 lines=1 cited=1`), 'the log says the same numbers');
+    assert.doesNotMatch(all, /PRIVATE-WORDS/);
+    assert.doesNotMatch(JSON.stringify(cuts), /PRIVATE-WORDS/);
+    // the route takes a size only for a too-long refusal, and only whole numbers
+    for (const bad of [{ because: 'check-refused', size: s.size }, { because: 'too-long', size: { tokens: -1 } }, { because: 'too-long', size: { tokens: 'many' } }, { because: 'too-long', size: { quote: 'x' } }, { because: 'too-long', size: 5 }]) {
+      assert.equal((await api(base, 'POST', '/api/seats/pip/cuts/skip', { cut: cuts[0].iri, by: 'pip', ...bad })).status, 400, JSON.stringify(bad));
+    }
+  } finally { await new Promise((r) => srv.close(r)); await b.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('E29 SEAM, THE DAY\'S CAP: at 60 calls today the runner pays for nothing and says why; on a new day it goes on, oldest cut first', { skip: SKIP, timeout: 400000 }, async () => {
+  assert.equal(dayStop({ waiting: 'turn' }), null);
+  assert.equal(dayStop({ waiting: 'day-cap' }), 'day-cap');
+  for (const w of ['day-count-unread', undefined, 'anything else']) assert.equal(dayStop({ waiting: w }), 'day-count-unread', 'a board that does not say means nothing is paid');
+  const b = await board(); const v = await vendor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e29-1438-'));
+  try {
+    const base = b.srv.baseUrl;
+    const midnight = new Date(); midnight.setUTCHours(0, 0, 0, 0);
+    const wake = async (seat, i) => {
+      await api(base, 'POST', '/api/conversations', { author: 'ada', body: `@${seat} QUESTION-${i}` });
+      const before = v.writerCalls().length; let out = '';
+      const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', seat], { env: { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, `${seat}.state.json`) }, stdio: ['ignore', 'pipe', 'pipe'] });
+      p.stdout.on('data', (x) => { out += x; }); p.stderr.on('data', (x) => { out += x; });
+      assert.equal(await new Promise((r) => p.on('close', r)), 0, out);
+      return { out, writerCalls: v.writerCalls().length - before };
+    };
+    // two turns, each its own cut, both waiting; and 60 summary calls already recorded, today's for pip and yesterday's for quill
+    const set = async (seat, firstCallAt) => {
+      await newSeat(base, seat, { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl }, { chatBudgetTokens: 20000 });
+      await wake(seat, 1); await wake(seat, 2);
+      const calls = (await api(base, 'GET', `/api/model-calls?agent=${seat}`)).body.calls.sort((x, y) => (x.at < y.at ? -1 : 1)).map((c) => c.id);
+      assert.equal(calls.length, 2, 'CONTROL: two turns');
+      const iris = [];
+      for (const id of calls) iris.push((await api(base, 'POST', `/api/seats/${seat}/cuts`, { calls: [id], by: seat })).body.iri);
+      for (let i = 0; i < 60; i++) {
+        const r = await api(base, 'POST', '/api/model-calls', { by: seat, agent: seat, model: 'fake', protocol: 'openai-completions', at: new Date(firstCallAt + i).toISOString(), ok: true, cost: 0, requestId: `e29-${seat}-${i}`, wake: { kind: 'cut-entry', messageId: null } });
+        assert.ok([200, 201].includes(r.status), JSON.stringify(r.body));
+      }
+      assert.equal((await api(base, 'PATCH', `/api/agents/${seat}`, { entriesSince: '2026-01-01T00:00:00.000Z', by: 'ada' })).status, 200);
+      return iris;
+    };
+    const states = async (seat) => Object.fromEntries((await api(base, 'GET', `/api/seats/${seat}/cuts`)).body.cuts.map((c) => [c.iri, [c.state, c.waiting ?? null]]));
+    const [a1, a2] = await set('pip', midnight.getTime());
+    const capped = await wake('pip', 3);
+    assert.equal(capped.writerCalls, 0, capped.out);
+    assert.match(capped.out, new RegExp(`cut ${a1.split('/').pop()}: no entry this wake \\(day-cap calls=60 cap=60\\)`), 'the log says which cut waits, and why');
+    let s = await states('pip');
+    assert.deepEqual([s[a1], s[a2]], [['pending', 'day-cap'], ['pending', 'day-cap']]);
+    const [q1, q2] = await set('quill', midnight.getTime() - 3600_000);
+    const next = await wake('quill', 3);
+    assert.equal(next.writerCalls, 1, next.out);
+    s = await states('quill');
+    assert.deepEqual([s[q1], s[q2]], [['written', null], ['pending', 'turn']], 'the older cut first');
+    assert.equal((await wake('quill', 4)).writerCalls, 1);
+    s = await states('quill');
+    assert.deepEqual([s[q1][0], s[q2][0]], ['written', 'written'], 'then the newer one: no turns lost their summary');
+  } finally { await v.stop(); await b.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('E13 PAYING TWICE: a save that fails is tried again in the same wake; a paid call with no usable answer is its one try', async () => {

@@ -23,6 +23,8 @@ import path from 'node:path';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
+import { waitingFor, dayStart, ENTRY_DAY_CAP } from '../core/cut-entries-read.mjs';
+import { cutEntryCallsIn } from '../core/unit3-graph.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
 const ENTITY = 'https://scrumboard.local/entity/';
@@ -155,4 +157,48 @@ test('K7 A PENDING CUT SAYS SINCE WHEN AND WHAT IT WAITS FOR: no-writer, then tu
     assert.equal(c.state, 'written');
     assert.equal(c.pendingSince, undefined); assert.equal(c.waiting, undefined);
   });
+});
+
+test('K8 THE DAY\'S CAP: the board counts today\'s summary calls, and at 60 a covered cut waits on day-cap', { skip: SKIP, timeout: 240000 }, async () => {
+  await world(async (w) => {
+    assert.equal((await agent(w.base, 'pip')).status, 201);
+    assert.equal((await api(w.base, 'PATCH', '/api/agents/pip', { by: 'ada', entriesSince: '2026-01-01T00:00:00.000Z' })).status, 200);
+    const t = await twoTurns(w);
+    assert.equal((await api(w.base, 'POST', '/api/seats/pip/cuts', { calls: [t.c1, t.c2] })).status, 201);
+    const read = async () => (await api(w.base, 'GET', '/api/seats/pip/cuts')).body;
+    const day = Date.parse(dayStart());
+    const at = (ms) => new Date(day + ms).toISOString();
+    const entryCall = (seat, when) => w.record(call(seat, when, { wake: { kind: 'cut-entry', messageId: null } }));
+    // none of these is one of pip's summary calls of today
+    await entryCall('pip', at(-1)); await entryCall('quill', at(1));
+    await w.record(call('pip', at(2), { wake: { kind: 'mention', messageId: t.asked }, postedText: 'I said "cut-entry" in a reply' }));
+    let r = await read();
+    assert.equal(r.entryCallsToday, 0); assert.equal(r.entryDayCap, 60); assert.equal(r.cuts[0].waiting, 'turn');
+    for (let i = 0; i < 59; i++) await entryCall('pip', at(10 + i));
+    r = await read();
+    assert.equal(r.entryCallsToday, 59); assert.equal(r.cuts[0].waiting, 'turn', 'one under the cap: goes');
+    await entryCall('pip', at(100));
+    r = await read();
+    assert.equal(r.entryCallsToday, 60); assert.equal(r.cuts[0].waiting, 'day-cap');
+    assert.equal(r.cuts[0].state, 'pending', 'it waits; nothing is recorded against it');
+  });
+});
+
+test('K9 WHAT A CUT WAITS FOR, the rule alone: a count nobody could read is never room, and the day is midnight UTC', () => {
+  const cut = { at: '2026-12-28T05:00:00.000Z' }; const on = '2026-12-28T00:00:00.000Z';
+  assert.equal(waitingFor({ cut, entriesSince: null, callsToday: 0 }), 'no-writer');
+  assert.equal(waitingFor({ cut, entriesSince: '2026-12-28T05:00:00.001Z', callsToday: 0 }), 'no-writer');
+  assert.equal(waitingFor({ cut, entriesSince: on, callsToday: ENTRY_DAY_CAP - 1 }), 'turn');
+  assert.equal(waitingFor({ cut, entriesSince: on, callsToday: ENTRY_DAY_CAP }), 'day-cap');
+  for (const unread of [null, undefined, NaN, '3']) assert.equal(waitingFor({ cut, entriesSince: on, callsToday: unread }), 'day-count-unread', String(unread));
+  assert.equal(ENTRY_DAY_CAP, 60);
+  assert.equal(dayStart(Date.parse('2026-12-28T23:59:59.999Z')), '2026-12-28T00:00:00.000Z');
+  assert.equal(dayStart(Date.parse('2026-12-29T00:00:00.000Z')), '2026-12-29T00:00:00.000Z', 'the next day starts a new count');
+});
+
+test('K10 COUNTING THE ROWS: only the call\'s own kind counts, each call once, and a record that cannot be read counts', () => {
+  const r = (c, j) => ({ c: { value: c }, j: { value: typeof j === 'string' ? j : JSON.stringify(j) } });
+  assert.equal(cutEntryCallsIn([r('a', { 'scrum:wakeKind': 'cut-entry' }), r('a', { 'scrum:wakeKind': 'cut-entry' }), r('b', { 'scrum:wakeKind': 'mention', text: 'cut-entry' })]), 1);
+  assert.equal(cutEntryCallsIn([r('c', '{"scrum:wakeKind":"cut-entry"')]), 1, 'the cap never reads high as low');
+  assert.equal(cutEntryCallsIn([]), 0);
 });

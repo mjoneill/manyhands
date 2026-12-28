@@ -19,11 +19,31 @@ const XSD_DT = 'http://www.w3.org/2001/XMLSchema#dateTime';
 
 export const CUT_STATES = Object.freeze(['taken-out', 'expired', 'skipped', 'written', 'pending']);
 
+/**
+ * THE DAY'S CAP on summary calls, per guest: every call recorded as 'cut-entry' since midnight UTC (the budget check's day),
+ * whatever came of it. It is the stop that works on a plan with no price per call, where the dollar share never moves. The
+ * busiest day counted before it was set had 43 cuts.
+ */
+export const ENTRY_DAY_CAP = 60;
+/** The start of the budget check's day, as calls are dated. */
+export const dayStart = (now = Date.now()) => { const d = new Date(now); d.setUTCHours(0, 0, 0, 0); return d.toISOString(); };
+/**
+ * What a pending cut waits for: 'no-writer' (the seat keeps no entries for it), 'day-cap' (the day's calls are used: it is
+ * written on a later day, oldest first), 'day-count-unread' (nobody could count them, so nothing is paid for), else 'turn'.
+ * `callsToday` is a whole number, or null when it could not be read.
+ */
+export function waitingFor({ cut, entriesSince = null, callsToday = null }) {
+  const since = typeof entriesSince === 'string' ? Date.parse(entriesSince) : NaN;
+  if (!Number.isFinite(since) || !(Date.parse(cut?.at) >= since)) return 'no-writer';
+  if (!Number.isInteger(callsToday)) return 'day-count-unread';
+  return callsToday >= ENTRY_DAY_CAP ? 'day-cap' : 'turn';
+}
+
 /** True only for a cut the writer may write: one with no entry, nothing it carried gone, not expired, not skipped. */
 export const writable = (cut) => cut?.state === 'pending';
 
 /**
- * Returns {ok, total, cuts:[{iri, from, to, turns, at, state, text, writtenAt, skipped:{at, because}|null,
+ * Returns {ok, total, cuts:[{iri, from, to, turns, at, state, text, writtenAt, skipped:{at, because, size?:{tokens, words, lines, cited}}|null,
  * removed:{at, because}|null, posts?, chats?}]}: of the cuts inside the seat's keep days, the NEWEST `limit`, oldest of
  * them first, and `total`, how many there are inside the keep days (so "N older entries stay on the board" is a count, never the length of a cut-off list). Each
  * state is worked out with EXISTS, one row per cut; the posts and chat messages a cut carried are read only with
@@ -38,12 +58,13 @@ export async function readCuts({ client, seat, keepDays, now = Date.now(), limit
   // 1,300 a month at the counted rate; an older cut always reads as expired, so the page and the runner lose nothing.
   const inside = `FILTER(<${XSD_DT}>(?at) >= ${lit(cutoff)}^^<${XSD_DT}>)`;
   const n = Math.max(1, Math.min(2000, limit | 0));
-  const sparql = `SELECT ?c ?from ?to ?n ?at ?x ?wAt ?sAt ?sWhy ?rmAt ?rmWhy ?gone WHERE {
+  const sparql = `SELECT ?c ?from ?to ?n ?at ?x ?wAt ?sAt ?sWhy ?zT ?zW ?zL ?zC ?rmAt ?rmWhy ?gone WHERE {
     ?c a <${NS}CutEntry> ; <${NS}cutOf> ${who} ; <${NS}cutFrom> ?from ; <${NS}cutTo> ?to ; <${NS}cutTurns> ?n ; <${NS}cutAt> ?at .
     ${inside}
     BIND(EXISTS { { ?c <${NS}cutHasPost> ?gp . ?gp a <${NS}RedactedPost> } UNION { ?c <${NS}cutHasChat> ?gc . ?gc a <${NS}RedactedChatMessage> } } AS ?gone)
     OPTIONAL { ?c <${NS}entryWrittenAt> ?wAt }
     OPTIONAL { ?c <${NS}entrySkippedAt> ?sAt } OPTIONAL { ?c <${NS}entrySkippedBecause> ?sWhy }
+    OPTIONAL { ?c <${NS}refusedEntryTokens> ?zT } OPTIONAL { ?c <${NS}refusedEntryWords> ?zW } OPTIONAL { ?c <${NS}refusedEntryLines> ?zL } OPTIONAL { ?c <${NS}refusedEntryCited> ?zC }
     OPTIONAL { ?c <${NS}textRemovedAt> ?rmAt } OPTIONAL { ?c <${NS}textRemovedBecause> ?rmWhy }
     OPTIONAL { GRAPH <${PT}> { ?c <${NS}entryText> ?x } }
   } ORDER BY DESC(?at) DESC(?c) LIMIT ${n}`;
@@ -58,7 +79,10 @@ export async function readCuts({ client, seat, keepDays, now = Date.now(), limit
     const overdue = cutoff === null || !(Date.parse(at) >= Date.parse(cutoff));
     const gone = v(row, 'gone') === 'true';
     const removed = v(row, 'rmAt') ? { at: v(row, 'rmAt'), because: v(row, 'rmWhy') } : null;
-    const skipped = v(row, 'sAt') ? { at: v(row, 'sAt'), because: v(row, 'sWhy') } : null;
+    const num = (k) => (v(row, k) === null ? null : Number(v(row, k)));
+    // a too-long refusal's numbers, when they were recorded
+    const size = v(row, 'zT') === null ? {} : { size: { tokens: num('zT'), words: num('zW'), lines: num('zL'), cited: num('zC') } };
+    const skipped = v(row, 'sAt') ? { at: v(row, 'sAt'), because: v(row, 'sWhy'), ...size } : null;
     const state = gone ? 'taken-out'
       : (overdue || removed?.because === 'expired') ? 'expired'
         : skipped ? 'skipped'

@@ -9,6 +9,8 @@
  * The rules, as settled on the card:
  *   - TURNS COME FIRST. The runner calls this after the wake's reply is posted and its state saved, at most one entry a
  *     wake, so an entry never makes a turn wait or be refused.
+ *   - AT MOST ENTRY_DAY_CAP CALLS A DAY (cut-entries-read.mjs), counted by the board: at the cap a cut waits for a later day.
+ *     The dollar limit below never moves on a plan whose calls are recorded at $0.
  *   - ON THE SEAT'S OWN DAILY LIMIT. Above ENTRY_STOP_AT of the day's limit, or during a hold, no entry is tried; the
  *     plain marker stands in, and the entry is written later from the same turns, oldest first, once there's room.
  *   - ONLY CUTS MADE AT OR AFTER `entriesSince` (when the seat's writer was switched on). No writer: nothing is written.
@@ -51,6 +53,12 @@ export function entryAllowed({ entriesSince = null, budget = null, held = false,
   if (spent >= limit * ENTRY_STOP_AT) return { go: false, why: 'over-stop-share' };
   return { go: true, why: 'within-budget' };
 }
+
+/**
+ * The day's cap, as the board says it on the cut itself (cut-entries-read.mjs waitingFor): null when the cut may go, else the
+ * code that stops it. Anything but 'turn' stops it, so a board that does not say, or could not count, means nothing is paid.
+ */
+export const dayStop = (cut) => (cut?.waiting === 'turn' ? null : cut?.waiting === 'day-cap' ? 'day-cap' : 'day-count-unread');
 
 /** The oldest cut the writer may write: pending, and made at or after the writer was switched on. */
 export function nextCut(cuts = [], entriesSince = null) {
@@ -177,8 +185,9 @@ export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable 
   }
   const checked = checkEntry(reply.text, { cutTurns: turns.units });
   if (!checked.ok) {
-    await save(skip, { cut: cut.iri, because: checked.code });
-    return { done: 'skipped', why: checked.code, cut: cut.iri, detail: checked.reason };
+    const size = checked.size ? { size: checked.size } : {};   // a too-long entry's numbers, on the cut's record and in the log
+    await save(skip, { cut: cut.iri, because: checked.code, ...size });
+    return { done: 'skipped', why: checked.code, cut: cut.iri, detail: checked.reason, ...size };
   }
   await save(write, { cut: cut.iri, text: renderEntry(checked.lines) });
   return { done: 'written', why: 'written', cut: cut.iri, lines: checked.lines.length };

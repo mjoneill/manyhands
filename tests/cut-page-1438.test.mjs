@@ -252,5 +252,5 @@ test('P12 THE MERGED RULE: a full block, 19 turns and one big lookup on 5,281 to
   assert.ok(blockTokens > 1100 && /not shown here/.test(blockText), `CONTROL: the block is full to its share of 1,320, older entries held back (${blockTokens} tokens)`);
   assert.equal(w.shown, 19); assert.equal(w.dropped, 0);
   assert.ok(w.tokens + blockTokens <= 5281, `turns ${w.tokens} + block ${blockTokens} inside 5,281`);
-  assert.match(w.messages[0].content, /From 2026-12-25T0/, 'the block opens the page');
+  assert.match(w.messages[0].content, /10 turns from 2026-12-25T0/, 'the block opens the page');
 });
