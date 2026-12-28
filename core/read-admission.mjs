@@ -17,7 +17,14 @@
 import { AsyncResource } from 'node:async_hooks';
 
 export const NO_ABORT_MS = 2147483647;
-export function createReadGate({ max = 8, queueMax = 128 } = {}) {
+/** #1667 — what to say about the lost slots: null below half of them, a sentence naming the way out from there on. */
+export function lostSlotsWarning({ lost, max }) {
+  if (!(lost * 2 >= max)) return null;
+  return `${lost >= max ? `all ${max}` : `${lost} of ${max}`} read slots are lost${lost >= max ? ', so every graph read is refused' : ''}: restart the graph executor, then REST`;
+}
+
+/** `onLost({ reason, ms, lost, max })` is told of each slot as it is lost: why the read failed, and how long after it was sent. */
+export function createReadGate({ max = 8, queueMax = 128, onLost = null } = {}) {
   let running = 0;
   let lost = 0;   // slots whose query was SENT and whose connection then failed: the executor may still be computing
   const waiting = [];   // { start, cancelled }
@@ -30,6 +37,11 @@ export function createReadGate({ max = 8, queueMax = 128 } = {}) {
     }
   };
   const stats = () => ({ running, lost, waiting: waiting.filter((w) => !w.cancelled).length, max, queueMax });
+
+  const loseSlot = (reason, sentAt) => {
+    lost++;
+    try { onLost?.({ reason, ms: Math.round(performance.now() - sentAt), lost, max }); } catch { /* a listener never changes what the gate does */ }
+  };
 
   /** A reader over `client` (a graph client created with a timeout of at least hardTimeoutMs) answering within `deadlineMs`. */
   function reader(client, deadlineMs) {
@@ -50,6 +62,7 @@ export function createReadGate({ max = 8, queueMax = 128 } = {}) {
               // An ANSWER (ok or a refusal the executor itself sent) proves the work ended: the slot is freed. A failure of the
               // connection AFTER dispatch proves nothing about the executor (attempt 1's BrokenPipe case): the slot stays
               // occupied, counted as lost, until explicit recovery: restart the EXECUTOR (ending the abandoned work), then REST. A REST restart alone forgets the lost slots while the executor may still be computing. With every slot lost the gate fails closed.
+              const sentAt = performance.now();
               Promise.resolve(client.query(sparql)).then((r) => {
                 const reason = String((r && r.reason) || '');
                 // ECONNREFUSED: nothing was dispatched (the executor is down), so nothing can still be running: free the slot
@@ -57,9 +70,9 @@ export function createReadGate({ max = 8, queueMax = 128 } = {}) {
                 // response, an error one included, proves the executor finished
                 const sent = r && r.ok === false && ((/^transport:/.test(reason) && !/ECONNREFUSED/.test(reason)) || /not complete JSON/.test(reason));
                 answer(r);
-                if (sent) { lost++; return; }
+                if (sent) { loseSlot(reason, sentAt); return; }
                 running--; next();
-              }, (e) => { answer({ ok: false, status: 'UNAVAILABLE', reason: String(e?.message || e) }); lost++; });
+              }, (e) => { const reason = String(e?.message || e); answer({ ok: false, status: 'UNAVAILABLE', reason }); loseSlot(reason, sentAt); });
             }),
           };
           setTimeout(() => {

@@ -119,7 +119,7 @@ import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferPro
 import { createBackupAgeWatch } from './core/backup-age-watch.mjs';   // #2539 — is there a recent backup of the graph store?
 import { createExecutorMeter, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
 import { postFeed, DiscoveryError } from './core/post-discovery.mjs';   // #1574 R3
-import { createReadGate, NO_ABORT_MS } from './core/read-admission.mjs';   // #1574 A1–A5
+import { createReadGate, lostSlotsWarning, NO_ABORT_MS } from './core/read-admission.mjs';   // #1574 A1–A5
 import { RESERVATIONS_FIELD, postWriteId, findReservation, reservationKey, pruneReservations, validRequestId, validAttachmentSize, postWriteIntention } from './core/post-write.mjs';   // #1574 R2
 import { NEXT_POST_SEQ, POST_SEQ_EPOCH, isEpoch, mintEpoch, stampPostSeq, postSeqState, assertPostSeqWritable, PostSeqStateCorrupt, migrationRequiredBody, parseSeqSyntax, checkSeqEpoch, selectSeqPage, SEQ_PARAMS } from './core/post-seq.mjs';   // #1592 — the document path's post sequence
 import { verifyShaIntegrity, readShaStamp, collectShas, SHA_POPULATION } from './core/sha-integrity.mjs';
@@ -10027,6 +10027,7 @@ async function handleHealth(req, res) {
     // #1574 attempt 3 — the read gate, visible: running/lost/waiting from the gate itself. null when the conversations
     // unit is off (there is no gate), never a fabricated zero.
     readGate: READ_GATE ? READ_GATE.stats() : null,
+    readGateWarning: READ_GATE ? lostSlotsWarning(READ_GATE.stats()) : null,   // #1667 — null below half the slots lost
     // #1762 S2 — refusals the graph could not record (native history on): {count, since}; since is null at 0
     refusalAuditUnavailable: REFUSAL_AUDIT.stats(),
     // #1563 — the board file's touches since boot, from #1558's always-on counters: what `read-off`/`off` must keep at 0.
@@ -18398,7 +18399,10 @@ if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
   ANNOUNCE_EXECUTOR = createGraphClient({ baseUrl: process.env.SCRUM_GRAPH_EXECUTOR_URL, expectedDatasetId: process.env.SCRUM_GRAPH_DATASET_ID, timeoutMs: 15000, label: 'announce' });
   // #1574 A1–A5 — both readers share ONE gate on executor work: the deadlines below are what a CALLER waits; the graph
   // request underneath is never aborted by them (the executor would keep computing anyway), and holds its slot until it ends.
-  const gate = createReadGate({ max: 8, queueMax: 128 });
+  const gate = createReadGate({ max: 8, queueMax: 128, onLost: ({ reason, ms, lost, max }) => {
+    const warning = lostSlotsWarning({ lost, max });   // #1667 — each loss with its reason; from half of them on, what to do about it
+    console.error(`${new Date().toISOString()} read-gate slot lost: ${lost} of ${max} after ${ms}ms reason=${reason.slice(0, 200)} route=${meterRoute.getStore()?.route || 'background'}${warning ? ` WARNING: ${warning}` : ''}`);
+  } });
   READ_GATE = gate;
   const raw = createGraphClient({ baseUrl: process.env.SCRUM_GRAPH_EXECUTOR_URL, expectedDatasetId: process.env.SCRUM_GRAPH_DATASET_ID, timeoutMs: gate.hardTimeoutMs, label: 'posts' });
   POSTS_READER = gate.reader(raw, POSTS_READ_TIMEOUT_MS);
