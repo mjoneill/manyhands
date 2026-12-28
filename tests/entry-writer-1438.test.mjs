@@ -76,6 +76,7 @@ test('E3 WRITTEN: from the cut\'s own turns, numbered; the kept entry is the che
   const handed = seen[0].map((m) => m.content).join('\n');
   for (const n of [1, 2, 3]) assert.match(handed, new RegExp(`\\[Turn ${n} · ${at(n).replace(/\./g, '\\.')}\\]`));
   assert.match(handed, /QUESTION-1[\s\S]*REPLY-TEXT-3/);
+  assert.doesNotMatch(handed, /no open requests/i, 'the runner keeps no list of open requests, so the writer is not told there are none');
   assert.doesNotMatch(handed, /QUESTION-4|REPLY-TEXT-4|REPLY-TEXT-0/, 'only the cut\'s turns');
   assert.equal(rec.skips.length, 0); assert.equal(rec.writes.length, 1);
   assert.equal(rec.writes[0].cut, cutOf(rows).iri);

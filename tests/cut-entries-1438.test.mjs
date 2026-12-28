@@ -98,6 +98,35 @@ test('C6 THE WRITER\'S PAGE: the newest entries for context, open requests by nu
   assert.match(all, /Write only about turns 1 to 3/);
 });
 
+test('C6b THE WRITER IS NEVER TOLD NOTHING IS OPEN when nobody looked, and is asked for what is', () => {
+  // the first entry to pass its check left out what was still open: every call had said "There are no open requests."
+  for (const o of [undefined, null]) {
+    const all = writerMessages({ cutTurns, recent: [], open: o }).map((x) => x.content).join('\n');
+    assert.doesNotMatch(all, /no open requests/i, 'nobody looked, so nothing is claimed');
+    assert.doesNotMatch(all, /ANSWERED/, 'nor is it told to close a request from a list it was not given');
+    assert.match(all, /one line for each request that is still open when the last turn ends, beginning "- OPEN:", with who asked whom, for what, and when, and the turn it was asked in\./);
+    assert.match(all, /If none is open, write no such line\./);
+    assert.doesNotMatch(all, /null|undefined/);
+  }
+  const looked = writerMessages({ cutTurns, recent: [], open: [] }).map((x) => x.content).join('\n');
+  assert.match(looked, /There are no open requests\./, 'CONTROL: somebody looked and found none: that is said');
+  assert.doesNotMatch(looked, /ANSWERED/);
+});
+
+test('C6c AN OPEN LINE IS AN ORDINARY LINE; one that only says nothing is open is left out, and refuses nothing', () => {
+  const kept = checkEntry('- OPEN: ada asked bo for the list, 05:01Z (turn 2)\n- **OPEN:** none of the four asks is answered (turn 3)\n- bo sent it (turn 3)', { cutTurns });
+  assert.equal(kept.ok, true, kept.reason);
+  assert.deepEqual(kept.lines.map((l) => l.text), ['OPEN: ada asked bo for the list, 05:01Z', '**OPEN:** none of the four asks is answered', 'bo sent it']);
+  for (const none of ['- OPEN: none', '- OPEN: none.', '- **OPEN:** none', 'OPEN: nothing', '- OPEN:', '- OPEN: nothing is open (turn 3)', '- OPEN: none (turns 1, 9)']) {
+    const r = checkEntry(`${none}\n- bo sent it (turn 3)`, { cutTurns });
+    assert.equal(r.ok, true, `${none}: ${r.reason}`);
+    assert.deepEqual(r.lines.map((l) => l.text), ['bo sent it'], none);
+    assert.equal(r.skipped, 1, 'and it is counted as left out');
+  }
+  assert.equal(checkEntry('- OPEN: none', { cutTurns }).ok, false, 'an entry that says nothing else is still no entry');
+  assert.equal(checkEntry('- OPEN: ada asked bo for the list\n- bo sent it (turn 3)', { cutTurns }).code, 'check-refused', 'CONTROL: a real one still needs its turn');
+});
+
 // ── review fixes (early review of 4383091c) ─────────────────────────────────────────────────────────────────────────────
 // A turn that posted a reply, and one that posted nothing (a failed or silent wake)
 const P = (i, posted = true) => ({ ...T(i), posted });

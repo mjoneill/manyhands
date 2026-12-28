@@ -31,6 +31,8 @@ export function numberTurns(units = []) {
 const CITE = /\((turns?\s+[^)]*)\)\s*[.;]?\s*$/i;
 // "ANSWERED: 2 in turn 3", bulleted, in bold, or with a full stop: the marks are taken off before it is read
 const ANSWERED = /^ANSWERED:\s*(\d+)\s+in\s+turn\s+(\d+)$/i;
+// "OPEN: none", with or without a citation: the writer saying that nothing is open. There is nothing in it to keep or to check
+const NOTHING_OPEN = /^OPEN:\s*(?:none|nothing|nothing (?:is )?open|n\/a|[-–—])?$/i;
 // a bullet is "- ", "• " or a single "* "; "**" opens bold, not a bullet
 const BULLET = /^(?:[-•]|\*(?!\*))\s*/;
 const unmark = (s) => s.replace(BULLET, '').replace(/\*\*|__/g, '').trim().replace(/[.;]\s*$/, '').trim();
@@ -96,6 +98,9 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
       else if (!closes.some((c) => c.n === n)) closes.push({ n, turn: { id: u.key.id, at: u.key.at } });
       continue;
     }
+    // left out, and it refuses nothing: the writer is told to write no such line, and one that does anyway has not made the
+    // rest of its entry wrong (each entry is one paid try)
+    if (NOTHING_OPEN.test(unmark(unmark(s).replace(CITE, '')))) { skipped += 1; continue; }
     const bullet = BULLET.test(s);
     const body = s.replace(BULLET, '');
     const c = body.match(CITE);
@@ -167,21 +172,27 @@ export function entriesBlock({ entries = [], pending = [], shareTokens = 0 } = {
   return { text: `(What happened before the turns below, kept by the board as one entry per cut. These are summaries, not anyone's words.)\n\n${parts.join('\n\n')}`, shown: shown.length, older };
 }
 
-/** The writer's page: recent entries for context, open requests by number, and this cut's turns numbered 1..n. */
-export function writerMessages({ cutTurns = [], recent = [], open = [] } = {}) {
+/**
+ * The writer's page: recent entries for context, open requests by number, and this cut's turns numbered 1..n.
+ * `open` is a list somebody read, or null when nobody looked. Then the page says nothing about open requests: it used to
+ * say there were none, on every call, and the first entry to pass left out what was still open (2026-12-28).
+ */
+export function writerMessages({ cutTurns = [], recent = [], open = null } = {}) {
+  const openRead = Array.isArray(open);
   const n = cutTurns.length;
   const sys = [
     'You are writing one short entry about your own earlier turns, which are about to leave your page. It is written once and never rewritten.',
     `Write only about turns 1 to ${n} below. Earlier entries are given for context only: do not repeat them.`,
     'Write lines starting "- ". End every line with the turns it comes from, like "(turn 2)" or "(turns 2, 3)". A line without one is refused, and so is a turn number outside 1 to ' + n + '.',
     'Keep: what people asked and what you owe, decisions and who made them, and what you did, with the card or post it was about. Say "said" for what you only said, and name the card or post when one shows it.',
-    'If a turn below answered one of the open requests, add a line: ANSWERED: <request> in turn <n>.',
+    'Start with one line for each request that is still open when the last turn ends, beginning "- OPEN:", with who asked whom, for what, and when, and the turn it was asked in. If none is open, write no such line.',
+    ...(openRead && open.length ? ['If a turn below answered one of the open requests, add a line: ANSWERED: <request> in turn <n>.'] : []),
     // a limit the writer can count while writing (it gets one try); the page-size check stays code's own (ENTRY_MAX_TOKENS).
     // Not told that a run of turns prints cheaper: a line must say which turns it came from, so it can be gone back to.
     `Write at most ${ENTRY_MAX_LINES} lines and at most ${ENTRY_MAX_WORDS} words in all, each line one or two sentences, and name the turns each line comes from.`,
   ].join('\n');
   const ctx = recent.length ? `Earlier entries (context only):\n\n${recent.map(entryText).join('\n\n')}` : 'There are no earlier entries.';
-  const req = open.length ? `Open requests:\n${open.map((r) => `${r.n}. ${r.who} at ${r.at}: "${r.words}" (post ${r.post})`).join('\n')}` : 'There are no open requests.';
+  const req = !openRead ? null : open.length ? `Open requests:\n${open.map((r) => `${r.n}. ${r.who} at ${r.at}: "${r.words}" (post ${r.post})`).join('\n')}` : 'There are no open requests.';
   // a lookup the seat made is on the reply's tool calls, not in its words: said as one line, so the writer can name what
   // was done (its result follows as the board's line about it)
   const argsOf = (a) => (typeof a === 'string' ? a : a == null ? '' : JSON.stringify(a));
@@ -189,7 +200,7 @@ export function writerMessages({ cutTurns = [], recent = [], open = [] } = {}) {
     .map((t) => `You looked up: ${t.name ?? t.function?.name ?? 'a tool'} ${argsOf(t.arguments ?? t.function?.arguments).slice(0, 200)}`.trim());
   const said = (m) => [...(m.role === 'assistant' && String(m.content ?? '').trim() ? [`You: ${m.content}`] : m.role === 'assistant' ? [] : [`To you: ${m.content}`]), ...looked(m)];
   const turns = numberTurns(cutTurns).flatMap((u) => u.messages).flatMap(said).join('\n\n');
-  return [{ role: 'system', content: sys }, { role: 'user', content: `${ctx}\n\n${req}\n\nThe turns to write about:\n\n${turns}` }];
+  return [{ role: 'system', content: sys }, { role: 'user', content: [ctx, req, `The turns to write about:\n\n${turns}`].filter((x) => x !== null).join('\n\n') }];
 }
 
 // ── the page step: the block built from the board's own cut records (readCuts) ─────────────────────────────────────
