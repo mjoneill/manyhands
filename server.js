@@ -4123,6 +4123,10 @@ async function handleAssembleMemories(req, res) {
 
 async function handleListMemories(req, res) {
   const q = parseQuery(req.url);
+  // #2770 — a present but invalid limit is a refusal, never "no limit asked for" (which would read the whole list).
+  if (Object.prototype.hasOwnProperty.call(q, 'limit') && positiveIntegerLimit(q.limit) === null) {
+    return sendJSON(res, 400, { error: 'limit must be a positive whole number', code: 'BAD_LIMIT' });
+  }
   let all;
   try { all = await liveMemories(); } catch (e) { if (graphRefused(res, e)) return; throw e; }
   let out = [...all.values()].map(({ identity, versions }) => memoryToWire(identity, versions));
@@ -7491,6 +7495,10 @@ async function handleListModelCalls(req, res) {
 }
 async function handleListModelCallsInner(req, res) {
   const q = parseQuery(req.url);
+  // #2770 — a present but invalid limit is a refusal, never "no limit asked for" (which would read the whole ledger).
+  if (Object.prototype.hasOwnProperty.call(q, 'limit') && positiveIntegerLimit(q.limit) === null) {
+    return sendJSON(res, 400, { error: 'limit must be a positive whole number', code: 'BAD_LIMIT' });
+  }
   // #2770 — `totals=1` asks only for the day's count and spend: the compact call+cost question, no rows at all.
   const totalsOnly = q.totals === '1';
   const emptyTotals = { calls: [], count: 0, spent: 0, ...(totalsOnly ? { totals: true } : {}) };

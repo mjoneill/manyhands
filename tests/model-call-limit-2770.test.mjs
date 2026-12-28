@@ -127,6 +127,63 @@ test('#2770 L1 model-calls: limit=1 is a bounded LIMIT 1 graph read with spent n
   }
 });
 
+test('#2770 L3 model-calls: a present but invalid limit is refused 400 BAD_LIMIT before any graph read', T, async () => {
+  const dsid = 'l2770-bad-limit';
+  const store = tmpStore('l2770-bad-store-');
+  const exec = await startExecutor({ store, datasetId: dsid, create: true });
+  const proxy = await recordingExecutorProxy(exec.baseUrl);
+  const rest = await startRestServer({
+    board: makeBoardFixture({ cards: [] }),
+    env: { SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: proxy.url, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1' },
+  });
+  try {
+    const now = Date.now();
+    const post = await api(rest.baseUrl, 'POST', '/api/model-calls', {
+      by: 'probe-a', agent: 'probe-a', model: 'unregistered-model', ok: true, cost: 1,
+      at: new Date(now - 1000).toISOString(), requestId: RID(),
+    });
+    assert.equal(post.status, 201, post.text.slice(0, 300));
+
+    // CONTROL: no limit parameter still answers 200.
+    const control = await api(rest.baseUrl, 'GET', '/api/model-calls?agent=probe-a&page=1');
+    assert.equal(control.status, 200, control.text.slice(0, 300));
+    assert.equal(control.body.calls.length, 1);
+
+    for (const value of ['abc', '0', '-1', '', '10abc']) {
+      const before = proxy.queries.length;
+      const r = await api(rest.baseUrl, 'GET', `/api/model-calls?agent=probe-a&page=1&limit=${encodeURIComponent(value)}`);
+      assert.equal(r.status, 400, `limit=${JSON.stringify(value)} must be refused: ${r.text.slice(0, 300)}`);
+      assert.equal(r.body?.code, 'BAD_LIMIT', `limit=${JSON.stringify(value)} code`);
+      assert.equal(r.body?.error, 'limit must be a positive whole number', `limit=${JSON.stringify(value)} error`);
+      assert.equal(proxy.queries.length, before, `limit=${JSON.stringify(value)} must not ask the graph anything`);
+    }
+  } finally {
+    await rest.stop(); await proxy.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true });
+  }
+});
+
+test('#2770 L4 memories: a present but invalid limit is refused 400 BAD_LIMIT', async () => {
+  const rest = await startRestServer({ board: makeBoardFixture({ cards: [] }) });
+  try {
+    const made = await api(rest.baseUrl, 'POST', '/api/memories', { owner: 'probe-a', title: 'probe-mem', body: 'probe body', tags: [] });
+    assert.equal(made.status, 201, made.text.slice(0, 300));
+
+    // CONTROL: no limit parameter still answers 200.
+    const control = await api(rest.baseUrl, 'GET', '/api/memories?owner=probe-a');
+    assert.equal(control.status, 200, control.text.slice(0, 300));
+    assert.equal(control.body.memories.length, 1);
+
+    for (const value of ['abc', '0', '-1', '', '10abc']) {
+      const r = await api(rest.baseUrl, 'GET', `/api/memories?owner=probe-a&limit=${encodeURIComponent(value)}`);
+      assert.equal(r.status, 400, `limit=${JSON.stringify(value)} must be refused: ${r.text.slice(0, 300)}`);
+      assert.equal(r.body?.code, 'BAD_LIMIT', `limit=${JSON.stringify(value)} code`);
+      assert.equal(r.body?.error, 'limit must be a positive whole number', `limit=${JSON.stringify(value)} error`);
+    }
+  } finally {
+    await rest.stop();
+  }
+});
+
 test('#2770 L2 memories: limit caps memories after filters while total stays the full filtered count', async () => {
   const rest = await startRestServer({ board: makeBoardFixture({ cards: [] }) });
   try {
