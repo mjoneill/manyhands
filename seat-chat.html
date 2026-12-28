@@ -210,6 +210,8 @@
   let statusReads = 0; let constraintsRead = null;   // #2696
   async function status(newestAt, lastCall = null) {
     try {
+      // #2753 — the seat's record can change while the page is open (its model or backup moved): read it with the status
+      try { const seatList = await getJSON(`/api/agents?seat=${encodeURIComponent(seat)}`); if (Array.isArray(seatList) && seatList[0]) agent = seatList[0]; } catch { /* keep the loaded record */ }
       // only the deliveries in a turn (a few bytes), and only the posts that mention this seat
       const d = await getJSON(`/api/deliveries?to=${encodeURIComponent(seat)}&inTurn=1`);
       const recent = newestAt ? await getJSON(`/api/conversations?since=${encodeURIComponent(newestAt)}&mentions_me=${encodeURIComponent(seat)}&limit=20`) : [];
@@ -219,7 +221,7 @@
       if (!(statusReads++ % 2)) constraintsRead = await getJSON(`/api/agents/${encodeURIComponent(seat)}/constraints`).catch(() => null);
       const k = constraintsRead?.constraints;
       const stopped = k ? stoppedStatus({ budgetPerDay: k.budgetPerDay?.value ?? null, spent: k.spentToday?.value ?? null, calls: k.spentToday?.calls ?? 0, unreadable: Boolean(k.spentToday) && k.spentToday.value == null }) : null;
-      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat), newestAt, fmt: fmtTime, lastCall, stopped });   // #2688 — lastCall: a hold
+      return seatStatus({ deliveries: d?.deliveries ?? [], mentions: list.filter((m) => m && m.author !== seat), newestAt, fmt: fmtTime, lastCall, stopped, agent });   // #2688 — lastCall: a hold; #2753 — agent: whose provider it follows
     } catch (e) { return { state: 'unknown', text: `what ${seat} is doing now could not be read` }; }
   }
 

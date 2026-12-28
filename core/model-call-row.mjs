@@ -17,6 +17,9 @@
 export function rowToBoard(row, agent = {}) {
   return {
   by: row.agent, agent: row.agent, model: row.model, provider: row.provider, protocol: row.protocol,
+  // #2753 — the own model a backup call stood in for. Null on a new own-model row; absent on a legacy row, so the page
+  // can tell an explicit own row from one written before origin was recorded.
+  ...(Object.prototype.hasOwnProperty.call(row, 'backupFor') ? { backupFor: row.backupFor ?? null } : {}),
   promptVersion: row.promptVersion, tokensIn: row.usage?.promptTokens ?? row.usage?.prompt_eval_count ?? null,
   tokensOut: row.usage?.completionTokens ?? row.usage?.eval_count ?? null,
   // #1294 — the adapter reads it, runToolLoop sums it across hops, and this

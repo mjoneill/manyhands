@@ -34,7 +34,7 @@
 import { scrubErrorText } from './secret-shapes.mjs';   // #2749 — one implementation shared with server.js
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
-import { planHoldFromError } from './plan-hold.mjs';   // #2688
+import { planHoldFromError, modelProvider } from './plan-hold.mjs';   // #2688, #2753
 import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError } from './backup-model.mjs';   // #2695, #2716
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1432,7 +1432,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   const started = Date.now();
   const base = {
     ledger: 'pre-P6', agent: agent.seatKey, model: agent.model.model, protocol: agent.model.protocol,
-    provider: agent.model.baseUrl || null, promptVersion: agent.promptVersion ?? null,
+    provider: agent.model.baseUrl || null, backupFor: null, promptVersion: agent.promptVersion ?? null,   // #2753 — null own, own model name on a backup call
     wake: { kind: wake.kind || 'mention', messageId: wake.id ?? null, author: wake.author ?? null,
       // #1346 — a channel digest answers MANY messages; the ledger names them all.
       ...(Array.isArray(wake.messageIds) ? { messageIds: wake.messageIds } : {}),
@@ -1530,7 +1530,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let calledSpec = (backupSpec && backupEpisode?.since && !primaryDue(backupEpisode, callNowMs)) ? backupSpec : agent.model;
   let switched = null;   // { why, resetAround } when this wake moved to the backup
   let primaryTried = calledSpec === agent.model;
-  const useSpec = (spec) => { calledSpec = spec; base.model = spec.model; base.protocol = spec.protocol; base.provider = spec.baseUrl || null; if (spec !== agent.model) base.backupFor = agent.model.model; };
+  const useSpec = (spec) => { calledSpec = spec; base.model = spec.model; base.protocol = spec.protocol; base.provider = spec.baseUrl || null; base.backupFor = spec !== agent.model ? agent.model.model : null; };
   if (calledSpec !== agent.model) useSpec(calledSpec);
   let result; let hops = []; let lookupResults = []; let modelCalls = 1; let stoppedBecause = null; let finalTurn = null;   // #1444, #2657
   try {
@@ -1607,11 +1607,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       return { posted: false, reason: 'model-failed', ledger: row, movedToBackup: true };
     }
     const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
-    const { holdUntil: _h, resetAround: _r, holdOf: _o, holdKind: _k, ...plainNext } = episode.next;
+    const { holdUntil: _h, resetAround: _r, holdOf: _o, holdKind: _k, holdProvider: _p, ...plainNext } = episode.next;
     // #2695 review — a hold says which model it came from: the runner passes over the own model's hold when a backup is
     // set, and keeps the one the backup caused (both used up)
+    // #2753 — and which provider: a hold follows its model's provider, so switching provider ends it while another model
+    // on the same provider keeps it
     const holdOf = backupSpec && calledSpec === backupSpec ? 'backup' : 'own';
-    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround, holdOf, holdKind: hold.kind } : plainNext;
+    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround, holdOf, holdKind: hold.kind, holdProvider: modelProvider(calledSpec) } : plainNext;
     // #2688 review — a failure that BECOMES a hold is said once even inside an open episode (a busy-minute 429 just before the
     // plan ran out shares its key, and would otherwise swallow the line); renewals of the hold say nothing new
     const sayIt = episode.post || Boolean(hold && !failureEpisode?.holdUntil);

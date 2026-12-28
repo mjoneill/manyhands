@@ -83,6 +83,7 @@ const SAMPLE = {
   error: 'sample error text',
   promptVersion: 'pv-1',
   provider: 'http://localhost:9',
+  backupFor: 'own-model',   // #2753 — records that a backup call answered for this own model
   contextHandedTo: ['https://scrumboard.local/conversation/x'],
   // #1428 PRIVACY — `withheldReason` rides the wire as a STABLE TOKEN, so a
   // downward selector can count declines. `withheldText` is NOT in this

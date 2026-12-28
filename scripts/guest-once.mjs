@@ -19,7 +19,7 @@
  * read at call time and never written anywhere (#1197's rule).
  */
 import fs from 'node:fs';
-import { planHoldActive } from '../core/plan-hold.mjs';   // #2688
+import { planHoldActive, planHoldApplies } from '../core/plan-hold.mjs';   // #2688, #2753
 import { budgetStopStep, stopNoticeText } from '../core/budget-stop.mjs';   // #2696
 import { usableBackup } from '../core/backup-model.mjs';   // #2716
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
@@ -227,10 +227,19 @@ if (state.outbox && !dry) {
 // #2695 review — a seat with a usable backup does not sit out a hold: the backup answers (a hold open from before the backup
 // was set is passed over the same way)
 const backupUsable = Boolean(usableBackup(agent, state.backupEpisode));   // #2716 — the same rule the loop uses
+// #2753 — a hold belongs to the provider that caused it. Switching provider (or changing/removing the backup) ends it on
+// this decision: clear only the hold fields, keeping the failure episode's own fields. A legacy hold with no recorded
+// provider is unchanged (planHoldApplies returns true for it).
+if (state.failureEpisode?.holdUntil && !planHoldApplies(state.failureEpisode, agent, null)) {
+  const { holdUntil: _h, resetAround: _r, holdOf: _o, holdKind: _k, holdProvider: _p, ...rest } = state.failureEpisode;
+  state = { ...state, failureEpisode: rest };
+  if (!dry) { try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2753] ${agent.seatKey}: could not record that the old hold ended: ${e.message}`); } }
+  console.log(`[#2753] ${agent.seatKey}: the old model hold ended — its provider is no longer the one this seat uses`);
+}
 // review of 987c807a — only the OWN model's hold is passed over; one the backup caused (both used up) is kept. A hold with
 // no mark is from before the mark existed, so it is the own model's
 const holdPassedOver = backupUsable && state.failureEpisode?.holdOf !== 'backup';
-if (planHoldActive(state.failureEpisode) && !opt('--once-id') && !holdPassedOver) {
+if (planHoldActive(state.failureEpisode) && planHoldApplies(state.failureEpisode, agent) && !opt('--once-id') && !holdPassedOver) {
   const ep = state.failureEpisode;
   const why = ep.holdKind === 'credit' ? 'the model account has no credit left' : `the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}`;   // #2744
   console.log(`[#2688] ${agent.seatKey}: on hold until ${ep.holdUntil} (${why}) — nothing claimed, nothing called`);

@@ -6497,7 +6497,10 @@ function modelCallsOf(data) {
 const modelCallEvent = (e, actor) => ({ op: 'create', actor, entity: { kind: 'model-call', id: e['@id'] }, state: e });
 const modelCallToWire = (e) => ({
   id: e['@id'], agent: e['scrum:agent'], model: e['scrum:model'], provider: e['scrum:provider'] ?? null,
-  protocol: e['scrum:protocol'] ?? null, promptVersion: e['scrum:promptVersion'] ?? null,
+  protocol: e['scrum:protocol'] ?? null,
+  // #2753 — absent on legacy rows; null says this row was the own model's, a string names the own model a backup stood in for
+  ...(e['scrum:backupFor'] !== undefined ? { backupFor: e['scrum:backupFor'] } : {}),
+  promptVersion: e['scrum:promptVersion'] ?? null,
   tokensIn: e['scrum:tokensIn'] ?? null, tokensOut: e['scrum:tokensOut'] ?? null,
   reasoningTokens: e['scrum:reasoningTokens'] ?? null,
   cachedPromptTokens: e['scrum:cachedPromptTokens'] ?? null, cost: e['scrum:cost'] ?? 0,
@@ -6562,7 +6565,7 @@ const modelCallToWire = (e) => ({
   withheldStateOutcome: typeof e['scrum:withheldStateOutcome'] === 'string' ? e['scrum:withheldStateOutcome'] : null,
   chat: e['scrum:chatWindow'] ?? null,   // #2656
 });
-const MODEL_CALL_FIELDS = new Set(['by', 'agent', 'model', 'provider', 'protocol', 'promptVersion', 'tokensIn', 'tokensOut', 'reasoningTokens', 'cachedPromptTokens', 'cost', 'latencyMs', 'stopReason', 'ok', 'contextHandedTo', 'producedPost', 'at', 'error', 'sampling', 'wake', 'memory', 'memoryWritten', 'claims',
+const MODEL_CALL_FIELDS = new Set(['by', 'agent', 'model', 'provider', 'protocol', 'backupFor', 'promptVersion', 'tokensIn', 'tokensOut', 'reasoningTokens', 'cachedPromptTokens', 'cost', 'latencyMs', 'stopReason', 'ok', 'contextHandedTo', 'producedPost', 'at', 'error', 'sampling', 'wake', 'memory', 'memoryWritten', 'claims',
   // #1196 — what the colleague FETCHED, beside what it said. A claim whose rows
   // are not on the record cannot be checked by anyone later, which is the whole
   // argument for giving it tools at all.
@@ -6736,6 +6739,8 @@ function modelCallEntityFrom(body) {
     'scrum:agent': agent, 'scrum:model': body.model.trim(),
     'scrum:provider': typeof body.provider === 'string' ? body.provider : null,
     'scrum:protocol': typeof body.protocol === 'string' ? body.protocol : null,
+    // #2753 — present only when the caller recorded origin; absent stays absent on legacy-shaped writes
+    ...(body.backupFor !== undefined ? { 'scrum:backupFor': typeof body.backupFor === 'string' && body.backupFor ? body.backupFor : null } : {}),
     'scrum:promptVersion': typeof body.promptVersion === 'string' ? body.promptVersion : null,
     'scrum:tokensIn': n(body.tokensIn), 'scrum:tokensOut': n(body.tokensOut),
     // #1294 — the third billed category. Stored beside tokensOut, never summed

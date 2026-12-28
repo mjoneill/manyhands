@@ -79,18 +79,82 @@ export function planHoldActive(episode, nowMs = Date.now()) {
   return Number.isFinite(t) && t > nowMs && t - nowMs <= PLAN_HOLD_STEP_MS;
 }
 
+/** The provider a model spec calls: the same key failure episodes already use (address, else protocol, else unknown). */
+export function modelProvider(spec) {
+  return spec?.baseUrl || spec?.protocol || 'unknown';
+}
+function currentBackupSpec(agent) {
+  const b = agent?.backupModel;
+  if (!b || b.gone) return null;
+  return b.spec ?? (b.model ? b : null);
+}
+function currentOwnSpec(agent) {
+  const m = agent?.model;
+  if (m && typeof m === 'object') return m;
+  if (agent && typeof m === 'string' && (agent.baseUrl || agent.protocol)) return agent;   // a spec handed in directly
+  return null;
+}
+/**
+ * #2753 — a hold made by a model follows that model's provider. The record says which provider answered when the hold
+ * started (`holdProvider`); an own hold lasts while the seat's own model still uses that provider, and a backup hold
+ * while the current backup still uses it. A changed provider ends it; a known backup removal ends a backup hold.
+ *
+ * Only a real provider address (http/https) can be compared. Pre-#2753 own holds recorded the provider in `provider`,
+ * so an own hold falls back to that field when `holdProvider` is absent. That fallback is NOT used for a backup hold:
+ * failureEpisodeKey was still keyed by the primary agent even when the backup refused, so `provider` cannot say who
+ * caused a backup hold. A missing, unknown or bare-protocol old provider keeps the old time-only hold rather than
+ * guessing. If the current corresponding model has no address either, the hold is also kept; only a known different
+ * address (or a backup that is gone) ends it. `nowMs === null` asks only whether a stored hold still follows (the
+ * runner's one-delivery hourly-try rule uses this on a step that has run out).
+ */
+export function planHoldApplies(episode, agent, nowMs = Date.now()) {
+  if (nowMs === null) { if (!episode?.holdUntil) return false; }
+  else if (!planHoldActive(episode, nowMs)) return false;
+  const isBackup = episode?.holdOf === 'backup';
+  const oldAddress = providerAddress(episode?.holdProvider) ?? (isBackup ? null : providerAddress(episode?.provider));
+  if (!oldAddress) return true;   // no confident old address: keep the time-only hold
+  const currentSpec = isBackup ? currentBackupSpec(agent) : currentOwnSpec(agent);
+  if (isBackup && !currentSpec) return false;   // a known backup removal ends its hold
+  const currentAddress = providerAddress(currentSpec?.baseUrl);
+  if (!currentAddress) return true;   // current address missing: cannot name a switch
+  return currentAddress === oldAddress;
+}
+// The only provider identity compared is a real http(s) address. The `unknown` sentinel and bare protocols are not.
+function providerAddress(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : null;
+}
+
 // #2688 done-when 6 — the guest's own chat page says it is on hold. The page already reads the seat's model-call rows, and
 // a refused call's row keeps the provider's words (`error`) and its time (`at`), so the page reads the hold from the NEWEST
 // row with the same rule the runner used. A hold is shown while its step plus one runner tick has not passed: the next try
 // writes a newer row, so a seat whose runner stopped stops showing a hold within the hour.
+// #2753 — the row also names the provider that refused (`provider`) and whether it was a backup call (`backupFor`,
+// preserved on the board row), and the page hands the seat's current record to the same guard as the runner. A row with
+// no real provider address (missing, unknown or protocol-only) keeps the old time-only hold. A legacy row with no
+// `backupFor` marker can only be read from its provider; when the own and backup providers coincide its origin cannot be
+// known, so that legacy row keeps the old best-effort rule.
 const SHOW_GRACE_MS = 10 * 60 * 1000;
 /** The hold a model-call row says the seat is in, or null: { resetAround, kind } (resetAround null when unknown, or credit). */
-export function planHoldFromCall(row, nowMs = Date.now()) {
+export function planHoldFromCall(row, nowMs = Date.now(), agent = null) {
   if (!row || row.ok !== false || typeof row.error !== 'string') return null;
   const m = /refused \((\d{3})\)/.exec(row.error);
   const at = Date.parse(row.at ?? '');
   if (!m || !Number.isFinite(at)) return null;
   const hold = planHoldFromText(Number(m[1]), row.error, at);
   if (!hold || nowMs > Date.parse(hold.until) + SHOW_GRACE_MS) return null;
+  const oldAddress = providerAddress(row?.provider);
+  if (agent && oldAddress) {
+    const hasOrigin = Object.prototype.hasOwnProperty.call(row, 'backupFor');
+    const ownAddress = providerAddress(currentOwnSpec(agent)?.baseUrl);
+    const backupAddress = providerAddress(currentBackupSpec(agent)?.baseUrl);
+    // New rows say explicitly whether the call was the backup's (null means own, a string is the own model it stood
+    // for). Only a legacy row with no such field falls back to the provider address — and never invents backup origin
+    // when the provider matches the own seat or is unknown.
+    const holdOf = hasOrigin
+      ? (row.backupFor != null ? 'backup' : 'own')
+      : (oldAddress !== ownAddress && oldAddress === backupAddress ? 'backup' : 'own');
+    const synthetic = { holdUntil: hold.until, holdOf, holdProvider: oldAddress };
+    if (!planHoldApplies(synthetic, agent, at)) return null;
+  }
   return { resetAround: hold.resetAround, kind: hold.kind };
 }

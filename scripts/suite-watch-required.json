@@ -346,5 +346,6 @@
   "tests/model-follows-record-2722.test.mjs",
   "tests/timer-job-wording-2640.test.mjs",
   "tests/fanout-state-checks-2723.test.mjs",
-  "tests/extract-reader-record-2742.test.mjs"
+  "tests/extract-reader-record-2742.test.mjs",
+  "tests/hold-follows-provider-2753.test.mjs"
 ]
