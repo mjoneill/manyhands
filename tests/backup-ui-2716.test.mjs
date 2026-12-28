@@ -120,7 +120,9 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     // #2720: the place rule in plain words, and what it does NOT cover (a public-looking name pointing home counts as outside)
     for (const words of [/private address/i, /home or office network/i, /can.t be read/i, /Not covered: a public-looking name/i]) assert.match(hint, words, `#2720 rule stated: ${hint}`);
     // set
-    const save = async (s) => { await page.$eval(`${row(s)} [data-agent-editor]`, (d) => { d.open = true; }); await page.click(`${row(s)} [data-agent-save]`); await page.waitForFunction((sel) => { const m = document.querySelector(sel); return m && /Saved|Rejected/.test(m.textContent); }, { timeout: 5000 }, `${row(s)} [data-agent-msg]`); };
+    // CI flake (85404d08): a late line above the button moved it, a position click missed, and the wait read the
+    // previous save's "Saved". So the message is emptied first and the button is clicked as an element, not a position.
+    const save = async (s) => { await page.$eval(`${row(s)} [data-agent-editor]`, (d) => { d.open = true; }); await page.$eval(`${row(s)} [data-agent-msg]`, (m) => { m.textContent = ''; }); await page.$eval(`${row(s)} [data-agent-save]`, (b) => b.click()); await page.waitForFunction((sel) => { const m = document.querySelector(sel); return m && /Saved|Rejected/.test(m.textContent); }, { timeout: 5000 }, `${row(s)} [data-agent-msg]`); };
     await page.select(`${row('pip')} [data-agent-backup]`, 'far-b'); await save('pip');
     assert.equal((await agentOf(base, 'pip')).backupModel?.key, 'far-b', 'set from the page');
     // the page shows who answered last, and that it was the backup
