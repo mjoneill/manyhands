@@ -391,6 +391,22 @@
           "at": "2026-12-28T00:45:27.353Z"
         }
       }
+    },
+    {
+      "file": "tests/restart-mcp-2159.test.mjs",
+      "rows": [
+        "#2748 H9 unknown hyphen-starting options are refused before the lock or kick"
+      ],
+      "cards": {
+        "#2748 H9 unknown hyphen-starting options are refused before the lock or kick": 2748
+      },
+      "proven": {
+        "#2748 H9 unknown hyphen-starting options are refused before the lock or kick": {
+          "red": "30c16a25c8169ae148de54c88d393e2006b437e7",
+          "green": "d66e7f45207efe0a0bf96ce86e4674a64ef99b37",
+          "at": "2026-12-28T01:10:38.995Z"
+        }
+      }
     }
   ]
 }
