@@ -92,7 +92,10 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
     try {
       res = await send(path, body, {}, opts);
     } catch (e) {
-      return { ok: false, status: 'UNAVAILABLE', reason: `transport: ${e?.cause?.code || e?.name || e}` };
+      // #1667 — a connection that failed while it was being MADE carried nothing: the executor never saw this request
+      const during = e?.cause?.syscall ?? null;   // 'connect' or 'read'; not every error says
+      const notSent = during === 'connect' || e?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT';
+      return { ok: false, status: 'UNAVAILABLE', reason: `transport: ${e?.cause?.code || e?.name || e}`, ...(during ? { during } : {}), ...(notSent ? { notSent } : {}) };
     }
     if (res.status !== 200) return { ok: false, status: 'UNAVAILABLE', reason: `http ${res.status}: ${res.text.slice(0, 200)}` };
     try {

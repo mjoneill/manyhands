@@ -18399,9 +18399,12 @@ if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
   ANNOUNCE_EXECUTOR = createGraphClient({ baseUrl: process.env.SCRUM_GRAPH_EXECUTOR_URL, expectedDatasetId: process.env.SCRUM_GRAPH_DATASET_ID, timeoutMs: 15000, label: 'announce' });
   // #1574 A1–A5 — both readers share ONE gate on executor work: the deadlines below are what a CALLER waits; the graph
   // request underneath is never aborted by them (the executor would keep computing anyway), and holds its slot until it ends.
-  const gate = createReadGate({ max: 8, queueMax: 128, onLost: ({ reason, ms, lost, max }) => {
+  const gate = createReadGate({ max: 8, queueMax: 128, onLost: ({ reason, during, ms, lost, max }) => {
     const warning = lostSlotsWarning({ lost, max });   // #1667 — each loss with its reason; from half of them on, what to do about it
-    console.error(`${new Date().toISOString()} read-gate slot lost: ${lost} of ${max} after ${ms}ms reason=${reason.slice(0, 200)} route=${meterRoute.getStore()?.route || 'background'}${warning ? ` WARNING: ${warning}` : ''}`);
+    console.error(`${new Date().toISOString()} read-gate slot lost: ${lost} of ${max} after ${ms}ms reason=${reason.slice(0, 200)} during=${during ?? 'not-said'} route=${meterRoute.getStore()?.route || 'background'}${warning ? ` WARNING: ${warning}` : ''}`);
+  }, onNotSent: ({ reason, ms }) => {
+    if (/ECONNREFUSED/.test(reason)) return;   // the executor is down: every read says so, and the meter counts them
+    console.error(`${new Date().toISOString()} read-gate read never sent after ${ms}ms: reason=${reason.slice(0, 200)} while connecting, its slot is free again route=${meterRoute.getStore()?.route || 'background'}`);
   } });
   READ_GATE = gate;
   const raw = createGraphClient({ baseUrl: process.env.SCRUM_GRAPH_EXECUTOR_URL, expectedDatasetId: process.env.SCRUM_GRAPH_DATASET_ID, timeoutMs: gate.hardTimeoutMs, label: 'posts' });

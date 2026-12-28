@@ -7,6 +7,8 @@
  *   L2 WARNING  Nothing below half of the slots; from half on, a sentence with the count and the way out; at all of them it also says every graph read is refused.
  *   L3 BOARD    A real board whose graph connections are cut one after another: one log line per lost slot, `readGateWarning` on /api/health null at 3 of 8 and a sentence at 4 and at 8, and with the
  *               conversations unit off it is null.
+ *   L4 AT THE DOOR   A connection that failed while it was being made carried no question, so its slot is free again and it is told apart; one that broke later is lost. The errors are the ones
+ *               node gives: a graph that is not accepting resets every connection past the 128 its queue holds (macOS, measured 2026-12-28), with `syscall: 'connect'`.
  *
  * L3 needs a python with pyoxigraph; without one it is SKIPPED, and a skip is NOT a pass.
  */
@@ -17,6 +19,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createReadGate, lostSlotsWarning } from '../core/read-admission.mjs';
+import { createGraphClient } from '../core/graph-client.mjs';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 
@@ -48,6 +51,22 @@ test('L2 the warning starts at half of the slots and names the way out', () => {
   assert.match(half, /4 of 8/); assert.match(half, WAY_OUT); assert.doesNotMatch(half, /refused/);
   const all = lostSlotsWarning({ lost: 8, max: 8 });
   assert.match(all, /all 8/); assert.match(all, /every graph read is refused/); assert.match(all, WAY_OUT);
+});
+
+test('L4 a connection that was never made gives its slot back; one that broke after sending does not', async () => {
+  const lost = [], notSent = []; let cause = null;
+  const gate = createReadGate({ max: 2, queueMax: 4, onLost: (x) => lost.push([x.reason, x.during]), onNotSent: (x) => { notSent.push(x.reason); throw new Error('a listener that breaks'); } });
+  const client = createGraphClient({ baseUrl: 'http://127.0.0.1:1', fetchImpl: async () => { if (cause) throw Object.assign(new TypeError('fetch failed'), { cause }); return new Response('{"head":{"vars":[]},"results":{"bindings":[]}}'); } });
+  const ask = (c) => { cause = c; return gate.reader(client, 5000).query('SELECT ?s WHERE { ?s ?p ?o }'); };
+  for (const c of [{ code: 'ECONNRESET', syscall: 'connect' }, { code: 'UND_ERR_CONNECT_TIMEOUT' }, { code: 'ECONNREFUSED', syscall: 'connect' }]) {
+    const r = await ask(c);
+    assert.deepEqual([r.ok, r.reason], [false, `transport: ${c.code}`], 'the caller is still told it failed');
+    assert.deepEqual([gate.stats().running, gate.stats().lost], [0, 0], `${c.code}: the slot is free`);
+  }
+  assert.deepEqual([notSent, lost], [['transport: ECONNRESET', 'transport: UND_ERR_CONNECT_TIMEOUT', 'transport: ECONNREFUSED'], []]);
+  assert.equal((await ask(null)).ok, true);
+  await ask({ code: 'ECONNRESET', syscall: 'read' }); await ask({ code: 'UND_ERR_SOCKET' });
+  assert.deepEqual([lost, gate.stats().lost, gate.stats().running, notSent.length], [[['transport: ECONNRESET', 'read'], ['transport: UND_ERR_SOCKET', null]], 2, 2, 3], 'the same code after sending is a lost slot, and so is an error that does not say when');
 });
 
 /** Forwards to the graph; while `cut` is set, a query's connection is closed instead of answered. */
@@ -97,7 +116,7 @@ test('L3 a board that loses its connections says so in its log and on /api/healt
     const said = lines();
     assert.deepEqual(said.map((l) => Number(/slot lost: (\d+) of 8/.exec(l)[1])), [1, 2, 3, 4, 5, 6, 7, 8], 'one line for each, in order');
     for (const [i, l] of said.entries()) {
-      assert.match(l, /after \d+ms reason=transport: \S+/);
+      assert.match(l, /after \d+ms reason=transport: \S+ during=\S+ /);
       assert.match(l, /route=GET /, 'and which route asked');
       assert.equal(WAY_OUT.test(l), i + 1 >= 4, `the way out from the fourth on: ${l}`);
     }

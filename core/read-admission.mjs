@@ -23,8 +23,10 @@ export function lostSlotsWarning({ lost, max }) {
   return `${lost >= max ? `all ${max}` : `${lost} of ${max}`} read slots are lost${lost >= max ? ', so every graph read is refused' : ''}: restart the graph executor, then REST`;
 }
 
-/** `onLost({ reason, ms, lost, max })` is told of each slot as it is lost: why the read failed, and how long after it was sent. */
-export function createReadGate({ max = 8, queueMax = 128, onLost = null } = {}) {
+/** `onLost({ reason, during, ms, lost, max })` is told of each slot as it is lost: why the read failed, what the connection was
+ *  doing (null when the error doesn't say), and how long after it was sent.
+ *  `onNotSent({ reason, ms })` is told of a read whose connection was never made: it failed, but its slot is free again. */
+export function createReadGate({ max = 8, queueMax = 128, onLost = null, onNotSent = null } = {}) {
   let running = 0;
   let lost = 0;   // slots whose query was SENT and whose connection then failed: the executor may still be computing
   const waiting = [];   // { start, cancelled }
@@ -38,10 +40,9 @@ export function createReadGate({ max = 8, queueMax = 128, onLost = null } = {}) 
   };
   const stats = () => ({ running, lost, waiting: waiting.filter((w) => !w.cancelled).length, max, queueMax });
 
-  const loseSlot = (reason, sentAt) => {
-    lost++;
-    try { onLost?.({ reason, ms: Math.round(performance.now() - sentAt), lost, max }); } catch { /* a listener never changes what the gate does */ }
-  };
+  const since = (at) => Math.round(performance.now() - at);
+  const tell = (listener, what) => { try { listener?.(what); } catch { /* a listener never changes what the gate does */ } };
+  const loseSlot = (reason, sentAt, during = null) => { lost++; tell(onLost, { reason, during, ms: since(sentAt), lost, max }); };
 
   /** A reader over `client` (a graph client created with a timeout of at least hardTimeoutMs) answering within `deadlineMs`. */
   function reader(client, deadlineMs) {
@@ -65,12 +66,14 @@ export function createReadGate({ max = 8, queueMax = 128, onLost = null } = {}) 
               const sentAt = performance.now();
               Promise.resolve(client.query(sparql)).then((r) => {
                 const reason = String((r && r.reason) || '');
-                // ECONNREFUSED: nothing was dispatched (the executor is down), so nothing can still be running: free the slot
+                // never dispatched (the executor is down, or #1667: more connections were waiting than it holds, and this one was
+                // reset at the door), so nothing can still be running: free the slot
                 // a truncated body (premature EOF after the headers) is as ambiguous as a dropped connection: only a COMPLETE
                 // response, an error one included, proves the executor finished
-                const sent = r && r.ok === false && ((/^transport:/.test(reason) && !/ECONNREFUSED/.test(reason)) || /not complete JSON/.test(reason));
+                const sent = r && r.ok === false && ((/^transport:/.test(reason) && !r.notSent && !/ECONNREFUSED/.test(reason)) || /not complete JSON/.test(reason));
                 answer(r);
-                if (sent) { loseSlot(reason, sentAt); return; }
+                if (sent) { loseSlot(reason, sentAt, r.during); return; }
+                if (r?.notSent) tell(onNotSent, { reason, ms: since(sentAt) });
                 running--; next();
               }, (e) => { const reason = String(e?.message || e); answer({ ok: false, status: 'UNAVAILABLE', reason }); loseSlot(reason, sentAt); });
             }),
