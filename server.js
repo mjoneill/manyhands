@@ -6045,6 +6045,10 @@ function agentToWire(data, e) {
   // returned spec and the record carries its own headersError (guest-once
   // refuses to wake a seat whose wire record says this, so the call still fails).
   const own = ownModelOf(data, e);   // #2722 — a registered model is read from its record; its headers are already checked
+  // #2659 — the context window of the registered model this seat follows; null for an inline model, a missing record, or none recorded
+  const followedModel = own.record?.state === 'follows' ? modelsOf(data).find((m) => m && m['@id'] === e['scrum:usesModel']) ?? null : null;
+  const followedWindow = followedModel?.['scrum:contextWindow'];
+  const modelContextWindow = typeof followedWindow === 'number' && Number.isFinite(followedWindow) && followedWindow > 0 ? followedWindow : null;
   const rawModelSpec = own.record?.state === 'follows' ? null : (e['scrum:modelSpec'] ?? null);
   let model = own.record?.state === 'follows' ? own.spec : rawModelSpec;
   let headersError = null;
@@ -6064,6 +6068,7 @@ function agentToWire(data, e) {
   return {
     id: e['@id'], seatKey: e['scrum:seatKey'], name: e.name ?? e['scrum:seatKey'], emoji: e['scrum:emoji'] ?? null,
     model, modelId: (own.record?.state === 'follows' ? own.spec?.model : null) ?? e['scrum:model'] ?? null, usesModel: e['scrum:usesModel'] ?? null,
+    modelContextWindow,   // #2659 — followed registered model's recorded context window, or null (never guessed)
     modelRecord: own.record,   // #2722 — whether the agent follows its registered model, and if not, why and what it calls
     ...(headersError ? { headersError } : {}),
     contextPolicy: e['scrum:contextPolicy'] ?? 'thread', toolGrants: e['scrum:toolGrant'] ?? [],

@@ -59,7 +59,7 @@ test('S2 HOW FULL: one call is the model\'s count; a tool loop\'s summed tokensI
   const loop = chatView({ rows: [row(1, { tokensIn: 19_500, modelCalls: 3, chat: { state: 'read', shown: 0, dropped: 0, tokens: 0, historyBudget: 3000, pageTokens: 6100 } })], posts: posts([1]), agent: AGENT });
   assert.deepEqual([loop.fullness.pageTokens, loop.fullness.pct, loop.fullness.estimated], [6100, 76, true], 'not 19,500 of 8,000 (244%)');
   const g = renderGauge(fakeDoc(), loop, { name: 'pip' });
-  assert.match(textOf(g), /about 6,100 of 8,000 tokens \(76%\), estimated/);
+  assert.match(textOf(g), /about 6,100 tokens, estimated; the page is built to about 8,000/);
   const blind = chatView({ rows: [row(1, { tokensIn: 19_500, modelCalls: 3 })], posts: posts([1]), agent: AGENT });
   assert.equal(blind.fullness.pageTokens, null, 'no estimate on the record and several calls: not recorded, never the sum');
 });

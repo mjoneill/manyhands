@@ -170,9 +170,13 @@ export function chatView({ rows = [], posts = {}, agent = {} } = {}) {
   // summed over every call of a tool loop, so a wake that looked something up would read as over budget).
   const oneCall = newest && (newest.modelCalls == null || newest.modelCalls === 1) && Number.isFinite(newest.tokensIn);
   const pageTokens = windowRow === newest && Number.isFinite(c?.pageTokens) && !oneCall ? c.pageTokens : (oneCall ? newest.tokensIn : null);
+  // #2659 — the model's own limit, only when the seat follows a registered model that records a positive one. Never guessed.
+  const contextWindow = Number.isFinite(agent?.modelContextWindow) && agent.modelContextWindow > 0 ? agent.modelContextWindow : null;
+  // Percent and bar: against the model's limit when one is known, else against the page target, and never above 100.
+  const pctBase = contextWindow ?? budget;
   const fullness = {
-    pageTokens, estimated: pageTokens != null && !oneCall, budget,
-    pct: budget && pageTokens != null ? Math.round((pageTokens / budget) * 100) : null,
+    pageTokens, estimated: pageTokens != null && !oneCall, budget, contextWindow,
+    pct: budget && pageTokens != null ? Math.max(0, Math.min(100, Math.round((pageTokens / pctBase) * 100))) : null,
     conversationTokens: c?.tokens ?? null, conversationRoom: c?.historyBudget ?? null,
     state: c?.state ?? null,
   };

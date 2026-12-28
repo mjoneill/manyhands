@@ -105,12 +105,23 @@ export function renderGauge(doc, view, { name = 'the seat' } = {}) {
   if (view.mode === 'conversation' && f.budget) {
     const bar = el(doc, 'div', 'sc-bar');
     const fill = el(doc, 'i');
-    fill.style.width = `${Math.max(0, Math.min(100, f.pct ?? 0))}%`;
+    const pct = Math.max(0, Math.min(100, f.pct ?? 0));
+    fill.style.width = `${pct}%`;
     bar.append(fill);
-    box.append(bar, el(doc, 'div', 'sc-barlabel', f.pageTokens != null
-      ? `newest wake: ${f.estimated ? 'about ' : ''}${fmtNum(f.pageTokens)} of ${fmtNum(f.budget)} tokens (${f.pct}%)${f.estimated ? ', estimated' : ''}`
-        + (f.conversationTokens != null ? `; earlier turns took about ${fmtNum(f.conversationTokens)} of the ${fmtNum(f.conversationRoom)} they had room for` : '')
-      : `budget ${fmtNum(f.budget)} tokens; the newest wake did not record its size`));
+    let label;
+    if (f.pageTokens != null) {
+      const limit = Number.isFinite(f.contextWindow) && f.contextWindow > 0 ? f.contextWindow : null;
+      const over = f.pageTokens > f.budget;
+      label = `newest wake: ${f.estimated ? 'about ' : ''}${fmtNum(f.pageTokens)} tokens${f.estimated ? ', estimated' : ''}; the page is built to about ${fmtNum(f.budget)}`
+        + (over ? ' (a rough count, so a little over is normal)' : '')
+        + (limit != null
+          ? `; this model can take ${fmtNum(limit)} (${pct}%)`
+          : `; this model's own limit isn't on record`)
+        + (f.conversationTokens != null ? `; earlier turns took about ${fmtNum(f.conversationTokens)} of the ${fmtNum(f.conversationRoom)} they had room for` : '');
+    } else {
+      label = `budget ${fmtNum(f.budget)} tokens; the newest wake did not record its size`;
+    }
+    box.append(bar, el(doc, 'div', 'sc-barlabel', label));
   }
   box.append(el(doc, 'p', 'sc-seeback', viewLine(name, view.view, view.mode, { fmt: fmtTime })));
   return box;
