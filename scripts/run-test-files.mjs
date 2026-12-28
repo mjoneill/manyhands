@@ -22,6 +22,8 @@ const failedFiles = [];
 // leak print their own lines; a plain non-zero exit used to reach only the ledger, so a CI log could read `# fail 0`,
 // exit 1, and name nothing. Printed after the summary by finish().
 const exitedFiles = [];
+// #1766 — files killed past FILE_TIMEOUT_MS, with how many top-level rows they had printed.
+const hungFiles = [];
 const requested = Number(process.env.RUN_TESTS_CONCURRENCY);
 const workers = Number.isInteger(requested) && requested > 0
   ? requested
@@ -191,6 +193,9 @@ function finish() {
   for (const { file, code, signal } of exitedFiles) {
     process.stdout.write(`# ⛔ FILE EXITED ${signal ? `by ${signal}` : `with code ${code}`}: ${file}\n`);
   }
+  for (const { file, ms, rows } of hungFiles) {
+    process.stdout.write(`# ⛔ FILE HUNG, killed at ${ms}ms: ${file} (${rows} rows had finished; the counts above leave this file out)\n`);
+  }
   record();
   process.exitCode = failed || totals.fail > 0 ? 1 : 0;
 }
@@ -241,6 +246,8 @@ function launch() {
       clearTimeout(timer);
       live.delete(child.pid); // #998 — reaped or exited; no longer ours to kill
       if (hung) {
+        const rows = (stdout.match(/^(?:not )?ok \d+/gm) || []).length;
+        hungFiles.push({ file, ms: FILE_TIMEOUT_MS, rows });
         // Named as HUNG, not merely failed. A hang and a failing assertion need
         // different responses from a reader, and the old behaviour offered
         // neither — the run simply never returned.
