@@ -423,6 +423,22 @@
           "at": "2026-12-28T03:01:50.110Z"
         }
       }
+    },
+    {
+      "file": "tests/hold-follows-provider-2753.test.mjs",
+      "rows": [
+        "#2753 runner: an old own hold (provider recorded, no holdProvider) follows changed or same provider"
+      ],
+      "cards": {
+        "#2753 runner: an old own hold (provider recorded, no holdProvider) follows changed or same provider": 2753
+      },
+      "proven": {
+        "#2753 runner: an old own hold (provider recorded, no holdProvider) follows changed or same provider": {
+          "red": "f0162cb8035cabc2d935d80d95fb687e938bd70f",
+          "green": "f730a3f38cfff65921b56aea681ffefd9115d1d9",
+          "at": "2026-12-28T04:40:58.014Z"
+        }
+      }
     }
   ]
 }
