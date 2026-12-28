@@ -704,6 +704,9 @@ function renderReactions(read, seatKey) {
 const NOTES_HEADING = 'Notes you saved for yourself on earlier wakes (kept apart from your conversation)';
 // With the conversation on, "you have written nothing" would sit under the seat's own replies: it is about notes only.
 const NO_NOTES = 'You have saved no notes for yourself.';
+const NEWS_HEADING = 'What is new since your last turn (background: the message to answer comes next, on its own):\n\n';
+// #2759 — a conversation page's notes block token count, kept beside the page for budget accounting.
+const PAGE_NOTES = new WeakMap();
 // #2676 — the asks block (comment above its use in buildMessages); returns its text and the ids it gave a line, which
 // the turn records (wake.asksListed) so a later page leaves them off.
 export function asksBlock(asks, { wake = null, agent = {} } = {}) {
@@ -889,6 +892,9 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
     }
   }
   const deskParts = new Set(ctx.slice(deskFrom).map((_, i) => deskFrom + i));
+  // #2759 — the seat's notes (every notes state, the older count and its lookup hint) are their own set: in a
+  // conversation they follow the desk in the system message, before the rulings and the earlier turns.
+  const notesFrom = ctx.length;
   if (agent.residency === 'resident') {
     // #1240 — HOW THE STORE IS INTRODUCED IS PART OF THE DEFECT. Handed as a
     // list of lines, a seat reads its own past guesses as established fact and
@@ -933,6 +939,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
       }
     }
   }
+  const notesParts = new Set(ctx.slice(notesFrom).map((_, i) => notesFrom + i));
   // #1441 — WHAT YOU TRIED TO KEEP LAST TIME AND WAS NOT KEPT. #1240 refuses a
   // REMEMBER line naming a card no tool returned on that wake; until this, the
   // refusal went only to the runner's log and the seat believed it remembered
@@ -1047,11 +1054,15 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   // rulings that bind it (they change only when one of those does); then its earlier turns, its own replies as its own;
   // then ONE turn for what is new since; then, last and once, the message that woke it.
   if (chat) {
-    const sys = [system, ...[...deskParts].map((i) => ctx[i]), rulingsAt >= 0 ? ctx[rulingsAt] : null].filter(Boolean).join('\n\n');
-    const news = ctx.filter((_, i) => !deskParts.has(i) && i !== rulingsAt && i !== introAt - 1);
-    return [{ role: 'system', content: sys }, ...(Array.isArray(chat.messages) ? chat.messages : []),
-      ...(news.length ? [{ role: 'user', content: 'What is new since your last turn (background: the message to answer comes next, on its own):\n\n' + news.join('\n\n') }] : []),
+    const notesBlock = [...notesParts].map((i) => ctx[i]).join('\n\n');
+    const sys = [system, ...[...deskParts].map((i) => ctx[i]), notesBlock, rulingsAt >= 0 ? ctx[rulingsAt] : null].filter(Boolean).join('\n\n');
+    const isNews = (i) => !deskParts.has(i) && i !== rulingsAt && i !== introAt - 1;
+    const news = ctx.filter((_, i) => isNews(i) && !notesParts.has(i));
+    const page = [{ role: 'system', content: sys }, ...(Array.isArray(chat.messages) ? chat.messages : []),
+      ...(news.length ? [{ role: 'user', content: NEWS_HEADING + news.join('\n\n') }] : []),
       { role: 'user', content: intro }];
+    PAGE_NOTES.set(page, estimateTokens(notesBlock));
+    return page;
   }
   const isMention = !['channel', 'assignment', 'schedule'].includes(wake?.kind);
   if (isMention && ctx.length > introAt) {
@@ -1375,7 +1386,9 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // first, with the count. The conversation gets what is left after the system message, the tools and that allowance,
     // which does not depend on how busy the hour was: only the conversation growing can move the cut.
     const allowance = Math.floor(chatSet.budgetTokens / 4);
-    const newsOf = (page) => page.slice(1).reduce((n, m) => n + estimateTokens(m.content), 0);
+    // #2759 — the notes ride in the system message (outside "what is new"), so the budget accounts for their tokens
+    // separately: newsOf counts them with what is new, and the reserve takes them out of the system message's tokens.
+    const newsOf = (page) => page.slice(1).reduce((n, m) => n + estimateTokens(m.content), 0) + (PAGE_NOTES.get(page) ?? 0);
     const news = newsRows(rows, wake, agent.seatKey);   // filtered BEFORE the trim, so what it takes out is never counted as left out
     // #2705 — the earlier part of the hour (a second read, handed by the runner), at most 20 rows, never counted
     pageArgs.seen = Array.isArray(seen) ? [...newsRows(seen, wake, agent.seatKey)].slice(-20) : [];
@@ -1406,7 +1419,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       bare = build(shownRows);
     }
     pageArgs.changes = shownRows;
-    const reserve = estimateTokens(bare[0].content) + estimateTokens(toolsFor(agent)) + Math.max(allowance, newsOf(bare));
+    const reserve = (estimateTokens(bare[0].content) - (PAGE_NOTES.get(bare) ?? 0)) + estimateTokens(toolsFor(agent)) + Math.max(allowance, newsOf(bare));
     try {
       const rec = (await chat(agent.seatKey)) || {};
       const holding = [...(Array.isArray(wake.messageIds) ? wake.messageIds : []), wake.id].filter((x) => typeof x === 'string' && x);   // #2661 review

@@ -73,15 +73,16 @@ test('C2 LAST AND ONCE: the waking message is the final turn and appears nowhere
 
 test('C3 ONLY GROWS AT THE END: the next page starts with this page, byte for byte', () => {
   const posts = postsFor(3);
-  const a = buildMessages({ agent: AGENT, wake: WAKE, chat: chatWindow({ rows: [row(1), row(2)], posts, budgetTokens: 10_000 }) });
-  const b = buildMessages({ agent: AGENT, wake: { ...WAKE, id: 'pNEW2', body: '@pip another' }, chat: chatWindow({ rows: [row(3), row(1), row(2)], posts, budgetTokens: 10_000 }) });
+  const changes = [{ kind: 'card', op: 'update', id: 'c', shortId: 3, title: 'SOMETHING-NEW', at: '2026-12-25T10:30:00.000Z' }];
+  const a = buildMessages({ agent: AGENT, wake: WAKE, changes, chat: chatWindow({ rows: [row(1), row(2)], posts, budgetTokens: 10_000 }) });
+  const b = buildMessages({ agent: AGENT, wake: { ...WAKE, id: 'pNEW2', body: '@pip another' }, changes, chat: chatWindow({ rows: [row(3), row(1), row(2)], posts, budgetTokens: 10_000 }) });
   const prefix = a.slice(0, -2);   // system + earlier turns (the last two are "what is new" and the message, which are this wake's own)
   const histA = a.filter((x) => x.role !== 'system').slice(0, 4);
   assert.equal(JSON.stringify(b[0]), JSON.stringify(a[0]), 'the system message is unchanged');
   assert.equal(JSON.stringify(b.slice(1, 5)), JSON.stringify(histA), 'the earlier turns are unchanged, in place');
   assert.equal(b[5].content, '[2026-12-25T10:03:00.000Z] ada (post p3): @pip question 3\n\n(The board: your reply to this was posted as post r3.)', 'the new turn is appended after them');
   assert.ok(prefix.length >= 5);
-  const again = buildMessages({ agent: AGENT, wake: WAKE, chat: chatWindow({ rows: [row(2), row(1)], posts, budgetTokens: 10_000 }) });
+  const again = buildMessages({ agent: AGENT, wake: WAKE, changes, chat: chatWindow({ rows: [row(2), row(1)], posts, budgetTokens: 10_000 }) });
   assert.equal(JSON.stringify(again), JSON.stringify(a), 'the same record renders to the same bytes');
 });
 
@@ -261,7 +262,7 @@ test('C9 SEAM: the real runner, twice: the second wake carries the first reply a
     assert.match(m[own - 1].content, new RegExp(`\\(post ${first.body.id}\\): @pip FIRST-QUESTION`), 'after the question that asked for it');
     assert.equal(m.at(-1).role, 'user'); assert.match(m.at(-1).content, /SECOND-QUESTION/, 'the new message is last');
     assert.equal(m.filter((x) => /SECOND-QUESTION/.test(String(x.content))).length, 1, 'and appears once');
-    assert.equal(v.calls[0].messages.length, 3, 'the first wake: system, what is new, the message (no earlier turns yet)');
+    assert.equal(v.calls[0].messages.length, 2, "the first wake: system and the message (nothing new, no earlier turns yet)");
     const rows = (await api(srv.baseUrl, 'GET', '/api/model-calls?agent=pip')).body.calls;
     assert.ok(rows.every((x) => x.postedText), 'each row kept what it posted');
     const st = JSON.parse(fs.readFileSync(env.SCRUM_GUEST_STATE_FILE, 'utf8'));
