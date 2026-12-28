@@ -407,6 +407,22 @@
           "at": "2026-12-28T01:10:38.995Z"
         }
       }
+    },
+    {
+      "file": "tests/search-all-narrow-2054.test.mjs",
+      "rows": [
+        "#2054 a question with a common word matching most posts fetches full fields for at most k posts"
+      ],
+      "cards": {
+        "#2054 a question with a common word matching most posts fetches full fields for at most k posts": 2054
+      },
+      "proven": {
+        "#2054 a question with a common word matching most posts fetches full fields for at most k posts": {
+          "red": "4434d0cfed31b152599518b18fa1e056fcaaa520",
+          "green": "786d2783458c955992abe3138fa54d82dd6d3a12",
+          "at": "2026-12-28T03:01:50.110Z"
+        }
+      }
     }
   ]
 }
