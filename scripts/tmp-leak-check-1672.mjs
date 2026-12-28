@@ -2,6 +2,7 @@
 /**
  * #1672 — on-demand per-file temp-leak detector. For each named test file: run it alone (`node --test <file>`) with TMPDIR at a fresh private directory, sample the directory while it runs,
  * and report what is left when the file ends. Exit 1 if any file leaves anything, or if a file did not really run (nothing to measure).
+ * Each child runs as a full-suite ledger writer (RUN_TESTS_LEDGER=full) with its own SCRUM_VERDICT_LEDGER beside, never inside, the measured TMPDIR; the private ledger is removed with the run.
  *
  *   node scripts/tmp-leak-check-1672.mjs [--bound-ms N] tests/foo.test.mjs [tests/bar.test.mjs ...]
  *
@@ -28,9 +29,12 @@ const tally = (tap, name) => Number((new RegExp(`^# ${name} (\\d+)`, 'm').exec(t
 
 let anyLeak = false;
 for (const file of args) {
-  const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tmp-leak-check-'));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tmp-leak-check-'));
+  const tmp = path.join(root, 'tmp');
+  const ledger = path.join(root, 'verdict-ledger.jsonl');
   try {
-    const env = { ...process.env, TMPDIR: tmp }; delete env.NODE_TEST_CONTEXT;
+    fs.mkdirSync(tmp);
+    const env = { ...process.env, TMPDIR: tmp, RUN_TESTS_LEDGER: 'full', SCRUM_VERDICT_LEDGER: ledger }; delete env.NODE_TEST_CONTEXT;
     let tap = '';
     const child = spawn(process.execPath, ['--test', '--test-reporter=tap', path.resolve(ROOT, file)],   // the counts below are read from TAP; a piped default reporter is not TAP on every node version
     { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -49,6 +53,6 @@ for (const file of args) {
     if (code === 'TIMEOUT') { console.log('  NOT MEASURED: the file did not end within the bound'); anyLeak = true; }
     else if (!ran) { console.log('  NOT MEASURED: the file did not really run (no pass, or a skip)'); anyLeak = true; }
     else if (left.length) anyLeak = true;
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 process.exit(anyLeak ? 1 : 0);
