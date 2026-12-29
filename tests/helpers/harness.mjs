@@ -25,6 +25,7 @@ import path from 'node:path';
 export const TEST_MODEL_ADDRESSES = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'fixtures', 'model-addresses-test.json');
 process.env.SCRUM_MODEL_ADDRESSES_FILE ??= TEST_MODEL_ADDRESSES;
 import { fileURLToPath } from 'node:url';
+import { lookAtChrome } from './chrome-launch-record.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROJECT_DIR = path.resolve(__dirname, '..', '..');
@@ -867,9 +868,22 @@ export async function withBrowserServer(body, {
     // AbortSignal so a bounded-out launch is told to stop, not merely abandoned.
     const ac = new AbortController();
     const launching = launcher({ ...launchOpts, signal: ac.signal });
+    // #1487 — Puppeteer kills Chrome as its own limit runs out, so Chrome is looked at a little before that; a start that
+    // passes OUR limit is looked at then, while Chrome is still there. Only a start that ran out of time carries a look.
+    const began = Date.now(), look = () => lookAtChrome({ after: Date.now() - began }).catch((err) => `Chrome could not be looked at: ${err.message}`);
+    const theirLimit = launchOpts.timeout ?? 30_000;
+    let early = null;
+    const earlyTimer = theirLimit > 0 && theirLimit <= launchTimeoutMs ? setTimeout(() => { early = look(); }, theirLimit * 5 / 6) : null;
+    launching.then(() => {}, () => {}).finally(() => clearTimeout(earlyTimer));
     try {
       browser = await withDeadline(launching, launchTimeoutMs, 'puppeteer.launch()');
     } catch (e) {
+      clearTimeout(earlyTimer);
+      const ours = e.message === `puppeteer.launch() exceeded ${launchTimeoutMs}ms`;
+      if (ours || e.name === 'TimeoutError') {
+        const looks = [early && await early, ours && await look()].filter(Boolean);
+        if (looks.length) e.message += `\nchrome-start limit=${ours ? launchTimeoutMs : theirLimit}ms by=${ours ? 'the-helper' : 'puppeteer'}\n${looks.join('\n')}`;
+      }
       ac.abort();
       // A launch that lands AFTER the deadline still spawned Chrome. Adopt the
       // late result purely to kill its group, or it becomes the orphan class
