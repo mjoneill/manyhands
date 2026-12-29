@@ -32,6 +32,7 @@ export function withNativeHistory(i, on = historyNativeOn()) {
   return { ...i, history: true };
 }
 import { NS } from './graph-vocab.mjs';
+import { job } from './freeze-watch.mjs';   // #2780
 
 const TERM_TYPES = new Set(['uri', 'literal', 'bnode']);
 
@@ -100,7 +101,7 @@ export function createGraphClient({ baseUrl, expectedDatasetId = null, timeoutMs
     }
     if (res.status !== 200) return { ok: false, status: 'UNAVAILABLE', reason: `http ${res.status}: ${res.text.slice(0, 200)}` };
     try {
-      return { ok: true, json: JSON.parse(res.text) };
+      return { ok: true, json: job('graph-answer', () => JSON.parse(res.text)) };
     } catch {
       return { ok: false, status: 'UNAVAILABLE', reason: 'response is not complete JSON' };
     }

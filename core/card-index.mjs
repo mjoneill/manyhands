@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import {
   cardText, contentHash, planIndexUpdate, parseIndex, serializeIndex, TEXT_SHAPE,
 } from './semantic-search.mjs';
+import { job } from './freeze-watch.mjs';   // #2780
 
 const DEFAULT_TIMEOUT_MS = 240_000;
 
@@ -82,18 +83,16 @@ export function createCardIndexer({
     const key = fileKey();
     const m = currentModel();
     if (cached && cached.key === key && cached.model === m) return cached.index;
-    const text = key ? fsImpl.readFileSync(file, 'utf8') : '';
-    const index = parseIndex(text, { model: m, dims: null });   // mismatch throws before any write
+    const index = job('card-index-read', () => parseIndex(key ? fsImpl.readFileSync(file, 'utf8') : '', { model: m, dims: null }));   // mismatch throws before any write
     cached = { key, model: m, index };
     return index;
   }
 
   function persist(generation, rows, modelAt) {
-    const text = serializeIndex(generation, rows);
     const tmp = `${file}.tmp-${process.pid}-${++tmpSeq}`;
+    const text = job('card-index-text', () => serializeIndex(generation, rows));
     try {
-      fsImpl.writeFileSync(tmp, text);
-      fsImpl.renameSync(tmp, file);
+      job('card-index-write', () => { fsImpl.writeFileSync(tmp, text); fsImpl.renameSync(tmp, file); });
     } catch (e) {
       try { fsImpl.unlinkSync(tmp); } catch { /* nothing to remove */ }
       // A failed cache write costs re-embedding on a later process, never correctness of this process.

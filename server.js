@@ -121,6 +121,7 @@ import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferPro
   POST_IRI as RECALL_POST_IRI, offerIri as recallOfferIri, offerIntention as recallOfferIntention, openIntention as recallOpenIntention, readIntention as recallReadIntention,
   offersQuery as recallOffersQuery, offersOfRows, RECALL_TERMS } from './core/knowledge-recall.mjs';   // #1689
 import { createBackupAgeWatch } from './core/backup-age-watch.mjs';   // #2539 — is there a recent backup of the graph store?
+import { watchFreezes } from './core/freeze-watch.mjs';   // #2780 — why the main thread was held up
 import { createExecutorMeter, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
 import { postFeed, DiscoveryError } from './core/post-discovery.mjs';   // #1574 R3
 import { createReadGate, lostSlotsWarning, NO_ABORT_MS, READ_GATE_MAX, READ_GATE_QUEUE } from './core/read-admission.mjs';   // #1574 A1–A5
@@ -18483,6 +18484,12 @@ if (process.env.SCRUM_GRAPH_EXECUTOR_URL || process.env.SCRUM_BACKUP_WATCH_DIR) 
     post: (body, requestId) => postAsBoardAfterWrite({ author: 'board', body, requestId }, '#2539 backup check') });
   const check = () => { BACKUP_WATCH.tick().catch((e) => console.error(`#2539 backup check failed: ${e?.message ?? e}`)); };
   setTimeout(() => { check(); setInterval(check, Number(process.env.SCRUM_BACKUP_WATCH_EVERY_MS ?? 600_000)).unref(); }, Number(process.env.SCRUM_BACKUP_WATCH_FIRST_MS ?? 120_000)).unref();
+}
+// #2780 — one "freeze:" line for each time the main thread is held up for 3 s or more, saying what the time went on
+// (core/freeze-watch.mjs). SCRUM_FREEZE_MS is the length worth a line; 0 turns it off.
+{
+  const overMs = Number(process.env.SCRUM_FREEZE_MS ?? 3000);
+  if (overMs > 0) watchFreezes({ overMs });
 }
 // #1570 — measure what REST asks the executor and REST's own event-loop delay, one line a minute (core/executor-meter.mjs).
 // On by default wherever there is an executor; SCRUM_EXECUTOR_METER=0 turns it off. SIGUSR2 takes ONE bounded CPU profile
