@@ -99,6 +99,8 @@ import * as U3 from './core/unit3-graph.mjs';   // #1582 — deliveries and mode
 import { lookupResultsFor, keepDaysOf, MAX_KEEP_DAYS, DEFAULT_KEEP_DAYS } from './core/lookup-results.mjs';   // #2657
 import { sweepLookupText, readLookups, previewRemoval } from './core/lookup-sweep.mjs';   // #2657
 import { ENTRY_FAULTS } from './core/cut-entries.mjs';   // #1438
+import { readLateReplies } from './core/late-reply.mjs';   // #2779
+import { LATE_BATCH_MAX } from './core/late-reply-view.mjs';   // #2779
 import { readCuts, waitingFor, dayStart, ENTRY_DAY_CAP } from './core/cut-entries-read.mjs';   // #1438
 import { buildCut, CUT_PREFIX } from './core/cut-record.mjs';   // #1438
 import { CUT_SKIP_REASONS, CUT_SKIP_SIZES, CUT_SKIP_FAULT_NUMBERS } from './core/graph-compiler.mjs';   // #1438
@@ -16922,6 +16924,25 @@ async function handleBatchReactions(req, res) {
   }
 }
 
+// #2779 — GET /api/late-replies?posts=a,b,… → 200 {answers: {replyId: {id, author, at}}}: for each of these posts that a guest's
+// turn wrote and that was overtaken on the way (core/late-reply.mjs), the message it answers. A post that is no late reply is
+// absent. An unreadable graph is a 503, never an empty map; a board whose posts are not in the graph answers with none.
+async function handleLateReplies(req, res) {
+  try {
+    const q = parseQuery(req.url);
+    const ids = typeof q.posts === 'string' ? [...new Set(q.posts.split(',').map((s) => s.trim()).filter(Boolean))] : [];
+    if (!ids.length) return sendJSON(res, 400, { error: 'posts is required: a comma-separated list of post ids', code: 'NO_POSTS' });
+    if (ids.length > LATE_BATCH_MAX) return sendJSON(res, 400, { error: `at most ${LATE_BATCH_MAX} posts per read (got ${ids.length})`, code: 'TOO_MANY_POSTS' });
+    if (!POSTS_READER) return sendJSON(res, 200, { answers: {} });
+    const r = await readLateReplies(ids, (sparql) => POSTS_READER.query(sparql));
+    if (r.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${r.unavailable}`, code: 'GRAPH_UNAVAILABLE' });
+    sendJSON(res, 200, { answers: r.answers });
+  } catch (e) {
+    console.error('GET /api/late-replies:', e.message);
+    sendJSON(res, 500, { error: 'Failed to read which messages these replies answer' });
+  }
+}
+
 // #2026 — GET /api/reactions/top[?days=N] → 200 {enabled, days, top: [{emoji, count}]}. The room's most-used emoji over a
 // rolling window (default 30 days; decided 2026-11-22): the picker's first row. Counts LIVE reactions whose last toggle
 // fell in the window, so a reaction taken back does not count. Most used first; a tie goes to the more recently used.
@@ -18432,6 +18453,7 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/conversations\/([^\/]+)$/,      fn: (req, res, m) => handleGetConversation(req, res, m[1]) },   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/conversations\/([^\/]+)\/reactions$/, fn: (req, res, m) => handleReactToConversation(req, res, decodeURIComponent(m[1])) },   // #449
   { method: 'GET',    re: /^\/api\/reactions$/,                  fn: (req, res) => handleBatchReactions(req, res) },   // #449   // #2770 limit: refuses
+  { method: 'GET',    re: /^\/api\/late-replies$/,               fn: (req, res) => handleLateReplies(req, res) },   // #2779   // #2770 limit: refuses
   { method: 'GET',    re: /^\/api\/reactions\/recent$/,           fn: (req, res) => handleRecentReactions(req, res) },   // #449   // #2770 limit: refuses
   { method: 'GET',    re: /^\/api\/reactions\/top$/,              fn: (req, res) => handleTopReactions(req, res) },   // #2026   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/attachments$/,                  fn: (req, res) => handleCreateAttachment(req, res) },

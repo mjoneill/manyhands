@@ -265,6 +265,11 @@ export function modelCallsQuery({ iri, agent, since, before, limit } = {}) {
     + `OPTIONAL { ?c ${t('postedText')} ?t } OPTIONAL { ?c ${t('requestId')} ?r }${agent ? ` FILTER(?ag = ${lit(agent)})` : ''}${since ? ` FILTER(?at >= ${lit(since)})` : ''}${before ? ` FILTER(?at < ${lit(before)})` : ''} }${lim ? ` ORDER BY DESC(?at) LIMIT ${lim}` : ''}`;
 }
 
+/** #2779 — the turns that produced these posts (IRIs the caller has checked), by the link itself: ?p the post, ?j the turn. */
+export function modelCallsByPostQuery(postIris) {
+  return `SELECT ?p ?j WHERE { VALUES ?p { ${postIris.map((i) => `<${i}>`).join(' ')} } ?c ${t('producedPost')} ?p ; <${RDF_TYPE}> ${t('ModelCall')} . GRAPH ${BK} { ?c ${t('entityJson')} ?j } }`;
+}
+
 /**
  * #2693 — the windows a page of a seat's newest calls tries: seven days back from `before` (or now), then `since` itself
  * or everything. A window at or past `since` is `since`, and ends the list. ONE recent window, not a widening ladder:

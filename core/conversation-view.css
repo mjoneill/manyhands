@@ -66,6 +66,11 @@
 .cv-msg-ts { color: var(--muted); font-size: 11px; }
 .cv-card-on { color: var(--muted); font-size: 11px; text-decoration: none; }
 .cv-card-on:hover { color: var(--link); text-decoration: underline; }
+/* #2779 — which message a late reply answers. In a narrow feed it goes under the name; the name and the time stay put. */
+.cv-msg-meta.cv-meta-late { flex-wrap: wrap; row-gap: 0; }
+.cv-late { color: var(--muted); font-size: 11px; text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
+.cv-late:hover { color: var(--link); text-decoration: underline; }
+.cv-late:focus-visible { color: var(--link); outline: 2px solid var(--link); outline-offset: 2px; border-radius: 2px; }
 .cv-msg-body { color: var(--ink); white-space: pre-wrap; word-break: break-word; }
 
 .cv-msg-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 7px; }

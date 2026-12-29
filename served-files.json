@@ -23,6 +23,7 @@
   "/core/header.css",
   "/core/header.mjs",
   "/core/identity.mjs",
+  "/core/late-reply-view.mjs",
   "/core/leaving-guard.mjs",
   "/core/line-diff.mjs",
   "/core/nav.mjs",

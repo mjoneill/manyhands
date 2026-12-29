@@ -26,6 +26,7 @@ import { mountComposerWatch } from './composer-watch.mjs';   // #1366 — a draf
 import { installLeavingGuard, registerComposer } from './leaving-guard.mjs';
 import { recallBlock } from './recall-line.mjs';   // #1689 — what the room has read, under a post that touches it
 import { renderReactionRow, reactionsUrls } from './reactions-view.mjs';   // #449 — the chips under a post
+import { lateRepliesUrls, lateReplyLink, lateAnswerOf, LATE_SETTLE_MS } from './late-reply-view.mjs';   // #2779
 import { expandComposerCommands } from './composer-commands.mjs';   // #2026 — /shrug
 import { renderCommandIndex } from './command-index-view.mjs';   // #649 — the "/" button: what you can type
 import { visibleInterval } from './visible-interval.mjs';   // #2321 — no poll while the tab is hidden
@@ -293,6 +294,9 @@ export function mountConversationView(opts = {}) {
   // reaction store) means chips may show but nothing offers to react.
   const reactionMap = new Map();
   let reactionsEnabled = false;
+  // #2779 — which message each late reply answers, as the server said. `lateSettled` holds the posts not worth asking about again.
+  const lateMap = new Map();
+  const lateSettled = new Set();
   let roomTop = [];   // #2026 — the room's most-used emoji (GET /api/reactions/top): the picker's first row
   let reactorSelect = null;   // the composer's "post as" select: the viewer's identity for marking and toggling
 
@@ -531,6 +535,7 @@ export function mountConversationView(opts = {}) {
       rule.addEventListener('click', (e) => { e.stopPropagation(); openRulingForm(msg, c); });
       meta.append(rule);
     }
+    paintLate(meta, c);
     msg.append(meta, cardBody(c.body || ''));   // #291 — body via text-nodes + #NNN links
     if (Array.isArray(c.attachments) && c.attachments.length) {
       const wrap = el('div', 'cv-msg-attachments');
@@ -594,6 +599,53 @@ export function mountConversationView(opts = {}) {
     if (ctx && (ctx.aborted || disposed)) return false;
     if (changed) repaintReactions();
     return ok;
+  }
+  // ── #2779 — the message a late reply answers ──────────────────────────────────────────────────────────────────────
+  const nodesOf = (id, sel = '[data-id]') => [...feed.querySelectorAll(sel)].filter((n) => n.dataset.id === id);   // compared, never written into a selector
+  function paintLate(meta, c) {
+    const answer = lateMap.get(c.id);
+    if (!answer || meta.querySelector('.cv-late')) return;
+    const place = c.conversation ? `conversation=${encodeURIComponent(c.conversation)}&` : c.attachedTo ? `node=${encodeURIComponent(c.attachedTo)}&` : '';
+    const link = lateReplyLink(doc, { answer, replyAt: c.createdAt, name: identityOf(answer.author).name || answer.author,
+      href: `commons.html?${place}at=${encodeURIComponent(answer.id)}`, onGo: goToMessage });
+    meta.classList.add('cv-meta-late');
+    const ts = meta.querySelector('.cv-msg-ts');
+    if (ts) ts.after(link); else meta.append(link);
+  }
+  // A failed or malformed read changes nothing on screen: the post shows as it does without this.
+  async function refreshLate(ctx = null) {
+    const now = Date.now();
+    const ids = messages.filter((m) => m && m.id && !lateSettled.has(m.id)).map((m) => m.id);
+    if (!ids.length) return true;
+    const byId = new Map(messages.map((m) => [m.id, m]));
+    let ok = true;
+    for (const url of lateRepliesUrls(baseUrl, ids)) {
+      if (ctx && (ctx.aborted || disposed)) return false;
+      try {
+        const res = await pollFetch(url, ctx);
+        if (!res.ok) { ok = false; continue; }
+        const body = await res.json();
+        if (ctx && (ctx.aborted || disposed)) return false;
+        if (!body || typeof body.answers !== 'object' || !body.answers) { ok = false; continue; }
+        for (const id of new URL(url, 'http://x').searchParams.get('posts').split(',')) {
+          const answer = lateAnswerOf(body.answers[id]);
+          if (answer) lateMap.set(id, answer);
+          if (answer || !(now - Date.parse(byId.get(id)?.createdAt) < LATE_SETTLE_MS)) lateSettled.add(id);
+          if (answer) for (const msg of nodesOf(id, '.cv-msg')) paintLate(msg.querySelector('.cv-msg-meta'), byId.get(id));
+        }
+      } catch (_) { ok = false; }
+    }
+    return ok;
+  }
+  // The message is nearly always just above. If it isn't loaded, look a few pages further back; failing that, follow the link.
+  async function goToMessage(id, href) {
+    const find = () => nodesOf(id)[0] ?? null;
+    for (let i = 0; i < 3 && !find() && !query && !authorSolo && !exhaustedOlder; i++) await loadOlder();
+    const target = find();
+    if (!target) { doc.defaultView.location.href = href; return; }
+    target.scrollIntoView({ block: 'center' });
+    target.classList.remove('cv-msg-arrived'); void target.offsetWidth; target.classList.add('cv-msg-arrived');   // again, if it was there before
+    target.tabIndex = -1; target.focus({ preventScroll: true });
   }
   // #2026 — the full emoji table is ~40 KB, so it is fetched the first time anyone opens "more", once per page
   let emojiNames = null;
@@ -1321,6 +1373,7 @@ export function mountConversationView(opts = {}) {
     feed.scrollTop = prevTop + (feed.scrollHeight - prevH);
     olderBtn.disabled = false;
     refreshReactions();   // #449 — the older posts' chips, now rather than at the next tick
+    refreshLate();   // #2779
   }
 
   // #1931 — the soloed seat's posts older than the oldest of theirs we hold.
@@ -1497,18 +1550,21 @@ export function mountConversationView(opts = {}) {
   }
   const automaticPoll = poll && doc.defaultView ? serialPoll(runAutomaticTick, pollMs) : null;
   const automaticReactions = poll && doc.defaultView ? serialPoll(runReactionsTick, pollMs) : null;
+  // #2779 — its own gate too: a slow or failing read of these must hold up neither the posts nor the reactions
+  const automaticLate = poll && doc.defaultView ? serialPoll(() => (disposed ? false : runBoundedPoll((ctx) => refreshLate(ctx))), pollMs) : null;
 
   // #449 — the reactions of everything loaded are read after the first load and on EVERY tick (pollOnce returns early when
   // no new post arrived, so the refresh is not inside it).
   load().then(() => {
     if (disposed) return;
     if (automaticReactions) automaticReactions(); else refreshReactions();
+    if (automaticLate) automaticLate(); else refreshLate();
     refreshTop();   // #2026
     // #2321 — a hidden tab skips the tick (24 reads a minute from a tab nobody was looking at, 12-10); becoming visible
     // runs it once at once, and the afterCommit cursor catches up in that one read. #2554 — scheduled and visible-triggered
     // ticks share the single-flight serial gate and its failure backoff; becoming visible is an immediate catch-up only
     // when the gate is eligible (not in flight and past the backoff).
-    if (automaticPoll) timer = visibleInterval(() => { automaticPoll(); automaticReactions(); }, pollMs, { doc, win: doc.defaultView });
+    if (automaticPoll) timer = visibleInterval(() => { automaticPoll(); automaticReactions(); automaticLate(); }, pollMs, { doc, win: doc.defaultView });
   });
 
   return {
@@ -1535,6 +1591,7 @@ export function mountConversationView(opts = {}) {
       timer = null;
       if (automaticPoll) automaticPoll.stop();
       if (automaticReactions) automaticReactions.stop();
+      if (automaticLate) automaticLate.stop();
       for (const active of [...activePolls]) { active.cancel(); activePolls.delete(active); }
       mount.innerHTML = '';
     },
