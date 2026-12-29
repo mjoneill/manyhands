@@ -75,7 +75,7 @@ import crypto from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
-import { canonicalize, digestOf } from '../core/graph-compiler.mjs';
+import { canonicalize, compile, digestOf } from '../core/graph-compiler.mjs';
 import { cardQuads, priorQuads, cardIriOf } from '../core/cards-graph.mjs';
 import { postCreateIntention, announcePostId, opIdFor } from '../core/announce-outbox.mjs';
 
@@ -793,6 +793,8 @@ test('#1629 s3 (GR6) FAIL CLOSED: a reservation that is missing a field, duplica
     // 45037: detection covers ANY triples at the canonical reservation IRI, so a corrupted postId field never makes it 'unreserved'
     ['postId field missing at the canonical reservation IRI', (id) => `DELETE WHERE { GRAPH <${BK}> { ${RES(id)} ${PID} ?x } }`],
     ['postId field wrong at the canonical reservation IRI', (id) => `DELETE { GRAPH <${BK}> { ${RES(id)} ${PID} ?x } } INSERT { GRAPH <${BK}> { ${RES(id)} ${PID} "some-other-post" } } WHERE { GRAPH <${BK}> { ${RES(id)} ${PID} ?x } }`],
+    ['postId field language-tagged at the canonical reservation IRI (#2788)', (id) => `DELETE { GRAPH <${BK}> { ${RES(id)} ${PID} ?x } } INSERT { GRAPH <${BK}> { ${RES(id)} ${PID} ?nx } } WHERE { GRAPH <${BK}> { ${RES(id)} ${PID} ?x } BIND(STRLANG(STR(?x), "en") AS ?nx) }`],
+    ['the whole reservation at another address, still naming the postId (#2788)', (id) => `DELETE { GRAPH <${BK}> { ${RES(id)} ?p ?o } } INSERT { GRAPH <${BK}> { <urn:ex:postseq/reservation/${id}-moved> ?p ?o } } WHERE { GRAPH <${BK}> { ${RES(id)} ?p ?o } }`],
     ['two reservation subjects for the postId', (id, seq, draftLit) => `INSERT DATA { GRAPH <${BK}> { <urn:ex:postseq/reservation/${id}-twin> ${TYPE} <urn:ex:postseq/Reservation> ; ${PID} "${id}" ; ${D} ${draftLit} ; ${S} "${seq}"^^${INT} . } }`],
   ];
   const cards = CASES.map((_, k) => card(`gr6-${k}`, k + 1));
@@ -807,6 +809,30 @@ test('#1629 s3 (GR6) FAIL CLOSED: a reservation that is missing a field, duplica
       await refusedNoPost(client, o, j, pc, `GR6 ${label}`);
     }
   }, cards);
+});
+
+// #2788 — the guard LOOKS UP who else claims a post's id. It used to compare the id, as text, with every reservation ever made, so each
+// announcement got slower as the board grew (2.3 s after a start at 41,000 of them). The two rows below hold the pair together: an exact
+// lookup finds every claim only while every stored id is a plain string.
+test('#2788 (GR7) every postId the reservation writer stores is a plain string at the reservation\'s own address, which is what an exact lookup finds', TP, async () => {
+  const cards = [card('gr7a', 1), card('gr7b', 2)];
+  await world(async ({ client }) => {
+    const ids = [];
+    for (const [k, c] of cards.entries()) ids.push((await committed(client, claimOrigin(c, `k-gr7 "${k}"@en`))).reservations[0].postId);
+    const got = await rows(client, `SELECT ?s ?v WHERE { GRAPH <${BK}> { ?s <${PS('postId')}> ?v } }`);
+    assert.deepEqual(got.map((b) => [b.s.value, b.v.type, b.v.value, b.v['xml:lang'] ?? null, b.v.datatype ?? `${XSD}string`]).sort(),
+      ids.map((id) => [PS(`reservation/${id}`), 'literal', id, null, `${XSD}string`]).sort());
+  }, cards);
+});
+
+test('#2788 (GR8) a post.create never reads the reservations\' ids to compare them: each time it asks who holds an id, it names the id or the one reservation', () => {
+  const id = '00000000-0000-5000-8000-000000002788';
+  const sparql = compile({ kind: 'post.create', opId: 'urn:ex:op/announce/00000000-0000-5000-8000-000000000001/claim', actor: PERSON('board'),
+    post: { id, body: 'b', author: 'board', originActor: 'ada', origin: { mutationId: '00000000-0000-5000-8000-000000000001', slot: 'claim' }, occurredAt: '2026-12-29T06:00:00.000Z', publicationAt: '2026-12-29T06:00:01.000Z', postSeq: 7, mentions: [] } });
+  const text = typeof sparql === 'string' ? sparql : sparql.sparql ?? sparql.update;
+  const asked = [...text.matchAll(new RegExp(`(\\S+) <${PS('postId')}> (\\S+)`, 'g'))].map(([, s, o]) => [s, o]);
+  assert.ok(asked.some(([s]) => s.startsWith('?')), 'it still asks whether ANY other reservation holds the id');
+  assert.deepEqual(asked.filter(([s, o]) => s !== `<${PS(`reservation/${id}`)}>` && o !== `"${id}"`), [], 'and never by reading them all');
 });
 
 // ── G-P: nothing may already sit at a slot's derived post IRI or its deterministic publication op (narrow amendment, 45044/45046) ──

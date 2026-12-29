@@ -4028,10 +4028,13 @@ function reservedPostGuard(P) {
   const pid = strLit(id);
   const draft = (notify) => strLit(JSON.stringify(canonAnnouncementDraft({ body: P.body, author: seatOf(P.author), originActor: seatOf(P.originActor), occurredAt: P.occurredAt, mentions: P.mentions, notify })));
   const ident = strLit(JSON.stringify({ mutationId: P.mutationId, slot: P.slot }));
-  const claims = (s, o) => `${s} ${PT.postId} ${o} . FILTER(isLiteral(${o}) && STR(${o}) = ${pid})`;
+  // #2788 — LOOKED UP, never compared: matching the id as text (STR(?v) = …) read every reservation ever made, twice a post.
+  // An exact match needs the stored id to be a plain string, which the one writer of postId (allocationClauses below) always
+  // writes, whatever the id holds; of 40,962 stored ones, none was anything else.
+  const claims = (s) => `${s} ${PT.postId} ${pid} .`;
   // a CLAIM is read in the bookkeeping graph only: the static check refuses any read of a bookkeeping predicate (postId)
   // outside it, and no compiler path writes one there. The canonical IRI is checked in BOTH graphs (a variable predicate).
-  const detected = `${inEither(`${R} ?xr_p ?xr_o`)} UNION { GRAPH ${BK} { ${claims('?xr_s', '?xr_v')} } }`;
+  const detected = `${inEither(`${R} ?xr_p ?xr_o`)} UNION { GRAPH ${BK} { ${claims('?xr_s')} } }`;
   const fields = [['Reservation type', ref(CW.rdfType), '?xr_t'], ['mode', PT.mode, '?xr_m'], ['postId', PT.postId, '?xr_pi'],
     ['postSeq', PT.postSeq, '?xr_ps'], ['identityJson', PT.identityJson, '?xr_ij'], ['draftJson', PT.draftJson, '?xr_dj']];
   const wf = [
@@ -4044,7 +4047,7 @@ function reservedPostGuard(P) {
     `FILTER(sameTerm(?xr_dj, ${draft(true)}) || sameTerm(?xr_dj, ${draft(false)}))`,
     ...fields.map(([, p, x], k) => `FILTER NOT EXISTS { GRAPH ${BK} { ${R} ${p} ?xr_d${k} FILTER(!sameTerm(?xr_d${k}, ${x})) } }`),
     `FILTER NOT EXISTS { ${R} ?xr_dp ?xr_do }`,
-    `FILTER NOT EXISTS { GRAPH ${BK} { ${claims('?xr_s2', '?xr_v2')} FILTER(!sameTerm(?xr_s2, ${R})) } }`,
+    `FILTER NOT EXISTS { GRAPH ${BK} { ${claims('?xr_s2')} FILTER(!sameTerm(?xr_s2, ${R})) } }`,
   ];
   return [`    FILTER(NOT EXISTS { ${detected} } || EXISTS { ${wf.join(' ')} })`];
 }
