@@ -158,22 +158,24 @@ test('P6 NO WRITER: what the seat receives is byte for byte today\'s page, cut o
   }
 });
 
+/** The size of a page as it is handed over, each message counted. */
+const handed = (w) => w.messages.reduce((n, m) => n + estimateTokens(m.content) + (m.tool_calls ? estimateTokens(m.tool_calls) : 0), 0);
+
 test('P7 THE RESERVE PAYS FOR THE BLOCK: turns plus block fit the budget, and it is taken only when there is a block', () => {
-  // Measured as the turns' own total (w.tokens) plus the block. The page's opening line ("This is your conversation so
-  // far...") is not counted against the budget today, before and after this change: filed apart, not fixed here.
+  // Measured as the page is handed over: the turns, the block, and the opening line, which is counted since #2758.
   const rows = Array.from({ length: 12 }, (_, i) => row(i + 1, long));
   const saved = { id: rows[1].id, at: rows[1].at };
   const args = { blockFor: bf({ cuts: [pending], lost: 0 }, ON, 750) };
-  const turnsToday = chatWindow({ rows, posts: postsFor(12), cut: saved, budgetTokens: 100_000 }).tokens;
-  const budgetTokens = turnsToday + 5;   // the turns only just fit
+  const turnsToday = handed(chatWindow({ rows, posts: postsFor(12), cut: saved, budgetTokens: 100_000 }));
+  const budgetTokens = turnsToday + 5;   // they only just fit
   assert.equal(chatWindow({ rows, posts: postsFor(12), cut: saved, budgetTokens }).dropped, 0, 'CONTROL: today they fit, no jump');
   const w = chatWindow({ rows, posts: postsFor(12), cut: saved, budgetTokens, ...args });
   const block = estimateTokens(w.messages[0].content.split('\n\n(This is your conversation')[0]);
-  assert.ok(w.tokens + block <= budgetTokens, `turns ${w.tokens} + block ${block} over ${budgetTokens}`);
+  assert.ok(block > 5 && handed(w) <= budgetTokens, `the page with its block (${block}): ${handed(w)} over ${budgetTokens}`);
   assert.ok(w.dropped > 0, 'so turns made room for the block');
   // no saved place and no recorded cut: nothing reserved, so turns that only just fit are still today's page
   const six = rows.slice(0, 6);
-  const sixToday = chatWindow({ rows: six, posts: postsFor(6), budgetTokens: 100_000 }).tokens;
+  const sixToday = handed(chatWindow({ rows: six, posts: postsFor(6), budgetTokens: 100_000 }));
   const a = chatWindow({ rows: six, posts: postsFor(6), budgetTokens: sixToday + 5 });
   const b = chatWindow({ rows: six, posts: postsFor(6), budgetTokens: sixToday + 5, blockFor: bf({ cuts: [], lost: 0 }, null, 750) });
   assert.equal(a.dropped, 0, 'CONTROL: it fits');
@@ -182,7 +184,7 @@ test('P7 THE RESERVE PAYS FOR THE BLOCK: turns plus block fit the budget, and it
 
 test('P8 A WRITER SEAT NOT YET CUT reserves nothing: its page, only just fitting, is still today\'s', () => {
   const six = Array.from({ length: 6 }, (_, i) => row(i + 1, long));
-  const fit = chatWindow({ rows: six, posts: postsFor(6), budgetTokens: 100_000 }).tokens;
+  const fit = handed(chatWindow({ rows: six, posts: postsFor(6), budgetTokens: 100_000 }));
   const a = chatWindow({ rows: six, posts: postsFor(6), budgetTokens: fit + 5 });
   const b = chatWindow({ rows: six, posts: postsFor(6), budgetTokens: fit + 5, blockFor: bf({ cuts: [], lost: 0 }, ON, 750) });
   assert.equal(a.dropped, 0, 'CONTROL: it fits');
@@ -194,7 +196,7 @@ const big = (h) => ({ iri: `w${h}`, from: `2026-12-25T0${h}:00:00.000Z`, to: `20
   state: 'written', text: '- ' + 'word '.repeat(700) + '(turn 1)', skipped: null, removed: null });
 
 test('P9 THE ENTRIES SHARE IS A QUARTER OF THE ROOM THE WINDOW IS GIVEN, never of the page setting: 19 turns stay', () => {
-  const rows = Array.from({ length: 19 }, (_, i) => row(i + 1, 'r'.repeat(780)));
+  const rows = Array.from({ length: 19 }, (_, i) => row(i + 1, 'r'.repeat(760)));
   const budgetTokens = 5281;   // what a 12,000 page setting really leaves the conversation (review of 7fb7212b)
   const turns = chatWindow({ rows, posts: postsFor(19), budgetTokens: 100_000 }).tokens;
   assert.ok(turns < budgetTokens - 1000 && turns > budgetTokens / 2, `CONTROL: the turns (${turns}) fit with room, but not with a 3,000 block`);

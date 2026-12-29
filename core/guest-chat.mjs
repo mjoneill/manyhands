@@ -440,6 +440,23 @@ function atOrBeforeLookupCut(row, lookupCut) {
  * @returns {{ messages: object[], cut: {id, at}|null, lookupCut: {id, at}|null, cutMoved: boolean, shown: number, dropped: number, tokens: number }}
  */
 /**
+ * #2675 — THE PAGE SAYS WHOSE TURNS THESE ARE. A seat handed ten of its own replies could not tell they were its own: the
+ * only line said what was NOT shown. So the first turn opens by saying this is the seat's own conversation, and what was
+ * left off. The words depend only on the cut and the fresh start, so they hold from wake to wake until a cut.
+ */
+function openingLine(cut, freshFrom) {
+  const own = 'This is your conversation so far. The turns below are in order, oldest first: what reached you, then your own lookups and your own earlier reply.';
+  const left = cut
+    // "the turn", not "your reply": the mark is the last dropped turn, and a turn can end with no reply (review 595dd5aa).
+    // "The board still keeps them": true, and no promise of a way back the seat does not have.
+    ? `The oldest turns were left off to keep it inside its size, up to and including the turn at ${cut.at ?? null} (call ${String(cut.id ?? '').split('/').pop() || 'unknown'}). The board still keeps them.`
+    : freshFrom
+      ? `It was started fresh at ${freshFrom}: anything before that is left off. The board still keeps it.`
+      : 'Nothing has been left off.';
+  return `(${own} ${left})`;
+}
+
+/**
  * Every row of a seat's record that is a turn on its page, oldest first: the turns, and the wakes settled without a
  * reply (#2660 chat, #2661 room). ONE function, so the page and #1438's entry writer, which rebuilds a cut's turns from
  * the record, pick the same turns.
@@ -477,8 +494,14 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
   // The fresh start goes with it: nothing from before it is summarized either.
   const entriesShare = Math.max(0, Math.min(ENTRIES_SHARE_TOKENS, Math.floor((Number(budgetTokens) || 0) / 4)));
   const blockText = typeof blockFor === 'function' ? (afterCut) => String(blockFor(afterCut, entriesShare, freshFrom ?? null) ?? '') : null;
-  const blockReserve = blockText ? estimateTokens(blockText(Boolean(cut))) : 0;
-  const budget = Math.max(0, (Number(budgetTokens) || 0) - blockReserve);
+  // #2758 — SO IS THE OPENING LINE, which was put on after the page had been sized: a page nearly full ran past its setting
+  // by the line's length. Both are measured as this page will carry them, joined as they are joined. A cut can make both
+  // longer, so what is filled after one (the newest lookup's text, one long message) is measured against `roomFor(next)`.
+  const roomFor = (c, line = openingLine(c, freshFrom)) => {
+    const opens = [blockText?.(Boolean(c)), line].filter(Boolean).map((x) => `${x}\n\n`).join('');
+    return Math.max(0, (Number(budgetTokens) || 0) - estimateTokens(opens));
+  };
+  let budget = roomFor(cut);
   // #2757 — a turn at or before lookupCut is built as if it had no lookups.
   const unitFor = (r, cutAt, share = lookupShareTokens) => {
     const noLookups = Boolean(cutAt && atOrBeforeLookupCut(r, cutAt));
@@ -525,8 +548,10 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
     if (total(units) > budget) {
       // ONLY WITH NO KEPT TEXT AT ALL DO TURNS FALL, by the unchanged rule: down to half, oldest first, then #2714
       // shortens the newest turn instead of dropping it.
-      const half = Math.floor(budget / 2);
+      // Half of the room as it was before the line counted: after a jump there is room for it, so cuts land where they did.
+      const half = Math.floor(roomFor(cut, '') / 2);
       while (bare.length > 1 && total(bare) > half) { next = bare[0].key; droppedCalls.push(bare[0].key?.id); bare = bare.slice(1); picked = picked.slice(1); dropped += 1; }
+      budget = roomFor(next);
       let newestShortened = false;
       if (bare.length === 1 && bare[0].tokens > budget) {
         const short = shortenedUnit(withoutLookups(picked[0]), posts, { budget, now, lookup, lookupShareTokens: null });
@@ -538,23 +563,11 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
       units = afterText.units;
     }
   }
-  const lastHidden = next?.at ?? null;
   // A fresh start is said from the setting, not inferred from the rows: the runner reads only rows after it (review).
   const hiddenExists = Boolean(next) || Boolean(freshFrom);
   const messages = units.flatMap((u) => u.messages.map((m) => ({ ...m })));
-  // #2675 — THE PAGE SAYS WHOSE TURNS THESE ARE. A seat handed ten of its own replies could not tell they were its own:
-  // the only line said what was NOT shown. So the first turn opens by saying this is the seat's own conversation, and
-  // what was left off. The words depend only on the cut and the fresh start, so they hold from wake to wake until a cut.
-  const own = 'This is your conversation so far. The turns below are in order, oldest first: what reached you, then your own lookups and your own earlier reply.';
-  const left = next
-    // "the turn", not "your reply": the mark is the last dropped turn, and a turn can end with no reply (review 595dd5aa).
-    // "The board still keeps them": true, and no promise of a way back the seat does not have.
-    ? `The oldest turns were left off to keep it inside its size, up to and including the turn at ${lastHidden} (call ${String(next.id ?? '').split('/').pop() || 'unknown'}). The board still keeps them.`
-    : freshFrom
-      ? `It was started fresh at ${freshFrom}: anything before that is left off. The board still keeps it.`
-      : 'Nothing has been left off.';
   if (messages.length || hiddenExists) {
-    const line = `(${own} ${left})`;
+    const line = openingLine(next, freshFrom);
     // Said even when no turn is shown: a cut that leaves nothing must still be said somewhere.
     if (messages.length) messages[0] = { ...messages[0], content: `${line}\n\n${messages[0].content}` };
     else messages.push({ role: 'user', content: line });

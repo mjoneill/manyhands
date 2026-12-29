@@ -58,7 +58,7 @@ test('O2 with a cut, the same opening and what was left off; the words hold from
 test('O2b a cut that lands on a turn with no reply names the turn, never a reply that was not written', () => {
   // a failed, settled turn first (no reply), then a long reply: the cut drops the first (review 595dd5aa, 3581532f)
   const failed = { ...row(1), ok: false, producedPost: null, postedText: null };
-  const w = chatWindow({ rows: [failed, row(2, 'y'.repeat(400))], posts: postsFor(2), budgetTokens: 150 });
+  const w = chatWindow({ rows: [failed, row(2, 'y'.repeat(400))], posts: postsFor(2), budgetTokens: 215 });
   assert.equal(w.cut?.id, failed.id, `the fixture cuts the no-reply turn (cut: ${JSON.stringify(w.cut)})`);
   const o = opening(w);
   assert.ok(o.includes(`up to and including the turn at ${at(1)} (call call-1)`), o);

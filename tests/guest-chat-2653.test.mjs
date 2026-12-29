@@ -111,12 +111,12 @@ test('C4 THE CUT IS AN EVENT: a jump to half the budget, whole wakes, recorded, 
 });
 
 test('C4b ONE LONG WAKE does not empty the conversation, and a wake bigger than the whole budget is not shown', () => {
-  const rows = [row(1), row(2, { reply: 'y'.repeat(4000) })];
+  const rows = [row(1, { reply: 'x'.repeat(400) }), row(2, { reply: 'y'.repeat(4000) })];
   const per = wakeUnit(rows[1], postsFor(2)).tokens;
-  const w = chatWindow({ rows, posts: postsFor(2), budgetTokens: per + 10 });
+  const w = chatWindow({ rows, posts: postsFor(2), budgetTokens: per + 90 });   // the opening line has its own 80 or so (#2758)
   assert.equal(w.shown, 1, 'the newest wake stays: it fits the budget, though not half of it');
   assert.equal(w.messages.at(-1).content, 'y'.repeat(4000));
-  const tiny = chatWindow({ rows, posts: postsFor(2), budgetTokens: 50 });
+  const tiny = chatWindow({ rows, posts: postsFor(2), budgetTokens: 110 });
   assert.equal(tiny.shown, 0);
   assert.deepEqual(tiny.messages.map((m) => m.role), ['user'], 'only the marker');
   assert.match(tiny.messages[0].content, /The oldest turns were left off/);
