@@ -164,6 +164,7 @@
   "tests/logborn-rollback-1561.test.mjs",
   "tests/logborn-unit-1561.test.mjs",
   "tests/logborn-unknown-1561.test.mjs",
+  "tests/notes-read-once-2777.test.mjs",
   "tests/lost-ack-graph-l1.test.mjs",
   "tests/lost-slot-reason-1667.test.mjs",
   "tests/feed-read-slot-2772.test.mjs",

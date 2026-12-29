@@ -3521,8 +3521,17 @@ async function liveMemories() {
   const { rows } = queryGraphAll(store, LIVE_MEMORIES_QUERY, { cap: LIVE_MEMORIES_ROW_CAP });
   return memoriesFromRows(rows);
 }
+/**
+ * #2777 — the memories a reader needs, current versions only: one owner's (under every key the seat has had, #2258), one
+ * tag's, or all. The caller still filters: this only keeps the read small.
+ */
+async function currentMemories({ owner = null, tag = null } = {}) {
+  if (LOGBORN) return LOGBORN.readCurrentMemories({ owners: owner ? seatSpellings(owner) : null, tag });
+  return liveMemories();
+}
 /** One memory from the graph, or {identity:null, versions:[]}. */
 async function liveMemoryParts(id) {
+  if (LOGBORN) return (await LOGBORN.readMemory(id)) || { identity: null, versions: [] };   // #2777 — that memory, not all of them
   return (await liveMemories()).get(String(id)) || { identity: null, versions: [] };
 }
 const graphRefused = (res, e) => {
@@ -4116,7 +4125,7 @@ async function handleAssembleMemories(req, res) {
     return sendJSON(res, 400, { error: `budget is required, a positive integer number of bytes (?budget=4096) — got ${JSON.stringify(q.budget ?? null)}` });
   }
   let all;
-  try { all = await liveMemories(); } catch (e) { if (graphRefused(res, e)) return; throw e; }
+  try { all = await currentMemories({ owner: q.owner, tag: q.tag || null }); } catch (e) { if (graphRefused(res, e)) return; throw e; }
   const memories = [...all.values()].map(({ identity, versions }) => memoryToWire(identity, versions));
   sendJSON(res, 200, assembleMemories(memories, { owner: seatKeyOf(q.owner), budgetBytes, tag: q.tag || null }));   // #1473 — optional ?tag=; #2258 an alias asks for its seat
 }
@@ -4128,7 +4137,7 @@ async function handleListMemories(req, res) {
     return sendJSON(res, 400, { error: 'limit must be a positive whole number', code: 'BAD_LIMIT' });
   }
   let all;
-  try { all = await liveMemories(); } catch (e) { if (graphRefused(res, e)) return; throw e; }
+  try { all = await currentMemories({ owner: q.owner || null, tag: q.tag || null }); } catch (e) { if (graphRefused(res, e)) return; throw e; }
   let out = [...all.values()].map(({ identity, versions }) => memoryToWire(identity, versions));
   if (q.owner) { const owner = seatKeyOf(q.owner); out = out.filter((m) => m.owner === owner); }   // #2258 — owner is the seat's key now
   if (q.tag) out = out.filter((m) => m.tags.includes(q.tag));
@@ -5035,8 +5044,9 @@ function resolveNodeId(data, ref, extraIds = new Set()) {
   for (const pool of pools) if (pool.some((e) => e && e['@id'] === s)) return s;
   return null;
 }
-/** #971 — the graph's memory ids, for resolveNodeId's `extraIds`. */
-async function graphMemoryIds() {
+/** #971 — which of these references the graph holds as memories, for resolveNodeId's `extraIds`. #2777 — asks about these only. */
+async function graphMemoryIds(refs) {
+  if (LOGBORN) return LOGBORN.readMemoryIds(refs);
   return new Set([...(await liveMemories()).values()].map((m) => m.identity['@id']));
 }
 
@@ -5218,7 +5228,7 @@ async function handleCreateRun(req, res) {
       claimKey = body.claimKey;
     }
     let graphIds = new Set();   // #971 — memories (and decisions) live in the graph, not the document
-    try { graphIds = await graphMemoryIds(); for (const d of await liveDecisions()) graphIds.add(d['@id']); }
+    try { graphIds = await graphMemoryIds([].concat(body.used ?? [])); for (const d of await liveDecisions()) graphIds.add(d['@id']); }
     catch (e) { if (e?.code === 'GRAPH_DEPS_MISSING') return sendJSON(res, 503, { error: e.message, code: e.code }); throw e; }
     const result = await withWriteLock(async () => {
       const data = readBoard();
@@ -5384,7 +5394,7 @@ async function handleRunGenerated(req, res) {
     const by = requireBy(body);
     if (!by) return sendJSON(res, 400, { error: 'by is required. Declared, not authenticated.' });
     let graphIds = new Set();   // #971 — see run create
-    try { graphIds = await graphMemoryIds(); for (const d of await liveDecisions()) graphIds.add(d['@id']); }
+    try { graphIds = await graphMemoryIds([].concat(body.nodes ?? [])); for (const d of await liveDecisions()) graphIds.add(d['@id']); }
     catch (e) { if (e?.code === 'GRAPH_DEPS_MISSING') return sendJSON(res, 503, { error: e.message, code: e.code }); throw e; }
     const result = await withWriteLock(async () => {
       const data = readBoard();
@@ -8603,7 +8613,7 @@ async function handleCreateObligation(req, res) {
     let graphDecisionIds = new Set();
     try {
       graphDecisionIds = new Set((await liveDecisions()).map((d) => d['@id']));
-      for (const id of await graphMemoryIds()) graphDecisionIds.add(id);   // #971 — memories are graph-held too
+      for (const id of await graphMemoryIds([body.about])) graphDecisionIds.add(id);   // #971 — memories are graph-held too
     }
     catch (e) { if (e?.code === 'GRAPH_DEPS_MISSING') return sendJSON(res, 503, { error: e.message, code: e.code }); throw e; }
     const result = await withWriteLock(async () => {

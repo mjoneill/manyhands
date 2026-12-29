@@ -2,7 +2,7 @@
  * #2770 — A LIMITED MEMORY LIST IS THE NEWEST ROWS, AND THE RUNNER COUNTS THE OLDER NOTES FROM THE TOTAL.
  *
  *   N1 sixty notes created through the memory API, with non-date order: limit=50 returns the newest 50, newest first;
- *      without a limit the original (unsorted) order is unchanged.
+ *      without a limit all sixty come back, in no promised order.
  *   N2 the real runner reads 60 notes: the wake carries exactly the newest 10 and says 50 older ones are not shown.
  *
  * Synthetic seats only: nolla is the note writer and bram is the human who wakes her.
@@ -94,7 +94,7 @@ function runOnce(env) {
   });
 }
 
-test('#2770 N1 memories limit=50 returns the newest 50 newest first; no limit keeps the original order', async () => {
+test('#2770 N1 memories limit=50 returns the newest 50 newest first; no limit returns them all', async () => {
   const srv = await startRestServer({ board: makeBoardFixture({ cards: [] }) });
   try {
     const { notes, newest } = await noteFixture(srv.baseUrl);
@@ -102,9 +102,8 @@ test('#2770 N1 memories limit=50 returns the newest 50 newest first; no limit ke
     assert.equal(full.status, 200, full.text.slice(0, 300));
     assert.equal(full.body.total, NOTE_COUNT);
     assert.equal(full.body.memories.length, NOTE_COUNT);
-    // The graph reads these notes in reverse creation order; the unlimited route leaves that order alone.
-    assert.deepEqual(full.body.memories.map((m) => m.id), [...notes].reverse().map((n) => n.id),
-      'no limit returns all 60 in their original order');
+    // Without a limit no order is promised, so none is asked for: the same sixty, each once.
+    assert.deepEqual(full.body.memories.map((m) => m.id).sort(), notes.map((n) => n.id).sort(), 'no limit returns all 60');
 
     const limited = await api(srv.baseUrl, 'GET', `/api/memories?owner=${SEAT}&limit=50`);
     assert.equal(limited.status, 200, limited.text.slice(0, 300));

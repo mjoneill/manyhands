@@ -87,9 +87,9 @@ export function memoriesFromRows(rows) {
     if (Array.isArray(n['scrum:relatedTo'])) n['scrum:relatedTo'].sort();
     out.set(n.identifier, { identity: n, versions: [] });
   }
+  const byIri = new Map([...out.values()].map((m) => [m.identity['@id'], m]));   // #2777 — was a walk over every memory, per version
   for (const v of vers.values()) {
-    const m = [...out.values()].find((x) => x.identity['@id'] === v['scrum:ofMemory']);
-    if (m) m.versions.push(v);
+    byIri.get(v['scrum:ofMemory'])?.versions.push(v);
   }
   for (const m of out.values()) m.versions.sort((a, b) => (a['scrum:version'] || 0) - (b['scrum:version'] || 0));
   return out;
@@ -333,6 +333,21 @@ export function seatClearIntention({ actor, seat, ends, at, opId = opIri('seat')
 
 const I = (x) => `<${x}>`;
 export const Q_MEMORIES = `SELECT ?s ?t ?p ?o WHERE { ?s ${I(TM.type)} ?t ; ?p ?o . VALUES ?t { ${I(TM.Memory)} ${I(TM.MemoryVersion)} } }`;
+// #2777 — Q_MEMORIES is every version of every memory, texts included. The narrow reads below ask for what the caller needs.
+const PLAIN = /^[A-Za-z0-9._~%@-]+$/;     // what a memory's id or an owner's key is written with; anything else names neither
+const MEMORY_BASE = 'https://scrumboard.local/memory/';
+const isMemoryIri = (r) => r.startsWith(MEMORY_BASE) && PLAIN.test(r.slice(MEMORY_BASE.length));
+export const qMemoryIds = (iris) => `SELECT ?m WHERE { VALUES ?m { ${iris.map(I).join(' ')} } ?m ${I(TM.type)} ${I(TM.Memory)} }`;
+const ownedAndTagged = ({ owners = null, tag = null }) => (owners ? `VALUES ?w { ${owners.map((k) => I(PERSON_BASE + k)).join(' ')} } ?m ${I(TM.owner)} ?w . ` : '')
+  + (tag ? `?m ${I(TM.tag)} ${recLit(String(tag))} . ` : '') + `?m ${I(TM.type)} ${I(TM.Memory)} . `;
+/** Each memory's identity and its current version, one row each, WITHOUT the text. */
+export const qCurrentMemories = (only = {}) => `SELECT ?m ?id ?name ?owner ?priority ?v ?n ?at WHERE { ${ownedAndTagged(only)}?m ${I(TM.identifier)} ?id . `
+  + `OPTIONAL { ?m ${I(TM.name)} ?name } OPTIONAL { ?m ${I(TM.owner)} ?owner } OPTIONAL { ?m ${I(TM.priority)} ?priority } `
+  + `OPTIONAL { ?m ${I(TM.currentVersion)} ?v . OPTIONAL { ?v ${I(TM.version)} ?n } OPTIONAL { ?v ${I(TM.dateCreated)} ?at } } }`;
+export const qMemoryTags = (only = {}) => `SELECT ?m ?t WHERE { ${ownedAndTagged(only)}?m ${I(TM.tag)} ?t }`;
+export const qVersionTexts = (iris) => `SELECT ?v ?b WHERE { VALUES ?v { ${iris.map(I).join(' ')} } ?v ${I(TM.body)} ?b }`;
+const AT_ONCE = 500;                      // IRIs in one question: about 40 KB, far under the graph's 1 MB query limit
+const TEXTS_MAX_CHARS = 64 * 1024 * 1024; // the texts kept in memory; past it the oldest-read go first
 // #1865 — `?m` is bound INSIDE the BIND's group. SPARQL evaluates a group bottom-up: a bare `{ BIND(?m AS ?s) }` sees ?m
 // unbound, binds nothing, and joins with ?s FREE, so these reads returned every memory in the store (32,737 rows / 15 MB / ~5.3 s
 // live for a one-version memory, 2026-11-09). The callers picked the right one out, so only the cost showed.
@@ -422,6 +437,56 @@ export function createLogbornUnit({ slice, loadIri, audit = stderrPersonAudit })
   }
   async function readMemories() {
     return memoriesFromRows(plainRows(await select(Q_MEMORIES), shorten));
+  }
+  /** #2777 — which of these references are memories: a question about these ids, never a read of every memory. */
+  async function readMemoryIds(refs) {
+    const iris = [...new Set(refs.map(String))].filter(isMemoryIri);
+    const found = new Set();
+    for (let i = 0; i < iris.length; i += AT_ONCE) for (const b of await select(qMemoryIds(iris.slice(i, i + AT_ONCE)))) found.add(b.m.value);
+    return found;
+  }
+  // #2777 — version IRI → its text. A version's text is written once and never changed (an edit writes a new version), so a
+  // text read once stays right. Whoever rewrites one in the store by hand restarts the board.
+  const texts = new Map();
+  let textChars = 0;
+  async function textsOf(iris) {
+    const got = new Map();
+    const missing = [];
+    for (const v of new Set(iris)) if (texts.has(v)) got.set(v, texts.get(v)); else missing.push(v);
+    for (let i = 0; i < missing.length; i += AT_ONCE) {
+      for (const b of await select(qVersionTexts(missing.slice(i, i + AT_ONCE)))) {
+        got.set(b.v.value, b.b.value);
+        if (!texts.has(b.v.value)) { texts.set(b.v.value, b.b.value); textChars += b.b.value.length; }
+      }
+    }
+    for (const [v, t] of texts) { if (textChars <= TEXTS_MAX_CHARS) break; texts.delete(v); textChars -= t.length; }
+    return got;
+  }
+  /**
+   * #2777 — readMemories' shape with only the CURRENT version of each memory, optionally one seat's (every key it has had) or
+   * one tag's. The list comes from the graph every time; a text comes from it once.
+   */
+  async function readCurrentMemories({ owners = null, tag = null } = {}) {
+    const only = { owners: owners && owners.filter((k) => PLAIN.test(k)), tag };
+    if (only.owners?.length === 0) return new Map();
+    const rows = await select(qCurrentMemories(only));
+    const tags = await select(qMemoryTags(only));
+    const text = await textsOf(rows.filter((b) => b.v).map((b) => b.v.value));
+    const out = new Map();
+    const byIri = new Map();
+    for (const b of rows) {
+      const identity = { '@id': b.m.value, '@type': 'scrum:Memory', identifier: b.id.value, ...(b.name ? { name: b.name.value } : {}),
+        ...(b.owner ? { 'scrum:owner': b.owner.value.replace(/^.*[#/:]/, '') } : {}), ...(b.priority ? { 'scrum:priority': b.priority.value } : {}),
+        ...(b.v ? { 'scrum:currentVersion': b.v.value } : {}) };
+      const version = b.v && { '@id': b.v.value, '@type': 'scrum:MemoryVersion', 'scrum:ofMemory': b.m.value, 'scrum:body': text.get(b.v.value),
+        ...(b.n ? { 'scrum:version': Number(b.n.value) } : {}), ...(b.at ? { dateCreated: b.at.value } : {}) };
+      const m = { identity, versions: version ? [version] : [] };
+      out.set(identity.identifier, m);
+      byIri.set(b.m.value, m);
+    }
+    for (const b of tags) { const m = byIri.get(b.m.value); if (m) (m.identity['scrum:tag'] ??= []).push(b.t.value); }
+    for (const m of out.values()) m.identity['scrum:tag']?.sort();
+    return out;
   }
   /** One memory AND its write revision, from ONE query (one snapshot): {identity, versions, rev} or null. */
   async function readMemory(identifier) {
@@ -544,5 +609,5 @@ export function createLogbornUnit({ slice, loadIri, audit = stderrPersonAudit })
     if (pos.length !== 1) throw unavailable(`commit marker read returned ${pos.length} rows`);
     return { position: `${pos[0].e.value}:${pos[0].seq.value}`, triples: raw.filter((b) => b.s).map(({ s, p, o }) => ({ s, p, o })) };
   }
-  return { readMemories, readMemory, readMemoryHistory, readDecisions, readOpenSeatDecls, actorFor, write, query, position, readRecordTriples };
+  return { readMemories, readMemory, readMemoryHistory, readMemoryIds, readCurrentMemories, readDecisions, readOpenSeatDecls, actorFor, write, query, position, readRecordTriples };
 }
