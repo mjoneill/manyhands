@@ -23,7 +23,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
 
-const ts = '2026-11-29T00:00:00.000Z';
+// Yesterday, not a fixed date: the board folds away backlog cards untouched for 30 days, so with a date written here every
+// card disappears a month later, and W1 and W2 fail from then on (they did, from 2026-12-29T00:00Z).
+const ts = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 const SHA = 'ef4e050bf2658eae00605f11761909751681f87e';
 
 function card(shortId, extra = {}) {
