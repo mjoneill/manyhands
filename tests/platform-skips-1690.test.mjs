@@ -420,7 +420,7 @@ test('#1690 (W1) the checked-in manifest lists exactly the 48 platform-only test
   assert.equal(m.length, BEFORE_1634.length + CLONE_1634.length + TEXTUTIL_1854.length + PDF_2256.length + SANDBOX_2387.length + STACK_2397.length + PDF_2486.length + FENCE_2533.length, `48 entries today: I1 to I5, RL, #1764 B3, #1634's 18 clone rows, #1854's D1 and D3, #2256's P1, P5, P7, P8 and R14p, #2387's R0-R2, N0, N1 and N3, #2397's B4b, #2486's U3 and U8, and #2533's F1 to F7 (got ${m.length})`);
   const ids = m.map((e) => idOf(e.name)).sort();
   assert.deepEqual(ids, [...BEFORE_1634, ...CLONE_1634, ...TEXTUTIL_1854, ...PDF_2256, ...SANDBOX_2387, ...STACK_2397, ...PDF_2486, ...FENCE_2533].sort());
-  for (const e of m.filter((x) => x.file === 'tests/graph-executor-body-limit-2397.test.mjs')) {
+  for (const e of m.filter((x) => /^tests\/graph-executor-(body|near)-limit-2397\.test\.mjs$/.test(x.file))) {
     assert.ok(STACK_2397.includes(idOf(e.name)), `${e.name.slice(0, 20)}: a #2397 row in the manifest is the near-limit stack row`);
     assert.match(e.reason, /macOS/, `${e.name.slice(0, 20)}: its reason names the platform it needs`);
   }

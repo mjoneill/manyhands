@@ -15,13 +15,7 @@
  *   B3  an /update exactly AT the limit, of a shallow shape, is applied (the limit is the limit, not lower)
  *   B4  the real extraction.publish shape at 2,400 assertions (the size #2397 names; deep enough to overflow a default
  *       16 MB thread) is applied through the executor's HTTP /update path, and the executor is still alive.
- *   B4b ONE near-limit publish of this fixture (its compiled update between 90% and 100% of updateBodyLimitBytes; the
- *       count is stepped down by 25 from an estimate, so it is near the fixture's maximum, not proven to be it) is
- *       applied and the executor survives. It is evidence for this fixture near the limit, not a proof that every
- *       publish under the limit fits the stack: a real publish whose items are shorter than the fixture's packs more
- *       assertions per byte, and a different shape deeper per byte is unmeasured (both named on #2397).
- *       PLATFORM-ONLY (#1690 manifest): B4b runs on macOS only. The stack ceiling it guards is macOS's, where production runs,
- *       and on CI's runner B4 alone took 105 s (31 s on the Mac), so B4b would outrun the 300 s per-file cap by itself.
+ *   B4b the same shape close to the limit: tests/graph-executor-near-limit-2397.test.mjs, a file of its own because it takes minutes (#2760).
  *       RED EVIDENCE for B4/B4b: neither can be shown red without crashing a process (each crash raises a macOS dialog on
  *       the operator's screen); the same compiled SPARQL killed a default-stack thread in the 12-17 probes recorded on
  *       #2397, and the live executor three times.
@@ -32,10 +26,10 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import { createGraphClient, WRITE_PROTOCOL, WRITE_PROTOCOL_HEADER } from '../core/graph-client.mjs';
-import { compile } from '../core/graph-compiler.mjs';
+import { createGraphClient } from '../core/graph-client.mjs';
 import { ingestSource, createExtractor } from '../core/knowledge-extraction.mjs';
 import { HAVE_PY, startExecutor, killExecutor, tmpStore } from './helpers/graph-executor-proc.mjs';
+import { postUpdate, publishSparql, appliesAndSurvives } from './helpers/deep-publish-2397.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
 const DSID = 'body-limit-2397';
@@ -52,9 +46,7 @@ after(async () => { if (exec) await killExecutor(exec); if (store) fs.rmSync(sto
 const health = async () => (await fetch(`${exec.baseUrl}/health`)).json();
 const ask = async (s) => (await (await fetch(`${exec.baseUrl}/query`, { method: 'POST', headers: { 'content-type': 'application/sparql-query' }, body: `ASK { GRAPH <${G}> { <${s}> ?p ?o } }` })).json());
 const askTrue = async (s) => { const j = await ask(s); return j.boolean === true || j.result === true || j === true; };
-const post = (body, opId = `urn:ex:op/body-limit-${crypto.randomUUID()}`) => fetch(`${exec.baseUrl}/update`, {
-  method: 'POST', body, headers: { 'x-op-id': opId, 'content-type': 'application/sparql-update', [WRITE_PROTOCOL_HEADER]: WRITE_PROTOCOL },
-});
+const post = (body) => postUpdate(exec, body);
 /** a SHALLOW update of exactly `bytes` bytes: one triple whose literal pads it out */
 function shallowUpdate(subject, bytes) {
   const head = `INSERT DATA { GRAPH <${G}> { <${subject}> <urn:test:p> "`;
@@ -97,44 +89,11 @@ test('#2397 B3 — an /update exactly at the limit is applied', { skip: SKIP, ti
   assert.equal(await askTrue(s), true, 'and written');
 });
 
-function publishSparql(n) {
-  const src = ingestSource({ text: ['# A heading', '', 'A harness is the layer between a model and the world.', '', 'Tools are how it acts.'].join('\n'), url: 'https://example.test/articles/body-limit-2397' });
-  const kx = createExtractor({ graphClient: createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: DSID }),   // only intentionFor is used: the row posts the compiled SPARQL itself
-     runs: { generated: async () => {} }, model: { send: async () => { throw new Error('no model in this row'); } }, registry: new Set(['scrum:relatedTo']), actor: 'extractor' });
-  const items = Array.from({ length: n }, (_, k) => ({ block: 1, type: 'definition', span: 'A harness is the layer between a model and the world.', subject: `thing-${k}`, predicate: 'scrum:relatedTo', object: `other-${k}` }));
-  return kx.intentionFor({ source: src, run: `https://scrumboard.local/activity/run-2397-${crypto.randomUUID()}`, items, rejected: [], report: { outcome: 'complete', proposals: n, spanInventions: 0, providerFailures: 0 }, opId: `urn:ex:op/deep-2397-${crypto.randomUUID()}` })
-    .then((intention) => compile(intention));
-}
-
-async function appliesAndSurvives(n, sparql, canonical) {
-  assert.ok((sparql.match(/NOT EXISTS/g) || []).length >= 2 * n, 'it carries the per-assertion guards that make it deep');
-  const res = await post(sparql, canonical.opId);
-  assert.equal(res.status, 200, `${n} assertions applied (${res.status} ${(await res.text()).slice(0, 200)})`);
-  const h = await fetch(`${exec.baseUrl}/health`);
-  assert.equal(h.status, 200, 'the executor is still alive');
-}
-
 test('#2397 B4 — the real extraction.publish shape at 2,400 assertions is applied through /update and the executor survives', { skip: SKIP, timeout: 600000 }, async () => {
-  const { sparql, canonical } = await publishSparql(2400);
+  const { sparql, canonical } = await publishSparql(exec, DSID, 2400);
   const limit = (await health()).updateBodyLimitBytes;
   assert.ok(Buffer.byteLength(sparql) <= limit, `the deep update is under the limit, so this row tests the stack, not the cap (${Buffer.byteLength(sparql)} <= ${limit})`);
-  await appliesAndSurvives(2400, sparql, canonical);
-});
-
-// #1690 platform-only (tests/platform-only-manifest.json): skipped off macOS, run by the Mac leg by name.
-const B4B_SKIP = SKIP || (process.platform !== 'darwin' ? "UNAVAILABLE: the request-thread stack it proves is macOS's, where production runs, and at CI speed the row alone outruns the 300 s per-file cap (a skip is not a pass)" : false);
-test('#2397 B4b — a near-limit extraction.publish (90–100% of the limit) is applied and the executor survives', { skip: B4B_SKIP, timeout: 900000 }, async (t) => {
-  const limit = (await health()).updateBodyLimitBytes;
-  const probe = await publishSparql(100);
-  const per = Buffer.byteLength(probe.sparql) / 100;
-  let n = Math.floor(limit / per);
-  let built = await publishSparql(n);
-  while (Buffer.byteLength(built.sparql) > limit) { n -= 25; built = await publishSparql(n); }
-  const bytes = Buffer.byteLength(built.sparql);
-  assert.ok(bytes <= limit && bytes >= 0.9 * limit, `${n} assertions compile to ${bytes} bytes: under the limit and within 10% of it (${limit})`);
-  const t0 = Date.now();
-  await appliesAndSurvives(n, built.sparql, built.canonical);
-  t.diagnostic(`B4b: ${n} assertions, ${bytes} bytes of ${limit}, applied in ${Date.now() - t0} ms`);
+  await appliesAndSurvives(exec, 2400, sparql, canonical);
 });
 
 test('#2397 B5 — the graph client reads a 413 UPDATE_TOO_LARGE as REJECTED, never UNKNOWN', { timeout: 30000 }, async () => {

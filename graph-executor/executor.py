@@ -160,7 +160,9 @@ LISTEN_BACKLOG = 128
 #   UPDATE_BODY_LIMIT_BYTES  an /update body above this is refused 413 before it is parsed. For the extractor's publish
 #                        shape (~2.1 KB of SPARQL per assertion) 8 MiB admits about 3,900 assertions. TESTED: one
 #                        near-limit publish of the test fixture (5,959 shorter assertions, 90-100% of the limit) is
-#                        applied and the executor survives (tests/graph-executor-body-limit-2397.test.mjs B4b).
+#                        applied and the executor survives (tests/graph-executor-near-limit-2397.test.mjs).
+#                        ⛔ RUN THAT FILE ON A QUIET MAC FIRST if you change this limit, the stack above, or how an /update
+#                        is read. It takes minutes, CI skips it, and nobody runs it by habit (#2760).
 #                        ESTIMATED, not tested: at ~9 KB of stack per assertion, 6,000 assertions need ~54 MB, so the
 #                        stack's margin is several-fold. A publish with even shorter items packs more per byte. The largest entity
 #                        row in the board's event log over the last 30 days was 524 KB, so no ordinary write is near the

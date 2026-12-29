@@ -1,1 +1,3 @@
+# Before changing this version, run tests/graph-executor-near-limit-2397.test.mjs on a quiet Mac: a version that needs more
+# stack for a deep update crashes the graph program, and CI skips that check (#2760).
 pyoxigraph==0.5.11
