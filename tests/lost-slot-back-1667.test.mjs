@@ -63,26 +63,27 @@ test('I1 an id is never both running and closed', { skip: SKIP, timeout: 60000 }
   const r = spawnSync(PY, ['-c', `
 import sys, threading
 sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'graph-executor'))})
-sys.setswitchinterval(1e-6)
 from read_ids import ReadIds
-ids = ReadIds(max_closed=100000)
-both = won = lost = 0
-for i in range(4000):
-    k = f'id-{i}'; got = {}; gate = threading.Barrier(2)
-    def start(): gate.wait(); got['start'] = ids.start(k)
-    def close(): gate.wait(); got['close'] = ids.close(k)
-    ts = [threading.Thread(target=start), threading.Thread(target=close)]
+class Paused(set):
+    """The first look inside waits for the other call. With the lock the other call can't get in, and the wait runs out."""
+    def __contains__(self, k):
+        if not looking.is_set():
+            looking.set(); other_done.wait(0.5)
+        return super().__contains__(k)
+for first, second in (('close', 'start'), ('start', 'close')):
+    ids = ReadIds(); ids._running = Paused(); got = {}
+    looking = threading.Event(); other_done = threading.Event()
+    def one(): got[first] = getattr(ids, first)('q')
+    def two(): looking.wait(5); got[second] = getattr(ids, second)('q'); other_done.set()
+    ts = [threading.Thread(target=one), threading.Thread(target=two)]
     [t.start() for t in ts]; [t.join() for t in ts]
-    if got['start'] and got['close'] == 'closed': both += 1
-    if not got['start'] and got['close'] != 'closed': both += 1
-    won += got['start']; lost += not got['start']
-print('both', both, 'of', won + lost)
+    print(first, 'first:', got['start'], got['close'])
 a = ReadIds(max_closed=2)
 print(a.start('q'), a.start('q'), a.close('q')); a.finish('q'); print(a.close('q'), a.start('q'), a.close('q'))
 print(a.close('r'), a.close('s'), a.start('s'), a.close('q'))
 `], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.stdout.trim().split('\n'), ['both 0 of 4000', 'True False running', 'closed False closed', 'closed full True closed']);
+  assert.deepEqual(r.stdout.trim().split('\n'), ['close first: False closed', 'start first: True running', 'True False running', 'closed False closed', 'closed full True closed']);
 });
 
 test('P1 a question closed before it arrives is refused and nothing is computed', { skip: SKIP, timeout: 60000 }, async () => {
