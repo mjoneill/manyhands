@@ -584,8 +584,6 @@ test('#1749 (B5p, r4, P3 v3) on an UNHELD store: an ordinary body applies; comme
     assert.equal(await askQ(x, 'ASK { <urn:ex:p3/keep> ?p ?o }'), true, 'and nothing was deleted');
   } finally { await stopX(x); }
 });
-// P4 v2 (the five cost rows) MOVED UNCHANGED to tests/latency/recovery-hold-cost-1749.test.mjs (ruling 46809): an acceptance-only
-// measurement on the board machine at load < 4, outside the CI suite. The bounds and stop-on-failure are unchanged.
 // ── r6: rows for the independent review of PR #123 (46629), each red if its finding holds ──
 /** every quad of every graph of a STOPPED store, read offline (read-only: it writes nothing, 46606), canonical and sorted */
 const stateOffline = (dir) => {
