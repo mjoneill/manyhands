@@ -239,9 +239,12 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     try {
       const took = []; const timed = (f) => { const t = performance.now(); f(); took.push(Math.round(performance.now() - t)); };
       for (const engine of [main, extras, asks]) { timed(() => engine?.load?.()); await rest(); }
+      const byQuestion = !!door;   // looked at in the same turn as the build below, so no question can come between the two
       timed(() => current());
-      // each piece is under the freeze log's 3 s, so that log never names it: this line is how a start is checked
-      log(`[#2789] the search index was built with nobody asking: ${took.at(-1)} ms, after reading its files in ${took.slice(0, -1).join(', ')} ms`);
+      // each piece is under the freeze log's 3 s, so that log never names it: this line is how a start is checked, so it says who built
+      const files = `after reading its files in ${took.slice(0, -1).join(', ')} ms`;
+      log(byQuestion ? `[#2789] the search index was already built by a question when the start reached it, ${files}`
+        : `[#2789] the search index was built by the start: ${took.at(-1)} ms, ${files}`);
     } catch (e) { log(`[#2789] the search index was not built at start (the first question will build it): ${e?.message ?? e}`); }
   }
 

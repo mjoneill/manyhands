@@ -9,7 +9,7 @@
  *   S17-S19  #2591: warmed at start, the first question has a copy, or shares the reading, or (it failed) reads as before
  *   S20-S27  #2591: the copy is read again before it is too old to use, with nobody asking; one reading at a time; a failed
  *            one is tried again later; and a refusal says what happened and when to ask again
- *   S28-S31  #2789: the search index is built at start, in pieces, with nobody asking; also after a start that failed
+ *   S28-S32  #2789: the search index is built at start, in pieces, with nobody asking; also after a start that failed; the log says who built it
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -486,7 +486,7 @@ test('S28 #2789 warmed at start: the search index is built before anyone asks, a
   const said = []; const { svc, seen } = watched(t, { log: (m) => said.push(m) });
   await svc.warm();
   assert.ok(seen.includes('build'), 'built without a question');
-  assert.equal(said.filter((m) => /^\[#2789\] the search index was built with nobody asking: \d+ ms, after reading its files in \d+, \d+, \d+ ms$/.test(m)).length, 1, `and the log says so, once: ${said}`);
+  assert.equal(said.filter((m) => /^\[#2789\] the search index was built by the start: \d+ ms, after reading its files in \d+, \d+, \d+ ms$/.test(m)).length, 1, `and the log says so, once: ${said}`);
   seen.length = 0;
   const r = await svc.ask('who can cancel a sprint');
   assert.equal(r.ideas[0].idea, 'sprint cancellation');
@@ -502,6 +502,18 @@ test('S29 #2789 the start-up work is done in pieces: other requests get a turn b
   on = false;
   assert.deepEqual(seen.filter((x) => x !== 'others'), ['load', 'build'], 'PRECONDITION: one reading of the file, then one build');
   assert.ok(seen.slice(seen.indexOf('load'), seen.indexOf('build')).includes('others'), `nothing else ran in between: ${seen}`);
+});
+
+test('S32 #2789 a question that arrives in a rest builds the index itself: it is built once, and the log says a question built it, never the start', async (t) => {
+  const said = []; const { svc, main, seen } = watched(t, { log: (m) => said.push(m) });
+  let asked = null; const { load } = main;
+  main.load = () => { const r = load(); setImmediate(() => { asked ??= svc.ask('who can cancel a sprint'); }); return r; };   // the turn after the first piece is a rest
+  await svc.warm();
+  assert.equal((await asked).ideas[0].idea, 'sprint cancellation', 'CONTROL: the question was asked, and answered');
+  assert.deepEqual(seen, ['load', 'build'], 'built once, by whichever came first');
+  const lines = said.filter((m) => m.startsWith('[#2789]'));
+  assert.equal(lines.length, 1, `one line: ${lines}`);
+  assert.match(lines[0], /^\[#2789\] the search index was already built by a question when the start reached it, after reading its files in \d+, \d+, \d+ ms$/);
 });
 
 test('S30 #2789 the claims could not be read at start: the background reading that makes up for it also builds the index', async (t) => {

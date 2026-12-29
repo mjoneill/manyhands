@@ -186,7 +186,7 @@ test('W7 #2591: a fresh server reads the door\'s claims before anyone asks, afte
 test('W12 #2789: a fresh server builds the search index before anyone asks, and its log says so', T, async () => {
   await freshServer({}, async (base, seen, dir, rest) => {
     await readPosts(base);
-    assert.ok(await rest.waitForStderr(/\[#2789\] the search index was built with nobody asking: \d+ ms, after reading its files in \d+, \d+, \d+ ms/, 20000), 'the line came with nobody asking');
+    assert.ok(await rest.waitForStderr(/\[#2789\] the search index was built by the start: \d+ ms, after reading its files in \d+, \d+, \d+ ms/, 20000), 'the line came with nobody asking');
     const r = await ask(base);
     assert.equal(r.ideas[0].idea, 'daily scrum');
     assert.equal(seen.door, 1, 'and the question read nothing again');
