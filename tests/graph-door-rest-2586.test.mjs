@@ -9,6 +9,7 @@
  *   W5  a claim withdrawn after the claims were read is gone on the next ask (no new extraction ran: the version must move)
  *   W10    #2591: with nobody asking, a server reads the claims again when its copy is old enough
  *   W11    #2591: the search log says whether the graph answered, so refusals and second tries can be counted
+ *   W12    #2789: a fresh server builds the search index before anyone asks, and its log says so
  *   W7-W9  #2591: a fresh server reads the claims before anyone asks, whether or not recall's reading worked; with no
  *       embedder it reads nothing at start
  */
@@ -161,7 +162,7 @@ async function freshServer({ failRecall = false, embedder = true, env = {} }, bo
     const url = await front.start();
     rest = await startRestServer({ boardFile, env: { SCRUM_GRAPH_DATASET_ID: WB_DATASET, SCRUM_GRAPH_EXECUTOR_URL: url, SCRUM_GRAPH_UNIT_CARDS: '1', SCRUM_GRAPH_UNIT_COLUMNS: '1',
       SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', ...(embedder ? { SEARCH_EMBED_URL: `http://127.0.0.1:${emb.address().port}/api/embed`, SEARCH_EMBED_MODEL: 'fake-embed' } : {}), ...env } });
-    return await body(rest.baseUrl, front.seen, dir);
+    return await body(rest.baseUrl, front.seen, dir, rest);
   } finally { if (rest) await rest.stop(); await front.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 const readPosts = async (base) => assert.equal((await fetch(`${base}/api/conversations?limit=1`)).status, 200);
@@ -179,6 +180,16 @@ test('W7 #2591: a fresh server reads the door\'s claims before anyone asks, afte
     assert.equal(r.available, true, JSON.stringify(r).slice(0, 300));
     assert.equal(r.ideas[0].idea, 'daily scrum');
     assert.equal(seen.door, 1, 'no further reading');
+  });
+});
+
+test('W12 #2789: a fresh server builds the search index before anyone asks, and its log says so', T, async () => {
+  await freshServer({}, async (base, seen, dir, rest) => {
+    await readPosts(base);
+    assert.ok(await rest.waitForStderr(/\[#2789\] the search index was built with nobody asking: \d+ ms, after reading its files in \d+, \d+, \d+ ms/, 20000), 'the line came with nobody asking');
+    const r = await ask(base);
+    assert.equal(r.ideas[0].idea, 'daily scrum');
+    assert.equal(seen.door, 1, 'and the question read nothing again');
   });
 });
 
