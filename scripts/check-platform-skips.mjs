@@ -63,7 +63,8 @@ function main(argv) {
   if (suiteExit !== 0) problems.push(`the suite exited ${suiteExit}, not 0`);
   // #1766 — a file the runner killed past its per-file bound, named with the rows it had finished.
   const hung = [...text.matchAll(/^# ⛔ FILE HUNG, killed at (\d+)ms: (.+?) \((\d+) rows had finished; the counts above leave this file out\)\r?$/gm)];
-  for (const m of hung) problems.push(`HUNG: ${m[2]} killed at ${m[1]}ms; ${m[3]} rows had finished`);
+  // The runner prints the line after the summary and again in its FAILURES section (#2760), so each is taken once.
+  for (const p of new Set(hung.map((m) => `HUNG: ${m[2]} killed at ${m[1]}ms; ${m[3]} rows had finished`))) problems.push(p);
   const failSummaries = [...text.matchAll(/^# fail (\d+)\s*$/gm)].map((m) => Number(m[1])).filter((n) => n > 0);
   if (failSummaries.length) problems.push(`the TAP reports failures: # fail ${Math.max(...failSummaries)}`);
   const failed = new Set(tests.filter((t) => !t.ok && t.directive !== 'TODO').map((t) => t.name));

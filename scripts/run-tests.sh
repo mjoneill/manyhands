@@ -311,7 +311,7 @@ fi
 if [ "$rc" -ne 0 ]; then
   echo "── FAILURES ──"
   grep -B1 -A12 "^not ok" "$out" | head -80
-  grep "^# ⛔ FILE EXITED" "$out"   # #1864 — a file that exited non-zero with no failing row
+  grep -e "^# ⛔ FILE EXITED" -e "^# ⛔ FILE HUNG" "$out"   # #1864, #2760 — a file that crashed or ran too long, with no failing row
 fi
 rm -f "$out"
 

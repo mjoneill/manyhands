@@ -188,8 +188,10 @@ export function fileTmp(suite, file) {
 /**
  * Settle the process tree, then report and remove. Synchronous, so the same routine serves a normal finish and a
  * signal. Returns { failed: boolean, lines: string[] } — the caller prints the lines and folds `failed` into the verdict.
+ * `stopped` (#2760) names the files the runner itself stopped: too long, or the whole run was stopped. They never got to
+ * clean up, so what they left is said to be from the stop, not a new leak. The caller has already failed such a run.
  */
-export function teardown(suite, { root }) {
+export function teardown(suite, { root, stopped = new Set() }) {
   const lines = [];
   let failed = false;
   const self = process.pid;
@@ -319,7 +321,9 @@ export function teardown(suite, { root }) {
     entries += m.entries;
     bytes += m.bytes;
     const listed = baseline.has(path.resolve(root, file));
-    if (m.entries > 0 && !listed) {
+    if (m.entries > 0 && stopped.has(file)) {
+      lines.push(`# tmp: ${file} left ${m.entries} entries, ${m.bytes} bytes: it was stopped before it could clean up, so this is not counted as a leak`);
+    } else if (m.entries > 0 && !listed) {
       failed = true;
       lines.push(`# tmp: ⛔ ${file} left ${m.entries} entries, ${m.bytes} bytes: a NEW leak (not on the baseline) — fails the run`);
       lines.push(`# tmp:    leaked${nameList(m.names)}`);

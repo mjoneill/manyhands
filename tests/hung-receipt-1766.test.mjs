@@ -192,3 +192,10 @@ test('#1766 (d) a file whose rows all pass and which then hangs is never a clean
   assert.ok(chk.receipt.problems.some((p) => p.startsWith('HUNG: ') && p.includes('all-pass-then-hang.test.mjs')),
     `the HUNG problem names the file: ${JSON.stringify(chk.receipt.problems)}`);
 });
+
+test('#2760 the runner prints a hung file\'s line again in its FAILURES section: the checker still counts that file once, and two files twice', async () => {
+  const line = (f) => `# ⛔ FILE HUNG, killed at 300000ms: tests/${f}.test.mjs (2 rows had finished; the counts above leave this file out)`;
+  const tap = ['TAP version 13', 'ok 1 - FAST_ROW', 'ok 2 - PLATFORM_ONLY_ROW # SKIP UNAVAILABLE: fixture platform skip', '# tests 2', '# fail 0', line('one'), line('two'), '── FAILURES ──', line('one'), line('two'), ''].join('\n');
+  const { receipt } = await checkOutput(tap, 1);
+  assert.deepEqual(receipt.problems.filter((p) => p.startsWith('HUNG: ')), ['one', 'two'].map((f) => `HUNG: tests/${f}.test.mjs killed at 300000ms; 2 rows had finished`));
+});

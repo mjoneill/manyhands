@@ -27,6 +27,8 @@
  * on the checked-in baseline (`scripts/tmp-leak-baseline.json`); a baselined file that leaks is reported and green; a baselined file that now leaves nothing is reported as a candidate for removal and
  * is green too (delisting is a deliberate edit). The rows below need a way to point the runner at THEIR baseline without touching the real one; I specify it as the environment variable TMP_LEAK_BASELINE naming a JSON file that
  * holds an array of test-file paths exactly as given on the runner's command line. That interface is mine; the builder may change it if these rows change with it, in the same commit.
+ *   RV  a file the runner stops (#2760)  a hanging file past the per-file limit: the run fails, what it left is said to be from the stop and not a
+ *       new leak, a file that leaks by itself beside it still is one, and the FAILURES section names the hung file
  *   RG1 a new leaking file, not on the baseline: the run FAILS and the output names the file, its 3 entries and its bytes (>= 2048)
  *   RG2 a baselined file that leaks: green, still reported by name
  *   RG3 a baselined file that is clean: reported as a "candidate" for removal from the baseline, and the run stays green (decided 16:43Z: a flapping leaker must not block a landing)
@@ -854,6 +856,19 @@ test('RG3 a baselined file that comes back clean is reported as a candidate for 
   assert.ok(h.out().split('\n').some((l) => l.includes('clean.test.mjs') && /candidate/i.test(l)), `the output names clean.test.mjs as a candidate for removal from the baseline (output tail: ${diag(h.out())})`);
 }));
 
+test('RV a file the runner stops for running too long: its leftovers are said to be from that, not a new leak, and the FAILURES section names it', { timeout: 120000 }, () => withWorld(async (w) => {
+  const h = w.start([w.f('hang.test.mjs'), w.f('leak.test.mjs')], { ...w.baseline([]), PID_FILE: path.join(w.res, 'hang.pid'), SURVIVOR_PID_FILE: path.join(w.res, 'hang-survivor.pid'), RUN_TESTS_FILE_TIMEOUT_MS: '6000' });
+  const r = await finish(h, 90000);
+  assert.ok(r.code !== 0 && r.code !== 'TIMEOUT', `the run still fails (got ${JSON.stringify(r)})`);
+  const said = h.out().split('\n').filter((l) => l.includes('hang.test.mjs') && /\d+\s+entr/i.test(l));
+  assert.equal(said.length, 1, `its leftovers are reported once: ${JSON.stringify(said)}`);
+  assert.match(said[0], /left 1 entries.*stopped before it could clean up/); assert.doesNotMatch(said[0], /NEW leak/);
+  assert.match(namedLine(h.out(), 'leak.test.mjs'), /NEW leak/, 'CONTROL: a file that ended by itself and leaked is still a new leak');
+  const failures = h.out().split('── FAILURES ──')[1] ?? '';
+  assert.match(failures, /FILE HUNG, killed at 6000ms: .*hang\.test\.mjs/, 'the section a reader looks at names the file, though no row failed');
+  assert.deepEqual(w.left(), [], 'nothing is left in the outer TMPDIR');
+}));
+
 test('RE SIGTERM to the runner while a file hangs: the runner, the file and its detached survivor are gone within 20 s and no suite folder is left', { timeout: 120000 }, () => withWorld(async (w) => {
   const pidFile = path.join(w.res, 'hang.pid'); const survPidFile = path.join(w.res, 'hang-survivor.pid');
   const h = w.start([w.f('hang.test.mjs')], { PID_FILE: pidFile, SURVIVOR_PID_FILE: survPidFile });
@@ -866,4 +881,6 @@ test('RE SIGTERM to the runner while a file hangs: the runner, the file and its 
   const suiteFolders = w.left().filter((n) => n.startsWith('manyhands-suite.'));
   assert.deepEqual({ runnerGone: r.code !== 'TIMEOUT', hangingFileGone: !alive(hangPid), survivorGone: !alive(survPid), suiteFolders, outerLeft: w.left() }, { runnerGone: true, hangingFileGone: true, survivorGone: true, suiteFolders: [], outerLeft: [] },
     'after SIGTERM to the runner (the runner\'s own run-tests.* temp files count: a TERMed run leaves nothing behind either)');
+  const said = h.out().split('\n').filter((l) => l.includes('hang.test.mjs') && /\d+\s+entr/i.test(l)).join('\n');
+  assert.match(said, /stopped before it could clean up/, 'what the interrupted file left is said to be from the stop'); assert.doesNotMatch(said, /NEW leak/);
 }));

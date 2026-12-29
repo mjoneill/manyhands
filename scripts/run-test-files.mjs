@@ -80,7 +80,7 @@ let tornDown = false;
 function settleTmp() {
   if (tornDown) return false;
   tornDown = true;
-  const { failed: tmpFailed, lines } = teardown(suite, { root: process.cwd() });
+  const { failed: tmpFailed, lines } = teardown(suite, { root: process.cwd(), stopped: new Set([...hungFiles.map((h) => h.file), ...runningFiles]) });
   for (const line of lines) process.stdout.write(`${line}\n`);
   return tmpFailed;
 }
