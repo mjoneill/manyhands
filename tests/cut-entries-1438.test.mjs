@@ -131,7 +131,7 @@ test('C6d WHAT IS SETTLED COMES FIRST and WHAT IS OPEN HAS ROOM OF ITS OWN: neit
   assert.doesNotMatch(sys, /Start with|If more than|how many more/, 'nothing else asks to come first, and the writer is not asked to count');
 });
 
-test('C14 PAST 10 OPEN LINES THE CODE COUNTS: how many more, on which cards, and their turns, taken from the lines themselves', () => {
+test('C14 PAST 10 OPEN LINES THE CODE COUNTS: how many more, who owes each and on which card, and their turns, taken from the lines themselves', () => {
   // a count the writer wrote said "3 more" when there were at least 7 (2026-12-29): one that code takes from the list cannot disagree with it
   assert.equal(ENTRY_MAX_OPEN_LINES, 10);
   const turns = [1, 2, 3, 4].map((i) => ({ ...P(i), key: { id: `https://scrumboard.local/model-call/0000000${i}`, at: `2026-12-28T05:0${i}:00.000Z` } }));
@@ -143,11 +143,22 @@ test('C14 PAST 10 OPEN LINES THE CODE COUNTS: how many more, on which cards, and
   const past = run([...ten, openLine(11, 2, '#7'), openLine(12, 4, '#8 and #7'), '- **OPEN:** kit promised a note (turn 2)']);
   assert.equal(past.length, 12);
   assert.deepEqual(past.slice(1, 11).map((l) => l.text), ten.map((l) => l.replace('- ', '').replace(' (turn 1)', '')), 'the first ten, as written and in the writer\'s order');
-  assert.equal(past.at(-1).text, 'OPEN: 3 more, on #7, #8; 1 of them names no card');
+  assert.equal(past.at(-1).text, 'OPEN: 3 more: bo on #7, bo on #8 and #7, kit (no card)');
   assert.deepEqual(past.at(-1).turns.map((t) => t.k), [2, 4], 'each of their turns once, in order');
-  assert.equal(renderEntry(past).split('\n').at(-1), '- OPEN: 3 more, on #7, #8; 1 of them names no card (00000002 at 2026-12-28T05:02:00.000Z; 00000004 at 2026-12-28T05:04:00.000Z)');
-  assert.equal(run([...ten, openLine(11, 2, '#7')]).at(-1).text, 'OPEN: 1 more, on #7');
-  assert.equal(run([...ten, '- OPEN: kit promised a note (turn 2)']).at(-1).text, 'OPEN: 1 more, naming no card');
+  assert.equal(renderEntry(past).split('\n').at(-1), '- OPEN: 3 more: bo on #7, bo on #8 and #7, kit (no card) (00000002 at 2026-12-28T05:02:00.000Z; 00000004 at 2026-12-28T05:04:00.000Z)');
+  assert.equal(run([...ten, openLine(11, 2, '#7')]).at(-1).text, 'OPEN: 1 more: bo on #7');
+  assert.equal(run([...ten, '- OPEN: kit promised a note (turn 2)']).at(-1).text, 'OPEN: 1 more: kit (no card)');
+  // a scored summary counted 5 more by card alone, so who owed them could not be seen (2026-12-29). The name is the line's own
+  // first words, before "owes" or "promised"; a line that begins any other way says no name, never a guess
+  const who = (line) => run([...ten, `- OPEN: ${line} (turn 2)`]).at(-1).text.replace('OPEN: 1 more: ', '');
+  assert.equal(who('Kit Marlow owes ada a date, #7'), 'Kit Marlow on #7');
+  assert.equal(who('bo and kit owe ada a read, #7'), 'bo and kit on #7');
+  assert.equal(who('kit promises a note once bo owes nothing, #7'), 'kit on #7');
+  assert.equal(who('after the restart, kit owes a read, #7'), 'no name on #7');
+  assert.equal(who('#7 still owes a date'), 'no name on #7');
+  assert.equal(who('kit holds the launch until bo answers, #7'), 'kit on #7');
+  assert.equal(who('ada asked bo for a date'), 'no name (no card)');
+  assert.equal(who('bo owes a read of #1, #2, #3, #4 and #1'), 'bo on #1 and #2 and #3 and 1 more');
   // settled lines are never folded, wherever they stand, and a line that only mentions the word is a settled one
   const settled = Array.from({ length: 12 }, (_, i) => `- the door was left OPEN: ${i} times (turn 3)`);
   assert.equal(run([...ten, openLine(11), ...settled]).length, 1 + 10 + 12 + 1);
@@ -161,17 +172,23 @@ test('C14b THE COUNT LINE HAS A LIMIT TOO: any number of open lines, each within
   const turns = Array.from({ length: 400 }, (_, i) => ({ ...P(i + 1), key: { id: uuid(i + 1), at: `2026-12-28T${String(5 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z` } }));
   const words = (k) => Array.from({ length: k }, () => 'written').join(' ');
   const settled = Array.from({ length: ENTRY_MAX_SETTLED_LINES }, (_, l) => `- ${words(45)} (turns ${l + 1}, ${l + 101}, ${l + 201})`);
-  const openLines = Array.from({ length: 110 }, (_, l) => `- OPEN: #${1000 + l} ${words(OPEN_LINE_WORDS - 2)} (turns ${2 * l + 1}, ${2 * l + 180})`);
+  const openLines = Array.from({ length: 110 }, (_, l) => `- OPEN: Kit Marlow the Younger owes #${1000 + l} #${2000 + l} #${3000 + l} ${words(OPEN_LINE_WORDS - 9)} (turns ${2 * l + 1}, ${2 * l + 180})`);
   const r = checkEntry([...settled, ...openLines].join('\n'), { cutTurns: turns });
   assert.equal(r.ok, true, r.reason);
   const last = r.lines.at(-1);
-  assert.equal(last.text, 'OPEN: 100 more, on #1010, #1011, #1012, #1013, #1014, #1015, #1016, #1017, #1018, #1019 and 90 other cards; the first 10 of their 200 turns:');
+  assert.equal(last.text, `OPEN: 100 more: ${Array.from({ length: 10 }, (_, i) => `Kit Marlow the Younger on #${1010 + i} and #${2010 + i} and #${3010 + i}`).join(', ')}, and 90 not named here; the first 10 of their 200 turns:`);
   assert.equal(last.turns.length, 10);
   // at the limit nothing is left out, and nothing says so
   const at = checkEntry([...openLines.slice(0, 15)].join('\n'), { cutTurns: turns }).lines.at(-1);
-  assert.equal(at.text, 'OPEN: 5 more, on #1010, #1011, #1012, #1013, #1014'); assert.equal(at.turns.length, 10);
-  // one card past it is said in the singular
-  assert.match(checkEntry([...openLines.slice(0, 21)].join('\n'), { cutTurns: turns }).lines.at(-1).text, / and 1 other card; the first 10 of their 22 turns:$/);
+  assert.equal(at.text.split(' on #').length - 1, 5); assert.doesNotMatch(at.text, /not named/); assert.equal(at.turns.length, 10);
+  assert.match(checkEntry([...openLines.slice(0, 21)].join('\n'), { cutTurns: turns }).lines.at(-1).text, /, and 1 not named here; the first 10 of their 22 turns:$/);
+});
+
+test('C6f A HOLD IS OPEN: who holds what, and whose answer it waits for; what is held is not owed yet', () => {
+  // a scored summary said that someone owed the launch, when they had said they were holding it until another answered: a reader would have said "go" (2026-12-29)
+  const sys = writerMessages({ cutTurns })[0].content;
+  assert.match(sys, /If someone says they are holding something until another person answers, write "- OPEN: <who> holds <what> until <whom> answers, #<card> \(turn N\)": what they hold is not owed yet\./);
+  assert.ok(sys.indexOf('- OPEN: <who> holds') > sys.indexOf('Last, everything that is still open'), 'said with the open lines');
 });
 
 test('C6e WHO OWES IT, AND WHETHER IT WAS DONE: the writer is told how to read "you", and that a promise is not a deed', () => {
