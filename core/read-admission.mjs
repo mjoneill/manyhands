@@ -22,6 +22,9 @@ import { AsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 
 export const NO_ABORT_MS = 2147483647;
+/** The board's own gate: how many reads run at once, and how many more may wait. The gate's test rows take both from here (#2773). */
+export const READ_GATE_MAX = 8;
+export const READ_GATE_QUEUE = 128;
 /** #1667 — what to say about the lost slots: null below half of them, a sentence naming the way out from there on. */
 export function lostSlotsWarning({ lost, max }) {
   if (!(lost * 2 >= max)) return null;
@@ -32,7 +35,7 @@ export function lostSlotsWarning({ lost, max }) {
  *  doing (null when the error doesn't say), and how long after it was sent.
  *  `onBack({ ms, lost, max })` is told of each slot that came back, and how long it was lost.
  *  `onNotSent({ reason, ms })` is told of a read whose connection was never made: it failed, but its slot is free again. */
-export function createReadGate({ max = 8, queueMax = 128, onLost = null, onBack = null, onNotSent = null, closeEveryMs = 30_000 } = {}) {
+export function createReadGate({ max = READ_GATE_MAX, queueMax = READ_GATE_QUEUE, onLost = null, onBack = null, onNotSent = null, closeEveryMs = 30_000 } = {}) {
   let running = 0;
   let lost = 0;   // slots whose query was SENT and whose connection then failed: the executor may still be computing
   const waiting = [];   // { start, cancelled }

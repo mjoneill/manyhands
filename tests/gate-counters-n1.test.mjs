@@ -5,8 +5,8 @@
  * proxy as the admission rows, so what the gate reports is compared with what the executor is actually doing, not trusted.
  *
  *   N1 OFF      With the unit off (no executor), `/api/health` carries the key `readGate` and its value is null: not absent, and not a zero.
- *   N2 IDLE     With the unit on and nothing running: `readGate` is exactly {running: 0, lost: 0, waiting: 0, max: C, queueMax: Q}, C and Q being the build's declared numbers (a TODO until
- *               declared: ADMISSION_CAP, ADMISSION_QUEUE).
+ *   N2 IDLE     With the unit on and nothing running: `readGate` is exactly {running: 0, lost: 0, waiting: 0, max: C, queueMax: Q}, C and Q being the build's declared numbers
+ *               (READ_GATE_MAX and READ_GATE_QUEUE in core/read-admission.mjs).
  *   N3 FLOOD    The executor is held 10 s and 60 distinct reads arrive. At 1.5 s `/api/health` ANSWERS (200, under 1 s: the instrument is readable while the gate is saturated), and the gate's
  *               `running` equals the executor's outstanding queries as the proxy counts them, never exceeds C, and `waiting` is above zero. After every caller is gone and the executor has
  *               answered, `running`, `waiting` and `lost` are all 0.
@@ -29,6 +29,8 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { createGraphClient } from '../core/graph-client.mjs';
+import { READ_GATE_MAX, READ_GATE_QUEUE } from '../core/read-admission.mjs';
+import { Q_POSITION } from '../core/logborn-unit.mjs';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 
@@ -36,10 +38,7 @@ const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip i
 const DSID = 'adm-test';
 const EPOCH_DOC = '11111111-2222-4333-8444-555555555555';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const CAP = Number(process.env.ADMISSION_CAP); const QUEUE = Number(process.env.ADMISSION_QUEUE);
-const DECLARED = Number.isInteger(CAP) && CAP > 0 && Number.isInteger(QUEUE) && QUEUE >= 0;
-const NEEDS_DECLARATION = DECLARED ? false : 'cap C and queue bound Q are not declared yet (ADMISSION_CAP, ADMISSION_QUEUE): this row is a TODO, not a pass';
-const needDeclared = () => { if (!DECLARED) assert.fail('cap C and queue bound Q are not declared (set ADMISSION_CAP and ADMISSION_QUEUE from the build\'s own declaration)'); };
+const CAP = READ_GATE_MAX; const QUEUE = READ_GATE_QUEUE;   // #2773: the numbers the board makes its gate with; without them this file does not load, so no row can wait for them
 const ROSTER_FILE = path.join(os.tmpdir(), `adm-roster-${process.pid}.json`);
 fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, board: { name: 'Board', glyph: 'o', color: '#8899aa', kind: 'system' } } }));
 
@@ -53,15 +52,17 @@ const call = async (base, method, route, body) => {
 };
 /** A forwarding proxy that models an executor which does NOT cancel abandoned queries. */
 async function startHoldProxy(execUrl) {
-  const p = { holdMs: 0, dropAfterMs: 0, eofAfterMs: 0, errorStatus: 0, outstanding: 0, peak: 0, received: 0, bodies: [], resetCounts() { p.peak = p.outstanding; p.received = 0; p.bodies = []; } };
+  const p = { holdMs: 0, dropAfterMs: 0, eofAfterMs: 0, errorStatus: 0, outstanding: 0, position: 0, peak: 0, received: 0, bodies: [], resetCounts() { p.peak = p.outstanding; p.received = 0; p.bodies = []; } };
   p.server = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     const buf = Buffer.concat(chunks);
     const isQ = req.method === 'POST' && req.url === '/query';
+    const isPosition = isQ && buf.toString('utf8') === Q_POSITION;   // #2773: /api/health's own question (where the executor stands), asked outside the gate on purpose
+    if (isPosition) p.position++;
     req.socket.on('error', () => {});
     if (isQ) { p.received++; p.outstanding++; p.peak = Math.max(p.peak, p.outstanding); p.bodies.push(crypto.createHash('sha1').update(buf).digest('hex')); }
     if (isQ && p.dropAfterMs) setTimeout(() => { try { req.socket.destroy(); } catch { /* gone */ } }, p.dropAfterMs);   // the caller's connection is lost AFTER dispatch; the executor's work goes on
-    if (isQ && p.errorStatus) { try { res.statusCode = p.errorStatus; res.end('{"error":"executor refused"}'); } catch { /* gone */ } p.outstanding--; return; }   // a COMPLETE answer: the executor's own error response
+    if (isQ && p.errorStatus) { try { res.statusCode = p.errorStatus; res.end('{"error":"executor refused"}'); } catch { /* gone */ } p.outstanding--; if (isPosition) p.position--; return; }   // a COMPLETE answer: the executor's own error response
     if (isQ && p.eofAfterMs) setTimeout(() => { try { req.socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"head":{"vars":['); req.socket.end(); } catch { /* gone */ } }, p.eofAfterMs);   // a premature EOF: a status line, a short body, NO length, then a clean close; the client reads a short body without any transport error
     try {
       if (isQ && p.holdMs) await sleep(p.holdMs);
@@ -70,7 +71,7 @@ async function startHoldProxy(execUrl) {
       const t = await f.text();
       try { res.statusCode = f.status; res.end(t); } catch { /* the caller left; the executor still did the work */ }
     } catch { try { req.socket.destroy(); } catch { /* gone */ } }
-    finally { if (isQ) p.outstanding--; }
+    finally { if (isQ) p.outstanding--; if (isPosition) p.position--; }
   });
   await new Promise((r) => p.server.listen(0, '127.0.0.1', r)); p.url = `http://127.0.0.1:${p.server.address().port}`;
   p.port = p.server.address().port;
@@ -120,8 +121,7 @@ test('N1 OFF: with the unit off, /api/health carries the key readGate with the v
   } finally { await rest.stop(); }
 });
 
-test('N2 IDLE: with the unit on and nothing running, readGate is exactly {running 0, lost 0, waiting 0, max C, queueMax Q}', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 120000 }, async () => {
-  needDeclared();
+test('N2 IDLE: with the unit on and nothing running, readGate is exactly {running 0, lost 0, waiting 0, max C, queueMax Q}', { skip: SKIP, timeout: 120000 }, async () => {
   await stack(async ({ base, proxy }) => {
     await until(() => proxy.outstanding === 0, 10000);
     const h = await health(base);
@@ -130,8 +130,7 @@ test('N2 IDLE: with the unit on and nothing running, readGate is exactly {runnin
   });
 });
 
-test('N3 FLOOD: under a held flood /api/health answers promptly, running equals the proxy\'s outstanding queries and never exceeds C, waiting is above zero; after the drain all are 0', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('N3 FLOOD: under a held flood /api/health answers promptly, running equals the proxy\'s outstanding queries and never exceeds C, waiting is above zero; after the drain all are 0', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy }) => {
     proxy.holdMs = 10000; proxy.resetCounts();
     const flood = distinctReads(base, 60, 'n3');
@@ -152,8 +151,7 @@ test('N3 FLOOD: under a held flood /api/health answers promptly, running equals 
   });
 });
 
-test('N4 LOST: a connection dropped after dispatch is counted in lost, which equals the queries dispatched for that read and stays after the executor finishes', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('N4 LOST: a connection dropped after dispatch is counted in lost, which equals the queries dispatched for that read and stays after the executor finishes', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy }) => {
     const list = await call(base, 'GET', '/api/conversations?limit=1'); const id = list.body?.[0]?.id; assert.ok(id, 'CONTROL: a post to read by id');
     proxy.holdMs = 4000; proxy.dropAfterMs = 300; proxy.resetCounts();
@@ -171,8 +169,7 @@ test('N4 LOST: a connection dropped after dispatch is counted in lost, which equ
   });
 });
 
-test('N5 ABANDONED: past the callers\' deadlines the queued reads are gone and waiting is 0, while running still equals the proxy\'s outstanding queries', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('N5 ABANDONED: past the callers\' deadlines the queued reads are gone and waiting is 0, while running still equals the proxy\'s outstanding queries', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy }) => {
     proxy.holdMs = 10000; proxy.resetCounts();
     const flood = distinctReads(base, 60, 'n5');
@@ -180,10 +177,10 @@ test('N5 ABANDONED: past the callers\' deadlines the queued reads are gone and w
     const early = (await health(base)).body?.readGate;
     assert.ok(early && early.waiting > 0, `CONTROL: before any deadline the reads are waiting: ${JSON.stringify(early)}`);
     await sleep(3000);
-    const outstanding = proxy.outstanding;
+    const outstanding = proxy.outstanding - proxy.position;   // the health read above left its own question open: it never asked for a slot
     const g = (await health(base)).body?.readGate;
     assert.equal(g?.waiting, 0, `4.5 s in, every queued read has passed its deadline and left the queue; waiting counts live waiters only: ${JSON.stringify(g)}`);
-    assert.equal(g?.running, outstanding, `and running (${g?.running}) still equals the executor's outstanding queries (${outstanding})`);
+    assert.equal(g?.running, outstanding, `and running (${g?.running}) still equals the executor's outstanding gated queries (${outstanding}, beside ${proxy.position} of /api/health's own)`);
     await Promise.all(flood);
     proxy.holdMs = 0; await until(() => proxy.outstanding === 0, 60000);
   });

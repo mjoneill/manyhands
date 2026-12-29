@@ -29,42 +29,42 @@
  *
  *   A4b BOUNDED QUEUE (added after the contract owner's 00:58Z tightening: "a fast 503 proves shedding exists, not that the queue is bounded; once the builder declares cap C and
  *               queue bound Q, pin a minimum number of promptly shed excess requests, or observe that queued work never exceeds Q"). Same flood as A4. With the builder's declared
- *               cap C and queue bound Q (environment ADMISSION_CAP and ADMISSION_QUEUE, integers, read from the build's own declaration, never chosen here): the executor's peak
+ *               cap C and queue bound Q (READ_GATE_MAX and READ_GATE_QUEUE in core/read-admission.mjs, the numbers the board makes its gate with, never chosen here): the executor's peak
  *               outstanding queries never exceed C, and at least 300 - C - Q reads are refused with a 503 inside 2 s (each admitted request needs at least one slot or queue place,
- *               so no more than C + Q can be admitted). UNTIL C AND Q ARE DECLARED this row runs as a TODO and fails with that message: visible, never a pass and never a skip.
+ *               so no more than C + Q can be admitted). Without the two exports this file does not load.
  *   A5b NOTHING IS ISSUED AFTER FAILED READS: the same drain row with the callers' connections dropped after dispatch (a failed read; a retry leaked later would show here). Within 60 s the
  *               executor's outstanding queries reach 0 and the count of queries it has RECEIVED stops moving for 8 s. (No recovery claim: lost slots stay occupied by design.)
  *   A6 COLD START The held-ids read (REST's once-per-process question to the executor, "which document posts does the graph hold") is behind the same admission control. A REST that
  *               has not read anything yet, with the document holding 300 posts and the executor held 12 s, meets 60 distinct reads at once: the executor's peak outstanding queries
- *               never exceed the declared C, the held-ids query included. The other rows warm the fixture on purpose and prove nothing about cold start. A TODO until C is declared, as A4b.
+ *               never exceed the declared C, the held-ids query included. The other rows warm the fixture on purpose and prove nothing about cold start.
  *
  *   A6b GATE FULL, THEN THE COLD BUILD: a REST that has read nothing yet, its gate filled with unlimited-list reads (they need no held-ids build): the first targeted read then needs the build.
  *               The build's query waits its turn: the executor's peak outstanding queries never exceed C (a first version of A6 could not see a build that bypassed the gate, because on a cold
- *               start every read waits for the build and nothing else is running when it is sent). A TODO until C is declared.
+ *               start every read waits for the build and nothing else is running when it is sent).
  *   A11 THE FEED IS BEHIND THE GATE (found by the kill checks on e263d6e and traced by the contract owner at 01:49Z: the commit-ordered discovery feed, `?afterCommit=`, which the unread badge
  *               polls, reads through the 15 s write client and so around the gate). The executor is held 12 s; the gate is filled with unlimited-list reads; then 20 DISTINCT feed reads
  *               (`?afterCommit=start&limit=<unique>`) arrive. The executor's outstanding queries never exceed C: the feed's reads wait their turn or are refused. Only the executor's peak is
- *               pinned (the feed's own identity and failure shapes belong to its R3 rows). A TODO until C is declared. NOT PINNED HERE: the `/api/changes` first feed query on the log-born
+ *               pinned (the feed's own identity and failure shapes belong to its R3 rows). NOT PINNED HERE: the `/api/changes` first feed query on the log-born
  *               path: that unit supervises its own executor, so no proxy can stand in front of it; observing it needs a counter from the build (the gate's own stats, exposed), not a row.
  *   A12 /api/changes IS BEHIND THE GATE, LOG-BORN UNIT ON (the contract owner's 02:06Z: "`/api/changes` with the log-born unit on, against a full gate"; its first feed query goes through the
  *               log-born unit's own client, which a first build left around the gate). The log-born unit is switched on beside the conversations unit with the executor still EXTERNAL, so the
  *               proxy stands in front of it. Gate full of unlimited-list reads, executor held 12 s, then 20 `GET /api/changes?since=...`: the executor's peak never exceeds C.
  *   A12b /api/changes, A CONNECTION LOST AFTER DISPATCH ON THAT BRANCH. The build reaches the gate through an adapter that recovers the transport reason from the log-born unit's error text; if
  *               that text ever stops matching, a lost connection is read as a finished query and the slot is freed. Same setup as A7 but on /api/changes: cap-many reads are lost after dispatch
- *               (answered 503), then 12 more arrive with the executor still computing: none is served, and the executor's peak never exceeds C. A TODO until C is declared.
+ *               (answered 503), then 12 more arrive with the executor still computing: none is served, and the executor's peak never exceeds C.
  *   A7 CONNECTION LOST AFTER DISPATCH (the contract owner's 01:01Z and 01:04Z corrections: "a timer is not evidence that executor work stopped"; "a connection failure after dispatch is not
  *               completion: a broken connection can leave the executor computing, the original BrokenPipe case"; the build declared NO hard timer, a slot lost to such a failure is kept
  *               until explicit recovery, and a gate with every slot lost fails closed). The proxy dispatches each query, then DROPS the REST-side socket 300 ms later while the executor
  *               goes on for 20 s. Cap-many reads fill the gate and are answered 503 (their connection is lost); at 3 s, with the executor still computing, 12 more distinct reads
  *               arrive. Not one is served; and the executor's outstanding queries NEVER exceed C: the gate did not take a lost connection for a finished query. After that no claim is made
- *               (a lost slot comes back when the executor says its read is closed: lost-slot-back-1667; not pinned here). A TODO until C and Q are declared.
+ *               (a lost slot comes back when the executor says its read is closed: lost-slot-back-1667; not pinned here).
  *   A7b PREMATURE EOF, NOT FINISHED (the contract owner's 01:05Z: "a truncated response is not proof of completion; premature EOF or connection loss after headers remains ambiguous"). The same row, but the
  *               proxy sends a status line and the start of a body with NO length and then closes the connection cleanly: the client sees a short body and no transport error (the case a
  *               dropped socket does not reach: a first version of this row destroyed the socket mid-body, and a mutant that treated a short body as complete survived it). The executor's
  *               work still goes on, and the same outcomes hold.
  *   A8 NOTHING DISPATCHED, NOTHING LOST (the build's stated exception: "a refused connection frees its slot, because nothing was ever dispatched"). The executor goes down (new
  *               connections are REFUSED); 30 distinct reads, more queries than C, are all answered 503; the executor comes back on the same port; a card read answers 200 inside 3 s, with
- *               no REST restart. A gate that kept those slots would be full of nothing and refuse forever. A TODO until C is declared.
+ *               no REST restart. A gate that kept those slots would be full of nothing and refuse forever.
  *
  *   A10 AN ANSWER IS COMPLETION (the build's stated rule: "an ANSWER from the executor, including its own error status, proves the work ended, so it frees the slot"; the contract owner:
  *               "a fully received executor response, even an error response, can release the slot"). The executor answers every query with a complete HTTP 500; 30 distinct reads (more queries
@@ -84,6 +84,7 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { createGraphClient } from '../core/graph-client.mjs';
+import { READ_GATE_MAX, READ_GATE_QUEUE } from '../core/read-admission.mjs';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 
@@ -91,10 +92,7 @@ const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip i
 const DSID = 'adm-test';
 const EPOCH_DOC = '11111111-2222-4333-8444-555555555555';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const CAP = Number(process.env.ADMISSION_CAP); const QUEUE = Number(process.env.ADMISSION_QUEUE);
-const DECLARED = Number.isInteger(CAP) && CAP > 0 && Number.isInteger(QUEUE) && QUEUE >= 0;
-const NEEDS_DECLARATION = DECLARED ? false : 'cap C and queue bound Q are not declared yet (ADMISSION_CAP, ADMISSION_QUEUE): this row is a TODO, not a pass';
-const needDeclared = () => { if (!DECLARED) assert.fail('cap C and queue bound Q are not declared (set ADMISSION_CAP and ADMISSION_QUEUE from the build\'s own declaration)'); };
+const CAP = READ_GATE_MAX; const QUEUE = READ_GATE_QUEUE;   // #2773: the numbers the board makes its gate with; without them this file does not load, so no row can wait for them
 const ROSTER_FILE = path.join(os.tmpdir(), `adm-roster-${process.pid}.json`);
 fs.writeFileSync(ROSTER_FILE, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, board: { name: 'Board', glyph: 'o', color: '#8899aa', kind: 'system' } } }));
 
@@ -253,8 +251,7 @@ test('A5 DRAIN: after the callers have gone the executor\'s outstanding queries 
   });
 });
 
-test('A4b BOUNDED QUEUE: with the declared cap C and queue bound Q, the executor never has more than C queries outstanding and at least 300 - C - Q of 300 distinct reads are refused with a 503 inside 2 s', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('A4b BOUNDED QUEUE: with the declared cap C and queue bound Q, the executor never has more than C queries outstanding and at least 300 - C - Q of 300 distinct reads are refused with a 503 inside 2 s', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy }) => {
     proxy.holdMs = 10000; proxy.resetCounts();
     const rs = await Promise.all(distinctReads(base, 300, 'a4b'));
@@ -265,8 +262,7 @@ test('A4b BOUNDED QUEUE: with the declared cap C and queue bound Q, the executor
   });
 });
 
-test('A6 COLD START: a REST that has read nothing yet, the document holding 300 posts, the executor held 12 s, 60 distinct reads at once: the executor never has more than the declared C queries outstanding, the held-ids read included', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('A6 COLD START: a REST that has read nothing yet, the document holding 300 posts, the executor held 12 s, 60 distinct reads at once: the executor never has more than the declared C queries outstanding, the held-ids read included', { skip: SKIP, timeout: 180000 }, async () => {
   await coldStack(async ({ base, proxy }) => {
     proxy.holdMs = 12000;
     const flood = distinctReads(base, 60, 'a6');
@@ -280,7 +276,6 @@ test('A6 COLD START: a REST that has read nothing yet, the document holding 300 
 });
 
 const connectionLost = (mode) => async () => {
-  needDeclared();
   await stack(async ({ base, proxy }) => {
     proxy.holdMs = 20000; if (mode === 'drop') proxy.dropAfterMs = 300; else proxy.eofAfterMs = 300; proxy.resetCounts();
     const t0 = Date.now();
@@ -295,11 +290,10 @@ const connectionLost = (mode) => async () => {
     proxy.dropAfterMs = 0; proxy.eofAfterMs = 0; proxy.holdMs = 0; await until(() => proxy.outstanding === 0, 60000);
   });
 };
-test('A7 CONNECTION LOST AFTER DISPATCH: with the executor still computing, no further read is served and the executor never exceeds C', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 240000 }, connectionLost('drop'));
-test('A7b PREMATURE EOF, NOT FINISHED: a response that ends early with no length (a short body, no transport error) keeps the slot: no further read is served while the executor computes and it never exceeds C', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 240000 }, connectionLost('truncate'));
+test('A7 CONNECTION LOST AFTER DISPATCH: with the executor still computing, no further read is served and the executor never exceeds C', { skip: SKIP, timeout: 240000 }, connectionLost('drop'));
+test('A7b PREMATURE EOF, NOT FINISHED: a response that ends early with no length (a short body, no transport error) keeps the slot: no further read is served while the executor computes and it never exceeds C', { skip: SKIP, timeout: 240000 }, connectionLost('truncate'));
 
-test('A8 NOTHING DISPATCHED, NOTHING LOST: with the executor down (connections refused) 30 reads are all refused, and when it is back a card read answers 200 with no REST restart', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('A8 NOTHING DISPATCHED, NOTHING LOST: with the executor down (connections refused) 30 reads are all refused, and when it is back a card read answers 200 with no REST restart', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy, cardId }) => {
     await proxy.down();
     const refused = await Promise.all(distinctReads(base, 30, 'a8'));
@@ -312,8 +306,7 @@ test('A8 NOTHING DISPATCHED, NOTHING LOST: with the executor down (connections r
   });
 });
 
-test('A10 AN ANSWER IS COMPLETION: with the executor answering every query with a complete HTTP 500, 30 reads are refused, and once it answers normally a card read returns 200', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('A10 AN ANSWER IS COMPLETION: with the executor answering every query with a complete HTTP 500, 30 reads are refused, and once it answers normally a card read returns 200', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy, cardId }) => {
     proxy.errorStatus = 500;
     const rs = await Promise.all(distinctReads(base, 30, 'a10'));
@@ -349,8 +342,7 @@ test('A5b NOTHING IS ISSUED AFTER FAILED READS: with the callers\' connections d
   });
 });
 
-test('A6b GATE FULL, THEN THE COLD BUILD: with a cold REST and the gate filled by unlimited-list reads, the first targeted read\'s held-ids build waits its turn and the executor never exceeds C', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('A6b GATE FULL, THEN THE COLD BUILD: with a cold REST and the gate filled by unlimited-list reads, the first targeted read\'s held-ids build waits its turn and the executor never exceeds C', { skip: SKIP, timeout: 180000 }, async () => {
   await coldStack(async ({ base, proxy }) => {
     proxy.holdMs = 12000;
     const fillers = Array.from({ length: 12 }, () => call(base, 'GET', '/api/conversations'));   // bulk reads: two gated queries each, no held-ids build needed
@@ -364,8 +356,7 @@ test('A6b GATE FULL, THEN THE COLD BUILD: with a cold REST and the gate filled b
   });
 });
 
-test('A11 THE FEED IS BEHIND THE GATE: with the gate full, 20 distinct commit-ordered feed reads never lift the executor\'s outstanding queries above C', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('A11 THE FEED IS BEHIND THE GATE: with the gate full, 20 distinct commit-ordered feed reads never lift the executor\'s outstanding queries above C', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy }) => {
     const feed = await call(base, 'GET', '/api/conversations?afterCommit=start&limit=50');
     assert.equal(feed.status, 200, `CONTROL: the feed answers on a healthy executor: ${feed.status} ${feed.text.slice(0, 150)}`);
@@ -383,8 +374,7 @@ test('A11 THE FEED IS BEHIND THE GATE: with the gate full, 20 distinct commit-or
 
 const changesUrl = () => `/api/changes?since=${encodeURIComponent(new Date().toISOString())}`;   // the log refuses a `since` older than its retention window, which starts at boot
 const LOGBORN_ON = { SCRUM_GRAPH_UNIT_LOGBORN: '1' };
-test('A12 /api/changes IS BEHIND THE GATE: with the log-born unit on and the gate full, 20 changes reads never lift the executor\'s outstanding queries above C', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 180000 }, async () => {
-  needDeclared();
+test('A12 /api/changes IS BEHIND THE GATE: with the log-born unit on and the gate full, 20 changes reads never lift the executor\'s outstanding queries above C', { skip: SKIP, timeout: 180000 }, async () => {
   await stack(async ({ base, proxy }) => {
     const ok = await call(base, 'GET', changesUrl());
     assert.equal(ok.status, 200, `CONTROL: /api/changes answers on a healthy executor with the log-born unit on: ${ok.status} ${ok.text.slice(0, 150)}`);
@@ -400,8 +390,7 @@ test('A12 /api/changes IS BEHIND THE GATE: with the log-born unit on and the gat
   }, LOGBORN_ON);
 });
 
-test('A12b /api/changes, A CONNECTION LOST AFTER DISPATCH: with the executor still computing, no further changes read is served and the executor never exceeds C', { skip: SKIP, todo: NEEDS_DECLARATION, timeout: 240000 }, async () => {
-  needDeclared();
+test('A12b /api/changes, A CONNECTION LOST AFTER DISPATCH: with the executor still computing, no further changes read is served and the executor never exceeds C', { skip: SKIP, timeout: 240000 }, async () => {
   await stack(async ({ base, proxy }) => {
     const ok = await call(base, 'GET', changesUrl());
     assert.equal(ok.status, 200, `CONTROL: /api/changes answers on a healthy executor with the log-born unit on: ${ok.status} ${ok.text.slice(0, 150)}`);

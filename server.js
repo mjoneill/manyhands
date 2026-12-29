@@ -121,7 +121,7 @@ import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferPro
 import { createBackupAgeWatch } from './core/backup-age-watch.mjs';   // #2539 — is there a recent backup of the graph store?
 import { createExecutorMeter, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
 import { postFeed, DiscoveryError } from './core/post-discovery.mjs';   // #1574 R3
-import { createReadGate, lostSlotsWarning, NO_ABORT_MS } from './core/read-admission.mjs';   // #1574 A1–A5
+import { createReadGate, lostSlotsWarning, NO_ABORT_MS, READ_GATE_MAX, READ_GATE_QUEUE } from './core/read-admission.mjs';   // #1574 A1–A5
 import { RESERVATIONS_FIELD, postWriteId, findReservation, reservationKey, pruneReservations, validRequestId, validAttachmentSize, postWriteIntention } from './core/post-write.mjs';   // #1574 R2
 import { NEXT_POST_SEQ, POST_SEQ_EPOCH, isEpoch, mintEpoch, stampPostSeq, postSeqState, assertPostSeqWritable, PostSeqStateCorrupt, migrationRequiredBody, parseSeqSyntax, checkSeqEpoch, selectSeqPage, SEQ_PARAMS } from './core/post-seq.mjs';   // #1592 — the document path's post sequence
 import { verifyShaIntegrity, readShaStamp, collectShas, SHA_POPULATION } from './core/sha-integrity.mjs';
@@ -18472,7 +18472,7 @@ if (process.env.SCRUM_GRAPH_UNIT_CONVERSATIONS === '1') {
   ANNOUNCE_EXECUTOR = createGraphClient({ baseUrl: process.env.SCRUM_GRAPH_EXECUTOR_URL, expectedDatasetId: process.env.SCRUM_GRAPH_DATASET_ID, timeoutMs: 15000, label: 'announce' });
   // #1574 A1–A5 — both readers share ONE gate on executor work: the deadlines below are what a CALLER waits; the graph
   // request underneath is never aborted by them (the executor would keep computing anyway), and holds its slot until it ends.
-  const gate = createReadGate({ max: 8, queueMax: 128, onLost: ({ reason, during, ms, lost, max }) => {
+  const gate = createReadGate({ max: READ_GATE_MAX, queueMax: READ_GATE_QUEUE, onLost: ({ reason, during, ms, lost, max }) => {
     const warning = lostSlotsWarning({ lost, max });   // #1667 — each loss with its reason; from half of them on, what to do about it
     console.error(`${new Date().toISOString()} read-gate slot lost: ${lost} of ${max} after ${ms}ms reason=${reason.slice(0, 200)} during=${during ?? 'not-said'} route=${meterRoute.getStore()?.route || 'background'}${warning ? ` WARNING: ${warning}` : ''}`);
   }, onBack: ({ ms, lost, max }) => {
