@@ -693,7 +693,7 @@ export const LOGBORN_TERMS = Object.freeze({
   // message those turns carried. Its ENTRY's text is in the private text graph, written once; taking out a post or message
   // the cut carried takes the text (the node stays, so the page can say an entry was there and why it is gone).
   CutEntry: `${RS}CutEntry`, cutOf: `${RS}cutOf`, cutFrom: `${RS}cutFrom`, cutTo: `${RS}cutTo`, cutTurns: `${RS}cutTurns`,
-  cutAt: `${RS}cutAt`, cutHasPost: `${RS}cutHasPost`, cutHasChat: `${RS}cutHasChat`, wakeMessage: `${RS}wakeMessage`, entryText: `${RS}entryText`, entryWrittenAt: `${RS}entryWrittenAt`,
+  cutAt: `${RS}cutAt`, cutHasPost: `${RS}cutHasPost`, cutHasChat: `${RS}cutHasChat`, wakeMessage: `${RS}wakeMessage`, cutKeptWakes: `${RS}cutKeptWakes`, entryText: `${RS}entryText`, entryWrittenAt: `${RS}entryWrittenAt`,
   entrySkippedAt: `${RS}entrySkippedAt`, entrySkippedBecause: `${RS}entrySkippedBecause`,
   // a too-long entry's numbers, kept though its text is not: tokens as the page prints it, words, lines, turns cited
   refusedEntryFault: `${RS}refusedEntryFault`, refusedEntryFaultLine: `${RS}refusedEntryFaultLine`, refusedEntryFaultLines: `${RS}refusedEntryFaultLines`, refusedEntryFaultCount: `${RS}refusedEntryFaultCount`,
@@ -1310,7 +1310,7 @@ function canonicalizeRecord(i) {
           const o = obj(w, ['call', 'post'], `cut.woke[${j}]`);
           return { call: list([o.call], `cut.woke[${j}].call`, CALL_IRI)[0], post: list([o.post], `cut.woke[${j}].post`, ENTITY_IRI)[0] };
         });
-      })(c.woke ?? []) } };
+      })(c.woke ?? []), keptWakes: c.woke !== undefined } };
   } else if (i.kind === 'cutentry.write') {
     const e = obj(i.entry, ['iri', 'text', 'at'], 'entry');
     const iri = checkIri(e.iri, 'entry.iri');
@@ -2104,6 +2104,8 @@ function planRecord(c) {
     for (const p of R.cut.posts) add(X, TM.cutHasPost, I(p));
     for (const ch of R.cut.chats) add(X, TM.cutHasChat, I(ch));
     for (const w of R.cut.woke) add(w.call, TM.wakeMessage, I(w.post));   // #2787 — on the call: which post it answered
+    // said even when no post woke any: the page tells "nobody spoke" from "this cut is from before the board kept it"
+    if (R.cut.keptWakes) add(X, TM.cutKeptWakes, L('true'));
     add(X, TM.recordedBy, ref(c.opId));
   } else if (c.kind === 'cutentry.write') {
     // #1438 — WRITTEN ONCE. The precondition is a recorded cut with no text and no removal, none of whose posts or chat

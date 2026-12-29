@@ -6,6 +6,7 @@
  *       word, with the call and its time. Never a seat's post, a post the turn only looked up, or one it was only told about.
  *   G2  A POST TAKEN OUT is gone from it, words and all.
  *   G3  ONLY THIS SEAT'S, and only when asked for: another seat's cut gives nothing, and the plain read has no `people`.
+ *       A cut says whether it kept which posts woke its turns, also when none did, so the page can tell the two apart.
  *   G4  A LONG POST comes with its first 801 characters and its whole length; a post that woke two calls comes once, with both.
  *   G5  SEAM: a person asks, the page is cut, and the next wake's page has the words as a quote.
  *
@@ -47,10 +48,11 @@ async function world(body) {
   const record = async (c) => { const r = await api(base, 'POST', '/api/model-calls', c); assert.ok([200, 201].includes(r.status), r.text); return r.body.id; };
   const agent = async (seatKey, model = { model: 'm', protocol: 'openai-completions' }, extra = {}) => { const r = await api(base, 'POST', '/api/agents', { by: 'ada', seatKey, prompt: `You are ${seatKey}.`, name: seatKey, model, residency: 'guest', ...extra }); assert.equal(r.status, 201, r.text); };
   const cutOf = async (seat, calls) => { const r = await api(base, 'POST', `/api/seats/${seat}/cuts`, { calls }); assert.equal(r.status, 201, r.text); return r.body.iri; };
+  const kept = async (seat) => (await api(base, 'GET', `/api/seats/${seat}/cuts`)).body.cuts.map((c) => c.keptWakes);
   const people = async (seat) => { const r = await api(base, 'GET', `/api/seats/${seat}/cuts?people=1`); assert.equal(r.status, 200, r.text); return r.body.people; };
   const gc = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: dsid });
   const redact = (id) => gc.update({ kind: 'post.redact', opId: `urn:ex:op/redact/${id}`, actor: 'https://scrumboard.local/person/ada', post: { id }, authorityRef: 'test', occurredAt: new Date().toISOString() });
-  try { return await body({ base, post, record, agent, cutOf, people, redact }); }
+  try { return await body({ base, post, record, agent, cutOf, people, kept, redact, gc }); }
   finally { await rest.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); }
 }
 
@@ -74,6 +76,11 @@ test('G1 + G2 + G3 what a person said comes back word for word, and nothing that
     assert.deepEqual(a.calls.map((c) => c.id), [c1]); assert.ok(Number.isFinite(Date.parse(a.calls[0].at)) && Number.isFinite(Date.parse(a.at)));
     assert.deepEqual(await w.people('kit'), { total: 0, posts: [] }, 'another seat, and a seat\'s post');
     assert.equal((await api(w.base, 'GET', '/api/seats/pip/cuts')).body.people, undefined, 'only when asked for');
+    await w.agent('sol'); await w.cutOf('sol', [await w.record(call('sol', at(4)))]);
+    assert.deepEqual([await w.kept('pip'), await w.kept('sol')], [[true], [true]], 'said also when no post woke a turn');
+    const old = await w.gc.update({ kind: 'cut.record', opId: 'urn:ex:op/old', actor: 'https://scrumboard.local/person/ada', cut: { iri: 'https://scrumboard.local/cut/sol/old', seat: 'sol', from: at(5), to: at(6), turns: 2, at: at(7), posts: [], chats: [] } });
+    assert.equal(old.outcome, 'APPLIED', JSON.stringify(old));
+    assert.deepEqual((await w.kept('sol')).sort(), [false, true], 'a cut recorded without it says so');
     assert.equal((await w.redact(asked)).outcome, 'APPLIED');
     const after2 = await w.people('pip');
     assert.deepEqual(after2.posts.map((x) => x.post), [thanks]); assert.equal(after2.total, 1);

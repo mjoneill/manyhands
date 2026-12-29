@@ -43,7 +43,7 @@ export function waitingFor({ cut, entriesSince = null, callsToday = null }) {
 export const writable = (cut) => cut?.state === 'pending';
 
 /**
- * Returns {ok, total, cuts:[{iri, from, to, turns, at, state, text, writtenAt, skipped:{at, because, size?:{tokens, words, lines, cited}, fault?:{code, line, lines, bad, words, turn, turns}}|null,
+ * Returns {ok, total, cuts:[{iri, from, to, turns, at, keptWakes (#2787: does it say which posts woke its turns), state, text, writtenAt, skipped:{at, because, size?:{tokens, words, lines, cited}, fault?:{code, line, lines, bad, words, turn, turns}}|null,
  * removed:{at, because}|null, posts?, chats?}]}: of the cuts inside the seat's keep days, the NEWEST `limit`, oldest of
  * them first, and `total`, how many there are inside the keep days (so "N older entries stay on the board" is a count, never the length of a cut-off list). Each
  * state is worked out with EXISTS, one row per cut; the posts and chat messages a cut carried are read only with
@@ -58,10 +58,11 @@ export async function readCuts({ client, seat, keepDays, now = Date.now(), limit
   // 1,300 a month at the counted rate; an older cut always reads as expired, so the page and the runner lose nothing.
   const inside = `FILTER(<${XSD_DT}>(?at) >= ${lit(cutoff)}^^<${XSD_DT}>)`;
   const n = Math.max(1, Math.min(2000, limit | 0));
-  const sparql = `SELECT ?c ?from ?to ?n ?at ?x ?wAt ?sAt ?sWhy ?zT ?zW ?zL ?zC ?fC ?fL ?fN ?fB ?fW ?fT ?fU ?rmAt ?rmWhy ?gone WHERE {
+  const sparql = `SELECT ?c ?from ?to ?n ?at ?kw ?x ?wAt ?sAt ?sWhy ?zT ?zW ?zL ?zC ?fC ?fL ?fN ?fB ?fW ?fT ?fU ?rmAt ?rmWhy ?gone WHERE {
     ?c a <${NS}CutEntry> ; <${NS}cutOf> ${who} ; <${NS}cutFrom> ?from ; <${NS}cutTo> ?to ; <${NS}cutTurns> ?n ; <${NS}cutAt> ?at .
     ${inside}
     BIND(EXISTS { { ?c <${NS}cutHasPost> ?gp . ?gp a <${NS}RedactedPost> } UNION { ?c <${NS}cutHasChat> ?gc . ?gc a <${NS}RedactedChatMessage> } } AS ?gone)
+    BIND(EXISTS { ?c <${NS}cutKeptWakes> ?kept } AS ?kw)
     OPTIONAL { ?c <${NS}entryWrittenAt> ?wAt }
     OPTIONAL { ?c <${NS}entrySkippedAt> ?sAt } OPTIONAL { ?c <${NS}entrySkippedBecause> ?sWhy }
     OPTIONAL { ?c <${NS}refusedEntryTokens> ?zT } OPTIONAL { ?c <${NS}refusedEntryWords> ?zW } OPTIONAL { ?c <${NS}refusedEntryLines> ?zL } OPTIONAL { ?c <${NS}refusedEntryCited> ?zC }
@@ -94,7 +95,7 @@ export async function readCuts({ client, seat, keepDays, now = Date.now(), limit
           : text != null ? 'written'
             : removed ? 'taken-out'
               : 'pending';
-    return { iri: v(row, 'c'), from: v(row, 'from'), to: v(row, 'to'), turns: Number(v(row, 'n')), at,
+    return { iri: v(row, 'c'), from: v(row, 'from'), to: v(row, 'to'), turns: Number(v(row, 'n')), at, keptWakes: v(row, 'kw') === 'true',
       state, text: state === 'written' ? text : null, writtenAt: v(row, 'wAt'), skipped, removed };
   });
   if (links && cuts.length) {

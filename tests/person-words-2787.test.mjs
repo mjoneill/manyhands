@@ -14,6 +14,7 @@
  *   W7  NOTHING IS ADDED where the seat has no writer, where no person spoke, or for what came before a fresh start.
  *       A read that failed is said, never shown as nobody having spoken.
  *   W8  THE COPY COMES ON TOP of the summaries' share, so it never costs one, and its limit follows the share.
+ *   W9  WHILE A SUMMARY FROM BEFORE THE BOARD KEPT THIS IS SHOWN, one line says from which cut the quotes start.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -120,4 +121,20 @@ test('W8 the copy comes on top of the share, never at the cost of a summary, and
   assert.equal(quotes(8000), 5); assert.equal(quotes(2000), 1); assert.equal(quotes(1000), 0);
   has(at(1000).with.text, '6 older posts not shown'); 
   assert.ok(at(2000).with.text.length - at(2000).without.text.length <= 800 + 250);
+});
+
+test('W9 a shown summary from before the board kept this has a line saying where quotes start, and no other page has it', () => {
+  const kept = (c, v) => ({ ...c, keptWakes: v });
+  const old = kept(cut('a', 1, 9, `- OPEN: Pip owes Ann the lamp check. (c2 at ${T(3)})`), false);
+  const fresh = kept(cut('b', 10, 20, `- A thing was settled. (c12 at ${T(13)})`), true);
+  const later = kept(cut('c', 21, 30, `- Another was. (c22 at ${T(23)})`), true);
+  const people = { total: 0, posts: [] };
+  has(block({ cuts: [old], people }), 'Quotes of what people said start with the next cut;');
+  has(block({ cuts: [old, fresh, later], people }), `Quotes of what people said start with the cut at ${T(21)};`);
+  has(block({ cuts: [old, fresh], people: { total: 1, posts: [said('p1', 12, 'thank you')] } }), `start with the cut at ${T(21)};`);
+  not(block({ cuts: [fresh, later], people }), 'Quotes of what');
+  not(block({ cuts: [old, fresh], people, shareTokens: 10 }), 'Quotes of what');   // the old summary is no longer shown
+  not(block({ cuts: [old] }), 'Quotes of what');                                    // nothing was asked for
+  not(block({ cuts: [old], people: { unreadable: true } }), 'Quotes of what');      // the line about the read says more
+  not(block({ cuts: [kept(cut('d', 1, 9), false)], people }), 'Quotes of what');    // no summary there to miss them
 });
