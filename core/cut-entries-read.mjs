@@ -107,3 +107,30 @@ export async function readCuts({ client, seat, keepDays, now = Date.now(), limit
   }
   return { ok: true, total: Number(v(t.rows[0], 'k') ?? 0), cuts };
 }
+
+/** #2787 — how many of a seat's newest posts by people one read returns; `total` counts them all. */
+export const PEOPLE_POSTS_READ = 100;
+/**
+ * #2787 — WHAT PEOPLE SAID TO THIS SEAT IN TURNS THAT WERE CUT: the room posts by `people` ([{key, name}]) that woke a turn
+ * the board has recorded in a cut, newest first. The link is written with the cut (scrum:wakeMessage), so a post a turn only
+ * looked up is never one, nor is a cut from before the link. A post that was taken out has no words, so it has no row.
+ * Returns {ok, total, posts: [{post, by, name, at, text (its first `chars` characters), chars, calls: [{id, at}]}]}.
+ */
+export async function readPersonWords({ client, seat, people = [], keepDays, now = Date.now(), chars = 801, limit = PEOPLE_POSTS_READ }) {
+  const cutoff = keptSince(keepDays, now);
+  const names = new Map(people.map((p) => [`${PERSON}${encodeURIComponent(p.key)}`, p]));
+  if (cutoff === null || !names.size) return { ok: true, total: 0, posts: [] };
+  const where = `?m <${NS}wakeMessage> ?p ; <${NS}agent> ${lit(seat)} ; <${NS}calledAt> ?t . FILTER(STR(?t) >= ${lit(cutoff)})
+    ?p <https://schema.org/author> ?who ; <https://schema.org/dateCreated> ?at ; <https://schema.org/text> ?x . VALUES ?who { ${[...names.keys()].map((k) => `<${k}>`).join(' ')} }`;
+  const fail = (e) => ({ ok: false, reason: e?.message ?? String(e) });
+  const [q, t] = await Promise.all([
+    client.query(`SELECT ?p ?who ?at (SUBSTR(STR(?x), 1, ${chars | 0}) AS ?w) (STRLEN(STR(?x)) AS ?n) (GROUP_CONCAT(CONCAT(STR(?m), " ", STR(?t)); separator="\\n") AS ?ms)
+      WHERE { ${where} } GROUP BY ?p ?who ?at ?x ORDER BY DESC(?at) DESC(?p) LIMIT ${limit | 0}`).catch(fail),
+    client.query(`SELECT (COUNT(DISTINCT ?p) AS ?k) WHERE { ${where} }`).catch(fail)]);
+  if (!q.ok || !t.ok) return { ok: false, reason: (q.ok ? t : q).reason ?? 'unreadable', total: 0, posts: [] };
+  return { ok: true, total: Number(t.rows[0]?.k?.value ?? 0), posts: q.rows.map((r) => {
+    const who = names.get(r.who.value);
+    return { post: r.p.value.split('/').pop(), by: who.key, name: who.name ?? who.key, at: r.at.value, text: r.w.value, chars: Number(r.n.value),
+      calls: r.ms.value.split('\n').map((x) => { const [id, at] = x.split(' '); return { id, at }; }).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) };
+  }) };
+}

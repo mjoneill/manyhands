@@ -257,3 +257,6 @@ export function isBookkeeping(subject, predicate) {
   const s = String(subject).replace(/^<|>$/g, ''); const p = String(predicate).replace(/^<|>$/g, '');
   return BK_PRED_SET.has(p) || BOOKKEEPING_SUBJECTS.includes(s) || BOOKKEEPING_SUBJECT_PREFIXES.some((x) => s.startsWith(x));
 }
+
+/** #1438 — posts (or chat messages) one cut can carry; a cut is a few dozen turns. */
+export const MAX_CUT_LINKS = 2000;

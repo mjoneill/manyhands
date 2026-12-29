@@ -29,7 +29,7 @@
  */
 import { createHash } from 'node:crypto';
 import * as RF from './refusal-record.mjs';   // #1762 S2 — the refusal registries, shared with the builder
-import { EX, NS, RECEIPT_PREDICATES, MARKER_SUBJECT, MARKER_PREDICATES, LG, LG_NS, lgMetaPredicate, BK, BOOKKEEPING_PREDICATES, isBookkeeping, POSTSEQ_TERMS, ORIGIN_TERMS, PT, PRIVATE_TEXT_PREDICATES, isPrivateText } from './graph-vocab.mjs';
+import { EX, NS, RECEIPT_PREDICATES, MARKER_SUBJECT, MARKER_PREDICATES, LG, LG_NS, lgMetaPredicate, BK, BOOKKEEPING_PREDICATES, isBookkeeping, POSTSEQ_TERMS, ORIGIN_TERMS, PT, PRIVATE_TEXT_PREDICATES, isPrivateText, MAX_CUT_LINKS } from './graph-vocab.mjs';
 import { reserveOpId as _reserveOpId, canonReservationBatch as _canonReservationBatch, reserveDigestBody as _reserveDigestBody, canonAnnouncementDraft } from './postseq-reserve.mjs';
 import { announcePostId, opIdFor as announceOpIdFor, postCreateIntention as announcePostCreateIntention } from './announce-outbox.mjs';
 import { CRI, cardNames, jsonDigest, namesListOf } from './card-ref-index.mjs';   // #1744 — the derived card reference index
@@ -693,7 +693,7 @@ export const LOGBORN_TERMS = Object.freeze({
   // message those turns carried. Its ENTRY's text is in the private text graph, written once; taking out a post or message
   // the cut carried takes the text (the node stays, so the page can say an entry was there and why it is gone).
   CutEntry: `${RS}CutEntry`, cutOf: `${RS}cutOf`, cutFrom: `${RS}cutFrom`, cutTo: `${RS}cutTo`, cutTurns: `${RS}cutTurns`,
-  cutAt: `${RS}cutAt`, cutHasPost: `${RS}cutHasPost`, cutHasChat: `${RS}cutHasChat`, entryText: `${RS}entryText`, entryWrittenAt: `${RS}entryWrittenAt`,
+  cutAt: `${RS}cutAt`, cutHasPost: `${RS}cutHasPost`, cutHasChat: `${RS}cutHasChat`, wakeMessage: `${RS}wakeMessage`, entryText: `${RS}entryText`, entryWrittenAt: `${RS}entryWrittenAt`,
   entrySkippedAt: `${RS}entrySkippedAt`, entrySkippedBecause: `${RS}entrySkippedBecause`,
   // a too-long entry's numbers, kept though its text is not: tokens as the page prints it, words, lines, turns cited
   refusedEntryFault: `${RS}refusedEntryFault`, refusedEntryFaultLine: `${RS}refusedEntryFaultLine`, refusedEntryFaultLines: `${RS}refusedEntryFaultLines`, refusedEntryFaultCount: `${RS}refusedEntryFaultCount`,
@@ -1288,7 +1288,7 @@ function canonicalizeRecord(i) {
       authorityRef: rStr(i.authorityRef, 'authorityRef'), occurredAt: rStr(i.occurredAt, 'occurredAt') };
   } else if (i.kind === 'cut.record') {
     // #1438 — content-free: who, when, how many turns, and what the turns carried (posts and chat messages, by IRI)
-    const c = obj(i.cut, ['iri', 'seat', 'from', 'to', 'turns', 'at', 'posts', 'chats'], 'cut');
+    const c = obj(i.cut, ['iri', 'seat', 'from', 'to', 'turns', 'at', 'posts', 'chats', 'woke'], 'cut');
     const iri = checkIri(c.iri, 'cut.iri');
     if (!iri.startsWith(CUT_IRI)) fail(`cut.iri must be a cut (${CUT_IRI}…)`);
     const list = (v, what, prefix) => {
@@ -1301,7 +1301,16 @@ function canonicalizeRecord(i) {
       }))].sort();
     };
     record = { cut: { iri, seat: rStr(c.seat, 'cut.seat'), from: rStr(c.from, 'cut.from'), to: rStr(c.to, 'cut.to'), turns: rCount(c.turns, 'cut.turns'),
-      at: rStr(c.at, 'cut.at'), posts: list(c.posts ?? [], 'cut.posts', ENTITY_IRI), chats: list(c.chats ?? [], 'cut.chats', CHAT_IRI) } };
+      at: rStr(c.at, 'cut.at'), posts: list(c.posts ?? [], 'cut.posts', ENTITY_IRI), chats: list(c.chats ?? [], 'cut.chats', CHAT_IRI),
+      // #2787 — which room post woke which of the cut's calls
+      woke: ((v) => {
+        if (!Array.isArray(v)) fail('cut.woke must be a list');
+        if (v.length > MAX_CUT_LINKS) fail(`cut.woke holds at most ${MAX_CUT_LINKS}`);
+        return v.map((w, j) => {
+          const o = obj(w, ['call', 'post'], `cut.woke[${j}]`);
+          return { call: list([o.call], `cut.woke[${j}].call`, CALL_IRI)[0], post: list([o.post], `cut.woke[${j}].post`, ENTITY_IRI)[0] };
+        });
+      })(c.woke ?? []) } };
   } else if (i.kind === 'cutentry.write') {
     const e = obj(i.entry, ['iri', 'text', 'at'], 'entry');
     const iri = checkIri(e.iri, 'entry.iri');
@@ -1511,7 +1520,8 @@ export const CUT_IRI = 'https://scrumboard.local/cut/';   // #1438 — one cut o
 export const CUT_SKIP_SIZES = Object.freeze(['tokens', 'words', 'lines', 'cited']);
 export const CUT_SKIP_FAULT_NUMBERS = Object.freeze(['line', 'lines', 'bad', 'words', 'turn', 'turns']);   // beside a fault's code (ENTRY_FAULTS)
 export const CUT_SKIP_REASONS = Object.freeze(['carried-gone', 'too-long', 'check-refused', 'turns-unmatched', 'no-answer']);   // final: a cut only waiting stays pending
-export const MAX_CUT_LINKS = 2000;   // #1438 — posts (or chat messages) one cut can carry; a cut is a few dozen turns
+const CALL_IRI = 'https://scrumboard.local/model-call/';
+export { MAX_CUT_LINKS };
 const CHAT_OUTCOMES = Object.freeze(['silent', 'failed']);
 
 /** #2660 — a chat message ({kind:'chat'}) or a chat outcome ({kind:'chatOutcome'}), in canonical form. */
@@ -2093,6 +2103,7 @@ function planRecord(c) {
     add(X, TM.cutFrom, L(R.cut.from)); add(X, TM.cutTo, L(R.cut.to)); add(X, TM.cutTurns, L(R.cut.turns)); add(X, TM.cutAt, L(R.cut.at));
     for (const p of R.cut.posts) add(X, TM.cutHasPost, I(p));
     for (const ch of R.cut.chats) add(X, TM.cutHasChat, I(ch));
+    for (const w of R.cut.woke) add(w.call, TM.wakeMessage, I(w.post));   // #2787 — on the call: which post it answered
     add(X, TM.recordedBy, ref(c.opId));
   } else if (c.kind === 'cutentry.write') {
     // #1438 — WRITTEN ONCE. The precondition is a recorded cut with no text and no removal, none of whose posts or chat

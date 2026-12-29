@@ -948,8 +948,8 @@ const r = await guestOnce({
     // page (never read as "no cuts"); the count of cuts the board never recorded comes from this runner's own state.
     let record = { cuts: [], lost: Number.isInteger(state.cutsLost) ? state.cutsLost : 0, unreadable: false };
     try {
-      const c = await pageGet(`/api/seats/${encodeURIComponent(seat)}/cuts?limit=200`);
-      record = { ...record, cuts: Array.isArray(c?.cuts) ? c.cuts : [] };
+      const c = await pageGet(`/api/seats/${encodeURIComponent(seat)}/cuts?limit=200&people=1`);   // #2787: and what people said in them
+      record = { ...record, cuts: Array.isArray(c?.cuts) ? c.cuts : [], people: c?.people ?? null };
     } catch (e) { record = { ...record, unreadable: true }; console.error(`[#1438] ${seat}: the board's record of earlier cuts could not be read (${e?.message ?? e}); the page says so`); }
     return { rows: calls, posts, cut, lookupCut, record };
   } : null,

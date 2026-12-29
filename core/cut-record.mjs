@@ -9,7 +9,7 @@
  * both, the same rule as #2657's kept lookups: a link to nothing harms nothing, and one too few would let a removal miss.
  */
 import { createHash } from 'node:crypto';
-import { BK } from './graph-vocab.mjs';
+import { BK, MAX_CUT_LINKS } from './graph-vocab.mjs';
 
 const NS = 'https://scrumboard.local/ns#';
 const ENTITY = 'https://scrumboard.local/entity/';
@@ -23,15 +23,16 @@ const lit = (s) => JSON.stringify(String(s));
 /** The cut's address: the seat and its calls, in any order. The same calls always make the same cut. */
 export const cutIriOf = (seat, calls) => `${CUT_PREFIX}${encodeURIComponent(seat)}/${createHash('sha256').update([...new Set(calls)].sort().join('\n')).digest('hex').slice(0, 32)}`;
 
-/** The ids a call's stored record says reached it. */
+/** The ids a call's stored record says reached it: `woke`, the messages it was woken for, and `ids`, those and what it was told. */
 function wakeIds(entityJson) {
-  let e = null; try { e = JSON.parse(entityJson); } catch { return []; }
+  let e = null; try { e = JSON.parse(entityJson); } catch { return { woke: [], ids: [] }; }
   // the call record's own fields (server.js modelCallEntityFrom): every message the wake held, and the one it was for
   const many = Array.isArray(e?.['scrum:wakeMessages']) ? e['scrum:wakeMessages'] : [];
   // and the board's posts the turn was told about (#2672 chat.told), which are on that turn's page for the writer too
   const told = Array.isArray(e?.['scrum:chatWindow']?.told) ? e['scrum:chatWindow'].told.map((x) => x?.post).filter(Boolean) : [];
-  const ids = [...many, ...(e?.['scrum:wakeMessage'] ? [e['scrum:wakeMessage']] : []), ...told];
-  return ids.filter((x) => typeof x === 'string' && ID_RE.test(x));
+  const good = (list) => [...new Set(list.filter((x) => typeof x === 'string' && ID_RE.test(x)))];
+  const woke = good([...many, ...(e?.['scrum:wakeMessage'] ? [e['scrum:wakeMessage']] : [])]);
+  return { woke, ids: good([...woke, ...told]) };
 }
 
 /**
@@ -50,8 +51,8 @@ export async function buildCut({ client, seat, calls, now = new Date().toISOStri
   const found = new Map();
   for (const r of q1.rows) {
     const c = r.c.value;
-    const f = found.get(c) ?? { at: r.t.value, ids: new Set(), links: new Set() };
-    if (r.ej) for (const id of wakeIds(r.ej.value)) f.ids.add(id);
+    const f = found.get(c) ?? { at: r.t.value, ids: new Set(), woke: new Set(), links: new Set() };
+    if (r.ej) { const w = wakeIds(r.ej.value); for (const id of w.ids) f.ids.add(id); for (const id of w.woke) f.woke.add(id); }
     if (r.pp) f.links.add(r.pp.value);
     found.set(c, f);
   }
@@ -72,10 +73,14 @@ export async function buildCut({ client, seat, calls, now = new Date().toISOStri
   }
   const times = [...found.values()].map((f) => f.at).sort((a, b) => Date.parse(a) - Date.parse(b));
   const all = [...links];
+  // #2787 — which room post woke which call: the page copies what a person said, and "it reached a turn" must not be read
+  // from the cut's own links, which also hold every post those turns only looked up. Past the limit the newest are kept.
+  const woke = [...found.entries()].sort((a, b) => Date.parse(a[1].at) - Date.parse(b[1].at))
+    .flatMap(([call, f]) => [...f.woke].map((id) => ({ call, post: `${ENTITY}${id}` }))).filter((w) => links.has(w.post)).slice(-MAX_CUT_LINKS);
   return { ok: true, cut: {
     iri: cutIriOf(seat, list), seat, from: times[0], to: times.at(-1), turns: String(list.length), at: now,
     posts: all.filter((l) => l.startsWith(ENTITY)).sort(),
-    chats: all.filter((l) => l.startsWith(CHAT) && !l.startsWith(`${CHAT}outcome/`)).sort(),
+    chats: all.filter((l) => l.startsWith(CHAT) && !l.startsWith(`${CHAT}outcome/`)).sort(), woke,
   } };
 }
 

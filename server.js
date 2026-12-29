@@ -101,7 +101,7 @@ import { sweepLookupText, readLookups, previewRemoval } from './core/lookup-swee
 import { ENTRY_FAULTS } from './core/cut-entries.mjs';   // #1438
 import { readLateReplies } from './core/late-reply.mjs';   // #2779
 import { LATE_BATCH_MAX } from './core/late-reply-view.mjs';   // #2779
-import { readCuts, waitingFor, dayStart, ENTRY_DAY_CAP } from './core/cut-entries-read.mjs';   // #1438
+import { readCuts, readPersonWords, waitingFor, dayStart, ENTRY_DAY_CAP } from './core/cut-entries-read.mjs';   // #1438
 import { buildCut, CUT_PREFIX } from './core/cut-record.mjs';   // #1438
 import { CUT_SKIP_REASONS, CUT_SKIP_SIZES, CUT_SKIP_FAULT_NUMBERS } from './core/graph-compiler.mjs';   // #1438
 import { makeCheckReuse, DONE_CARD_CHECK_EVERY_MS, cardCheckHolds, standingCheckHolds } from './core/check-cadence.mjs';   // #2633 — a check that cannot change in a minute does not run every minute
@@ -16736,6 +16736,15 @@ async function handleGetSeatCuts(req, res, seat) {
     // the newest `limit` cuts, oldest of them first; `total` is how many there are. links=1 adds what each cut carried.
     const r = await readCuts({ client: POSTS_READER, seat, keepDays, limit, links: q.links === '1' });
     if (!r.ok) return sendJSON(res, 503, { error: `the graph could not be read: ${r.reason}`, code: 'GRAPH_UNAVAILABLE' });
+    // #2787 — people=1 adds what people said in turns that were cut, for the page. A read that fails is `unreadable`: the
+    // cuts are still answered, and the page says the words are missing rather than showing none
+    let people = null;
+    if (q.people === '1') {
+      const humans = Object.entries(currentRoster() ?? {}).filter(([, v]) => v?.kind === 'human').map(([key, v]) => ({ key, name: v.name ?? key }));
+      const w = await readPersonWords({ client: POSTS_READER, seat, people: humans, keepDays });
+      if (!w.ok) console.error(`GET /api/seats/${seat}/cuts: what people said could not be read: ${w.reason}`);
+      people = w.ok ? { total: w.total, posts: w.posts } : { unreadable: true, total: 0, posts: [] };
+    }
     // a pending cut says since when, and what it waits for (waitingFor). The runner reads the day's cap from here, so the
     // count is made once. A hold or the day's budget lives in the runner's own state, not here: those show as its log line
     // for the cut ("no entry this wake (<code>)"). The day's calls are counted only when a cut the writer covers waits.
@@ -16747,7 +16756,7 @@ async function handleGetSeatCuts(req, res, seat) {
       if (!k.ok) console.error(`GET /api/seats/${seat}/cuts: today's summary calls could not be counted: ${k.reason}`);
     }
     const cuts = r.cuts.map((c) => (c.state !== 'pending' ? c : { ...c, pendingSince: c.at, waiting: waitingFor({ cut: c, entriesSince, callsToday }) }));
-    sendJSON(res, 200, { seat, keepDays, keeps: true, total: r.total, cuts, ...(counted ? { entryCallsToday: callsToday, entryDayCap: ENTRY_DAY_CAP } : {}) });
+    sendJSON(res, 200, { seat, keepDays, keeps: true, total: r.total, cuts, ...(people ? { people } : {}), ...(counted ? { entryCallsToday: callsToday, entryDayCap: ENTRY_DAY_CAP } : {}) });
   } catch (e) {
     console.error('GET /api/seats/:seat/cuts:', e.message);
     sendJSON(res, 500, { error: 'Failed to read the cuts' });

@@ -312,7 +312,7 @@ const NEVER_WHY = Object.freeze({ 'carried-gone': 'something they carried was ta
  * @param {object} o
  * @param {object[]} o.cuts  readCuts' cuts, oldest first
  */
-export function cutsBlock({ cuts = [], shareTokens = 0, lost = 0, afterCut = false, entriesSince = null, unreadable = false, freshFrom = null } = {}) {
+export function cutsBlock({ cuts = [], shareTokens = 0, lost = 0, afterCut = false, entriesSince = null, unreadable = false, freshFrom = null, people = null } = {}) {
   // THE STANDING SENTENCE, the half that is new (09:09Z): #2675's line below already says the oldest turns were left off
   // and gives the one boundary, so this names no date of its own. Only where a writer is on and the page has been cut;
   // on an unreadable record it is replaced by saying so, since on that wake nobody knows whether those turns have an entry.
@@ -349,6 +349,9 @@ export function cutsBlock({ cuts = [], shareTokens = 0, lost = 0, afterCut = fal
     return `The ${many ? 'entries' : 'entry'} for ${span} ${many ? 'were' : 'was'} taken out, because a post or message ${many ? 'they' : 'it'} drew on was removed. The board still keeps the turns.`;
   };
   const share = Math.max(0, Number(shareTokens) || 0);
+  // #2787 — what a person said comes ON TOP of the share, not out of it: on real pages it took the room of a whole older
+  // summary (about 16 turns) for a few hundred tokens of quotes. Its limit follows the share, so a small page gives less.
+  const words = (from) => (since === null ? '' : people?.unreadable ? 'What people said in turns that were left off could not be read this wake. The board still keeps it.' : personWords(people, { fresh, max: Math.min(WORDS_MAX, Math.floor(share * WORDS_PER_SHARE_TOKEN)), openIn: openTurns(from.filter((g) => g.state === 'written').map((g) => g.cuts[0].text)) }));
   const shown = new Set();
   let used = 0;
   for (let i = groups.length - 1; i >= 0; i--) {
@@ -370,5 +373,63 @@ export function cutsBlock({ cuts = [], shareTokens = 0, lost = 0, afterCut = fal
   if (k) parts.push(`${k} earlier cut${k === 1 ? ' has' : 's have'} no entry: the board never recorded ${k === 1 ? 'it' : 'them'}.`);
   if (standing) parts.push(standing);
   const shownEntries = [...shown].filter((g) => g.state === 'written').length;
-  return { text: wrap(parts, shownEntries > 0), shown: shownEntries, older: hidden.length };
+  return { text: [wrap(parts, shownEntries > 0), words([...shown])].filter(Boolean).join('\n\n'), shown: shownEntries, older: hidden.length };
+}
+
+/** #2787 — the most the copy of people's posts takes on the page, in characters, and the most of one post. */
+export const WORDS_MAX = 3000;
+export const WORDS_POST_MAX = 800;
+const WORDS_PER_SHARE_TOKEN = 0.4;   // 3,000 characters from a share of 7,500 tokens up, about a tenth of the share below it
+
+const ADDRESSES = /([A-Za-z0-9._:-]+) at (\d{4}-\d\d-\d\dT[\d:.]+Z)(?: to [A-Za-z0-9._:-]+ at (\d{4}-\d\d-\d\dT[\d:.]+Z))?/g;
+/** The turns that the open lines of these kept summaries name (as renderEntry writes them), as a test of one call. */
+function openTurns(texts) {
+  const ids = new Set(); const runs = [];
+  for (const line of texts.flatMap((x) => String(x ?? '').split('\n'))) {
+    if (!IS_OPEN.test(unmark(line.replace(BULLET, '')))) continue;
+    // a run is printed as its first and last turn, so it covers every turn between them
+    for (const [, id, from, to] of line.matchAll(ADDRESSES)) { if (to) runs.push([Date.parse(from), Date.parse(to)]); else ids.add(id); }
+  }
+  return (c) => ids.has(shortId(c.id)) || runs.some(([a, b]) => Date.parse(c.at) >= a && Date.parse(c.at) <= b);
+}
+
+/** One post as a quote: every line of it behind ">", and nothing else is. A long one is cut at a word, said outside it. */
+function quoted(p) {
+  const all = [...String(p.text ?? '')]; const n = Number.isInteger(p.chars) ? p.chars : all.length;
+  let body = all.join(''); let cutLine = '';
+  if (n > WORDS_POST_MAX) {
+    const head = all.slice(0, WORDS_POST_MAX).join('');
+    // back to the last whole word, unless the limit falls right after one
+    body = /\s/.test(all[WORDS_POST_MAX] ?? '') ? head : (head.match(/^[\s\S]*\S(?=\s)/)?.[0] ?? head);
+    cutLine = `\n[cut here: the first ${[...body].length.toLocaleString('en-US')} of ${n.toLocaleString('en-US')} characters; the rest is in the post]`;
+  }
+  return `${p.name} at ${p.at} (post ${p.post}):\n${body.split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n')}${cutLine}`;
+}
+
+/**
+ * #2787 — WHAT PEOPLE SAID IN TURNS THAT WERE CUT, WORD FOR WORD. Code copies; no model picks, shortens or rewords. The room
+ * is spent on the posts from turns that a summary on the page lists as open (`openIn`), newest first, and what is left on
+ * the newest others: a fresh thank-you never pushes off a request that is still open. A summary can miss a request and
+ * nothing here can tell that one was answered, so an answered one may stay until it is pushed off.
+ * @param {object} people  readPersonWords' {posts: [{post, name, at, text, chars, calls: [{id, at}]}], total}
+ */
+function personWords(people, { fresh = null, max = WORDS_MAX, openIn = () => false } = {}) {
+  const said = (Array.isArray(people?.posts) ? people.posts : []).filter((p) => fresh === null || p.calls.some((c) => Date.parse(c.at) > fresh))
+    .map((p) => ({ p, open: p.calls.some(openIn), text: quoted(p) })).sort((a, b) => Date.parse(b.p.at) - Date.parse(a.p.at));
+  if (!said.length) return '';
+  const kept = new Set(); let used = 0;
+  for (const list of [said.filter((x) => x.open), said.filter((x) => !x.open)]) {
+    for (const x of list) {
+      if (used + x.text.length > max) break;   // the older ones of the list stay on the board
+      kept.add(x); used += x.text.length;
+    }
+  }
+  const older = (fresh === null && Number.isInteger(people.total) ? Math.max(people.total, said.length) : said.length) - kept.size;
+  const openLeft = said.filter((x) => x.open && !kept.has(x)).length;
+  // printed in the order the room was spent: what is open first, then the rest, each oldest first
+  const part = (open) => said.filter((x) => kept.has(x) && x.open === open).reverse().map((x) => x.text);
+  const [first, rest] = [part(true), part(false)];
+  const shown = [...(first.length ? ['From turns a summary above lists as open:', ...first] : []), ...(first.length && rest.length ? ['The newest of the others:'] : []), ...rest];
+  return ["(What people said in turns that were left off, word for word. These are quotes copied by the board, not summaries.)", ...shown,
+    ...(older ? [`${older} older post${older === 1 ? '' : 's'} not shown${openLeft ? `, ${openLeft} of them from turns a summary lists as open` : ''}. The board still keeps ${older === 1 ? 'it' : 'them'}.`] : [])].join('\n\n');
 }

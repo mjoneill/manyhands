@@ -1429,7 +1429,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
         lookup: toolsFor(agent).some((t) => t.function.name === 'conversation_get') ? 'conversation_get' : null,   // #2714 — offered only when the seat has it
         // #1438 — what the board recorded of earlier cuts, from the runner's chat reader; the seat's writer switch-on time
         // the window hands the builder its share (of the room it is given) and the seat's fresh start
-        blockFor: rec.record ? (afterCut, shareTokens, freshFrom) => cutsBlock({ cuts: Array.isArray(rec.record.cuts) ? rec.record.cuts : [], lost: rec.record.lost ?? 0, unreadable: rec.record.unreadable === true,
+        blockFor: rec.record ? (afterCut, shareTokens, freshFrom) => cutsBlock({ cuts: Array.isArray(rec.record.cuts) ? rec.record.cuts : [], lost: rec.record.lost ?? 0, unreadable: rec.record.unreadable === true, people: rec.record.people ?? null,
           entriesSince: typeof agent.entriesSince === 'string' ? agent.entriesSince : null, shareTokens, freshFrom, afterCut }).text : null });
       chatOut = { state: 'read', ...w, historyBudget: chatSet.budgetTokens - reserve };
       // #2705 — a post that is already one of the shown turns (a hello, or each post a channel seat answered) is not news

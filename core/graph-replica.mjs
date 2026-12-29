@@ -2789,7 +2789,7 @@ export const EXECUTOR_ONLY_VOCABULARY = new Set([
   'scrum:LookupResult', 'scrum:resultOf', 'scrum:hopIndex', 'scrum:hopId', 'scrum:resultBytes', 'scrum:resultHasPost', 'scrum:resultHasChat',
   'scrum:resultText', 'scrum:textRemovedAt', 'scrum:textRemovedBecause',
   // #1438 — one node per cut of a guest's conversation; its entry's text is private, like resultText
-  'scrum:CutEntry', 'scrum:cutOf', 'scrum:cutFrom', 'scrum:cutTo', 'scrum:cutTurns', 'scrum:cutAt', 'scrum:cutHasPost', 'scrum:cutHasChat', 'scrum:entryText', 'scrum:entryWrittenAt', 'scrum:entrySkippedAt', 'scrum:entrySkippedBecause',
+  'scrum:CutEntry', 'scrum:cutOf', 'scrum:cutFrom', 'scrum:cutTo', 'scrum:cutTurns', 'scrum:cutAt', 'scrum:cutHasPost', 'scrum:cutHasChat', 'scrum:wakeMessage', 'scrum:entryText', 'scrum:entryWrittenAt', 'scrum:entrySkippedAt', 'scrum:entrySkippedBecause',
   'scrum:refusedEntryTokens', 'scrum:refusedEntryWords', 'scrum:refusedEntryLines', 'scrum:refusedEntryCited',
   'scrum:refusedEntryFault', 'scrum:refusedEntryFaultLine', 'scrum:refusedEntryFaultLines', 'scrum:refusedEntryFaultCount', 'scrum:refusedEntryFaultWords', 'scrum:refusedEntryFaultTurn', 'scrum:refusedEntryFaultTurns',
   // #2396 — a large run's claims and rejections before its finalising publish: labelled partial data, which a seat must be
