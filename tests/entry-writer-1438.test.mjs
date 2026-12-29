@@ -253,6 +253,7 @@ test('E10 SEAM, a hold set during the wake: the runner tries no entry in that ru
       calls.push({ writer, mode });
       res.setHeader('content-type', 'application/json');
       if (mode === 'no-credit') { res.statusCode = 402; return res.end(JSON.stringify({ error: { message: 'Insufficient credits' } })); }
+      if (writer && mode === 'runs-out') return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '- ada asked' }, finish_reason: 'length' }], usage: { prompt_tokens: 700, completion_tokens: 900, completion_tokens_details: { reasoning_tokens: 850 } } }));
       if (writer) { res.statusCode = 503; return res.end(JSON.stringify({ error: { message: 'busy' } })); }
       res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: `REPLY ${'y'.repeat(2400)}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
     });
@@ -282,6 +283,17 @@ test('E10 SEAM, a hold set during the wake: the runner tries no entry in that ru
     const waitOut = await run();
     assert.equal(calls.slice(beforeWait).filter((c) => c.writer).length, 0, waitOut);
     assert.match(waitOut, /no entry this wake \(retry-wait/);
+    // the hour over, it is tried again, and this time the answer is cut off: the failed call's own record says what it spent
+    // (one that ran out on 2026-12-29 was recorded with no count, so nobody could see how much of it was thinking)
+    const entryRows = async () => (await api(base, 'GET', '/api/model-calls?agent=pip')).body.calls.filter((c) => c.wake?.kind === 'cut-entry');
+    assert.deepEqual((await entryRows()).map((c) => [c.ok, c.tokensOut ?? null]), [[false, null]], 'CONTROL: a call that got no answer has no count');
+    const statePath = path.join(dir, 'pip.state.json'); const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    fs.writeFileSync(statePath, JSON.stringify({ ...st, entryTry: { ...st.entryTry, at: new Date(Date.now() - ENTRY_RETRY_MS - 1000).toISOString() } }));
+    mode = 'runs-out';
+    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip AN-HOUR-LATER' });
+    const ranOut = await run();
+    const failed = (await entryRows()).find((c) => c.tokensOut != null); assert.ok(failed, ranOut);
+    assert.deepEqual([failed.ok, failed.tokensIn, failed.tokensOut, failed.reasoningTokens, failed.stopReason], [false, 700, 900, 850, 'length']);
     mode = 'no-credit';
     const before = calls.length;
     await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip ONE-MORE' });
