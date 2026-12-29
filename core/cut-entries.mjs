@@ -374,11 +374,12 @@ export function cutsBlock({ cuts = [], shareTokens = 0, lost = 0, afterCut = fal
   if (standing) parts.push(standing);
   const shownEntries = [...shown].filter((g) => g.state === 'written').length;
   // #2787 — a summary from before the board kept which post woke a turn has no quotes: said, so that an open line with no
-  // words under it does not look like a fault. The line goes away by itself with the last such summary.
+  // words under it does not look like a fault. It gives the time of the first TURN with quotes, as the summaries above give
+  // theirs: the time a cut was recorded is on no page, and is later than its turns. The line goes with the last such summary.
   const bare = [...shown].some((g) => g.state === 'written' && g.cuts[0].keptWakes === false);
   const first = cuts.find((c) => c.keptWakes === true);
   const start = since !== null && people && !people.unreadable && bare
-    ? `Quotes of what people said start with ${first ? `the cut at ${first.at}` : 'the next cut'}; a summary of turns cut before that has none here. The board still keeps the posts.` : '';
+    ? `Quotes of what people said start with ${first ? `the turns from ${first.from}` : 'the next cut'}; a summary of earlier turns has none here. The board still keeps the posts.` : '';
   return { text: [wrap(parts, shownEntries > 0), words([...shown]), start].filter(Boolean).join('\n\n'), shown: shownEntries, older: hidden.length };
 }
 

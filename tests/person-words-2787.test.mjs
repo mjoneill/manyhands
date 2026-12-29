@@ -14,7 +14,7 @@
  *   W7  NOTHING IS ADDED where the seat has no writer, where no person spoke, or for what came before a fresh start.
  *       A read that failed is said, never shown as nobody having spoken.
  *   W8  THE COPY COMES ON TOP of the summaries' share, so it never costs one, and its limit follows the share.
- *   W9  WHILE A SUMMARY FROM BEFORE THE BOARD KEPT THIS IS SHOWN, one line says from which cut the quotes start.
+ *   W9  WHILE A SUMMARY FROM BEFORE THE BOARD KEPT THIS IS SHOWN, one line says from which turn the quotes start.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -130,8 +130,11 @@ test('W9 a shown summary from before the board kept this has a line saying where
   const later = kept(cut('c', 21, 30, `- Another was. (c22 at ${T(23)})`), true);
   const people = { total: 0, posts: [] };
   has(block({ cuts: [old], people }), 'Quotes of what people said start with the next cut;');
-  has(block({ cuts: [old, fresh, later], people }), `Quotes of what people said start with the cut at ${T(21)};`);
-  has(block({ cuts: [old, fresh], people: { total: 1, posts: [said('p1', 12, 'thank you')] } }), `start with the cut at ${T(21)};`);
+  has(block({ cuts: [old, fresh, later], people }), `Quotes of what people said start with the turns from ${T(10)}; a summary of earlier turns has none here.`);
+  // the page with both: the time in the line is the one its new summary shows, and the quotes come before it
+  const both = block({ cuts: [old, fresh], people: { total: 1, posts: [said('p1', 12, 'thank you')] } });
+  const [older, newer, quote, line] = [`turns from ${T(1)} to`, `turns from ${T(10)} to`, '> thank you', `start with the turns from ${T(10)};`].map((s) => { has(both, s); return both.indexOf(s); });
+  assert.ok(older < newer && newer < quote && quote < line, 'in that order');
   not(block({ cuts: [fresh, later], people }), 'Quotes of what');
   not(block({ cuts: [old, fresh], people, shareTokens: 10 }), 'Quotes of what');   // the old summary is no longer shown
   not(block({ cuts: [old] }), 'Quotes of what');                                    // nothing was asked for
