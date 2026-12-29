@@ -894,7 +894,7 @@ test('#1762 S4 LR2b — a refusal written AFTER F (an S2 record) reaches a lane 
   assert.equal(native.rule, '#755 work gate'); assert.equal(native.route, 'mcp card_create');
 });
 
-test('#1762 S4 LR4 — the PUSH MARK past F is an explicit no-op: 200 {served:false, advanced:false, code HISTORY_FRONTIER_PRESENT}, and the lane is byte-identical (a push mark names a log seq, which the retired log can no longer resolve)', T, async () => {
+test('#1762 S4 LR4 — the PUSH MARK past F is an explicit no-op: 200 {served:false, advanced:false}, and the lane is byte-identical (a push mark names a log seq, which the retired log can no longer resolve; since #2783 a board with its posts in the graph says so before it looks for F)', T, async () => {
   await plantAtHead();
   await seedLane('lr4', 0);
   const post = await W.send('POST', '/api/conversations', { author: 'ada', body: 'push remains a doorbell' });
@@ -902,7 +902,7 @@ test('#1762 S4 LR4 — the PUSH MARK past F is an explicit no-op: 200 {served:fa
   const before = JSON.stringify(laneState('lr4'));
   const r = await W.send('POST', '/api/cursors/served', { identity: 'registry:lr4', conversationId: post.json.id });
   assert.equal(r.status, 200, `(${r.status}: ${r.text.slice(0, 200)})`);
-  assert.equal(r.json.served, false); assert.equal(r.json.advanced, false); assert.equal(r.json.code, 'HISTORY_FRONTIER_PRESENT');
+  assert.equal(r.json.served, false); assert.equal(r.json.advanced, false); assert.equal(r.json.code, 'POSTS_NOT_IN_LOG');
   assert.equal(JSON.stringify(laneState('lr4')), before, 'and nothing about the lane changed');
 });
 

@@ -18171,6 +18171,9 @@ async function handleCursorServed(req, res) {
     const key = body.identity || deliveryIdentity(body)?.key;
     if (!key) return sendJSON(res, 400, { error: 'identity is required', code: 'NO_DELIVERY_IDENTITY' });
     if (!body.conversationId) return sendJSON(res, 400, { error: 'conversationId is required', code: 'NO_CONVERSATION' });
+    // #2783 — a post written to the graph has no event in the log, so looking for one read two days of card edits for every
+    // delivery and never found it. Nothing is read, and nothing asked. (#1762 retires the log, and this mark with it.)
+    if (ANNOUNCE_EXECUTOR) return sendJSON(res, 200, { served: false, advanced: false, code: 'POSTS_NOT_IN_LOG', identity: key, error: 'push marks name a log seq, and on this board posts are written to the graph, not to the event log' });
     // #1762 S4 — a push mark is a LOG seq; past a valid F the log is retired and not read, so the mark is answered, never resolved
     const lf = await lifecycleFrontier(res);
     if (lf === undefined) return;
