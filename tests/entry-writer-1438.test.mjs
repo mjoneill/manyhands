@@ -25,7 +25,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { dayStop, noteTry, lastLook, entryAllowed, nextCut, recentEntries, writeEntry, cutTurns, ENTRY_STOP_AT, retryDue, ENTRY_RETRY_MS } from '../core/entry-writer.mjs';
+import { dayStop, noteTry, lastLook, entryAllowed, nextCut, recentEntries, writeEntry, cutTurns, ENTRY_STOP_AT, retryDue, ENTRY_RETRY_MS, ENTRY_CALL } from '../core/entry-writer.mjs';
 import { postsOfCalls } from '../core/guest-loop.mjs';
 import { cutsBlock } from '../core/cut-entries.mjs';
 import { chatTurn } from '../core/seat-chat-view.mjs';
@@ -203,7 +203,7 @@ test('E9 SEAM, the runner: a writer seat\'s cut gets its entry in the same run, 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e9-1438-'));
   try {
     const base = b.srv.baseUrl;
-    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl };
+    const model = { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl, sampling: { maxTokens: 900 } };
     await newSeat(base, 'pip', model, { entriesSince: '2026-01-01T00:00:00.000Z' });
     await newSeat(base, 'quill', model);
     const cutRun = async (seat) => {
@@ -222,6 +222,12 @@ test('E9 SEAM, the runner: a writer seat\'s cut gets its entry in the same run, 
     };
     const pip = await cutRun('pip');
     assert.equal(pip.writerCallsThisRun, 1, pip.out);
+    // a scored summary used 32,662 of the 32,768 tokens a call has, nearly all of it thinking, and one ran out (2026-12-29):
+    // the summary has more room than a turn, and a turn keeps what it had
+    assert.equal(v.writerCalls()[0].max_tokens, ENTRY_CALL.maxTokens); assert.ok(ENTRY_CALL.maxTokens > 32768);
+    const turnCalls = v.calls.filter((c) => !v.writerCalls().includes(c)); assert.ok(turnCalls.length > 0 && turnCalls.every((c) => c.max_tokens === 900), 'CONTROL: a turn keeps the seat\'s own');
+    // it ends before node's fetch gives up on a silent answer (300 s), and well before another run may take the seat's lock (600 s)
+    assert.ok(ENTRY_CALL.timeoutMs < 300_000 && ENTRY_CALL.maxTokens / (ENTRY_CALL.timeoutMs / 1000) <= 165, 'and the time is enough for all of it at the slowest speed seen, 165 to 248 tokens a second');
     assert.equal(pip.cuts[0].state, 'written', pip.out);
     assert.match(pip.cuts[0].text, /^- ada asked and was answered \([0-9a-f-]{36} at 2026-[^)]+\)$/, 'turn 1 became its call id and time');
     const handed = v.writerCalls()[0].messages.map((m) => String(m.content)).join('\n');

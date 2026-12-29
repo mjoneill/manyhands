@@ -44,10 +44,11 @@ export const DEFAULT_OLLAMA_URL = 'http://localhost:11434';
 /**
  * Largest plausible output for a prompt of this size, in tokens.
  * Ported unchanged — the constants are evidence, not preferences.
+ * `most` is the cap; #1438 — a call that asked for more room than the default gets that much, or its answer is thrown away.
  */
-export function runawayBudget(promptTokens) {
+export function runawayBudget(promptTokens, most = DEFAULT_MAX_TOKENS) {
   return Math.min(
-    DEFAULT_MAX_TOKENS,
+    most,
     Math.max(RUNAWAY_FLOOR_TOKENS, Math.floor(RUNAWAY_RATIO * promptTokens)),
   );
 }
@@ -614,7 +615,7 @@ export async function callModel(agent, messages, opts = {}) {
   const maxRetries = opts.retries ?? 3;
 
   const promptTokens = approxTokens(messages.map((m) => m.content).join('\n'));
-  const budget = runawayBudget(promptTokens);
+  const budget = runawayBudget(promptTokens, Math.max(DEFAULT_MAX_TOKENS, Number(opts.maxTokens) || 0));
 
   // #1196 — TOOL GRANTS are deliberately NOT part of `sampling`. Sampling is a
   // whitelist of generation knobs, and a capability that rode through it could be
@@ -634,7 +635,8 @@ export async function callModel(agent, messages, opts = {}) {
   // OpenRouter hosts only: the field is theirs, and another OpenAI-shaped host
   // may reject a parameter it does not know.
   withDataPolicy(base, body);
-  const request = { url: base + path, headers, body };
+  // #1438 — `opts.timeoutMs`: how long the whole call may take, its tries included. Without it there is no limit here.
+  const request = { url: base + path, headers, body, ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}) };
 
   let attempt = 0; let lastRetryable = null;
   for (;;) {

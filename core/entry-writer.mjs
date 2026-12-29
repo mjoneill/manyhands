@@ -30,6 +30,13 @@ export const ENTRY_STOP_AT = 0.8;
 export const ENTRY_RECENT = 3;
 /** How long a cut whose writer call got no answer waits before it is tried again. */
 export const ENTRY_RETRY_MS = 3600_000;
+/**
+ * The summary call's own room, whatever the seat's turns have. Six in one night used 4,031 to 32,662 of the 32,768 tokens a
+ * turn's call had, nearly all of it thinking, and a seventh ran out (2026-12-29). The time holds all of it at the slowest speed
+ * seen (165 tokens a second), and ends before node's fetch gives up on a silent answer (300 s) and well before another run may
+ * take the seat's lock (600 s): nobody is answered meanwhile. A model that allows less output than this refuses the call.
+ */
+export const ENTRY_CALL = Object.freeze({ maxTokens: 46_080, timeoutMs: 290_000 });
 /** How many times one wake tries to save a paid-for entry (or its skip) before giving up. */
 export const ENTRY_SAVE_TRIES = 3;
 /** The reasons a cut is skipped for good, as recorded on the cut (the page's wording for each is in cut-entries.mjs). */
