@@ -121,7 +121,7 @@ import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferPro
   POST_IRI as RECALL_POST_IRI, offerIri as recallOfferIri, offerIntention as recallOfferIntention, openIntention as recallOpenIntention, readIntention as recallReadIntention,
   offersQuery as recallOffersQuery, offersOfRows, RECALL_TERMS } from './core/knowledge-recall.mjs';   // #1689
 import { createBackupAgeWatch } from './core/backup-age-watch.mjs';   // #2539 — is there a recent backup of the graph store?
-import { watchFreezes } from './core/freeze-watch.mjs';   // #2780 — why the main thread was held up
+import { watchFreezes, job } from './core/freeze-watch.mjs';   // #2780 — why the main thread was held up
 import { createExecutorMeter, captureCpuProfile } from './core/executor-meter.mjs';   // #1570 — what REST asks the executor, and REST's own loop delay
 import { postFeed, DiscoveryError } from './core/post-discovery.mjs';   // #1574 R3
 import { createReadGate, lostSlotsWarning, NO_ABORT_MS, READ_GATE_MAX, READ_GATE_QUEUE } from './core/read-admission.mjs';   // #1574 A1–A5
@@ -1325,7 +1325,7 @@ function sendJSON(res, statusCode, data) {
   if (statusCode >= 400) logRefused(res.req, statusCode, data);
   // #1570 — every "the graph could not be read" 503, lined up against this minute's measured event-loop delay.
   if (statusCode === 503 && EXECUTOR_METER && data && typeof data.code === 'string' && /UNAVAILABLE$/.test(data.code)) EXECUTOR_METER.unavailable(data.code);
-  const body = JSON.stringify(data);
+  const body = job('answer-text', () => JSON.stringify(data));
   const ctx = requestContext.getStore();
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
@@ -1468,7 +1468,7 @@ function readBoard() {
     // #1598/#1624 — an UNCERTAIN card or collection cache is a miss, never a hit: the board built before an UNKNOWN write
     // must not be served while the graph's outcome is undetermined (the rebuild's snapshot refuses: a 503).
     if (!_sharedBoard || _sharedBoard.file !== BOARD_DATA_FILE || _sharedBoard.key !== key || (CARDS_UNIT && (CARDS.uncertain || _sharedBoard.cardsGen !== CARDS.generation)) || (COLLECTIONS && (COLLECTIONS.uncertain || _sharedBoard.collGen !== COLLECTIONS.generation)) || (COLUMNS && (COLUMNS.uncertain || _sharedBoard.colGen !== COLUMNS.generation))) {
-      const board = deepFreeze(withUnitCards(finishBoard(domainToBoard(domain))));
+      const board = job('board-read', () => deepFreeze(withUnitCards(finishBoard(domainToBoard(domain)))));
       _sharedBoard = { file: BOARD_DATA_FILE, key, board, builtMs: Math.round(performance.now() - t0), builtAt: new Date().toISOString(), cardsGen: CARDS_UNIT ? CARDS.generation : null, collGen: COLLECTIONS ? COLLECTIONS.generation : null, colGen: COLUMNS ? COLUMNS.generation : null };
       ctx.read = `shared; rebuilt=${_sharedBoard.builtMs}ms; key=${key}; cards=${board.cards.length}`;
     } else {
@@ -1477,7 +1477,7 @@ function readBoard() {
     return _sharedBoard.board;
   }
   const t0 = performance.now();
-  const data = withUnitCards(finishBoard(domainToBoard(DOCUMENT_READS ? loadDomain(BOARD_DATA_FILE) : emptyDomain())));   // #1563
+  const data = job('board-read', () => withUnitCards(finishBoard(domainToBoard(DOCUMENT_READS ? loadDomain(BOARD_DATA_FILE) : emptyDomain()))));   // #1563
   if (ctx) ctx.read = `clone; ${Math.round(performance.now() - t0)}ms`;
   return data;
 }

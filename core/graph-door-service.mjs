@@ -8,6 +8,7 @@
  * The built door is rebuilt when the claims move, or at most once a minute when the second index has grown.
  */
 import crypto from 'node:crypto';
+import { job } from './freeze-watch.mjs';   // #2780
 import { createRecallEngine } from './knowledge-recall.mjs';
 import { buildDoor, askDoor, ideaTexts, doorClaimsOfRows, doorTitlesOfRows, doorQuestionLoadsOfRows, MAX_QUESTION_CHARS, QUESTION_DIMS } from './graph-door.mjs';
 
@@ -139,9 +140,9 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     const key = `${kept.gen}|${extrasEmbedded}|${asksEmbedded}`;
     if (door && (door.key === key || (door.gen === kept.gen && now() - door.at < rebuildEveryMs))) return door.built;
     const vectorOf = (a) => main?.vectorOf(a) ?? extras.vectorOf(a);
-    const built = buildDoor({ claims: kept.claims, vectorOf, titles: kept.titles,
+    const built = job('graph-search-build', () => buildDoor({ claims: kept.claims, vectorOf, titles: kept.titles,
       ideaVectorOf: (t) => extras.vectorOf(ideaKey(t)), titleVectorOf: (t) => extras.vectorOf(titleKey(t)),
-      questionVectorOf: (a) => asks.vectorOf(a), questionLoads: kept.questionLoads });
+      questionVectorOf: (a) => asks.vectorOf(a), questionLoads: kept.questionLoads }));
     door = { built, key, at: now(), gen: kept.gen };
     // what the second index must hold: claims recall does not embed, idea texts, titles
     const rows = [];
@@ -211,7 +212,7 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
       else qv = Float32Array.from(got);
     } catch (e) { meaningUnavailable = `the embedder is unavailable: ${e?.message ?? e}`; }
     fill();
-    const out = askDoor(built, { q, qv, meaningUnavailable, short });
+    const out = job('graph-search', () => askDoor(built, { q, qv, meaningUnavailable, short }));
     out.searched.claimsAsOf = new Date(kept.at).toISOString();
     if (wait) {
       out.searched.meaningWaitMs = vectorWaitMs;

@@ -32,6 +32,7 @@
 
 import { readFileSync, writeFileSync, appendFileSync, readdirSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { job } from './freeze-watch.mjs';
 
 /** Closed vocabulary. An unknown op is a rejected write, not a logged curiosity. */
 export const EVENT_OPS = new Set(['create', 'update', 'delete', 'post', 'redact', 'refused']);
@@ -813,7 +814,8 @@ export function advanceActivityCursor(prev, fresh) {
 // inbound path). A segment appended between the stat and the parse is cached under the older size and simply re-read
 // next time: the cache can only make a read do MORE work, never return less.
 const _segMax = new Map();   // path -> { size, mtimeMs, maxSeq }
-export function readEvents(dir, { sinceSeq = 0, limit = Infinity, sinceDate = null } = {}) {
+export function readEvents(dir, opts) { return job('change-log-read', () => readEventsNow(dir, opts)); }   // #2780 — named when it freezes the board
+function readEventsNow(dir, { sinceSeq = 0, limit = Infinity, sinceDate = null } = {}) {
   const all = [];
   // #679 (additive): segments are day-named (YYYY-MM-DD.jsonl), so a
   // since-window read can skip whole files older than the window's day —

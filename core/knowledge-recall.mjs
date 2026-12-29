@@ -27,6 +27,7 @@ import { quoteOf } from './knowledge-delivery.mjs';
 import { isRunId } from './knowledge-reading.mjs';
 import { LOGBORN_TERMS as TM } from './graph-compiler.mjs';
 import { decodeWebCodes } from './web-codes.mjs';
+import { job } from './freeze-watch.mjs';   // #2780
 
 export const RECALL_CONFIG_FILE = fileURLToPath(new URL('../knowledge-recall.json', import.meta.url));
 
@@ -309,7 +310,7 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     let exists = false;
     try { exists = fsImpl.existsSync(indexFile); } catch { exists = true; }
     if (exists) {
-      try { p = readRecallIndexFile(fsImpl, indexFile, { model, chunkBytes: indexChunkBytes }); }
+      try { p = job('meaning-index-read', () => readRecallIndexFile(fsImpl, indexFile, { model, chunkBytes: indexChunkBytes })); }
       catch (e) {
         // #2584 — a file that exists and cannot be read is NEVER written over: it may be the whole index. Moved aside (and
         // rebuilt from the graph), or, when even that fails, left alone and nothing is persisted until someone looks.
@@ -374,7 +375,7 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
       });
       try {
         if (!persist) { /* #2584 — an unreadable file was left alone: never written over */ }
-        else if (index.rewrite || !fsImpl.existsSync(indexFile)) writeWhole();
+        else if (index.rewrite || !fsImpl.existsSync(indexFile)) job('meaning-index-write', writeWhole);
         else fsImpl.appendFileSync(indexFile, appended);
       } catch (e) { log(`[#1689] recall index not persisted (it costs re-embedding, not correctness): ${e.message}`); }
       return take.length;
@@ -427,7 +428,7 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     let embedded = 0;
     for (const c of claims) if (current(c)) { searchable.set(c.iri, index.rows.get(c.iri)); embedded++; }
     const kk = allSources ? Infinity : (k ?? cfg.maxItems);
-    const items = recallItems({ queryVec: qv, claims, rows: searchable, minScore: cfg.minScore, k: kk, text: String(text) });
+    const items = job('recall-compare', () => recallItems({ queryVec: qv, claims, rows: searchable, minScore: cfg.minScore, k: kk, text: String(text) }));
     // #2568 — answered from a kept copy that has not been refreshed for over outOfDateAfterMs: say how old it is
     // counted from the last time the copy was read OR confirmed by an unchanged version (#2568 audit of 5a702b5b)
     const copyAt = kept && rows === kept.rows && now() - Math.max(kept.at, kept.confirmedAt ?? kept.at) > outOfDateAfterMs ? new Date(kept.at).toISOString() : null;
