@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { chatWindow, estimateTokens } from '../core/guest-chat.mjs';
-import { cutsBlock } from '../core/cut-entries.mjs';
+import { cutsBlock, ENTRY_MAX_TOKENS } from '../core/cut-entries.mjs';
 // the block builder the runner hands the window (guestOnce builds the same from the board's record)
 // (the share passed here stands in for the window's own: these rows pin the block's place and reserve, not its size)
 const bf = (record, entriesSince, shareTokens) => (afterCut, _share, freshFrom) => cutsBlock({ ...record, entriesSince, shareTokens, freshFrom, afterCut }).text;
@@ -204,6 +204,21 @@ test('P9 THE ENTRIES SHARE IS A QUARTER OF THE ROOM THE WINDOW IS GIVEN, never o
   assert.ok(shares.length && shares.every((s) => s === Math.floor(budgetTokens / 4)), `the share handed to the builder: ${shares}`);
   assert.equal(w.shown, 19); assert.equal(w.dropped, 0);
   assert.ok(shares.every((s) => s <= 4000));
+});
+
+test('P9b TWO SUMMARIES AT FULL SIZE BOTH SHOW on a 60,000 page', () => {
+  // at 4,000 for all of them, one summary at the most it may be left no room for the one before it
+  const full = (h) => ({ ...big(h), text: `- ${'x'.repeat(4 * ENTRY_MAX_TOKENS - 20)} (turn 1)` });
+  assert.ok(estimateTokens(full(1).text) >= ENTRY_MAX_TOKENS - 5 && estimateTokens(full(1).text) <= ENTRY_MAX_TOKENS, 'CONTROL: each is as large as one may be');
+  const rows = Array.from({ length: 19 }, (_, i) => row(i + 1, 'r'.repeat(780)));
+  const page = (budgetTokens) => { let share = null; const w = chatWindow({ rows, posts: postsFor(19), cut: { id: 'https://scrumboard.local/model-call/call-0', at: '2026-12-25T09:59:00.000Z' }, budgetTokens,
+    blockFor: (afterCut, shareTokens) => { share = shareTokens; return cutsBlock({ cuts: [big(1), full(2), full(3)], entriesSince: ON, shareTokens, afterCut }).text; } }); return { share, text: w.messages[0].content, shown: w.shown }; };
+  const wide = page(60_000);
+  assert.equal(wide.share, 8000);
+  for (const h of [2, 3]) assert.ok(wide.text.includes(`10 turns from 2026-12-25T0${h}:00:00.000Z`), `summary ${h} is shown`);
+  assert.equal(wide.shown, 19, 'and no turn is pushed off');
+  // the quarter still holds where the room is small
+  assert.equal(page(20_000).share, 5000);
 });
 
 test('P10 A FRESH START HOLDS FOR ENTRIES: a cut whose turns all end at or before it gives nothing at all', () => {

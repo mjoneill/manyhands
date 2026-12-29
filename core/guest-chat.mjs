@@ -409,8 +409,8 @@ export function turnRows(rows = [], { cut = null, freshFrom = null, keep = isTur
     .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
 }
 
-/** #1438 — the most the block of entries and markers may take of a conversation's page (the card's starting number). */
-export const ENTRIES_SHARE_TOKENS = 4000;
+/** #1438 — the most the block of entries and markers may take of a conversation's page: two entries at full size fit. */
+export const ENTRIES_SHARE_TOKENS = 8000;
 
 const withoutLookups = (row) => {
   if (!row || !Object.prototype.hasOwnProperty.call(row, 'lookups')) return row;
@@ -469,7 +469,7 @@ export function chatWindow({ rows = [], posts = {}, cut = null, lookupCut = null
   // measured before the jump, in the form this page will have if its saved place stands, so the page with its block still
   // fits. With no saved place and nothing recorded it is empty and nothing is reserved: the page is exactly today's. A
   // wake that makes the FIRST cut jumps to half the budget, so its block has room without a reserve.
-  // The block's share is a quarter of the room THIS window is given, at most 4,000 tokens, never of the page setting: a
+  // The block's share is a quarter of the room THIS window is given, at most 8,000 tokens, never of the page setting: a
   // 12,000 setting left the conversation 5,281, and a share of 3,000 pushed 14 of 19 turns off (review of 7fb7212b).
   // Kept lookup text gives way before any turn (#2757); THE BLOCK DOES NOT: it is the one thing that isn't a turn and is
   // still paid for before the turns, at its measured size, so the earlier conversation doesn't come and go from wake to

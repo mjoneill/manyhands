@@ -56,15 +56,17 @@ export const ENTRY_MAX_TOKENS = 3200;
 const NAMED_INSIDE = /\b(?:turn\s+(\d+(?:\s*[–-]\s*\d+)?)|turns\s+(\d+(?:\s*(?:[–-]|,\s*and\b|,|\band\b)\s*\d+)*))\b/gi;
 
 const IS_OPEN = /^OPEN:/i;
+const COUNTED_MAX = 10;   // how many cards, and how many turns, the count line names: each is printed, so both have a limit
 /** The open lines past the first ENTRY_MAX_OPEN_LINES as one: how many, on which cards, and their turns. The rest as they are. */
 function countOpenPast(lines) {
   const past = lines.filter((l) => IS_OPEN.test(unmark(l.text))).slice(ENTRY_MAX_OPEN_LINES);
   if (!past.length) return lines;
   const cards = [...new Set(past.flatMap((l) => l.text.match(/#\d+\b/g) ?? []))];
   const none = past.filter((l) => !/#\d/.test(l.text)).length;
-  const where = !cards.length ? ', naming no card' : `, on ${cards.join(', ')}${none ? `; ${none} of them name${none === 1 ? 's' : ''} no card` : ''}`;
+  const otherCards = Math.max(0, cards.length - COUNTED_MAX);
+  const where = !cards.length ? ', naming no card' : `, on ${cards.slice(0, COUNTED_MAX).join(', ')}${otherCards ? ` and ${otherCards} other card${otherCards === 1 ? '' : 's'}` : ''}${none ? `; ${none} of them name${none === 1 ? 's' : ''} no card` : ''}`;
   const turns = [...new Map(past.flatMap((l) => l.turns).map((t) => [t.k, t])).values()].sort((a, b) => a.k - b.k);
-  return [...lines.filter((l) => !past.includes(l)), { text: `OPEN: ${past.length} more${where}`, turns }];
+  return [...lines.filter((l) => !past.includes(l)), { text: `OPEN: ${past.length} more${where}${turns.length > COUNTED_MAX ? `; the first ${COUNTED_MAX} of their ${turns.length} turns:` : ''}`, turns: turns.slice(0, COUNTED_MAX) }];
 }
 
 /** The numbers a citation names, or null when any part of it can't be read (a part we can't read refuses the line). */

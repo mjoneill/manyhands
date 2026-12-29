@@ -155,6 +155,25 @@ test('C14 PAST 10 OPEN LINES THE CODE COUNTS: how many more, on which cards, and
   assert.equal(checkEntry([...ten, openLine(11, 9)].join('\n'), { cutTurns: turns }).fault.code, 'turn-outside');
 });
 
+test('C14b THE COUNT LINE HAS A LIMIT TOO: any number of open lines, each within what the writer was told, still passes', () => {
+  // it takes the text away, but every card and turn it names is printed: with 16 open it fitted, and nothing held it at 60
+  const uuid = (i) => `https://scrumboard.local/model-call/${String(i).padStart(8, '0')}-c788-5cda-bea5-0c013a9c184f`;
+  const turns = Array.from({ length: 400 }, (_, i) => ({ ...P(i + 1), key: { id: uuid(i + 1), at: `2026-12-28T${String(5 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z` } }));
+  const words = (k) => Array.from({ length: k }, () => 'written').join(' ');
+  const settled = Array.from({ length: ENTRY_MAX_SETTLED_LINES }, (_, l) => `- ${words(45)} (turns ${l + 1}, ${l + 101}, ${l + 201})`);
+  const openLines = Array.from({ length: 110 }, (_, l) => `- OPEN: #${1000 + l} ${words(OPEN_LINE_WORDS - 2)} (turns ${2 * l + 1}, ${2 * l + 180})`);
+  const r = checkEntry([...settled, ...openLines].join('\n'), { cutTurns: turns });
+  assert.equal(r.ok, true, r.reason);
+  const last = r.lines.at(-1);
+  assert.equal(last.text, 'OPEN: 100 more, on #1010, #1011, #1012, #1013, #1014, #1015, #1016, #1017, #1018, #1019 and 90 other cards; the first 10 of their 200 turns:');
+  assert.equal(last.turns.length, 10);
+  // at the limit nothing is left out, and nothing says so
+  const at = checkEntry([...openLines.slice(0, 15)].join('\n'), { cutTurns: turns }).lines.at(-1);
+  assert.equal(at.text, 'OPEN: 5 more, on #1010, #1011, #1012, #1013, #1014'); assert.equal(at.turns.length, 10);
+  // one card past it is said in the singular
+  assert.match(checkEntry([...openLines.slice(0, 21)].join('\n'), { cutTurns: turns }).lines.at(-1).text, / and 1 other card; the first 10 of their 22 turns:$/);
+});
+
 test('C6e WHO OWES IT, AND WHETHER IT WAS DONE: the writer is told how to read "you", and that a promise is not a deed', () => {
   // two written entries of two named the wrong seat, each from a message that said "you" or "please", and one told a promise as done
   const sys = writerMessages({ cutTurns })[0].content;
@@ -255,7 +274,7 @@ test('C10b THE LIMITS AGREE: an entry that uses everything the writer was told p
   const r = checkEntry(text, { cutTurns: turns });
   assert.equal(r.ok, true, r.reason);
   assert.equal(r.lines.length, ENTRY_MAX_SETTLED_LINES + ENTRY_MAX_OPEN_LINES + 1);
-  assert.equal(r.lines.reduce((k, l) => k + l.turns.length, 0), 3 * count, 'CONTROL: three turns cited on every line, none in a row');
+  assert.ok(r.lines.slice(0, -1).every((l) => l.turns.length === 3), 'CONTROL: three turns cited on every line, none in a row');
   assert.equal(r.lines.slice(0, ENTRY_MAX_SETTLED_LINES).reduce((k, l) => k + l.text.split(' ').length, 0), ENTRY_MAX_SETTLED_WORDS, 'CONTROL: every word it was allowed');
   // and with a turn named inside every line as well, which prints as an address and a time of its own
   const named = checkEntry(text.split('\n').map((l, i) => l.replace('written', `written in turn ${i + 1}`)).join('\n'), { cutTurns: turns });
