@@ -60,7 +60,7 @@
   .constellation { margin:6px 0 0; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
   .constellation-label { font:10px/1 var(--mono); text-transform:uppercase; letter-spacing:.18em; color:var(--muted); }
   /* #2154 — a pull-only seat's waiting posts: always visible, never folded into "quiet" */
-  .pull-waiting { font:11px/1.2 var(--mono); color:inherit; border:1px solid var(--muted); border-radius:10px; padding:2px 8px; white-space:nowrap; }
+  .pull-waiting { font:11px/1.2 var(--mono); color:inherit; border:1px solid var(--muted); border-radius:10px; padding:2px 8px; min-width:0; }   /* #2782: it wraps, or a phone's whole page slides sideways */
   .pull-dismiss { font:inherit; color:inherit; background:none; border:0; padding:0 0 0 6px; cursor:pointer; opacity:.6; }
   .pull-dismiss:hover { opacity:1; }
   .pull-waiting-hidden { font:11px/1.2 var(--mono); color:var(--muted); background:none; border:0; padding:2px 4px; cursor:pointer; white-space:nowrap; }

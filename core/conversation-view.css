@@ -15,6 +15,7 @@
 .cv-search {
   flex: 1; background: var(--bg); color: var(--ink);
   border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit;
+  min-width: 0;   /* an input will not shrink below its own width otherwise, and pushes the button beside it off a phone */
 }
 .cv-search:focus { outline: none; border-color: var(--accent); }
 .cv-load-older {

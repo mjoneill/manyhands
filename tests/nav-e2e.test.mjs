@@ -70,9 +70,8 @@ for (const s of SURFACES) {
 // #1894 — the shared nav is seven no-wrap buttons: at 390px it was 447px wide, and the seventh item (Reading) made it 506px, so
 // index, wiki, commons, insights and settings scrolled sideways on a phone. Under 560px the nav wraps onto a second row; wide
 // layouts keep their one row. Measured on the SERVED page, as the product is used.
-// wiki.html is not in this list on purpose: at 390px its own two-pane layout (#main, 60px padding) is 436px wide with the nav hidden, a
-// wiki fault the nav's 506px used to mask. It is a separate card, not the nav's.
-const PHONE_SURFACES = SURFACES.filter((s) => ['/', '/commons.html', '/settings.html'].includes(s.path));
+// The wiki joined with #1896: until then its own two-pane layout was 436px wide at 390px, whatever the nav did.
+const PHONE_SURFACES = SURFACES.filter((s) => ['/', '/wiki.html', '/commons.html', '/settings.html'].includes(s.path));
 for (const width of [390, 480]) {
   test(`#1894 at ${width}px no surface scrolls sideways because of the nav`, async () => {
     await withBrowserServer(async ({ server, browser }) => {

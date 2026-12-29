@@ -41,6 +41,13 @@
      45-75 canon). Relocated to .prose in core/theme.css, in ch so it scales
      with the type. Deleting it outright would have made the wiki worse. */
   #main article, #main .head, #main .section { position:relative; }
+  /* #1896 — on a phone the page list sits above the page, not beside it: side by side, 420px went to the list and the margins */
+  @media (max-width:720px) {
+    .wiki-cols { flex-direction:column; }
+    #sidebar { width:auto; min-width:0; max-height:36vh; flex:none; padding:12px 16px; border-right:0; border-bottom:1px solid var(--line); }
+    #main { min-width:0; padding:24px 16px; }
+    .edit-parent, .attach-file-input { min-width:0; flex:1; }   /* or the menu is as wide as its longest title */
+  }
   @keyframes pageRise { from { opacity:0; transform:translateY(9px); } to { opacity:1; transform:none; } }
   .page-rise { animation:pageRise .3s cubic-bezier(.2,.7,.3,1) both; }
   .page-eyebrow { font:600 12px/1 var(--mono); letter-spacing:.09em; text-transform:uppercase; color:var(--ember); margin:0 0 13px; }
