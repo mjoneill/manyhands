@@ -706,15 +706,17 @@ test('E30 OUT OF ROOM: the cut stays pending and its next call, due at once, ask
   // any other failure of the second call is still a call that got no answer
   const f = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...recorder(), less: true, callModel: async () => { throw new Error('503'); } });
   assert.match(f.why, /^call-failed/);
-  // out of TIME is told apart, by the error a real time limit throws; the call that asked for less then just waits its hour
+  // out of TIME is told apart, by the error a real time limit throws; the call that asked for less and runs out of it ends the cut
   const silent = http.createServer(() => {}); await new Promise((r) => silent.listen(0, '127.0.0.1', r));
   const slow = await callModel({ model: 'fake', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${silent.address().port}` }, [{ role: 'user', content: 'x' }], { ...ENTRY_CALL, timeoutMs: 200 }).then(() => null, (e) => e);
   silent.closeAllConnections(); await new Promise((r) => silent.close(r));
   assert.ok(slow, 'CONTROL: the call did not come back');
   const at1 = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...recorder(), callModel: async () => { throw slow; } });
   assert.deepEqual([at1.done, at1.why], ['not-now', 'ran-out-of-time']);
-  const at2 = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...recorder(), less: true, callModel: async () => { throw slow; } });
-  assert.match(at2.why, /^call-failed/);
+  const three = recorder();
+  const at2 = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...three, less: true, callModel: async () => { throw slow; } });
+  assert.deepEqual([at2.done, at2.why], ['skipped', 'no-answer'], 'the second run-out ends it, whichever limit it was');
+  assert.deepEqual(three.skips, [{ cut: cut.iri, because: 'no-answer' }]);
   // what the runner keeps after each: the room's run-out goes on at once, the time's waits its hour, and both then ask for less
   const kept = (why, less) => { const { at: _a, ...x } = tryAfter({ cut: cut.iri, why, less }) ?? {}; return x; };
   assert.deepEqual(kept('ran-out'), { cut: cut.iri, ranOut: true }); assert.deepEqual(kept('ran-out-of-time'), { cut: cut.iri, less: true });

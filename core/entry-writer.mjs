@@ -195,10 +195,11 @@ export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable 
   let reply;
   try { reply = await callModel(messages); }
   catch (e) {
-    if (!less && timedOut(e)) return { done: 'not-now', why: 'ran-out-of-time', cut: cut.iri };
-    if (!ranOut(e)) return { done: 'not-now', why: `call-failed: ${e?.message ?? e}`, cut: cut.iri };
-    // out of room: the cut's next call asks for less thinking. When that one runs out too, nothing more is paid for this cut
-    if (!less) return { done: 'not-now', why: 'ran-out', cut: cut.iri };
+    const why = ranOut(e) ? 'ran-out' : timedOut(e) ? 'ran-out-of-time' : null;
+    if (!why) return { done: 'not-now', why: `call-failed: ${e?.message ?? e}`, cut: cut.iri };
+    // out of room or of time: the cut's next call asks for less thinking. When that one runs out of EITHER, nothing more is
+    // paid for this cut: it would be the same call every hour
+    if (!less) return { done: 'not-now', why, cut: cut.iri };
     await save(skip, { cut: cut.iri, because: 'no-answer' });
     return { done: 'skipped', why: 'no-answer', cut: cut.iri };
   }
