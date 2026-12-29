@@ -164,8 +164,9 @@ test('C14 PAST 10 OPEN LINES THE CODE COUNTS: how many more, who owes each and o
   // everyone counted is named, grouped to stay short: a summary counted 11, named ten and said "1 not named here" (2026-12-29)
   const busy = [['Ada', '#2780'], ['Bo', '#2780'], ['Ada', '#2780'], ['Bo', '#2780 and #782'], ['ada', '#2780'], ['Ada', '#1438'], ['Ada', '#2634'], ['Bo', '#2780'], ['Bo', '#2783'], ['Bo', ''], ['Bo', '']]
     .map(([w, c]) => `- OPEN: ${w} owes a thing${c ? `, ${c}` : ''} (turn 2)`);
-  assert.equal(run([...ten, ...busy]).at(-1).text, 'OPEN: 11 more: Ada on #2780 (3), #1438, #2634; Bo on #2780 (2), #2780 and #782, #2783, no card (2)');
-  assert.equal(run([...ten, ...busy.slice(-2)]).at(-1).text, 'OPEN: 2 more: Bo (no card) (2)');
+  assert.equal(run([...ten, ...busy]).at(-1).text, 'OPEN: 11 more: Ada on #2780 (3), #1438, #2634; Bo on #2780 (2), #2780 and #782, #2783, 2 with no card', 'a reader asked whose "no card (2)" was');
+  assert.equal(run([...ten, ...busy.slice(-2)]).at(-1).text, 'OPEN: 2 more: Bo (2 with no card)');
+  assert.equal(run([...ten, ...busy.slice(-3, -1)]).at(-1).text, 'OPEN: 2 more: Bo on #2783, 1 with no card');
   // settled lines are never folded, wherever they stand, and a line that only mentions the word is a settled one
   const settled = Array.from({ length: 12 }, (_, i) => `- the door was left OPEN: ${i} times (turn 3)`);
   assert.equal(run([...ten, openLine(11), ...settled]).length, 1 + 10 + 12 + 1);

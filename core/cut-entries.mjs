@@ -82,9 +82,11 @@ function byOwer(lines) {
     if (!owers.has(key)) owers.set(key, { who, cards: new Map() });
     const { cards } = owers.get(key); const c = cardsOf(l); cards.set(c, (cards.get(c) ?? 0) + 1);
   }
-  const times = (s, n) => (n > 1 ? `${s} (${n})` : s);
-  return [...owers.values()].map(({ who, cards }) => (cards.size === 1 && cards.has('')
-    ? times(`${who} (no card)`, cards.get('')) : `${who} on ${[...cards].map(([c, n]) => times(c || 'no card', n)).join(', ')}`)).join('; ');
+  return [...owers.values()].map(({ who, cards }) => {
+    const none = cards.get('') ?? 0; cards.delete('');
+    if (!cards.size) return `${who} (${none > 1 ? `${none} with ` : ''}no card)`;
+    return `${who} on ${[...[...cards].map(([c, n]) => (n > 1 ? `${c} (${n})` : c)), ...(none ? [`${none} with no card`] : [])].join(', ')}`;
+  }).join('; ');
 }
 /** The open lines past the first ENTRY_MAX_OPEN_LINES as one: how many, who owes each and on which card, and their turns. The rest as they are. */
 function countOpenPast(lines) {
