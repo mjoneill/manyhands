@@ -39,8 +39,9 @@ test('#2531 S1 served-files.json is exactly what the page walk rebuilds — a ne
   // #2688: and plan-hold.mjs, which the view imports to say the seat is on hold
   // #2706: and solo-note.mjs, which the room page imports to say who gets a message sent from a solo, and wake-rules.mjs, which it imports
   // #2729 slice 2: seat-chat.html loads guest-counts.mjs (the counts), and the chat view imports call-count.mjs (the shared note rule)
-  assert.equal(coreFiles.length, 39, 'the walk finds the 39 core files the pages load, not all of core/');
-  assert.equal(built.length, 49, '8 pages + 39 core files + tests.js + robots.txt');
+  // #2779: and late-reply-view.mjs, which the conversation view imports to say what came in while an answer was being written
+  assert.equal(coreFiles.length, 40, 'the walk finds the 40 core files the pages load, not all of core/');
+  assert.equal(built.length, 50, '8 pages + 40 core files + tests.js + robots.txt');
   assert.ok(built.includes('/robots.txt'), '#588 crawler control stays served as a named extra');
 });
 
