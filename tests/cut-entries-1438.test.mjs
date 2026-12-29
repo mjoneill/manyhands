@@ -184,10 +184,16 @@ test('C6e WHO OWES IT, AND WHETHER IT WAS DONE: the writer is told how to read "
   assert.match(sys, /Begin each with who owes it: "- OPEN: <who> owes <what>, asked by <whom>, #<card> \(turn N\)", or "- OPEN: <who> promised <what>, #<card> \(turn N\)"\./);
   assert.match(sys, /When you asked someone for something, they owe it, not you\./);
   assert.match(sys, /Do not say that one thing caused, carried or allowed another unless a turn says so\./);
+  // the first two entries on that wording kept 31 of 32 open things. One put a proposal nobody had agreed to under another's name, inside a line about
+  // two things that were decided; the other left out a suggestion, and called someone "his" (2026-12-29)
+  assert.match(sys, /Name who decided each part of a line: if two people did, write two lines\. A proposal nobody has agreed to yet is open\./);
+  assert.match(sys, /A suggestion made to someone \("worth saying in the post", "one line on the card"\) is a request too, until a later turn shows it done, answered or overtaken\./);
+  assert.match(sys, /Use people's names: never he, she, his or her\./);
   const at = (words) => { const i = sys.indexOf(words); assert.ok(i >= 0, words); return i; };
   // each stands with the lines it is about: done or not with the settled ones, who owes it with the open ones
   assert.ok(at('First, up to') < at('find the turn where it happened') && at('find the turn where it happened') < at('Last, everything'));
   assert.ok(at('Do not say that one thing') < at('Last, everything') && at('Last, everything') < at('Begin each with who owes it'));
+  assert.ok(at('find the turn where it happened') < at('Name who decided each part') && at('Name who decided each part') < at('Last, everything') && at('Last, everything') < at('A suggestion made to someone'));
   assert.ok(at('Last, everything') < at('mean the one it was written to') && at('mean the one it was written to') < at('they owe it, not you'));
 });
 
