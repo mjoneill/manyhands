@@ -13,12 +13,14 @@
  *       left on the board and from when. A cut whose entry is not written yet shows the plain marker, naming its turns.
  *   C6  THE WRITER'S PAGE reads the newest few entries for context and the open requests by number, and asks only about
  *       this cut's turns.
- *   C6d THE WRITER IS ASKED FOR WHAT IS SETTLED FIRST, with why and its number, and for open requests last, a third of the
- *       lines at most. A request a later turn answered is not open.
+ *   C6d THE WRITER IS ASKED FOR WHAT IS SETTLED FIRST, with why and its number, and for open requests last, each part with
+ *       lines of its own. A request a later turn answered is not open.
+ *   C14 PAST 10 OPEN LINES THE CODE COUNTS the rest, from the lines the writer wrote.
+ *   C13 A TURN NAMED INSIDE A LINE prints as its call id and time too, like the ones at the line's end.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { numberTurns, checkEntry, entriesBlock, cutsBlock, writerMessages, ENTRY_MAX_LINES, ENTRY_MAX_WORDS, ENTRY_MAX_OPEN_LINES } from '../core/cut-entries.mjs';
+import { numberTurns, checkEntry, entriesBlock, cutsBlock, writerMessages, ENTRY_MAX_SETTLED_LINES, ENTRY_MAX_SETTLED_WORDS, ENTRY_MAX_OPEN_LINES, OPEN_LINE_WORDS, renderEntry } from '../core/cut-entries.mjs';
 import { estimateTokens as tokensOf } from '../core/guest-chat.mjs';
 
 const T = (i) => ({ key: { id: `https://scrumboard.local/model-call/c${i}`, at: `2026-12-28T05:${String(i).padStart(2, '0')}:00.000Z` },
@@ -106,7 +108,7 @@ test('C6b THE WRITER IS NEVER TOLD NOTHING IS OPEN when nobody looked, and is as
     const all = writerMessages({ cutTurns, recent: [], open: o }).map((x) => x.content).join('\n');
     assert.doesNotMatch(all, /no open requests/i, 'nobody looked, so nothing is claimed');
     assert.doesNotMatch(all, /ANSWERED/, 'nor is it told to close a request from a list it was not given');
-    assert.match(all, /what is still open when the last turn ends, each beginning "- OPEN:": who asked whom for what, or who promised what, you included, on which card, and the turn it was said in\./, 'a promise nobody asked for is open too');
+    assert.match(all, /everything that is still open when the last turn ends, one request or promise to a line of at most 25 words, yours included/, 'a promise nobody asked for is open too');
     assert.match(all, /If none is open, write no such line\./);
     assert.doesNotMatch(all, /null|undefined/);
   }
@@ -115,32 +117,59 @@ test('C6b THE WRITER IS NEVER TOLD NOTHING IS OPEN when nobody looked, and is as
   assert.doesNotMatch(looked, /ANSWERED/);
 });
 
-test('C6d WHAT IS SETTLED COMES FIRST, in lines the open requests cannot use; an answered request is not open', () => {
-  // asked for first and without a limit, open requests took 8 of the scored entry's 12 lines, two of them already answered
+test('C6d WHAT IS SETTLED COMES FIRST and WHAT IS OPEN HAS ROOM OF ITS OWN: neither can take the other\'s lines', () => {
+  // asked for first and without a limit, open requests took 8 of a scored entry's 12 lines. Held to 4, they could not hold a busy stretch: about 12 things were
+  // open, and the entry named 3 and counted "3 more" (2026-12-29)
   const sys = writerMessages({ cutTurns })[0].content;
-  const first = sys.indexOf('First, up to 11 lines of what is settled'); const last = sys.indexOf('Last, at most 4 short lines of what is still open');
+  const first = sys.indexOf('First, up to 11 lines of what is settled, at most 500 words in all'); const last = sys.indexOf('Last, everything that is still open when the last turn ends');
   assert.ok(first > 0 && last > first, 'the settled lines are asked for before the open ones');
-  assert.ok(ENTRY_MAX_OPEN_LINES * 3 <= ENTRY_MAX_LINES, 'the open lines are a third at most');
-  assert.match(sys, /Write at most 15 lines/, 'and the two parts add up to the whole');
+  assert.equal(ENTRY_MAX_SETTLED_LINES, 11); assert.equal(ENTRY_MAX_SETTLED_WORDS, 500);
   assert.match(sys, /Say why in the same line, and copy the number it rests on/);
   assert.match(sys, /A plan that was dropped or changed is a decision too\./);
-  assert.match(sys, /If more than 4 are open, the last of these lines says how many more there are, on which cards, and the turns they were said in\./, 'that line needs its turns too: a line without them refuses the entry');
+  assert.match(sys, /List every one, in this order: a person waiting for an answer, then anything with a date or a time on it, then the rest, oldest first\. Do not count or group them\./);
   assert.match(sys, /A request or promise is not open if any later turn below answers or keeps it, whoever did/);
-  assert.doesNotMatch(sys, /Start with/, 'and nothing else asks to come first');
-  // a writer that goes over is not refused: its entry is one paid try, and the size check still holds
-  const many = checkEntry(`- bo chose the short list (turn 1)\n${Array.from({ length: 6 }, (_, i) => `- OPEN: ada asked bo for part ${i} (turn 2)`).join('\n')}`, { cutTurns });
-  assert.equal(many.ok, true, many.reason); assert.equal(many.lines.length, 7);
+  assert.doesNotMatch(sys, /Start with|If more than|how many more/, 'nothing else asks to come first, and the writer is not asked to count');
+});
+
+test('C14 PAST 10 OPEN LINES THE CODE COUNTS: how many more, on which cards, and their turns, taken from the lines themselves', () => {
+  // a count the writer wrote said "3 more" when there were at least 7 (2026-12-29): one that code takes from the list cannot disagree with it
+  assert.equal(ENTRY_MAX_OPEN_LINES, 10);
+  const turns = [1, 2, 3, 4].map((i) => ({ ...P(i), key: { id: `https://scrumboard.local/model-call/0000000${i}`, at: `2026-12-28T05:0${i}:00.000Z` } }));
+  const openLine = (i, turn = 1, card = `#${100 + i}`) => `- OPEN: bo owes part ${i}, asked by ada, ${card} (turn ${turn})`;
+  const run = (lines) => { const r = checkEntry(['- bo chose the short list (turn 1)', ...lines].join('\n'), { cutTurns: turns }); assert.equal(r.ok, true, r.reason); return r.lines; };
+  const ten = Array.from({ length: 10 }, (_, i) => openLine(i + 1));
+  assert.equal(run(ten).length, 11, 'ten open lines are kept whole, beside the settled one');
+  assert.ok(!run(ten).some((l) => /more/.test(l.text)), 'and nothing is counted');
+  const past = run([...ten, openLine(11, 2, '#7'), openLine(12, 4, '#8 and #7'), '- **OPEN:** kit promised a note (turn 2)']);
+  assert.equal(past.length, 12);
+  assert.deepEqual(past.slice(1, 11).map((l) => l.text), ten.map((l) => l.replace('- ', '').replace(' (turn 1)', '')), 'the first ten, as written and in the writer\'s order');
+  assert.equal(past.at(-1).text, 'OPEN: 3 more, on #7, #8; 1 of them names no card');
+  assert.deepEqual(past.at(-1).turns.map((t) => t.k), [2, 4], 'each of their turns once, in order');
+  assert.equal(renderEntry(past).split('\n').at(-1), '- OPEN: 3 more, on #7, #8; 1 of them names no card (00000002 at 2026-12-28T05:02:00.000Z; 00000004 at 2026-12-28T05:04:00.000Z)');
+  assert.equal(run([...ten, openLine(11, 2, '#7')]).at(-1).text, 'OPEN: 1 more, on #7');
+  assert.equal(run([...ten, '- OPEN: kit promised a note (turn 2)']).at(-1).text, 'OPEN: 1 more, naming no card');
+  // settled lines are never folded, wherever they stand, and a line that only mentions the word is a settled one
+  const settled = Array.from({ length: 12 }, (_, i) => `- the door was left OPEN: ${i} times (turn 3)`);
+  assert.equal(run([...ten, openLine(11), ...settled]).length, 1 + 10 + 12 + 1);
+  // a bad citation past the tenth still refuses: a line is checked before it is counted
+  assert.equal(checkEntry([...ten, openLine(11, 9)].join('\n'), { cutTurns: turns }).fault.code, 'turn-outside');
 });
 
 test('C6e WHO OWES IT, AND WHETHER IT WAS DONE: the writer is told how to read "you", and that a promise is not a deed', () => {
   // two written entries of two named the wrong seat, each from a message that said "you" or "please", and one told a promise as done
   const sys = writerMessages({ cutTurns })[0].content;
   assert.match(sys, /"You", "your" and "please" in a message mean the one it was written to, often named in its first words: check who wrote it and to whom before you name who owes what\./);
-  assert.match(sys, /"I'll do it" and "that's mine" are not done: write it as still to do, unless a later turn shows it happened\./);
+  // a step it can take, where "are not done" was only something to remember: a third entry still told a plan as done (2026-12-29)
+  assert.match(sys, /For each of these lines, find the turn where it happened\. If that turn only asks for it or promises it \("I'll do it", "that's mine"\), it is not settled: it goes with the OPEN lines, unless a later turn shows it happened\./);
+  // a third entry gave the seat its own request to another as its own debt, and joined a push to a yes nobody had asked for (2026-12-29)
+  assert.match(sys, /Begin each with who owes it: "- OPEN: <who> owes <what>, asked by <whom>, #<card> \(turn N\)", or "- OPEN: <who> promised <what>, #<card> \(turn N\)"\./);
+  assert.match(sys, /When you asked someone for something, they owe it, not you\./);
+  assert.match(sys, /Do not say that one thing caused, carried or allowed another unless a turn says so\./);
   const at = (words) => { const i = sys.indexOf(words); assert.ok(i >= 0, words); return i; };
   // each stands with the lines it is about: done or not with the settled ones, who owes it with the open ones
-  assert.ok(at('First, up to') < at('are not done') && at('are not done') < at('Last, at most'));
-  assert.ok(at('Last, at most') < at('mean the one it was written to'));
+  assert.ok(at('First, up to') < at('find the turn where it happened') && at('find the turn where it happened') < at('Last, everything'));
+  assert.ok(at('Do not say that one thing') < at('Last, everything') && at('Last, everything') < at('Begin each with who owes it'));
+  assert.ok(at('Last, everything') < at('mean the one it was written to') && at('mean the one it was written to') < at('they owe it, not you'));
 });
 
 test('C6c AN OPEN LINE IS AN ORDINARY LINE; one that only says nothing is open is left out, and refuses nothing', () => {
@@ -201,46 +230,49 @@ test('C9 A CITATION THAT CANNOT BE READ IN FULL refuses the line', () => {
 
 test('C10 AN ENTRY HAS A SIZE LIMIT, and the writer is told it', () => {
   const turns = [P(1)];
-  const long = `- ${'word '.repeat(8000)}(turn 1)`;
+  const long = `- ${'word '.repeat(12_000)}(turn 1)`;
   const r = checkEntry(long, { cutTurns: turns });
-  assert.equal(r.ok, false); assert.match(r.reason, /longer than 2,000 tokens/);
+  assert.equal(r.ok, false); assert.match(r.reason, /longer than 3,200 tokens/);
   assert.equal(checkEntry('- short. (turn 1)', { cutTurns: turns }).ok, true, 'CONTROL');
   // the writer is told a limit it can count while writing; the token check is code's own, and not told
   const sys = writerMessages({ cutTurns: turns })[0].content;
-  assert.match(sys, /at most 15 lines and at most 600 words in all, each line one or two sentences/);
-  assert.doesNotMatch(sys, /[12],000|token/);
+  assert.match(sys, /up to 11 lines of what is settled, at most 500 words in all, each one or two sentences/);
+  assert.doesNotMatch(sys, /\d,\d{3}|token/);
   // and it is not told that runs are cheaper: a line must say which turns it came from (going back), not the cheapest range
   assert.doesNotMatch(sys, /turns 3-9|cheaper|prints once/);
   assert.match(sys, /name the turns each line comes from/i);
 });
 
-test('C10b THE TWO LIMITS AGREE: an entry that uses everything the writer was told passes the size check', () => {
+test('C10b THE LIMITS AGREE: an entry that uses everything the writer was told passes the size check', () => {
   // the first real entry was refused as too long though it may have followed every instruction (12-28): the writer was told
   // 12 lines, and the check measured tokens it was never told about
   const uuid = (i) => `https://scrumboard.local/model-call/${String(i).padStart(8, '0')}-c788-5cda-bea5-0c013a9c184f`;
-  const turns = Array.from({ length: 3 * ENTRY_MAX_LINES }, (_, i) => ({ ...P(i + 1), key: { id: uuid(i + 1), at: `2026-12-28T${String(5 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z` } }));
-  const per = ENTRY_MAX_WORDS / ENTRY_MAX_LINES;
-  assert.ok(Number.isInteger(per), 'CONTROL: the words divide evenly over the lines');
+  const count = ENTRY_MAX_SETTLED_LINES + ENTRY_MAX_OPEN_LINES + 6;   // six more open than are kept whole
+  const turns = Array.from({ length: 3 * count }, (_, i) => ({ ...P(i + 1), key: { id: uuid(i + 1), at: `2026-12-28T${String(5 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z` } }));
+  const wordsOf = (l) => (l >= ENTRY_MAX_SETTLED_LINES ? OPEN_LINE_WORDS : Math.floor(ENTRY_MAX_SETTLED_WORDS / ENTRY_MAX_SETTLED_LINES) + (l < ENTRY_MAX_SETTLED_WORDS % ENTRY_MAX_SETTLED_LINES ? 1 : 0));
   // seven letters a word, longer than plain English: card numbers, shas and paths are in these entries too
-  const text = Array.from({ length: ENTRY_MAX_LINES }, (_, l) => `- ${Array.from({ length: per }, () => 'written').join(' ')} (turns ${l + 1}, ${l + 1 + ENTRY_MAX_LINES}, ${l + 1 + 2 * ENTRY_MAX_LINES})`).join('\n');
+  const text = Array.from({ length: count }, (_, l) => { const w = Array.from({ length: wordsOf(l) }, () => 'written'); if (l >= ENTRY_MAX_SETTLED_LINES) { w[0] = 'OPEN:'; w[1] = `#${1000 + l}`; } return `- ${w.join(' ')} (turns ${l + 1}, ${l + 1 + count}, ${l + 1 + 2 * count})`; }).join('\n');
   const r = checkEntry(text, { cutTurns: turns });
   assert.equal(r.ok, true, r.reason);
-  assert.equal(r.lines.length, ENTRY_MAX_LINES);
-  assert.equal(r.lines.reduce((k, l) => k + l.turns.length, 0), 3 * ENTRY_MAX_LINES, 'CONTROL: three turns cited on every line, none in a row');
-  assert.equal(r.lines.reduce((k, l) => k + l.text.split(' ').length, 0), ENTRY_MAX_WORDS, 'CONTROL: every word it was allowed');
+  assert.equal(r.lines.length, ENTRY_MAX_SETTLED_LINES + ENTRY_MAX_OPEN_LINES + 1);
+  assert.equal(r.lines.reduce((k, l) => k + l.turns.length, 0), 3 * count, 'CONTROL: three turns cited on every line, none in a row');
+  assert.equal(r.lines.slice(0, ENTRY_MAX_SETTLED_LINES).reduce((k, l) => k + l.text.split(' ').length, 0), ENTRY_MAX_SETTLED_WORDS, 'CONTROL: every word it was allowed');
+  // and with a turn named inside every line as well, which prints as an address and a time of its own
+  const named = checkEntry(text.split('\n').map((l, i) => l.replace('written', `written in turn ${i + 1}`)).join('\n'), { cutTurns: turns });
+  assert.equal(named.ok, true, named.reason);
 });
 
 test('C10c A TOO-LONG REFUSAL CARRIES ITS NUMBERS, and only numbers; no other refusal has any', () => {
   const turns = [P(1), P(2), P(3), P(4), P(5)];
-  const text = Array.from({ length: 3 }, () => `- ${'written '.repeat(400)}(turns 1, 3, 5)`).join('\n');
+  const text = Array.from({ length: 3 }, () => `- ${'written '.repeat(600)}(turns 1, 3, 5)`).join('\n');
   const r = checkEntry(text, { cutTurns: turns });
   assert.equal(r.code, 'too-long');
-  assert.deepEqual({ ...r.size, tokens: null }, { tokens: null, words: 1200, lines: 3, cited: 9 });
-  assert.ok(r.size.tokens > 2400 && r.size.tokens < 3000, `${r.size.tokens} tokens on the page`);
+  assert.deepEqual({ ...r.size, tokens: null }, { tokens: null, words: 1800, lines: 3, cited: 9 });
+  assert.ok(r.size.tokens > 3600 && r.size.tokens < 3900, `${r.size.tokens} tokens on the page`);
   // so long that it is never parsed: what can be counted without reading its citations
-  const huge = checkEntry(`- ${'word '.repeat(8000)}(turn 1)`, { cutTurns: turns });
+  const huge = checkEntry(`- ${'word '.repeat(12_000)}(turn 1)`, { cutTurns: turns });
   assert.equal(huge.code, 'too-long'); assert.equal(huge.size.lines, 1); assert.equal(huge.size.cited, null);
-  assert.ok(huge.size.tokens > 8000 && huge.size.words >= 8000);
+  assert.ok(huge.size.tokens > 12_800 && huge.size.words >= 12_000);
   assert.equal(checkEntry('- no citation', { cutTurns: turns }).size, undefined);
 });
 
@@ -410,5 +442,30 @@ test('C27 A REFUSAL SAYS WHY WITHOUT QUOTING: a fixed code and numbers, the firs
   // the turn it named is said only when it could be a turn's number: digits the writer copied from a message are not
   assert.equal(checkEntry('- SECRET (turn 5550142)', { cutTurns }).fault.turn, null);
   assert.equal(checkEntry('- SECRET (turn 1)', { cutTurns }).fault, undefined, 'CONTROL: an entry that passes has none');
-  assert.equal(checkEntry(`- ${'word '.repeat(8000)}(turn 1)`, { cutTurns }).fault, undefined, 'a too-long one has its size instead');
+  assert.equal(checkEntry(`- ${'word '.repeat(12_000)}(turn 1)`, { cutTurns }).fault, undefined, 'a too-long one has its size instead');
+});
+
+// ── a turn named inside a line (2026-12-29): "(turn 12)" in the middle of a line meant nothing on the page, where turns have no such number ─────────────
+test('C13 A TURN NAMED INSIDE A LINE prints as its call id and time, wherever it stands', () => {
+  const said = (i) => `0000000${i} at 2026-12-28T05:0${i}:00.000Z`;
+  const turns = [1, 2, 3, 4].map((i) => ({ ...P(i), key: { id: `https://scrumboard.local/model-call/0000000${i}`, at: `2026-12-28T05:0${i}:00.000Z` } }));
+  const page = (line) => { const r = checkEntry(line, { cutTurns: turns }); assert.equal(r.ok, true, r.reason); return renderEntry(r.lines); };
+  assert.equal(page('- OPEN: 3 more: a date (turn 2), a count (turn 3), and a read (turns 1, 4)'),
+    `- OPEN: 3 more: a date (${said(2)}), a count (${said(3)}), and a read (${said(1)}; ${said(4)})`);
+  assert.equal(page('- Turn 2 asked, and in turn 3 bo said yes (turn 3)'), `- ${said(2)} asked, and in ${said(3)} bo said yes (${said(3)})`);
+  assert.equal(page('- bo asked twice (turns 1 and 2), ada once (turns 2-4), kit never (turn 4)'),
+    `- bo asked twice (${said(1)}; ${said(2)}), ada once (${said(2)} to ${said(4)}), kit never (${said(4)})`);
+  // one turn is one number: what follows it is the sentence's own
+  assert.equal(page('- after turn 2, 18 of 18 breaks were caught (turn 3)'), `- after ${said(2)}, 18 of 18 breaks were caught (${said(3)})`);
+  // a number that is no turn of this cut is not an address anyone has: it stays as written, and refuses nothing
+  for (const l of ['the plan said turn 40', 'it takes turns 9 and 10 to settle', 'a return 2 of the 3', 'the turn at 4']) assert.equal(page(`- ${l} (turn 1)`), `- ${l} (${said(1)})`);
+  // the end of the line still has to cite: a turn named only inside it does not count
+  assert.equal(checkEntry('- in turn 2 bo said yes', { cutTurns: turns }).fault.code, 'citation-not-last');
+});
+
+test('C13b THE WORDS COUNTED ARE THE WRITER\'S, and the size is what the page prints', () => {
+  const turns = [1, 2, 3, 4, 5].map(R);
+  const plain = checkEntry(`- ${'written '.repeat(1800)}(turn 1)`, { cutTurns: turns }).size; const named = checkEntry(`- ${'turn 2 '.repeat(900)}(turn 1)`, { cutTurns: turns }).size;
+  assert.equal(plain.words, 1800); assert.equal(named.words, 1800, 'the address and time are not words anyone wrote');
+  assert.ok(named.tokens > 10_000, `each is printed, so each is measured: ${named.tokens}`);
 });

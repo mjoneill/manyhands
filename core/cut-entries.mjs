@@ -37,15 +37,35 @@ const NOTHING_OPEN = /^OPEN:\s*(?:none|nothing|nothing (?:is )?open|n\/a|[-–�
 const BULLET = /^(?:[-•]|\*(?!\*))\s*/;
 const unmark = (s) => s.replace(BULLET, '').replace(/\*\*|__/g, '').trim().replace(/[.;]\s*$/, '').trim();
 // What the writer is told: limits it can count while writing.
-export const ENTRY_MAX_LINES = 15;   // at 16, an entry using all it is allowed is 2,004 tokens on the page (row C10b)
-export const ENTRY_MAX_WORDS = 600;
-// Less than a third of the lines say what is open. Asked for first and without a limit, they took 8 of 12 lines in the scored
-// entry, and the decisions its readers looked for were not in it (2026-12-28).
-export const ENTRY_MAX_OPEN_LINES = 4;
+// What is settled and what is open have lines of their own, so neither takes the other's. Asked for first and without a limit,
+// the open ones took 8 of 12 lines in the scored entry, and the decisions its readers looked for were not in it (2026-12-28).
+// Held to 4 of 15, they could not hold a busy stretch: about 12 things were open, and the entry named 3 (2026-12-29).
+export const ENTRY_MAX_SETTLED_LINES = 11;
+export const ENTRY_MAX_SETTLED_WORDS = 500;
+export const OPEN_LINE_WORDS = 25;
+// How many open lines are kept whole. The writer lists every open thing and is not told this: code turns the rest into one
+// line, so its count cannot disagree with the list. What the writer never listed, no code here can count.
+export const ENTRY_MAX_OPEN_LINES = 10;
 // What the check measures: the entry as the page prints it, every cited turn written out as its call id and time. It must
 // leave room for all the writer was told (row C10b). At 1,000 it did not: 12 lines of 45 words citing two turns each are
 // 1,106 tokens, and the first real entry was refused (2026-12-28).
-export const ENTRY_MAX_TOKENS = 2000;
+export const ENTRY_MAX_TOKENS = 3200;
+
+// A turn named inside a line: "turn 12", "turns 2, 3", "turns 2-4". "turn" takes one number (or a range) and "turns" a list, so
+// what follows "turn 2, 18 of 18" is left to its sentence.
+const NAMED_INSIDE = /\b(?:turn\s+(\d+(?:\s*[–-]\s*\d+)?)|turns\s+(\d+(?:\s*(?:[–-]|,\s*and\b|,|\band\b)\s*\d+)*))\b/gi;
+
+const IS_OPEN = /^OPEN:/i;
+/** The open lines past the first ENTRY_MAX_OPEN_LINES as one: how many, on which cards, and their turns. The rest as they are. */
+function countOpenPast(lines) {
+  const past = lines.filter((l) => IS_OPEN.test(unmark(l.text))).slice(ENTRY_MAX_OPEN_LINES);
+  if (!past.length) return lines;
+  const cards = [...new Set(past.flatMap((l) => l.text.match(/#\d+\b/g) ?? []))];
+  const none = past.filter((l) => !/#\d/.test(l.text)).length;
+  const where = !cards.length ? ', naming no card' : `, on ${cards.join(', ')}${none ? `; ${none} of them name${none === 1 ? 's' : ''} no card` : ''}`;
+  const turns = [...new Map(past.flatMap((l) => l.turns).map((t) => [t.k, t])).values()].sort((a, b) => a.k - b.k);
+  return [...lines.filter((l) => !past.includes(l)), { text: `OPEN: ${past.length} more${where}`, turns }];
+}
 
 /** The numbers a citation names, or null when any part of it can't be read (a part we can't read refuses the line). */
 function citedNumbers(inner) {
@@ -96,7 +116,14 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
   const unitOf = (k) => (Number.isInteger(k) && k >= 1 && k <= cutTurns.length ? cutTurns[k - 1] : null);
   const turnOf = (k) => unitOf(k)?.key ?? null;
   const openBy = new Map(open.map((r) => [r.n, r]));
-  const lines = []; const closes = []; const refusedCloses = []; let skipped = 0;
+  // a turn named inside a line is printed as its call id and time too: turns have no numbers on the page, so "(turn 12)"
+  // there pointed at nothing (2026-12-29). A number that is no turn of this cut stays as written: that is no address at all
+  const citedTurns = (ks) => ks.map((k) => ({ id: turnOf(k).id, at: turnOf(k).at, k }));
+  const withAddresses = (s) => s.replace(NAMED_INSIDE, (m, single, list) => {
+    const ks = citedNumbers(single ?? list);
+    return ks?.every(turnOf) ? turnsText(citedTurns(ks)) : m;
+  });
+  const read = []; const closes = []; const refusedCloses = []; let skipped = 0; let wordsWritten = 0;
   for (const raw of String(text ?? '').split('\n')) {
     const s = raw.trim();
     if (!s) continue;
@@ -133,8 +160,9 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
     const words = body.slice(0, c.index).trim();
     if (!words) { fault('citation-only', body, 'a line has a citation and no words'); continue; }
     // each turn keeps its place in the cut (k), so the page can print a run as its first and last
-    lines.push({ text: words, turns: ks.map((k) => ({ id: turnOf(k).id, at: turnOf(k).at, k })) });
+    read.push({ text: withAddresses(words), turns: citedTurns(ks) }); wordsWritten += countWords(words);
   }
+  const lines = countOpenPast(read);
   if (faults.length || !lines.length) {
     const { reason, ...first } = faults[0] ?? { reason: 'the entry has no lines', code: 'no-lines', line: null, words: null, turn: null, turns: null };
     return { ...no('check-refused', reason), fault: { ...first, lines: at, bad: faults.length } };
@@ -145,7 +173,7 @@ export function checkEntry(text, { cutTurns = [], open = [], maxTokens = ENTRY_M
     // its size, for the cut's record (the writer gets one try, so this reaches the record, not the writer)
     const cited = lines.reduce((k, l) => k + l.turns.length, 0);
     return no('too-long', `the entry is ${onPage.toLocaleString('en-US')} tokens on the page, more than ${maxTokens.toLocaleString('en-US')}: its ${lines.length} lines cite ${cited} turns, and each turn cited prints as its call id and time.`,
-      { tokens: onPage, words: lines.reduce((k, l) => k + countWords(l.text), 0), lines: lines.length, cited });
+      { tokens: onPage, words: wordsWritten, lines: lines.length, cited });
   }
   return { ok: true, lines, closes, refusedCloses, skipped };
 }
@@ -205,14 +233,15 @@ export function writerMessages({ cutTurns = [], recent = [], open = null } = {})
     'You are writing one short entry about your own earlier turns, which are about to leave your page. It is written once and never rewritten.',
     `Write only about turns 1 to ${n} below. Earlier entries are given for context only: do not repeat them.`,
     'Write lines starting "- ". End every line with the turns it comes from, like "(turn 2)" or "(turns 2, 3)". A line without one is refused, and so is a turn number outside 1 to ' + n + '.',
-    `First, up to ${ENTRY_MAX_LINES - ENTRY_MAX_OPEN_LINES} lines of what is settled: what was decided, found or done, by whom, and on which card. Say why in the same line, and copy the number it rests on (a count, a measurement, a commit id). A plan that was dropped or changed is a decision too. Say "said" for what someone only said. "I'll do it" and "that's mine" are not done: write it as still to do, unless a later turn shows it happened.`,
-    `Last, at most ${ENTRY_MAX_OPEN_LINES} short lines of what is still open when the last turn ends, each beginning "- OPEN:": who asked whom for what, or who promised what, you included, on which card, and the turn it was said in. If more than ${ENTRY_MAX_OPEN_LINES} are open, the last of these lines says how many more there are, on which cards, and the turns they were said in. If none is open, write no such line.`,
+    `First, up to ${ENTRY_MAX_SETTLED_LINES} lines of what is settled, at most ${ENTRY_MAX_SETTLED_WORDS} words in all, each one or two sentences: what was decided, found or done, by whom, and on which card. Say why in the same line, and copy the number it rests on (a count, a measurement, a commit id). A plan that was dropped or changed is a decision too. Say "said" for what someone only said. Do not say that one thing caused, carried or allowed another unless a turn says so.`,
+    `For each of these lines, find the turn where it happened. If that turn only asks for it or promises it ("I'll do it", "that's mine"), it is not settled: it goes with the OPEN lines, unless a later turn shows it happened.`,
+    `Last, everything that is still open when the last turn ends, one request or promise to a line of at most ${OPEN_LINE_WORDS} words, yours included. Begin each with who owes it: "- OPEN: <who> owes <what>, asked by <whom>, #<card> (turn N)", or "- OPEN: <who> promised <what>, #<card> (turn N)". List every one, in this order: a person waiting for an answer, then anything with a date or a time on it, then the rest, oldest first. Do not count or group them. If none is open, write no such line.`,
     'A request or promise is not open if any later turn below answers or keeps it, whoever did: look for that before you write the line. If only a part was done, name only the part that is left.',
-    '"You", "your" and "please" in a message mean the one it was written to, often named in its first words: check who wrote it and to whom before you name who owes what.',
+    '"You", "your" and "please" in a message mean the one it was written to, often named in its first words: check who wrote it and to whom before you name who owes what. When you asked someone for something, they owe it, not you.',
     ...(openRead && open.length ? ['If a turn below answered one of the open requests, add a line: ANSWERED: <request> in turn <n>.'] : []),
     // a limit the writer can count while writing (it gets one try); the page-size check stays code's own (ENTRY_MAX_TOKENS).
     // Not told that a run of turns prints cheaper: a line must say which turns it came from, so it can be gone back to.
-    `Write at most ${ENTRY_MAX_LINES} lines and at most ${ENTRY_MAX_WORDS} words in all, each line one or two sentences, and name the turns each line comes from.`,
+    'Write nothing else, and name the turns each line comes from.',
   ].join('\n');
   const ctx = recent.length ? `Earlier entries (context only):\n\n${recent.map(entryText).join('\n\n')}` : 'There are no earlier entries.';
   const req = !openRead ? null : open.length ? `Open requests:\n${open.map((r) => `${r.n}. ${r.who} at ${r.at}: "${r.words}" (post ${r.post})`).join('\n')}` : 'There are no open requests.';

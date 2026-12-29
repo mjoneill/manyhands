@@ -86,15 +86,15 @@ test('E3 WRITTEN: from the cut\'s own turns, numbered; the kept entry is the che
 
 test('E4 REFUSED: an entry that fails its check is skipped with its fixed code', async () => {
   const rows = [row(1), row(2)];
-  for (const [text, code] of [['- something about turn nine (turn 9)', 'check-refused'], ['- no citation at all', 'check-refused'], [`- ${'long words '.repeat(900)}(turn 1)`, 'too-long']]) {
+  for (const [text, code] of [['- something about turn nine (turn 9)', 'check-refused'], ['- no citation at all', 'check-refused'], [`- ${'long words '.repeat(1300)}(turn 1)`, 'too-long']]) {
     const rec = recorder();
     const r = await writeEntry({ seat: 'pip', cut: cutOf(rows), rows, posts: postsFor(2), ...rec, callModel: async () => ({ text }) });
     assert.equal(r.done, 'skipped'); assert.equal(r.why, code, r.detail);
     // a too-long one is recorded with its numbers, so the next limit is set from what was measured; the others with none
-    const size = { tokens: r.size?.tokens, words: 1800, lines: 1, cited: 1 };
+    const size = { tokens: r.size?.tokens, words: 2600, lines: 1, cited: 1 };
     const fault = { code: /nine/.test(text) ? 'turn-outside' : 'no-citation', line: 1, lines: 1, bad: 1, words: /nine/.test(text) ? 6 : 4, turn: /nine/.test(text) ? 9 : null, turns: /nine/.test(text) ? 2 : null };
     assert.deepEqual(rec.skips, [{ cut: cutOf(rows).iri, because: code, ...(code === 'too-long' ? { size } : { fault }) }]);
-    if (code === 'too-long') assert.ok(size.tokens > 2000, `${size.tokens}`); else assert.equal(r.size, undefined);
+    if (code === 'too-long') assert.ok(size.tokens > 3200, `${size.tokens}`); else assert.equal(r.size, undefined);
     assert.equal(rec.writes.length, 0);
   }
 });
@@ -349,7 +349,7 @@ test('E28 A TOO-LONG ENTRY LEAVES ITS NUMBERS in the log and on the cut, and non
   const srv = http.createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
     const body = JSON.parse(raw); const writer = /You are writing one short entry/.test(String(body.messages?.[0]?.content ?? ''));
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: writer ? `- ${'PRIVATE-WORDS '.repeat(700)}(turn 1)` : `REPLY ${'y'.repeat(2400)}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }));
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: writer ? `- ${'PRIVATE-WORDS '.repeat(1000)}(turn 1)` : `REPLY ${'y'.repeat(2400)}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }));
   }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e28-1438-'));
@@ -366,9 +366,9 @@ test('E28 A TOO-LONG ENTRY LEAVES ITS NUMBERS in the log and on the cut, and non
     }
     const s = cuts[0]?.skipped;
     assert.equal(s?.because, 'too-long', 'CONTROL: the writer ran and its entry was too long');
-    assert.deepEqual({ ...s.size, tokens: null }, { tokens: null, words: 700, lines: 1, cited: 1 });
-    assert.ok(s.size.tokens > 2000, `${s.size.tokens}`);
-    assert.match(all, new RegExp(`skipped \\(too-long\\): tokens=${s.size.tokens} words=700 lines=1 cited=1`), 'the log says the same numbers');
+    assert.deepEqual({ ...s.size, tokens: null }, { tokens: null, words: 1000, lines: 1, cited: 1 });
+    assert.ok(s.size.tokens > 3200, `${s.size.tokens}`);
+    assert.match(all, new RegExp(`skipped \\(too-long\\): tokens=${s.size.tokens} words=1000 lines=1 cited=1`), 'the log says the same numbers');
     assert.doesNotMatch(all, /PRIVATE-WORDS/);
     assert.doesNotMatch(JSON.stringify(cuts), /PRIVATE-WORDS/);
     // the route takes a size only for a too-long refusal, and only whole numbers
