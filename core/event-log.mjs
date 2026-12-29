@@ -806,6 +806,73 @@ export function advanceActivityCursor(prev, fresh) {
   return { seq, at };
 }
 
+/**
+ * #2780 — the oldest event after `seq`, as {seq, recorded_at}, or null: `readEvents(dir, {sinceSeq: seq, limit: 1})[0]`
+ * without reading the log. A caller's check-in asks this every time, about a bookmark that may be months old; by reading, it
+ * held every other caller for 0.3 to 1.4 s each time and 2.7 s the first time after a start (a 769 MB log, 2026-12-29).
+ *
+ * The day that holds it is found by each day's FIRST event, halving, and only that day is parsed. The answer never changes
+ * while its day's file only grows, so it is kept; a file that is gone, shorter, or rewritten at the same length is read again.
+ *
+ * ⚠️ Like `oldestEvent`, this trusts that days are in seq order. A clock stepped back over midnight can put later numbers in
+ * an earlier day; there, this may name a later event than the smallest one after `seq`. It is only used to say how old a
+ * lane's oldest unread event is, never to choose what is served.
+ */
+const FIRST_AFTER_MAX = 200;   // bookmarks kept: a lane has one
+const _firstAfter = new Map();    // `${dir}|${seq}` -> { path, size, mtimeMs, value }
+const _firstOf = new Map();       // path -> { size, mtimeMs, value }   a day's first event
+/** Is what was read from this file still in it? A file that grew was appended to. */
+const stillHolds = (k, path) => {
+  try { const st = statSync(path); return st.size > k.size || (st.size === k.size && st.mtimeMs === k.mtimeMs); } catch { return false; }
+};
+const gone = (e) => { if (e?.code === 'ENOENT') return null; throw e; };   // pruned since the listing; anything else is a real failure
+function firstOfDay(dir, f) {
+  const path = join(dir, f);
+  const hit = _firstOf.get(path);
+  if (hit && stillHolds(hit, path)) return hit.value;
+  let st; let buf;
+  try { st = statSync(path); buf = readFileSync(path); } catch (e) { return gone(e); }
+  for (let start = 0; start < buf.length;) {
+    let nl = buf.indexOf(0x0a, start);
+    if (nl < 0) nl = buf.length;
+    let ev = null;
+    try { ev = JSON.parse(buf.subarray(start, nl).toString('utf8')); } catch { /* blank or torn: the next line, as parseSegment does */ }
+    if (Number.isInteger(ev?.seq)) { _firstOf.set(path, { size: st.size, mtimeMs: st.mtimeMs, value: ev.seq }); return ev.seq; }
+    start = nl + 1;
+  }
+  return null;
+}
+export function firstEventAfter(dir, seq) {
+  const key = `${dir}|${seq}`;
+  const hit = _firstAfter.get(key);
+  if (hit && stillHolds(hit, hit.path)) return { ...hit.value };
+  return job('change-log-read', () => {
+    const segs = segments(dir);
+    // the last day whose first event is at or before the bookmark; a day with no readable event says nothing, so look left
+    let from = 0;
+    for (let lo = 0, hi = segs.length - 1; lo <= hi;) {
+      const mid = (lo + hi) >> 1;
+      let m = mid; let first = null;
+      while (m >= lo && (first = firstOfDay(dir, segs[m])) == null) m--;
+      if (first == null) lo = mid + 1;
+      else if (first <= seq) { from = m; lo = mid + 1; } else hi = m - 1;
+    }
+    for (const f of segs.slice(from)) {
+      const path = join(dir, f);
+      let st; let evs;
+      try { st = statSync(path); evs = parseSegment(dir, f); } catch (e) { evs = gone(e); }
+      let best = null;
+      for (const e of evs ?? []) if (e.seq > seq && (!best || e.seq < best.seq)) best = e;
+      if (!best) continue;
+      const value = { seq: best.seq, recorded_at: best.recorded_at };
+      if (_firstAfter.size >= FIRST_AFTER_MAX) _firstAfter.delete(_firstAfter.keys().next().value);
+      _firstAfter.set(key, { path, size: st.size, mtimeMs: st.mtimeMs, value });
+      return { ...value };
+    }
+    return null;
+  });
+}
+
 /** Read events in seq order. `sinceSeq` is exclusive; `limit` bounds the count. */
 // Per-segment max seq, keyed to the size and mtime it was measured at. A segment whose max seq is <= sinceSeq contributes
 // nothing after readEvents' filter, so skipping it returns exactly what parsing it would. Old day-segments never change,

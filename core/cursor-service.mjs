@@ -68,7 +68,7 @@
  * with two live sessions has the same hazard and gets the same protection.
  */
 
-import { readEvents, nextSeq, oldestEvent } from './event-log.mjs';
+import { readEvents, nextSeq, oldestEvent, firstEventAfter } from './event-log.mjs';
 import { mergeSources, epochChangedError, storeIdentityMismatch, incarnationTag, EPOCH_CHANGED, LEGACY_EPOCH } from './changes-log-query.mjs';
 import {
   loadCursors, saveCursors, registerSeat, recordServed, recordInbound,
@@ -150,7 +150,7 @@ export function envelopeFor(eventDir, key, { state = null, head = null, graph = 
   const pending = graph ? graphPending(s, graph) : null;
   const lag = logLag + (pending ? pending.length : 0);
   const logOldest = logLag > 0 && !gap
-    ? (history ? (history.events?.[0]?.recorded_at ?? null) : (readEvents(eventDir, { sinceSeq: s.acked, limit: 1 })[0]?.recorded_at ?? null))
+    ? (history ? (history.events?.[0]?.recorded_at ?? null) : (firstEventAfter(eventDir, s.acked)?.recorded_at ?? null))
     : null;
   const graphOldest = pending && pending.length
     ? pending.map((r) => r.at).reduce((m, x) => (x < m ? x : m))
