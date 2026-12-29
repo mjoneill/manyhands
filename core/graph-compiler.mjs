@@ -474,6 +474,27 @@ export function staticCheck(sparql, opId) {
   }
 
   const triples = [];
+  // #1898 — a card.write lists its new lines as VALUES rows, inserted by one variable-only template line each for the domain
+  // and the bookkeeping graph. Such a template says nothing about WHICH graph a line belongs in, so every row is read here
+  // and held to the same rule a template triple is.
+  for (const [vars, graph] of [['?xis ?xip ?xio', null], ['?xns ?xnp ?xno', BK]]) {
+    const open = `VALUES (${vars}) {`, first = graph ? `{ GRAPH ${graph} { ${open}` : `{ ${open}`, last = graph ? '} } }' : '} }';
+    const lines = where.split('\n');
+    lines.forEach((l, at) => {
+      if (!l.includes(open)) return;
+      if (l.trim() !== first) { errors.push(`INSERT rows: ${open} does not open its own branch: ${l.trim().slice(0, 120)}`); return; }
+      for (let k = at + 1; lines[k] != null && lines[k].trim() !== last; k++) {
+        const m = /^\s*\((<[^<>\s]+>) (<[^<>\s]+>) (\S[^\n]*)\)$/.exec(lines[k]);
+        if (!m) { errors.push(`INSERT rows: not a plain line: ${lines[k].trim().slice(0, 120)}`); continue; }
+        const [, s, p, o] = m, want = graphOf(s, p);
+        if (want === 'PT') errors.push(`INSERT rows: private text triple (predicate ${p}) is outside GRAPH ${PT}`);
+        else if (want === 'BK' && graph === null) errors.push(`INSERT rows: bookkeeping triple (${bkReason(s, p)}) is in the default graph; it belongs in GRAPH ${BK}`);
+        else if (want === 'DOMAIN' && graph === BK) errors.push(`INSERT rows: domain triple (predicate ${p}) is inside GRAPH ${BK}; bookkeeping only`);
+        if (s === op || s === MARKER_SUBJECT) errors.push(`INSERT rows: a receipt or marker line is a template's, never a row: ${s} ${p}`);
+        triples.push({ block: 'INSERT', s, p, o, cat: 'DOMAIN', graph: graph === null ? 'default' : graph, row: true });
+      }
+    });
+  }
   for (const [name, lines] of [['DELETE', block('DELETE')], ['INSERT', block('INSERT')]]) {
     let graph = null;   // null = default graph; else the GRAPH term currently open
     for (const l of lines) {
@@ -2850,38 +2871,63 @@ function compileCardWrite(c) {
   where.push(...dupGuard(OP));
 
   const branches = [];
+  // #1898 — the lines this write ADDS, as rows of one VALUES branch per graph. The WHERE has one solution per stored line it
+  // replaces, and a template triple is written once per solution: with a template triple (and its bound values) per NEW line,
+  // an edit cost old lines x new lines, 4.1 s for a card naming 237 others. As rows they add: old lines + new lines.
+  //
+  // A LINE THAT STAYS IS NEVER REMOVED: the rows to remove are the stored lines MINUS the new ones. The engine applies an
+  // update solution by solution, in whatever order the solutions come, not every delete before every insert (measured on
+  // pyoxigraph 0.5.11: rows inside an OPTIONAL came inserts first, and a line both written and removed was gone). With a
+  // template per line every solution wrote everything again, which hid it. The stored JSON is compared by its digest, so that
+  // the text is not sent a third time.
+  const newRows = [], newBkRows = [], oldRows = [], oldBkRows = [];
   R.parts.forEach((P, k) => {
     const I = ref(P.iri);
     // #1744 — the card's reference-index coverage node is maintained by the COMPILER in this same update, for every part: the
     // old node is deleted (a create clears any orphan; a remove leaves none) and, unless the card is removed, the new one is
     // derived from the part's own version and stored JSON. Callers never send it (cardQuadClass refuses its predicates).
     const COV = ref(CRI.card(P.iri.slice(ENTITY_IRI.length)));
-    branches.push(bkBranch(COV));
+    oldBkRows.push(bkBranch(COV));
     if (!P.remove) {
       const nms = cardNames(JSON.parse(P.json));
-      bIns.push(`  ${v(COV)} ${ref(CRI.indexedVersion)} ${v(P.version)} .`, `  ${v(COV)} ${ref(CRI.indexedJsonDigest)} ${v(recLit(jsonDigest(P.json)))} .`,
-        `  ${v(COV)} ${ref(CRI.namesCount)} ${v(intLit(String(nms.length), 'namesCount'))} .`, `  ${v(COV)} ${ref(CRI.namesSum)} ${v(intLit(String(nms.reduce((a, b) => a + b, 0)), 'namesSum'))} .`,
-        `  ${v(COV)} ${ref(CRI.namesList)} ${v(recLit(namesListOf(nms)))} .`);
-      for (const n of nms) bIns.push(`  ${v(COV)} ${ref(CRI.namesShortId)} ${v(intLit(String(n), 'namesShortId'))} .`);
+      newBkRows.push([COV, ref(CRI.indexedVersion), P.version], [COV, ref(CRI.indexedJsonDigest), recLit(jsonDigest(P.json))],
+        [COV, ref(CRI.namesCount), intLit(String(nms.length), 'namesCount')], [COV, ref(CRI.namesSum), intLit(String(nms.reduce((a, b) => a + b, 0)), 'namesSum')],
+        [COV, ref(CRI.namesList), recLit(namesListOf(nms))]);
+      for (const n of nms) newBkRows.push([COV, ref(CRI.namesShortId), intLit(String(n), 'namesShortId')]);
     }
     if (P.expectedVersion == null) pre.push(...freshSubject(I));
     else {
       pre.push(`    GRAPH ${BK} { ${I} ${VER} ?xv${k} . }`, `    FILTER(?xv${k} = ${P.expectedVersion})`);   // #1638 — the version stamp is bookkeeping
       // #1638 — the card's bookkeeping (ver, recordedBy, entityJson) goes with it: read inside the bk graph, deleted there.
       // #1666 — as one more UNION branch, so its rows ADD; a top-level OPTIONAL per card multiplied them (3^N × the rest).
-      branches.push(bkBranch(I));
-      branches.push(...cardStructureBranches(P.iri, k));
-      if (P.prior.length) branches.push(`    { VALUES (?xs ?xp ?xo) {\n${P.prior.map((q) => `      (${q.join(' ')})`).join('\n')}\n    } }`);
+      oldBkRows.push(P.remove ? bkBranch(I) : `    { GRAPH ${BK} { ${I} ?xbp ?xbo FILTER(!(sameTerm(?xbp, ${JSONP}) && SHA256(STR(?xbo)) = "${jsonDigest(P.json)}")) } BIND(${I} AS ?xbs) }`);
+      oldRows.push(...cardStructureBranches(P.iri, k));
+      if (P.prior.length) oldRows.push(`    { VALUES (?xs ?xp ?xo) {\n${P.prior.map((q) => `      (${q.join(' ')})`).join('\n')}\n    } }`);
     }
-    if (P.history) historyActivityQuads(c, P, k).forEach((t) => dIns.push(`  ${v(t[0])} ${v(t[1])} ${t[2] === '?n_at' ? '?n_at' : v(t[2])} .`));   // #1762 S1
+    // #1762 S1 — the time is the receipt's own NOW(), a variable, so that one line stays a template triple
+    if (P.history) historyActivityQuads(c, P, k).forEach((t) => (t[2] === '?n_at' ? dIns.push(`  ${v(t[0])} ${v(t[1])} ?n_at .`) : newRows.push(t)));
     if (P.remove) return;
     if (P.importDigest) {
       const IMP = ref(`${P.iri}/import`);
       dIns.push(`  ${v(IMP)} ${ref(CW.rdfType)} ${v(ref(`${CW.scrum}CardImport`))} .`, `  ${v(IMP)} ${ref(`${CW.scrum}sourceDigest`)} ${v(recLit(P.importDigest))} .`);
     }
-    for (const [s, p, o] of P.quads) dIns.push(`  ${v(s)} ${v(p)} ${v(o)} .`);
-    bIns.push(`  ${v(I)} ${VER} ${v(P.version)} .`, `  ${v(I)} ${REC} ${v(OP)} .`, `  ${v(I)} ${JSONP} ${v(recLit(P.json))} .`);
+    newRows.push(...P.quads);
+    newBkRows.push([I, VER, P.version], [I, REC, OP], [I, JSONP, recLit(P.json)]);
   });
+  // one VALUES block of lines; the bookkeeping ones inside GRAPH <bk>, as every bookkeeping line of an update is
+  const linesOf = (rows, x, bk) => {
+    const values = `VALUES (?${x}s ?${x}p ?${x}o) {\n${[...new Set(rows.map((q) => `      (${q.join(' ')})`))].join('\n')}\n    }`;
+    return bk ? `{ GRAPH ${BK} { ${values} } }` : `{ ${values} }`;
+  };
+  for (const { old, x, stay, bk } of [{ old: oldRows, x: 'x', stay: newRows, bk: false }, { old: oldBkRows, x: 'xb', stay: newBkRows.filter((q) => q[1] !== JSONP), bk: true }]) {
+    if (old.length) branches.push(`    { {\n${old.join('\n    UNION\n')}\n    }${stay.length ? ` MINUS ${linesOf(stay, x, bk)}` : ''} }`);
+  }
+  for (const { rows, x, bk } of [{ rows: newRows, x: 'xi', bk: false }, { rows: newBkRows, x: 'xn', bk: true }]) {
+    if (!rows.length) continue;
+    branches.push(`    ${linesOf(rows, x, bk)}`);
+    dBinds.push(ok(`?${x}s`, `${x}s`), ok(`?${x}p`, `${x}p`), ok(`?${x}o`, `${x}o`));
+    (bk ? bIns : dIns).push(`  ?d_${x}s ?d_${x}p ?d_${x}o .`);
+  }
   collectionClauses(R.collections || [], { OP, v, pre, top, branches, dIns, bIns, bDel, dBinds, tag: 'c', history: { c, offset: R.parts.length } });
   for (const A of R.pending || []) {
     pre.push(...freshSubject(ref(A.iri)));
@@ -2918,7 +2964,7 @@ function compileCardWrite(c) {
     where.push(`  OPTIONAL {`, branches.join('\n    UNION\n'), `  }`);
     dBinds.push(ok('?xs', 'xs'), ok('?xp', 'xp'), ok('?xo', 'xo'));
     del.push(`  ?d_xs ?d_xp ?d_xo .`);
-    if (branches.some(isBkBranch)) {   // #1666 — a bk row leaves ?xs unbound and a data row leaves ?xbs unbound: each template skips the other's
+    if (oldBkRows.length || branches.some(isBkBranch)) {   // #1666 — a bk row leaves ?xs unbound and a data row leaves ?xbs unbound: each template skips the other's
       dBinds.push(ok('?xbs', 'xbs'), ok('?xbp', 'xbp'), ok('?xbo', 'xbo'));
       bDel.push(`  ?d_xbs ?d_xbp ?d_xbo .`);
     }
