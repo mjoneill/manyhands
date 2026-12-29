@@ -464,7 +464,9 @@ export function createRecallEngine({ readConfig, offReason = () => null, queryCl
     }
     return { ok: true, claims: claims.length, embedded: claims.filter(current).length };
   }
-  return { recall, warm, vectorOf, prepare, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
+  /** #2789 — read the saved index file now, if it hasn't been read: the caller picks the moment, not the first lookup. */
+  const loadIndex = () => { load(); };
+  return { recall, warm, load: loadIndex, vectorOf, prepare, idle: () => (batch ? batch.then(() => {}, () => {}) : Promise.resolve()) };
 }
 
 // ── the quiet rule ────────────────────────────────────────────────────────────────────────────────────────────────────

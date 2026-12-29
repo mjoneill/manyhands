@@ -23,6 +23,7 @@ const iri = (v) => ({ type: 'uri', value: v });
 /** The fill's pace, exported so a loader can say how long indexing what it wrote will take (scripts/question-load.mjs). */
 export const DOOR_FILL_BATCH = 8;
 export const DOOR_FILL_PAUSE_MS = 2000;
+const AHEAD_REST_MS = 50;   // #2789 — between the pieces of the start-up build
 export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts another
 
 /**
@@ -228,6 +229,23 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
   }
 
   /**
+   * #2789 — build the search index before anyone asks. Left to the first question, it froze the board for 3.4 s at whatever
+   * moment that question came: most of it reading the saved vectors, the rest building. Here it is done in pieces, one index
+   * file at a time and then the build, with a rest between them in which other requests are served. A question that arrives in
+   * a rest builds it itself, and nothing is built twice. Never throws: after a failure the first question builds, as before.
+   */
+  async function buildAhead() {
+    const rest = () => new Promise((r) => setTimeout(r, AHEAD_REST_MS));
+    try {
+      const took = []; const timed = (f) => { const t = performance.now(); f(); took.push(Math.round(performance.now() - t)); };
+      for (const engine of [main, extras, asks]) { timed(() => engine?.load?.()); await rest(); }
+      timed(() => current());
+      // each piece is under the freeze log's 3 s, so that log never names it: this line is how a start is checked
+      log(`[#2789] the search index was built with nobody asking: ${took.at(-1)} ms, after reading its files in ${took.slice(0, -1).join(', ')} ms`);
+    } catch (e) { log(`[#2789] the search index was not built at start (the first question will build it): ${e?.message ?? e}`); }
+  }
+
+  /**
    * #2591 — start the first claims reading now, so the first question after a start is not the one that pays for it. A question
    * that arrives meanwhile shares that reading. Nothing to do when there is a copy, or a reading already. Never throws: after
    * a failure the first question reads, as it did before this existed.
@@ -237,6 +255,7 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     try {
       const version = claimsVersion ? await claimsVersion() : null;
       if (!kept) await read(version ?? null);
+      await buildAhead();
     } catch (e) { log(`[#2591] the claims were not read at start (the first question will read them): ${e?.message ?? e}`); }
   }
 
@@ -254,6 +273,7 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     try {
       const version = claimsVersion ? await claimsVersion() : null;
       if (due()) await read(version ?? null);
+      if (!door) await buildAhead();   // #2789 — a start whose claims reading failed: this reading makes up for it, so it builds too
     } catch (e) { log(`[#2591] the claims were not re-read in the background (tried again in ${Math.round(refreshRetryMs / 60_000)} minutes): ${e?.message ?? e}`); }
     finally { refreshing = false; }
   }

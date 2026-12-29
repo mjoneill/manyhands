@@ -9,6 +9,7 @@
  *   S17-S19  #2591: warmed at start, the first question has a copy, or shares the reading, or (it failed) reads as before
  *   S20-S27  #2591: the copy is read again before it is too old to use, with nobody asking; one reading at a time; a failed
  *            one is tried again later; and a refusal says what happened and when to ask again
+ *   S28-S31  #2789: the search index is built at start, in pieces, with nobody asking; also after a start that failed
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,7 +38,7 @@ const LOADING = 'the graph could not be searched: the saved copy of the claims w
 const UNREAD = 'the graph could not be searched: the saved copy of the claims was over 60 minutes old, and a new one could not be read. Ask again in a few minutes.';
 
 let ROWS_LIVE = [];
-function world(t, { embedDown = false, claimsReady = true, version = () => 'v1', now = undefined, staleRefuseMs = undefined, deadlineMs = 2000, beforeRead = null } = {}) {
+function world(t, { embedDown = false, claimsReady = true, version = () => 'v1', now = undefined, staleRefuseMs = undefined, deadlineMs = 2000, beforeRead = null, log = () => {} } = {}) {
   ROWS_LIVE = [...ROWS];
   const d = tmp(t);
   const st = { reads: 0, embeds: 0, ready: claimsReady };
@@ -49,7 +50,7 @@ function world(t, { embedDown = false, claimsReady = true, version = () => 'v1',
     readClaims: async () => { st.reads++; if (beforeRead) await beforeRead(st.reads); if (!st.ready) throw new Error('injected: the executor is not answering'); return [...ROWS_LIVE]; },
     readTitles: async () => [{ src: iri(GUIDE), name: lit('The Scrum Guide') }],
     claimsVersion: async () => version(),
-    main, embed, model: 'fake', indexFile: path.join(d, 'door.jsonl'), deadlineMs, rebuildEveryMs: 0, log: () => {}, ...(now ? { now } : {}), ...(staleRefuseMs ? { staleRefuseMs } : {}),
+    main, embed, model: 'fake', indexFile: path.join(d, 'door.jsonl'), deadlineMs, rebuildEveryMs: 0, log, ...(now ? { now } : {}), ...(staleRefuseMs ? { staleRefuseMs } : {}),
   });
   return { st, main, svc };
 }
@@ -470,4 +471,56 @@ test('S26 #2591 past the hour, every refusal says whether the new reading is loa
     const r = await svc.ask('cancel');
     assert.equal(r.reason, reading === 'slow' ? LOADING : UNREAD, `${how}, ${reading}`);
   }
+});
+
+/** #2789 — the board, with every look at recall's index noted: `load` is its file being read, `build` the search index being built. */
+function watched(t, opts = {}) {
+  const w = world(t, opts); const seen = [];
+  const { load, vectorOf } = w.main;
+  w.main.load = () => { seen.push('load'); return load(); };
+  w.main.vectorOf = (a) => { if (seen.at(-1) !== 'build') seen.push('build'); if (w.st.breakBuild) throw new Error('injected: the index cannot be built'); return vectorOf(a); };
+  return { ...w, seen };
+}
+
+test('S28 #2789 warmed at start: the search index is built before anyone asks, and the first question builds nothing', async (t) => {
+  const said = []; const { svc, seen } = watched(t, { log: (m) => said.push(m) });
+  await svc.warm();
+  assert.ok(seen.includes('build'), 'built without a question');
+  assert.equal(said.filter((m) => /^\[#2789\] the search index was built with nobody asking: \d+ ms, after reading its files in \d+, \d+, \d+ ms$/.test(m)).length, 1, `and the log says so, once: ${said}`);
+  seen.length = 0;
+  const r = await svc.ask('who can cancel a sprint');
+  assert.equal(r.ideas[0].idea, 'sprint cancellation');
+  assert.deepEqual(seen, [], 'the question neither read an index file nor built');
+});
+
+test('S29 #2789 the start-up work is done in pieces: other requests get a turn between reading the index files and building', async (t) => {
+  const { svc, seen } = watched(t);
+  let on = true; const others = () => { if (!on) return; if (seen.at(-1) !== 'others') seen.push('others'); setImmediate(others); };
+  t.after(() => { on = false; });
+  others();
+  await svc.warm();
+  on = false;
+  assert.deepEqual(seen.filter((x) => x !== 'others'), ['load', 'build'], 'PRECONDITION: one reading of the file, then one build');
+  assert.ok(seen.slice(seen.indexOf('load'), seen.indexOf('build')).includes('others'), `nothing else ran in between: ${seen}`);
+});
+
+test('S30 #2789 the claims could not be read at start: the background reading that makes up for it also builds the index', async (t) => {
+  const { svc, st, seen } = watched(t, { claimsReady: false });
+  await svc.warm();
+  assert.ok(!seen.includes('build'), 'PRECONDITION: nothing to build from');
+  st.ready = true;
+  await svc.refresh();
+  assert.ok(seen.includes('build'), 'built without a question');
+});
+
+test('S31 #2789 a build that fails at start does not throw, and the first question builds it', async (t) => {
+  const said = []; const { svc, st, seen } = watched(t, { log: (m) => said.push(m) });
+  st.breakBuild = true;
+  await svc.warm();
+  assert.match(said.join('\n'), /the search index was not built at start \(the first question will build it\): injected/);
+  assert.doesNotMatch(said.join('\n'), /claims were not read/, 'and the claims are not blamed');
+  st.breakBuild = false; seen.length = 0;
+  const r = await svc.ask('who can cancel a sprint');
+  assert.equal(r.ideas[0].idea, 'sprint cancellation');
+  assert.ok(seen.includes('build'));
 });
