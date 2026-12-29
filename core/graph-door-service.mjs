@@ -28,6 +28,7 @@ export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts
  * @param readClaims    async () => rows of doorClaimsQuery
  * @param readTitles    async (sourceIris) => rows of doorTitlesQuery
  * @param claimsVersion async () => a string that moves when the claims do (optional: without it the 15-minute age decides)
+ * @param refreshAfterMs, refreshRetryMs   for refresh(), the re-reading nobody asked for (#2591): how old the copy must be, and the wait after a try
  * @param main          the recall engine (vectorOf)
  * @param embed         (texts, { timeoutMs }) => vectors — the same embedder and model recall uses
  * @param questionVector optional (text, { timeoutMs }) => vector — the question's own vector from a shared store
@@ -38,7 +39,7 @@ export const DOOR_FILL_MAX_BATCHES = 1000;   // per fill; the next answer starts
  */
 export function createDoorService({ readClaims, readTitles, readQuestionLoads = null, claimsVersion = null, main = null, embed, model, indexFile, questionVector = null,
   questionIndexFile = indexFile ? `${indexFile}.questions` : null,
-  deadlineMs = 5000, meaningWaitMs = null, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
+  deadlineMs = 5000, meaningWaitMs = null, maxClaimsAgeMs = 15 * 60_000, staleRefuseMs = 60 * 60_000, refreshAfterMs = 50 * 60_000, refreshRetryMs = 3 * 60_000, rebuildEveryMs = 60_000, extrasDeadlineMs = 60_000, maxEmbed = DOOR_FILL_BATCH, fillPauseMs = DOOR_FILL_PAUSE_MS,
   maxEmbedChars = 60000, now = () => Date.now(), log = (m) => console.error(m) }) {
   let extrasRows = [];
   const extras = createRecallEngine({
@@ -58,6 +59,8 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
   let kept = null;        // { version, claims, titles, at }
   let reading = null;
   let generation = 0;
+  let refreshing = false;
+  let triedAt = -Infinity;   // when refresh() last started a try
   let door = null;        // { built, key, at }
   let extrasEmbedded = 0;
   let filling = null;
@@ -91,6 +94,7 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
    */
   async function claims(left) {
     const asOf = () => new Date(kept.at).toISOString();
+    const unconfirmed = () => `claims as of ${asOf()}; the claims version could not be confirmed, so a claim withdrawn since may still show`;
     if (!claimsVersion) {
       if (kept && now() - kept.at < maxClaimsAgeMs) return { k: kept };
       const got = await within(read(null), left());
@@ -104,20 +108,23 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
       const got = await within(read(version ?? null), left());
       return { k: got };
     }
+    // #2591 — past staleRefuseMs the copy is not used, whatever the version said: the question waits, in its own time, for
+    // a new reading and is answered from it. Only when that is late or fails is it refused, and the refusal says which.
+    if (now() - kept.at >= staleRefuseMs) {
+      const old = `the saved copy of the claims was over ${Math.round(staleRefuseMs / 60_000)} minutes old, and a new one`;
+      let got;
+      try { got = await within(read(version ?? kept.version), left()); }
+      catch { return { k: null, refuse: `${old} could not be read. Ask again in a few minutes.` }; }
+      if (got === LATE) return { k: null, refuse: `${old} is still loading. Ask again in a few seconds.` };
+      if (version === undefined) return { k: got, stale: unconfirmed() };
+      return got.version === version ? { k: got } : { k: got, stale: `claims as of ${asOf()}: the claims have changed since` };
+    }
     if (version === undefined) {
-      if (now() - kept.at >= staleRefuseMs) return { k: null, refuse: `the claims could not be confirmed as current for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
       if (now() - kept.at >= maxClaimsAgeMs) read(kept.version);
-      return { k: kept, stale: `claims as of ${asOf()}; the claims version could not be confirmed, so a claim withdrawn since may still show` };
+      return { k: kept, stale: unconfirmed() };
     }
     if (version === kept.version) {
       if (now() - kept.at < maxClaimsAgeMs) return { k: kept };
-      // past staleRefuseMs the copy is not used: wait for the new reading within this question's time and answer from it
-      // unflagged; if it is late or fails, refuse as before
-      if (now() - kept.at >= staleRefuseMs) {
-        const got = await within(read(version), left()).catch(() => LATE);
-        if (got !== LATE) return { k: got };
-        return { k: null, refuse: `the claims could not be re-read for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
-      }
       // past maxClaimsAgeMs but under staleRefuseMs: start the re-read off this question's time and flag the copy
       read(version);
       return { k: kept, stale: `claims as of ${asOf()}: the ${Math.round(maxClaimsAgeMs / 60_000)}-minute re-read is overdue, so an edit since may not show` };
@@ -125,8 +132,6 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     // moved: give the re-read half of what is left; otherwise answer from the old copy and say so
     const got = await within(read(version), Math.floor(left() / 2)).catch(() => LATE);
     if (got !== LATE && got?.version === version) return { k: got };
-    // the same hard limit as an unconfirmed version: a copy known to be out of date is not used past it (#2586 review)
-    if (now() - kept.at >= staleRefuseMs) return { k: null, refuse: `the claims have changed and could not be re-read for over ${Math.round(staleRefuseMs / 60_000)} minutes` };
     return { k: kept, stale: `claims as of ${asOf()}: the claims have changed since and the new reading is still loading` };
   }
 
@@ -234,5 +239,23 @@ export function createDoorService({ readClaims, readTitles, readQuestionLoads = 
     } catch (e) { log(`[#2591] the claims were not read at start (the first question will read them): ${e?.message ?? e}`); }
   }
 
-  return { ask, warm, idle: async () => { while (filling || reading) await (filling ?? reading).catch(() => {}); } };
+  /**
+   * #2591 — called on a timer: read the claims again once the copy is refreshAfterMs old, before staleRefuseMs makes it useless,
+   * so the first question after a quiet hour does not pay for a reading (or get refused because it was slow). It also covers a
+   * start-up reading that failed. Any question past maxClaimsAgeMs starts a reading of its own, so this only matters when nobody
+   * asks. One try at a time, sharing a reading already under way; after a try that failed, the next is refreshRetryMs later.
+   * Never throws.
+   */
+  async function refresh() {
+    const due = () => !reading && (!kept || now() - kept.at >= refreshAfterMs);
+    if (refreshing || !due() || now() - triedAt < refreshRetryMs) return;
+    refreshing = true; triedAt = now();
+    try {
+      const version = claimsVersion ? await claimsVersion() : null;
+      if (due()) await read(version ?? null);
+    } catch (e) { log(`[#2591] the claims were not re-read in the background (tried again in ${Math.round(refreshRetryMs / 60_000)} minutes): ${e?.message ?? e}`); }
+    finally { refreshing = false; }
+  }
+
+  return { ask, warm, refresh, idle: async () => { while (filling || reading) await (filling ?? reading).catch(() => {}); } };
 }

@@ -7,6 +7,8 @@
  *   S3  a claim recall never embedded is embedded by the door's own index and found by meaning on a later ask
  *   S4  the claims are read once and kept; a moved version reads them again
  *   S17-S19  #2591: warmed at start, the first question has a copy, or shares the reading, or (it failed) reads as before
+ *   S20-S27  #2591: the copy is read again before it is too old to use, with nobody asking; one reading at a time; a failed
+ *            one is tried again later; and a refusal says what happened and when to ask again
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,6 +32,9 @@ const ROWS = [
 const vec = (t) => { const s = String(t).toLowerCase(); return [/(cancel|stop|end|kill|halt)/.test(s) ? 1 : 0, /(daily|meeting|standup|15-minute)/.test(s) ? 1 : 0, 0.05]; };
 const tmp = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'door2586s-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
 const CFG = { ok: true, minScore: 0.6, maxItems: 2, quietPosts: 20, minChars: 80, deadlineMs: 2000 };
+
+const LOADING = 'the graph could not be searched: the saved copy of the claims was over 60 minutes old, and a new one is still loading. Ask again in a few seconds.';
+const UNREAD = 'the graph could not be searched: the saved copy of the claims was over 60 minutes old, and a new one could not be read. Ask again in a few minutes.';
 
 let ROWS_LIVE = [];
 function world(t, { embedDown = false, claimsReady = true, version = () => 'v1', now = undefined, staleRefuseMs = undefined, deadlineMs = 2000, beforeRead = null } = {}) {
@@ -261,7 +266,7 @@ test('S14 the version matches and the copy is past the hard limit, but the new r
   assert.equal(done, false, 'the question waits up to the time left for the new reading');
   const r = await asking;
   assert.equal(r.available, false, JSON.stringify(r).slice(0, 200));
-  assert.equal(r.reason, 'the graph could not be searched: the claims could not be re-read for over 60 minutes');
+  assert.equal(r.reason, LOADING);
   release();
   await svc.idle();
   const next = await svc.ask('who may end the sprint early');
@@ -285,7 +290,7 @@ test('S15 the version matches and the copy is past the hard limit, but the new r
   await assert.doesNotReject(async () => { r = await svc.ask('cancel'); });
   assert.equal(failed, true, 'the refusal came after the new reading failed');
   assert.equal(r.available, false, JSON.stringify(r).slice(0, 200));
-  assert.equal(r.reason, 'the graph could not be searched: the claims could not be re-read for over 60 minutes');
+  assert.equal(r.reason, UNREAD);
   assert.equal(st.reads, 2);
 });
 
@@ -345,4 +350,124 @@ test('S19 a warm-up that fails does not throw, and the first question reads the 
   const r = await svc.ask('who can cancel a sprint');
   assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
   assert.equal(st.reads, 2);
+});
+
+const MIN = 60_000;
+/** A service whose clock the test moves, and whose readings from the second on can be held or failed. */
+function aging(t, opts = {}) {
+  const c = { clock: 1_000_000, held: null };
+  const x = world(t, { now: () => c.clock, staleRefuseMs: 60 * MIN, ...opts, beforeRead: async (n) => { if (n > 1 && c.held) await c.held; } });
+  c.hold = () => { let go; c.held = new Promise((r) => { go = r; }); t.after(() => go()); return () => { c.held = null; go(); }; };
+  return { ...x, c };
+}
+
+test('S20 #2591 nobody asks for fifty minutes: the claims are read again, and the first question after the hour is answered at once from that reading', async (t) => {
+  const { svc, st, c } = aging(t);
+  await svc.warm();
+  c.clock += 49 * MIN; await svc.refresh();
+  assert.equal(st.reads, 1, 'not yet');
+  c.clock += 1 * MIN; await svc.refresh();
+  assert.equal(st.reads, 2, 'read again, with no question');
+  c.clock += 11 * MIN;   // sixty-one minutes after the first reading
+  const r = await svc.ask('who can cancel a sprint');
+  assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
+  assert.equal(r.stale, undefined);
+  assert.equal(st.reads, 2, 'the question paid for no reading');
+});
+
+test('S21 #2591 a refresh that fails does not throw, is not repeated at once, and is tried again three minutes later', async (t) => {
+  const { svc, st, c } = aging(t);
+  await svc.warm();
+  c.clock += 50 * MIN; st.ready = false;
+  await svc.refresh();
+  assert.equal(st.reads, 2);
+  c.clock += 2 * MIN; await svc.refresh();
+  assert.equal(st.reads, 2, 'two minutes later: not yet');
+  st.ready = true;
+  c.clock += 1 * MIN; await svc.refresh();
+  assert.equal(st.reads, 3, 'three minutes later: tried again');
+  c.clock += 8 * MIN;    // sixty-one minutes after the first reading
+  assert.equal((await svc.ask('cancel')).available, true);
+  assert.equal(st.reads, 3);
+});
+
+test('S22 #2591 a slow refresh is never doubled: more ticks start nothing, and a question shares it', async (t) => {
+  const { svc, st, c } = aging(t);
+  await svc.warm();
+  const release = c.hold();
+  c.clock += 50 * MIN;
+  const slow = svc.refresh();
+  for (let i = 0; i < 5; i++) { c.clock += 4 * MIN; await Promise.race([svc.refresh(), new Promise((r) => setTimeout(r, 20))]); }
+  assert.equal(st.reads, 2, 'one reading, twenty minutes of ticks');
+  const asked = svc.ask('cancel');
+  setTimeout(release, 30);
+  assert.equal((await asked).available, true);
+  await slow;
+  assert.equal(st.reads, 2, 'the question shared it');
+});
+
+test('S23 #2591 two ticks while the version is still being asked for start one reading between them', async (t) => {
+  let answer; let slowly = false; let asks = 0;
+  const { svc, st, c } = aging(t, { version: () => { if (!slowly) return 'v1'; asks++; return new Promise((r) => { answer = r; }); } });
+  await svc.warm();
+  slowly = true; c.clock += 50 * MIN;
+  const a = svc.refresh(); c.clock += 4 * MIN; const b = svc.refresh();
+  assert.equal(asks, 1, 'the second tick asked nothing');
+  answer('v1'); await Promise.all([a, b]);
+  assert.equal(st.reads, 2);
+});
+
+test('S24 #2591 the start-up reading failed and nobody asks: the next refresh reads the claims', async (t) => {
+  const { svc, st, c } = aging(t, { claimsReady: false });
+  await svc.warm();
+  st.ready = true;
+  c.clock += 1 * MIN; await svc.refresh();
+  assert.equal(st.reads, 2);
+  assert.equal((await svc.ask('cancel')).available, true);
+  assert.equal(st.reads, 2);
+});
+
+test('S25 #2591 past the hour with the version unreadable or moved, a question waits for the new reading instead of refusing at once', async (t) => {
+  for (const how of ['unreadable', 'moved']) {
+    let v = () => 'v1';
+    const { svc, st, c } = aging(t, { version: () => v() });
+    await svc.ask('cancel');
+    c.clock += 61 * MIN;
+    v = how === 'moved' ? () => 'v2' : () => { throw new Error('injected: version read failed'); };
+    const r = await svc.ask('cancel');
+    assert.equal(r.available, true, `${how}: ${JSON.stringify(r).slice(0, 200)}`);
+    assert.equal(st.reads, 2);
+    if (how === 'moved') assert.equal(r.stale, undefined);
+    else assert.match(r.stale, /could not be confirmed/, 'the answer says so');
+  }
+});
+
+test('S27 #2591 past the hour, a question that shares a reading begun before the claims moved is answered from it, and told they have changed since', async (t) => {
+  let v = 'v1';
+  const { svc, st, c } = aging(t, { version: () => v });
+  await svc.warm();
+  const release = c.hold();
+  c.clock += 50 * MIN;
+  const slow = svc.refresh();
+  for (let i = 0; i < 200 && st.reads === 1; i++) await new Promise((r) => setTimeout(r, 5));
+  c.clock += 11 * MIN; v = 'v2';
+  const asked = svc.ask('cancel');
+  setTimeout(release, 30);
+  const r = await asked; await slow;
+  assert.equal(r.available, true, JSON.stringify(r).slice(0, 200));
+  assert.match(r.stale ?? '', /the claims have changed since/);
+});
+
+test('S26 #2591 past the hour, every refusal says whether the new reading is loading or failed, and when to ask again', async (t) => {
+  for (const how of ['same', 'unreadable', 'moved']) for (const reading of ['slow', 'failing']) {
+    let v = () => 'v1';
+    const { svc, st, c } = aging(t, { version: () => v(), deadlineMs: 200 });
+    const alive = setInterval(() => {}, 1000); t.after(() => clearInterval(alive));
+    await svc.ask('cancel');
+    c.clock += 61 * MIN;
+    if (how !== 'same') v = how === 'moved' ? () => 'v2' : () => { throw new Error('injected: version read failed'); };
+    if (reading === 'slow') c.hold(); else st.ready = false;
+    const r = await svc.ask('cancel');
+    assert.equal(r.reason, reading === 'slow' ? LOADING : UNREAD, `${how}, ${reading}`);
+  }
 });

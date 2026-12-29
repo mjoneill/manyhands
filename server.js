@@ -2647,15 +2647,18 @@ async function handleSearch(req, res) {
         partial: 'true when cards or Sources remain un-embedded, or the Sources could not be asked for; the answer was computed over `coverage.indexed` of `coverage.total` documents — could-not-search-everything is not found-nothing. Cards marked pending are picked up by the bounded single-flight background indexer and appear on later searches. A caller may send `waitForIndexMs` (integer, up to 120000) to wait that long for the background index to catch up before answering; if the wait runs out the answer is still partial. indexing.lastError is present when the last background chunk failed; the search still answered from the index.',
       },
     };
+    const graph = await graphWith(graphP);
     // The verbatim query log — ask.py's guard 2: the first month's questions
     // are the least tool-shaped the room will ever produce. Keep them raw.
     try {
       fs.appendFileSync(SEARCH_LOG_FILE, JSON.stringify({
         at: new Date().toISOString(), by: (typeof body.by === 'string' && body.by) || null,
         q, verdict: d.verdict, reader: reader ? (reader.available ? reader.verdict : 'unavailable') : null, top: results.slice(0, k).map((r) => r.shortId ?? r.id), coverage, pending: dense.indexing.pending, partial,
+        // #2591 — did the graph answer? null = not asked. A refusal's reason is kept, so refusals and second tries can be counted.
+        graph: graph.graph ? { available: graph.graph.available, ...(graph.graph.stale ? { stale: true } : {}), ...(graph.graph.reason ? { reason: graph.graph.reason } : {}) } : null,
       }) + '\n');
     } catch { /* telemetry, never a gate on the answer */ }
-    sendJSON(res, 200, { ...(await graphWith(graphP)), ...out });   // #2586 rehearsal: the graph's answer before the cards
+    sendJSON(res, 200, { ...graph, ...out });   // #2586 rehearsal: the graph's answer before the cards
   } catch (e) {
     console.error('POST /api/search:', e.message);
     sendJSON(res, 500, { error: 'search failed', detail: e.message });
@@ -9034,7 +9037,8 @@ function recallUnit() {
   // #2568 — the first claims read starts now, not on the first post. #2591 — then the door's own, once this one has settled
   // either way, so the two never read the store together. Only where recall runs: a board with no embedder starts neither.
   if (!recallOffReason()) {
-    const thenDoor = () => { doorUnit().warm(); };
+    // …and from then on once a minute the door looks whether its copy is old enough to read again (DOOR_REFRESH_AFTER_MS).
+    const thenDoor = () => { doorUnit().warm(); setInterval(() => { doorUnit().refresh(); }, Number(process.env.SCRUM_DOOR_REFRESH_EVERY_MS ?? 60_000)).unref(); };
     engine.warm().then(thenDoor, thenDoor).catch((e) => console.error(`[#2591] the door was not warmed: ${e?.message ?? e}`));
   }
   const queue = createRecallQueue({ file: RECALL_QUEUE_FILE });
@@ -9171,6 +9175,7 @@ async function handleRecall(req, res) {
 // ── POST /api/door — #2586: plain words → the closest ideas in the knowledge graph, what each is in its source's words,
 // where it was read, and the ideas around it. graph_query sends text that is not SPARQL here; board_search adds the short form.
 const DOOR_INDEX_FILE = path.join(DATA_DIR, 'door-index.jsonl');
+const DOOR_REFRESH_AFTER_MS = Number(process.env.SCRUM_DOOR_REFRESH_AFTER_MS ?? 50 * 60_000);   // #2591 — under the hour at which a copy stops being used
 let _door = null;
 function doorOffReason() {
   if (!LOGBORN) return 'the knowledge graph cannot be searched on this server: the claims live in the graph executor, and the log-born unit is off (SCRUM_GRAPH_UNIT_LOGBORN)';
@@ -9180,6 +9185,7 @@ function doorUnit() {
   if (_door) return _door;
   const embedOn = !!(SEARCH_EMBED_URL && SEARCH_EMBED_MODEL);
   _door = createDoorService({
+    refreshAfterMs: DOOR_REFRESH_AFTER_MS, refreshRetryMs: Math.min(DOOR_REFRESH_AFTER_MS, 3 * 60_000),
     readClaims: () => LOGBORN.query(GRAPH_DOOR.doorClaimsQuery(), { timeoutMs: RECALL_CLAIMS_READ_MS }),
     readTitles: (sources) => (sources.length ? LOGBORN.query(GRAPH_DOOR.doorTitlesQuery(sources)) : Promise.resolve([])),
     readQuestionLoads: () => LOGBORN.query(GRAPH_DOOR.doorQuestionLoadsQuery()),   // #2600 — the finished question loads

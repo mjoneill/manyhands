@@ -7,6 +7,8 @@
  *   W3  the embedder down: words still answer, and the answer says meaning could not be searched
  *   W4  /api/search carries `graph` beside the cards; `graph: false` leaves it out; a missing q is a 400
  *   W5  a claim withdrawn after the claims were read is gone on the next ask (no new extraction ran: the version must move)
+ *   W10    #2591: with nobody asking, a server reads the claims again when its copy is old enough
+ *   W11    #2591: the search log says whether the graph answered, so refusals and second tries can be counted
  *   W7-W9  #2591: a fresh server reads the claims before anyone asks, whether or not recall's reading worked; with no
  *       embedder it reads nothing at start
  */
@@ -150,7 +152,7 @@ function countingFront() {
   return { seen, start: () => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${srv.address().port}`))), stop: () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }) };
 }
 /** A second server on the same store, freshly started: `body(base, seen)` runs against it. */
-async function freshServer({ failRecall = false, embedder = true }, body) {
+async function freshServer({ failRecall = false, embedder = true, env = {} }, body) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'door2591-')); const boardFile = path.join(dir, 'board.json');
   fs.copyFileSync(w.boardFile, boardFile);
   const front = countingFront(); front.seen.failRecall = failRecall;
@@ -158,13 +160,15 @@ async function freshServer({ failRecall = false, embedder = true }, body) {
   try {
     const url = await front.start();
     rest = await startRestServer({ boardFile, env: { SCRUM_GRAPH_DATASET_ID: WB_DATASET, SCRUM_GRAPH_EXECUTOR_URL: url, SCRUM_GRAPH_UNIT_CARDS: '1', SCRUM_GRAPH_UNIT_COLUMNS: '1',
-      SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', ...(embedder ? { SEARCH_EMBED_URL: `http://127.0.0.1:${emb.address().port}/api/embed`, SEARCH_EMBED_MODEL: 'fake-embed' } : {}) } });
-    return await body(rest.baseUrl, front.seen);
+      SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', ...(embedder ? { SEARCH_EMBED_URL: `http://127.0.0.1:${emb.address().port}/api/embed`, SEARCH_EMBED_MODEL: 'fake-embed' } : {}), ...env } });
+    return await body(rest.baseUrl, front.seen, dir);
   } finally { if (rest) await rest.stop(); await front.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 const readPosts = async (base) => assert.equal((await fetch(`${base}/api/conversations?limit=1`)).status, 200);
 const ask = async (base) => (await (await fetch(`${base}/api/door`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: 'how long is the daily scrum' }) })).json());
 async function until(fn, what, ms = 20000) { const end = Date.now() + ms; while (!fn()) { assert.ok(Date.now() < end, `${what} within ${ms} ms`); await new Promise((r) => setTimeout(r, 25)); } }
+
+const OFTEN = { SCRUM_DOOR_REFRESH_EVERY_MS: '50', SCRUM_DOOR_REFRESH_AFTER_MS: '300' };
 
 test('W7 #2591: a fresh server reads the door\'s claims before anyone asks, after recall\'s, and the first question starts no other reading', T, async () => {
   await freshServer({}, async (base, seen) => {
@@ -187,7 +191,7 @@ test('W8 #2591: recall\'s reading fails, and the door still tries its own', T, a
 });
 
 test('W9 #2591: with no embedder there is no recall, and nothing is read at start', T, async () => {
-  await freshServer({ embedder: false }, async (base, seen) => {
+  await freshServer({ embedder: false, env: OFTEN }, async (base, seen) => {
     await readPosts(base);
     await new Promise((r) => setTimeout(r, 1500));
     assert.deepEqual([seen.recall, seen.door], [0, 0]);
@@ -196,3 +200,25 @@ test('W9 #2591: with no embedder there is no recall, and nothing is read at star
   });
 });
 
+test('W10 #2591: with nobody asking, a server reads the claims again once its copy is old enough', T, async () => {
+  await freshServer({ env: OFTEN }, async (base, seen) => {
+    await readPosts(base);
+    await until(() => seen.doorDone >= 3, 'the claims were read three times with no question asked');
+  });
+  await freshServer({}, async (base, seen) => {
+    await readPosts(base);
+    await until(() => seen.doorDone === 1, 'CONTROL: read at start');
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(seen.door, 1, 'CONTROL: with the usual times, not again within seconds');
+  });
+});
+
+test('W11 #2591: the search log says whether the graph answered, was not asked, or why it could not', T, async () => {
+  await freshServer({}, async (base, seen, dir) => {
+    const search = async (b) => { const r = await fetch(`${base}/api/search`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: 'who can cancel a sprint', by: 'seat-a', ...b }) }); assert.equal(r.status, 200); return r.json(); };
+    const one = await search({}); await search({ graph: false });
+    assert.equal(one.available, true, 'PRECONDITION: the cards answered, so the search is logged');
+    const log = fs.readFileSync(path.join(dir, 'search-log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(log.map((l) => l.graph), [{ available: true }, null]);
+  });
+});
