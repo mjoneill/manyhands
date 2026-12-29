@@ -143,22 +143,29 @@ test('C14 PAST 10 OPEN LINES THE CODE COUNTS: how many more, who owes each and o
   const past = run([...ten, openLine(11, 2, '#7'), openLine(12, 4, '#8 and #7'), '- **OPEN:** kit promised a note (turn 2)']);
   assert.equal(past.length, 12);
   assert.deepEqual(past.slice(1, 11).map((l) => l.text), ten.map((l) => l.replace('- ', '').replace(' (turn 1)', '')), 'the first ten, as written and in the writer\'s order');
-  assert.equal(past.at(-1).text, 'OPEN: 3 more: bo on #7, bo on #8 and #7, kit (no card)');
+  assert.equal(past.at(-1).text, 'OPEN: 3 more: bo on #7, #8 and #7; kit (no card)');
   assert.deepEqual(past.at(-1).turns.map((t) => t.k), [2, 4], 'each of their turns once, in order');
-  assert.equal(renderEntry(past).split('\n').at(-1), '- OPEN: 3 more: bo on #7, bo on #8 and #7, kit (no card) (00000002 at 2026-12-28T05:02:00.000Z; 00000004 at 2026-12-28T05:04:00.000Z)');
+  assert.equal(renderEntry(past).split('\n').at(-1), '- OPEN: 3 more: bo on #7, #8 and #7; kit (no card) (00000002 at 2026-12-28T05:02:00.000Z; 00000004 at 2026-12-28T05:04:00.000Z)');
   assert.equal(run([...ten, openLine(11, 2, '#7')]).at(-1).text, 'OPEN: 1 more: bo on #7');
   assert.equal(run([...ten, '- OPEN: kit promised a note (turn 2)']).at(-1).text, 'OPEN: 1 more: kit (no card)');
   // a scored summary counted 5 more by card alone, so who owed them could not be seen (2026-12-29). The name is the line's own
-  // first words, before "owes" or "promised"; a line that begins any other way says no name, never a guess
+  // first words, before "owes" or "promised". A line that begins any other way is shown by its own first words, never given a guess
   const who = (line) => run([...ten, `- OPEN: ${line} (turn 2)`]).at(-1).text.replace('OPEN: 1 more: ', '');
   assert.equal(who('Kit Marlow owes ada a date, #7'), 'Kit Marlow on #7');
   assert.equal(who('bo and kit owe ada a read, #7'), 'bo and kit on #7');
   assert.equal(who('kit promises a note once bo owes nothing, #7'), 'kit on #7');
-  assert.equal(who('after the restart, kit owes a read, #7'), 'no name on #7');
-  assert.equal(who('#7 still owes a date'), 'no name on #7');
+  assert.equal(who('after the restart, kit owes a read, #7'), '"after the restart, kit owes a…" on #7');
+  assert.equal(who('#7 still owes a date'), '"#7 still owes a date" on #7');
+  assert.equal(who('the "big" one is unanswered'), '"the \'big\' one is unanswered" (no card)');
+  assert.equal(who(`${'x'.repeat(300)} waits`), `"${'x'.repeat(40)}…" (no card)`, 'and its first words have a limit');
   assert.equal(who('kit holds the launch until bo answers, #7'), 'kit on #7');
-  assert.equal(who('ada asked bo for a date'), 'no name (no card)');
+  assert.equal(who('ada asked bo for a date'), '"ada asked bo for a date" (no card)');
   assert.equal(who('bo owes a read of #1, #2, #3, #4 and #1'), 'bo on #1 and #2 and #3 and 1 more');
+  // everyone counted is named, grouped to stay short: a summary counted 11, named ten and said "1 not named here" (2026-12-29)
+  const busy = [['Ada', '#2780'], ['Bo', '#2780'], ['Ada', '#2780'], ['Bo', '#2780 and #782'], ['ada', '#2780'], ['Ada', '#1438'], ['Ada', '#2634'], ['Bo', '#2780'], ['Bo', '#2783'], ['Bo', ''], ['Bo', '']]
+    .map(([w, c]) => `- OPEN: ${w} owes a thing${c ? `, ${c}` : ''} (turn 2)`);
+  assert.equal(run([...ten, ...busy]).at(-1).text, 'OPEN: 11 more: Ada on #2780 (3), #1438, #2634; Bo on #2780 (2), #2780 and #782, #2783, no card (2)');
+  assert.equal(run([...ten, ...busy.slice(-2)]).at(-1).text, 'OPEN: 2 more: Bo (no card) (2)');
   // settled lines are never folded, wherever they stand, and a line that only mentions the word is a settled one
   const settled = Array.from({ length: 12 }, (_, i) => `- the door was left OPEN: ${i} times (turn 3)`);
   assert.equal(run([...ten, openLine(11), ...settled]).length, 1 + 10 + 12 + 1);
@@ -176,12 +183,18 @@ test('C14b THE COUNT LINE HAS A LIMIT TOO: any number of open lines, each within
   const r = checkEntry([...settled, ...openLines].join('\n'), { cutTurns: turns });
   assert.equal(r.ok, true, r.reason);
   const last = r.lines.at(-1);
-  assert.equal(last.text, `OPEN: 100 more: ${Array.from({ length: 10 }, (_, i) => `Kit Marlow the Younger on #${1010 + i} and #${2010 + i} and #${3010 + i}`).join(', ')}, and 90 not named here; the first 10 of their 200 turns:`);
+  assert.equal(last.text, `OPEN: 100 more: Kit Marlow the Younger on ${Array.from({ length: 30 }, (_, i) => `#${1010 + i} and #${2010 + i} and #${3010 + i}`).join(', ')}; and 70 not named here; the first 10 of their 200 turns:`);
   assert.equal(last.turns.length, 10);
   // at the limit nothing is left out, and nothing says so
   const at = checkEntry([...openLines.slice(0, 15)].join('\n'), { cutTurns: turns }).lines.at(-1);
-  assert.equal(at.text.split(' on #').length - 1, 5); assert.doesNotMatch(at.text, /not named/); assert.equal(at.turns.length, 10);
-  assert.match(checkEntry([...openLines.slice(0, 21)].join('\n'), { cutTurns: turns }).lines.at(-1).text, /, and 1 not named here; the first 10 of their 22 turns:$/);
+  assert.equal(at.text.match(/ and #3\d+/g).length, 5); assert.doesNotMatch(at.text, /not named/); assert.equal(at.turns.length, 10);
+  const many = (k) => checkEntry([...openLines.slice(0, k)].join('\n'), { cutTurns: turns }).lines.at(-1).text;
+  assert.doesNotMatch(many(40), /not named/); assert.match(many(41), /; and 1 not named here; the first 10 of their 62 turns:$/);
+  // as many different owners as it names, each as long as a name can be, still fit
+  const owners = Array.from({ length: 110 }, (_, l) => `- OPEN: ${String.fromCharCode(97 + l % 26, 97 + Math.floor(l / 26))}${'n'.repeat(38)} owes #${1000 + l} #${2000 + l} #${3000 + l} ${words(OPEN_LINE_WORDS - 5)} (turns ${2 * l + 1}, ${2 * l + 180})`);
+  const wide = checkEntry([...settled, ...owners].join('\n'), { cutTurns: turns }); assert.equal(wide.ok, true, wide.reason);
+  const unread = checkEntry([...settled, ...owners.map((l) => l.replace(' owes ', 'nn, '))].join('\n'), { cutTurns: turns }); assert.equal(unread.ok, true, unread.reason);
+  assert.match(unread.lines.at(-1).text, /more: "[a-z]{40}…" on #1010 and /, 'CONTROL: these lines name nobody, and show their own first words');
 });
 
 test('C6f A HOLD IS OPEN: who holds what, and whose answer it waits for; what is held is not owed yet', () => {
@@ -198,6 +211,8 @@ test('C6e WHO OWES IT, AND WHETHER IT WAS DONE: the writer is told how to read "
   // a step it can take, where "are not done" was only something to remember: a third entry still told a plan as done (2026-12-29)
   assert.match(sys, /For each of these lines, find the turn where it happened\. If that turn only asks for it or promises it \("I'll do it", "that's mine"\), it is not settled: it goes with the OPEN lines, unless a later turn shows it happened\./);
   // a third entry gave the seat its own request to another as its own debt, and joined a push to a yes nobody had asked for (2026-12-29)
+  // told to put a card on every line, it put one release's card on three lines that were about the next (2026-12-29)
+  assert.match(sys, /Give a card only when a turn names the card for that very thing; otherwise leave it out\./);
   assert.match(sys, /Begin each with who owes it: "- OPEN: <who> owes <what>, asked by <whom>, #<card> \(turn N\)", or "- OPEN: <who> promised <what>, #<card> \(turn N\)"\./);
   assert.match(sys, /When you asked someone for something, they owe it, not you\./);
   assert.match(sys, /Do not say that one thing caused, carried or allowed another unless a turn says so\./);

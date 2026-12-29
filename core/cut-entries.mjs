@@ -56,25 +56,44 @@ export const ENTRY_MAX_TOKENS = 3200;
 const NAMED_INSIDE = /\b(?:turn\s+(\d+(?:\s*[–-]\s*\d+)?)|turns\s+(\d+(?:\s*(?:[–-]|,\s*and\b|,|\band\b)\s*\d+)*))\b/gi;
 
 const IS_OPEN = /^OPEN:/i;
-const COUNTED_MAX = 10;   // how many of the lines, and how many turns, the count line names: each is printed, so both have a limit
-const CARDS_EACH = 3;     // and how many cards of one line
+const NAMED_MAX = 30;    // how many of the lines the count line names, and how many turns it gives: each is printed, so both have a
+const TURNS_MAX = 10;    // limit. The first is far past what a cut holds (18 things were open in a busy one, 2026-12-29)
+const CARDS_EACH = 3;    // and how many cards of one line
+const FIRST_WORDS = 6;
 // who owes an open line, as the writer is told to begin it: "<who> owes …", "<who> promised …", "<who> holds …". A name has no digit, comma or
-// other mark in it; a line that begins any other way is said to have no name, never given one that was only near
+// other mark in it; a line that begins any other way is shown by its own first words, never given a name that was only near
 const OWER = /^([^\d#,;:()]{1,40}?)\s+(?:still\s+)?(?:owes?|owed|promise[sd]?|holds?)\b/i;
 function owedBy(line) {
-  const who = unmark(line.text).replace(IS_OPEN, '').trim().match(OWER)?.[1] ?? 'no name';
+  const said = unmark(line.text).replace(IS_OPEN, '').trim();
+  const name = said.match(OWER)?.[1];
+  if (name) return name;
+  const words = said.split(/\s+/); const first = words.slice(0, FIRST_WORDS).join(' ').slice(0, 40);
+  return `"${first.replace(/"/g, "'")}${first.length < words.join(' ').length ? '…' : ''}"`;
+}
+function cardsOf(line) {
   const cards = [...new Set(line.text.match(/#\d+\b/g) ?? [])];
-  if (!cards.length) return `${who} (no card)`;
-  return `${who} on ${[...cards.slice(0, CARDS_EACH), ...(cards.length > CARDS_EACH ? [`${cards.length - CARDS_EACH} more`] : [])].join(' and ')}`;
+  return [...cards.slice(0, CARDS_EACH), ...(cards.length > CARDS_EACH ? [`${cards.length - CARDS_EACH} more`] : [])].join(' and ');
+}
+/** Every line by who owes it, in the order they first come: "kit on #7 (3), #8; bo (no card)". A number is how many lines say the same. */
+function byOwer(lines) {
+  const owers = new Map();
+  for (const l of lines) {
+    const who = owedBy(l); const key = who.toLowerCase();
+    if (!owers.has(key)) owers.set(key, { who, cards: new Map() });
+    const { cards } = owers.get(key); const c = cardsOf(l); cards.set(c, (cards.get(c) ?? 0) + 1);
+  }
+  const times = (s, n) => (n > 1 ? `${s} (${n})` : s);
+  return [...owers.values()].map(({ who, cards }) => (cards.size === 1 && cards.has('')
+    ? times(`${who} (no card)`, cards.get('')) : `${who} on ${[...cards].map(([c, n]) => times(c || 'no card', n)).join(', ')}`)).join('; ');
 }
 /** The open lines past the first ENTRY_MAX_OPEN_LINES as one: how many, who owes each and on which card, and their turns. The rest as they are. */
 function countOpenPast(lines) {
   const past = lines.filter((l) => IS_OPEN.test(unmark(l.text))).slice(ENTRY_MAX_OPEN_LINES);
   if (!past.length) return lines;
-  const rest = Math.max(0, past.length - COUNTED_MAX);
-  const each = `${past.slice(0, COUNTED_MAX).map(owedBy).join(', ')}${rest ? `, and ${rest} not named here` : ''}`;
+  const rest = Math.max(0, past.length - NAMED_MAX);
+  const each = `${byOwer(past.slice(0, NAMED_MAX))}${rest ? `; and ${rest} not named here` : ''}`;
   const turns = [...new Map(past.flatMap((l) => l.turns).map((t) => [t.k, t])).values()].sort((a, b) => a.k - b.k);
-  return [...lines.filter((l) => !past.includes(l)), { text: `OPEN: ${past.length} more: ${each}${turns.length > COUNTED_MAX ? `; the first ${COUNTED_MAX} of their ${turns.length} turns:` : ''}`, turns: turns.slice(0, COUNTED_MAX) }];
+  return [...lines.filter((l) => !past.includes(l)), { text: `OPEN: ${past.length} more: ${each}${turns.length > TURNS_MAX ? `; the first ${TURNS_MAX} of their ${turns.length} turns:` : ''}`, turns: turns.slice(0, TURNS_MAX) }];
 }
 
 /** The numbers a citation names, or null when any part of it can't be read (a part we can't read refuses the line). */
@@ -245,7 +264,7 @@ export function writerMessages({ cutTurns = [], recent = [], open = null } = {})
     'Write lines starting "- ". End every line with the turns it comes from, like "(turn 2)" or "(turns 2, 3)". A line without one is refused, and so is a turn number outside 1 to ' + n + '.',
     `First, up to ${ENTRY_MAX_SETTLED_LINES} lines of what is settled, at most ${ENTRY_MAX_SETTLED_WORDS} words in all, each one or two sentences: what was decided, found or done, by whom, and on which card. Say why in the same line, and copy the number it rests on (a count, a measurement, a commit id). A plan that was dropped or changed is a decision too. Say "said" for what someone only said. Do not say that one thing caused, carried or allowed another unless a turn says so.`,
     `For each of these lines, find the turn where it happened. If that turn only asks for it or promises it ("I'll do it", "that's mine"), it is not settled: it goes with the OPEN lines, unless a later turn shows it happened. Name who decided each part of a line: if two people did, write two lines. A proposal nobody has agreed to yet is open.`,
-    `Last, everything that is still open when the last turn ends, one request or promise to a line of at most ${OPEN_LINE_WORDS} words, yours included. Begin each with who owes it: "- OPEN: <who> owes <what>, asked by <whom>, #<card> (turn N)", or "- OPEN: <who> promised <what>, #<card> (turn N)". If someone says they are holding something until another person answers, write "- OPEN: <who> holds <what> until <whom> answers, #<card> (turn N)": what they hold is not owed yet. List every one, in this order: a person waiting for an answer, then anything with a date or a time on it, then the rest, oldest first. Do not count or group them. If none is open, write no such line.`,
+    `Last, everything that is still open when the last turn ends, one request or promise to a line of at most ${OPEN_LINE_WORDS} words, yours included. Begin each with who owes it: "- OPEN: <who> owes <what>, asked by <whom>, #<card> (turn N)", or "- OPEN: <who> promised <what>, #<card> (turn N)". If someone says they are holding something until another person answers, write "- OPEN: <who> holds <what> until <whom> answers, #<card> (turn N)": what they hold is not owed yet. Give a card only when a turn names the card for that very thing; otherwise leave it out. List every one, in this order: a person waiting for an answer, then anything with a date or a time on it, then the rest, oldest first. Do not count or group them. If none is open, write no such line.`,
     'A request or promise is not open if any later turn below answers or keeps it, whoever did: look for that before you write the line. If only a part was done, name only the part that is left. A suggestion made to someone ("worth saying in the post", "one line on the card") is a request too, until a later turn shows it done, answered or overtaken.',
     '"You", "your" and "please" in a message mean the one it was written to, often named in its first words: check who wrote it and to whom before you name who owes what. When you asked someone for something, they owe it, not you. Use people\'s names: never he, she, his or her.',
     ...(openRead && open.length ? ['If a turn below answered one of the open requests, add a line: ANSWERED: <request> in turn <n>.'] : []),
