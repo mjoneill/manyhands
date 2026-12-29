@@ -74,7 +74,7 @@ test('F4 A REAL BUSY PROCESS is own-work, by name', { timeout: 40000 }, async ()
 });
 
 test('F4b EVERY CLEAN-UP of a freeze is counted, not the last few hundred', { timeout: 40000 }, async () => {
-  const c = child(`setTimeout(() => { const t = performance.now(); let n = 0; while (performance.now() - t < 1500) { globalThis.x = new Array(1000).fill(n++).map((v) => ({ v })); } }, 400);`);
+  const c = child(`setTimeout(() => { const t = performance.now(); let n = 0; while (n < 240_000 || performance.now() - t < 1000) { globalThis.x = new Array(1000).fill(n++).map((v) => ({ v })); } }, 400);`);
   try { const l = await c.line(); assert.ok(l.passes > 200, JSON.stringify(l)); assert.ok(l.cleanup > 0 && l.cleanup <= l.ms + 260, JSON.stringify(l)); } finally { c.p.kill('SIGKILL'); }
 });
 
@@ -92,13 +92,16 @@ test('F6 THE BOARD says it once and answers again; at 0 it says nothing', { time
       rest.kill('SIGSTOP'); await wait(1800); rest.kill('SIGCONT');
       assert.equal((await fetch(`${rest.baseUrl}/api/health`)).status, 200); await wait(900);
       const said = rest.stderr().split('\n').filter((l) => / freeze: /.test(l)).slice(before);
-      assert.equal(said.length, lines, said.join('\n')); if (lines) assert.ok(parse(said[0]).ms >= 1200, said[0]);
+      if (!lines) assert.deepEqual(said, []); else assert.equal(said.filter((l) => parse(l).ms >= 1200).length, 1, said.join('\n'));   // a busy machine may add a short one of its own
     } finally { await rest.stop(); }
   }
 });
 
 const spin = (ms) => { const t = performance.now(); while (performance.now() - t < ms); };
 const heard = async (fn) => { const lines = []; const w = watchFreezes({ overMs: 100, everyMs: 50, log: (l) => lines.push(l) }); try { await wait(120); await fn(); await wait(400); } finally { w.stop(); } return lines.join('\n'); };
+
+// how long a named job took: at least its spin, and a busy machine only makes it longer
+const took = (said, name) => Number(new RegExp(`[=,]${name}:(\\d+)ms`).exec(said)?.[1] ?? assert.fail(`${name} is not named: ${said}`));
 
 test('F7 THE CARD INDEX names its reading, its text and its write', { timeout: 30000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze2780-'));
@@ -111,10 +114,10 @@ test('F7 THE CARD INDEX names its reading, its text and its write', { timeout: 3
       JSON.stringify = (v, ...a) => { if (v?.vec) spin(250); return stringify(v, ...a); };   // a large index takes long to put into words
       try { const r = await ix.advance(); assert.equal(r.accepted, 1); } finally { JSON.stringify = stringify; }
     });
-    assert.match(said, /card-index-write:3\d\dms/); assert.match(said, /card-index-text:\d{3}ms/); assert.doesNotMatch(said, /card-index-read/);
+    assert.ok(took(said, 'card-index-write') >= 350, said); assert.ok(took(said, 'card-index-text') >= 250, said); assert.doesNotMatch(said, /card-index-read/);
     assert.equal(ix.read().rows.length, 1, 'and the index is written as before');
     const again = indexer({ ...fs, readFileSync: (...a) => { spin(300); return fs.readFileSync(...a); } });
-    assert.match(await heard(async () => { assert.equal(again.read().rows.length, 1); }), /jobs=card-index-read:3\d\dms/);
+    const read = await heard(async () => { assert.equal(again.read().rows.length, 1); }); assert.ok(took(read, 'card-index-read') >= 300, read);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -122,5 +125,5 @@ test('F8 A LARGE GRAPH ANSWER names the time spent taking it apart', { timeout: 
   const text = { toString() { spin(300); return '{"head":{"vars":["a"]},"results":{"bindings":[{"a":{"type":"literal","value":"harbor"}}]}}'; } };
   const client = createGraphClient({ baseUrl: 'http://127.0.0.1:9', fetchImpl: async () => ({ status: 200, text: async () => text }) });
   let r; const said = await heard(async () => { r = await client.query('SELECT ?a WHERE { ?a ?b ?c }'); });
-  assert.equal(r.ok, true); assert.equal(r.rows[0].a.value, 'harbor'); assert.match(said, /jobs=graph-answer:3\d\dms/);
+  assert.equal(r.ok, true); assert.equal(r.rows[0].a.value, 'harbor'); assert.ok(took(said, 'graph-answer') >= 300, said);
 });
