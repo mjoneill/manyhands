@@ -47,14 +47,18 @@ test('B1–B4 the line arrives, its click lands, Tab reaches it, and a narrow wi
 
       // B4 before anything scrolls: the header's own places, wide and narrow
       const places = () => page.$eval(msg, (m) => { const r = (s) => { const b = m.querySelector(s).getBoundingClientRect(); return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom) }; };
-        const l = m.querySelector('.cv-late'); return { name: r('.cv-msg-author'), ts: r('.cv-msg-ts'), late: r('.cv-late'), msg: { right: Math.round(m.getBoundingClientRect().right) }, cut: l.scrollWidth > l.clientWidth && getComputedStyle(l).overflow !== 'visible', wide: document.documentElement.scrollWidth - document.documentElement.clientWidth }; });
+        const l = m.querySelector('.cv-late'); const feed = m.closest('.cv-feed'); const over = () => feed.scrollWidth - feed.clientWidth;
+        // what the LINE adds to the width of the box the messages scroll in. Not the page: that box holds the line, so the line
+        // can't widen the page, and other parts of the page run over at 300 px by themselves, by as much as the fonts make them
+        const shown = over(); l.style.display = 'none'; const without = over(); l.style.display = '';
+        return { name: r('.cv-msg-author'), ts: r('.cv-msg-ts'), late: r('.cv-late'), msg: { right: Math.round(m.getBoundingClientRect().right) }, cut: l.scrollWidth > l.clientWidth && getComputedStyle(l).overflow !== 'visible', adds: shown - without }; });
       const wide = await places();
       assert.ok(Math.abs((wide.late.top + wide.late.bottom) - (wide.ts.top + wide.ts.bottom)) <= 4 && wide.late.left > wide.ts.right, `wide: beside the time ${JSON.stringify(wide)}`);
       await page.setViewport({ width: 300, height: 600 });
       const narrow = await places();
       assert.ok(Math.abs((narrow.name.top + narrow.name.bottom) - (narrow.ts.top + narrow.ts.bottom)) <= 6 && narrow.ts.left > narrow.name.right, `narrow: the time stays beside the name ${JSON.stringify(narrow)}`);
       assert.ok(narrow.late.top >= narrow.ts.bottom - 2, `narrow: the line is under them ${JSON.stringify(narrow)}`);
-      assert.ok(narrow.late.right <= narrow.msg.right && narrow.ts.right <= narrow.msg.right && !narrow.cut && narrow.wide <= 0, `nothing is cut or runs off the side ${JSON.stringify(narrow)}`);
+      assert.ok(narrow.late.right <= narrow.msg.right && narrow.ts.right <= narrow.msg.right && !narrow.cut && narrow.adds <= 0, `nothing is cut or runs off the side ${JSON.stringify(narrow)}`);
       await page.setViewport({ width: 1100, height: 600 });
 
       // B3 — from the link before it, one Tab
