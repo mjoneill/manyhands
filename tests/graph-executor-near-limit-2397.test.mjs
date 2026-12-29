@@ -3,6 +3,8 @@
  * (graph-executor/executor.py), to how the executor reads an update, or to pyoxigraph's version
  * (graph-executor/requirements.txt). CI skips it and it takes minutes, so nobody runs it by habit:
  *   sh scripts/run-tests.sh tests/graph-executor-near-limit-2397.test.mjs
+ * It took 229 s of the runner's 300 s with the Mac's load between 3.6 and 5.3 (2026-12-29). On a busier Mac it can still run
+ * past 300 s and be stopped: the runner then names this file, and that says the Mac was busy, not that the executor broke.
  *
  * #2397 B4b, in a file of its own (#2760): a publish close to the executor's /update limit is applied, and the executor
  * survives it. It takes minutes (the executor's time grows with the square of the assertions), so beside the other #2397
