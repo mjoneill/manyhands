@@ -42,7 +42,7 @@ import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
 import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
 import { makePatientGet } from '../core/patient-get.mjs';   // #2671
-import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry, ENTRY_CALL } from '../core/entry-writer.mjs';   // #1438
+import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry, lessNext, tryAfter, ENTRY_CALL, ENTRY_LESS } from '../core/entry-writer.mjs';   // #1438
 import { recordLedger, postsOfCalls } from '../core/guest-loop.mjs';   // #1438 — the entry call's own ledger row; the posts a cut's calls carried
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
@@ -1142,6 +1142,7 @@ async function writeOneEntry() {
   const day = dayStop(cut);
   if (day) return stop(cut, day === 'day-cap' ? `day-cap calls=${c.entryCallsToday} cap=${c.entryDayCap}` : day);
   if (!retryDue({ lastTry: saved?.entryTry ?? null, cut })) return stop(cut, 'retry-wait');
+  const less = lessNext({ lastTry: saved?.entryTry ?? null, cut });   // the last call for this cut ran out
   // the cut's own calls, by its first and last call's time (inclusive); the writer checks they are exactly the cut
   const before = new Date(Date.parse(cut.to) + 1).toISOString();
   const j = await get(`/api/model-calls?agent=${encodeURIComponent(seat)}&page=1&limit=500&since=${encodeURIComponent(cut.from)}&before=${encodeURIComponent(before)}`);
@@ -1156,7 +1157,7 @@ async function writeOneEntry() {
     const row = { ledger: 'pre-P6', agent: seat, model: agent.model.model, protocol: agent.model.protocol, provider: agent.model.baseUrl || null, backupFor: null,
       promptVersion: agent.promptVersion ?? null, wake: { kind: 'cut-entry', messageId: null, cut: cut.iri }, postId: null, postedText: null };
     try {
-      const out = await callModel(agent.model, messages, { ...ENTRY_CALL });
+      const out = await callModel(agent.model, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) });
       await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
       return out;
     } catch (e) {
@@ -1171,18 +1172,19 @@ async function writeOneEntry() {
     const found = w.complete ? findMentions(w.messages, seat, { since: NOW, residents }) : [];
     return { complete: w.complete, count: found.length, times: found.map((m) => m.createdAt) };
   } });
-  const beforeCall = () => noteTry({ read: () => fs.readFileSync(stateFile, 'utf8'), write: (v) => writeStateAtomic(stateFile, v), cut: cut.iri });
-  const done = await writeEntry({ seat, cut, rows, posts, unreadable, recent: recentEntries(cuts, cut), callModel: call, write: send('entry'), skip: send('skip'), stillClear, beforeCall });
+  const beforeCall = () => noteTry({ read: () => fs.readFileSync(stateFile, 'utf8'), write: (v) => writeStateAtomic(stateFile, v), cut: cut.iri, less });
+  const done = await writeEntry({ seat, cut, rows, posts, unreadable, recent: recentEntries(cuts, cut), callModel: call, write: send('entry'), skip: send('skip'), stillClear, beforeCall, less });
   // which cut and how it went, by code and numbers only: a refusal's detail quotes the entry, and the log is not private
   const why = String(done.why).startsWith('call-failed') ? 'call-failed' : done.why;
   const numbers = done.why === 'turns-unmatched' || done.why === 'posts-unreadable' ? `: ${done.detail}`
     : done.size ? `: ${['tokens', 'words', 'lines', 'cited'].filter((k) => done.size[k] != null).map((k) => `${k}=${done.size[k]}`).join(' ')}`
       : done.fault ? `: fault=${done.fault.code} ${['line', 'lines', 'bad', 'words', 'turn', 'turns'].filter((k) => done.fault[k] != null).map((k) => `${k}=${done.fault[k]}`).join(' ')}` : '';
-  console.log(`[#1438] ${seat}: cut ${cut.iri.split('/').pop()}: ${done.done} (${why})${numbers}`);
+  console.log(`[#1438] ${seat}: cut ${cut.iri.split('/').pop()}: ${done.done} (${why})${numbers}${less ? ' effort=low' : ''}`);
   // a call that never got an answer: this cut waits an hour (kept in the state file, which outlives a restart)
   let now = null; try { now = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { now = null; }
   if (now) {
-    if (why === 'call-failed') writeStateAtomic(stateFile, { ...now, entryTry: { cut: cut.iri, at: new Date().toISOString() } });
+    const next = tryAfter({ cut: cut.iri, why, less });
+    if (next) writeStateAtomic(stateFile, { ...now, entryTry: next });
     // written or skipped: the cut is done, so its try goes (a not-now before the call never set one)
     else if (now.entryTry?.cut === cut.iri && done.done !== 'not-now') { const { entryTry: _t, ...rest } = now; writeStateAtomic(stateFile, rest); }
   }

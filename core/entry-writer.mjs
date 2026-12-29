@@ -37,6 +37,17 @@ export const ENTRY_RETRY_MS = 3600_000;
  * take the seat's lock (600 s): nobody is answered meanwhile. A model that allows less output than this refuses the call.
  */
 export const ENTRY_CALL = Object.freeze({ maxTokens: 46_080, timeoutMs: 290_000 });
+/**
+ * What the call adds when the one before it for the same cut RAN OUT of that room: ask the model to think less. Without it a
+ * busy cut was tried again every hour at the same setting and the full price, and could run out every time.
+ */
+export const ENTRY_LESS = Object.freeze({ effort: 'low' });
+/** Did a call end because its room ran out? The model adapter throws on that, and the error carries the stop reason. */
+export const ranOut = (e) => ['length', 'max_tokens'].includes(e?.stopReason);
+/** Did a call end because its TIME ran out (ENTRY_CALL.timeoutMs)? Less thinking is less time, too. */
+export const timedOut = (e) => [e, e?.cause].some((x) => x?.name === 'TimeoutError');
+/** Is this cut's next call the one that asks for less thinking? `lastTry` is the runner's saved {cut, at, ranOut?, less?}. */
+export const lessNext = ({ lastTry = null, cut } = {}) => lastTry?.cut === cut?.iri && Boolean(lastTry?.ranOut || lastTry?.less);
 /** How many times one wake tries to save a paid-for entry (or its skip) before giving up. */
 export const ENTRY_SAVE_TRIES = 3;
 /** The reasons a cut is skipped for good, as recorded on the cut (the page's wording for each is in cut-entries.mjs). */
@@ -144,15 +155,15 @@ export async function lastLook({ seat, channelMode, get, mentions }) {
  * cuts. writeEntry turns the throw into 'try-unrecorded', and nothing is paid. A file that isn't there yet holds
  * nothing to lose, so it starts empty.
  */
-export function noteTry({ read, write, cut, at = new Date().toISOString() }) {
+export function noteTry({ read, write, cut, less = false, at = new Date().toISOString() }) {
   let text = null;
   try { text = read(); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
   const st = text == null ? {} : JSON.parse(text);
   if (!st || typeof st !== 'object' || Array.isArray(st)) throw new Error('the state file does not hold an object');
-  write({ ...st, entryTry: { cut, at } });
+  write({ ...st, entryTry: { cut, at, ...(less ? { less: true } : {}) } });
 }
 
-export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable = [], recent = [], callModel, write, skip, stillClear = null, beforeCall = null,
+export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable = [], recent = [], callModel, write, skip, stillClear = null, beforeCall = null, less = false,
   saveTries = ENTRY_SAVE_TRIES, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   // a post or message that could not be read (not one that is gone): nothing this wake, so nothing is written from a part
   if (Array.isArray(unreadable) && unreadable.length) return { done: 'not-now', why: 'posts-unreadable', cut: cut.iri, detail: `${unreadable.length} could not be read` };
@@ -183,7 +194,14 @@ export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable 
   }
   let reply;
   try { reply = await callModel(messages); }
-  catch (e) { return { done: 'not-now', why: `call-failed: ${e?.message ?? e}`, cut: cut.iri }; }
+  catch (e) {
+    if (!less && timedOut(e)) return { done: 'not-now', why: 'ran-out-of-time', cut: cut.iri };
+    if (!ranOut(e)) return { done: 'not-now', why: `call-failed: ${e?.message ?? e}`, cut: cut.iri };
+    // out of room: the cut's next call asks for less thinking. When that one runs out too, nothing more is paid for this cut
+    if (!less) return { done: 'not-now', why: 'ran-out', cut: cut.iri };
+    await save(skip, { cut: cut.iri, because: 'no-answer' });
+    return { done: 'skipped', why: 'no-answer', cut: cut.iri };
+  }
   // A PAID CALL WITH NO USABLE ANSWER WAS ITS ONE TRY: nothing, or cut off by its length. Only a call that never got an
   // answer (above) leaves the cut pending.
   if (!String(reply?.text ?? '').trim() || ['length', 'max_tokens'].includes(reply?.stopReason)) {
@@ -201,11 +219,22 @@ export async function writeEntry({ seat, cut, rows = [], posts = {}, unreadable 
   return { done: 'written', why: 'written', cut: cut.iri, lines: checked.lines.length };
 }
 /**
+ * What the runner writes down after a try that left its cut pending, or null when the try is over. One that ran out asks for
+ * less from here on, never the same call again: at once when its room ran out, after the hour when its time did (a slow
+ * provider may be all it was).
+ */
+export function tryAfter({ cut, why, less = false, at = new Date().toISOString() }) {
+  if (!['call-failed', 'ran-out', 'ran-out-of-time'].includes(why)) return null;
+  return { cut, at, ...(why === 'ran-out' ? { ranOut: true } : {}), ...(less || why === 'ran-out-of-time' ? { less: true } : {}) };
+}
+
+/**
  * A call that never got an answer leaves its cut pending; the same cut is tried again only an hour later. `lastTry` is the
- * runner's saved {cut, at} (its state file, which outlives a restart).
+ * runner's saved {cut, at} (its state file, which outlives a restart). One that RAN OUT does not wait: its next call is a
+ * different one (ENTRY_LESS), and waiting would not change what the first one does.
  */
 export function retryDue({ lastTry = null, cut, now = Date.now() } = {}) {
-  if (!lastTry || lastTry.cut !== cut?.iri) return true;
+  if (!lastTry || lastTry.cut !== cut?.iri || (lastTry.ranOut && !lastTry.less)) return true;
   const t = time(lastTry.at);
   return !Number.isFinite(t) || now - t >= ENTRY_RETRY_MS;
 }

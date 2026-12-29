@@ -461,6 +461,7 @@ const PROTOCOLS = {
       if (s.maxTokens !== undefined) body.max_tokens = s.maxTokens;
       if (s.stop !== undefined) body.stop = s.stop;
       if (s.seed !== undefined) body.seed = s.seed;
+      if (grants.effort) body.reasoning_effort = grants.effort;   // #1438 — only a call that asks for it: another host may not know the field
       return { path: '/chat/completions', body };
     },
     read(body) {
@@ -621,7 +622,7 @@ export async function callModel(agent, messages, opts = {}) {
   // whitelist of generation knobs, and a capability that rode through it could be
   // widened by an agent's own sampling block. What a colleague may reach is a
   // grant, decided where agents are defined, and it travels on its own channel.
-  const grants = { tools: opts.tools ?? agent.tools ?? null, thinking: opts.thinking ?? agent.thinking };
+  const grants = { tools: opts.tools ?? agent.tools ?? null, thinking: opts.thinking ?? agent.thinking, ...(opts.effort ? { effort: opts.effort } : {}) };
   const { transport, apiKey } = senderFor(agent, opts);   // #2530 — refused here, before anything is shaped or sent, if the address is not listed
   const { path, body } = protocol.request(agent.model, messages, sampling, grants);
   const headers = modelRequestHeaders(agent, {

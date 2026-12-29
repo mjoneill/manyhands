@@ -25,7 +25,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { dayStop, noteTry, lastLook, entryAllowed, nextCut, recentEntries, writeEntry, cutTurns, ENTRY_STOP_AT, retryDue, ENTRY_RETRY_MS, ENTRY_CALL } from '../core/entry-writer.mjs';
+import { callModel } from '../core/model-adapter.mjs';
+import { dayStop, noteTry, lastLook, entryAllowed, nextCut, recentEntries, writeEntry, cutTurns, ENTRY_STOP_AT, retryDue, ENTRY_RETRY_MS, ENTRY_CALL, lessNext, tryAfter } from '../core/entry-writer.mjs';
 import { postsOfCalls } from '../core/guest-loop.mjs';
 import { cutsBlock } from '../core/cut-entries.mjs';
 import { chatTurn } from '../core/seat-chat-view.mjs';
@@ -150,13 +151,14 @@ async function board() {
   return { srv, stop: async () => { await srv.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); } };
 }
 // a stand-in model: a turn gets a long reply (so pages cut); the writer gets an entry citing its first turn
-function vendor() {
-  const calls = []; let n = 0;
+function vendor({ writerRunsOut = 0 } = {}) {
+  const calls = []; let n = 0, outs = writerRunsOut;   // the writer's first `writerRunsOut` calls end with no room left
   const srv = http.createServer((req, res) => {
     let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
       const body = JSON.parse(raw); calls.push(body); n += 1;
       const writer = /You are writing one short entry/.test(String(body.messages?.[0]?.content ?? ''));
       res.setHeader('content-type', 'application/json');
+      if (writer && outs-- > 0) return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '' }, finish_reason: 'length' }], usage: { prompt_tokens: 50, completion_tokens: 46080 } }));
       res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: writer ? '- ada asked and was answered (turn 1)' : `REPLY-${n} ${'y'.repeat(2400)}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
     });
   });
@@ -690,6 +692,71 @@ test('E23 THE TRY IS WRITTEN DOWN BEFORE PAYING: it comes first, and if it canno
   const r = await writeEntry({ seat: 'pip', cut: cutOf(rows), rows, posts: postsFor(2), ...rec2, beforeCall: async () => { throw new Error('EROFS'); },
     callModel: async () => { paid += 1; return { text: '- x (turn 1)' }; } });
   assert.equal(r.done, 'not-now'); assert.equal(r.why, 'try-unrecorded'); assert.equal(paid, 0);
+});
+
+test('E30 OUT OF ROOM: the cut stays pending and its next call, due at once, asks for less; when that runs out too, it is skipped', async () => {
+  const rows = [row(1), row(2)]; const cut = cutOf(rows); const t0 = Date.parse('2026-12-28T10:00:00.000Z');
+  const out = Object.assign(new Error('model response failed assertion "stopReason"'), { stopReason: 'length' });
+  const one = recorder();
+  const r = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...one, callModel: async () => { throw out; } });
+  assert.deepEqual([r.done, r.why], ['not-now', 'ran-out']); assert.deepEqual([one.writes, one.skips], [[], []]);
+  const two = recorder();
+  const s = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...two, less: true, callModel: async () => { throw out; } });
+  assert.deepEqual([s.done, s.why], ['skipped', 'no-answer']); assert.deepEqual(two.skips, [{ cut: cut.iri, because: 'no-answer' }]);
+  // any other failure of the second call is still a call that got no answer
+  const f = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...recorder(), less: true, callModel: async () => { throw new Error('503'); } });
+  assert.match(f.why, /^call-failed/);
+  // out of TIME is told apart, by the error a real time limit throws; the call that asked for less then just waits its hour
+  const silent = http.createServer(() => {}); await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+  const slow = await callModel({ model: 'fake', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${silent.address().port}` }, [{ role: 'user', content: 'x' }], { ...ENTRY_CALL, timeoutMs: 200 }).then(() => null, (e) => e);
+  silent.closeAllConnections(); await new Promise((r) => silent.close(r));
+  assert.ok(slow, 'CONTROL: the call did not come back');
+  const at1 = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...recorder(), callModel: async () => { throw slow; } });
+  assert.deepEqual([at1.done, at1.why], ['not-now', 'ran-out-of-time']);
+  const at2 = await writeEntry({ seat: 'pip', cut, rows, posts: postsFor(2), ...recorder(), less: true, callModel: async () => { throw slow; } });
+  assert.match(at2.why, /^call-failed/);
+  // what the runner keeps after each: the room's run-out goes on at once, the time's waits its hour, and both then ask for less
+  const kept = (why, less) => { const { at: _a, ...x } = tryAfter({ cut: cut.iri, why, less }) ?? {}; return x; };
+  assert.deepEqual(kept('ran-out'), { cut: cut.iri, ranOut: true }); assert.deepEqual(kept('ran-out-of-time'), { cut: cut.iri, less: true });
+  assert.deepEqual(kept('call-failed'), { cut: cut.iri }); assert.deepEqual(kept('call-failed', true), { cut: cut.iri, less: true });
+  assert.deepEqual([tryAfter({ cut: cut.iri, why: 'written' }), tryAfter({ cut: cut.iri, why: 'message-waiting' })], [null, null]);
+  const tried = (x) => ({ cut: cut.iri, at: '2026-12-28T10:00:00.000Z', ...x });
+  const due = (x) => retryDue({ lastTry: tried(x), cut, now: t0 + 60_000 });
+  assert.equal(due({ ranOut: true }), true, 'no hour to wait: the next call is a different one');
+  assert.equal(due({ less: true }), false, 'a call that asked for less and never got an answer waits its hour');
+  assert.equal(lessNext({ lastTry: tried({ ranOut: true }), cut }), true);
+  assert.equal(lessNext({ lastTry: tried({ less: true }), cut }), true, 'and still asks for less after that hour');
+  assert.equal(lessNext({ lastTry: tried({}), cut }), false); assert.equal(lessNext({ lastTry: null, cut }), false);
+  assert.equal(lessNext({ lastTry: { ...tried({ ranOut: true }), cut: 'another' }, cut }), false, 'only for the cut that ran out');
+});
+
+test('E31 SEAM, OUT OF ROOM: the real runner asks for less on its next wake only, and the entry is written; ordinary turns never ask', { skip: SKIP, timeout: 400000 }, async () => {
+  const b = await board(); const v = await vendor({ writerRunsOut: 1 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e31-1438-'));
+  try {
+    const base = b.srv.baseUrl; const file = path.join(dir, 'pip.state.json');
+    await newSeat(base, 'pip', { model: 'fake', protocol: 'openai-completions', baseUrl: v.baseUrl }, { entriesSince: '2026-01-01T00:00:00.000Z' });
+    const run = async () => {
+      let out = '';
+      const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', 'pip'], { env: { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: file }, stdio: ['ignore', 'pipe', 'pipe'] });
+      p.stdout.on('data', (x) => { out += x; }); p.stderr.on('data', (x) => { out += x; }); await new Promise((r) => p.on('close', r));
+      return out;
+    };
+    let out = '';
+    for (let i = 1; i <= 8 && v.writerCalls().length === 0; i++) { await api(base, 'POST', '/api/conversations', { author: 'ada', body: `@pip QUESTION-${i}` }); out = await run(); }
+    assert.match(out, /not-now \(ran-out\)\s/, out.slice(-1200));
+    const cut = JSON.parse(fs.readFileSync(file, 'utf8')).entryTry;
+    assert.equal(cut.ranOut, true);
+    assert.equal((await api(base, 'GET', '/api/seats/pip/cuts')).body.cuts.find((c) => c.iri === cut.cut).state, 'pending');
+    await api(base, 'POST', '/api/conversations', { author: 'ada', body: '@pip ONE-MORE' });
+    out = await run();
+    assert.match(out, /written \(written\) effort=low/, out.slice(-1200));
+    assert.equal((await api(base, 'GET', '/api/seats/pip/cuts')).body.cuts.find((c) => c.iri === cut.cut).state, 'written');
+    assert.deepEqual(v.writerCalls().slice(0, 2).map((c) => c.reasoning_effort), [undefined, 'low']);
+    assert.equal(v.writerCalls()[1].max_tokens, v.writerCalls()[0].max_tokens, 'the room itself is not raised');
+    const turns = v.calls.filter((c) => !v.writerCalls().includes(c));
+    assert.ok(turns.length >= 2 && turns.every((c) => !('reasoning_effort' in c)), 'the seat\'s own turns are as they were');
+  } finally { await v.stop(); await b.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('E24 SEAM: when every save of the entry fails, the next wake waits its hour instead of paying again', { skip: SKIP, timeout: 400000 }, async () => {
