@@ -30,8 +30,8 @@
  *   A4b BOUNDED QUEUE (added after the contract owner's 00:58Z tightening: "a fast 503 proves shedding exists, not that the queue is bounded; once the builder declares cap C and
  *               queue bound Q, pin a minimum number of promptly shed excess requests, or observe that queued work never exceeds Q"). Same flood as A4. With the builder's declared
  *               cap C and queue bound Q (READ_GATE_MAX and READ_GATE_QUEUE in core/read-admission.mjs, the numbers the board makes its gate with, never chosen here): the executor's peak
- *               outstanding queries never exceed C, and at least 300 - C - Q reads are refused with a 503 inside 2 s (each admitted request needs at least one slot or queue place,
- *               so no more than C + Q can be admitted). Without the two exports this file does not load.
+ *               outstanding queries never exceed C, and all but (C + Q) / n of the 300 reads are refused with a 503 inside 2 s, where n is how many queries one read
+ *               has open at once: each takes a slot or a queue place, so no more reads than that fit. n is counted in the row, on one held read (#1680). Without the two exports this file does not load.
  *   A5b NOTHING IS ISSUED AFTER FAILED READS: the same drain row with the callers' connections dropped after dispatch (a failed read; a retry leaked later would show here). Within 60 s the
  *               executor's outstanding queries reach 0 and the count of queries it has RECEIVED stops moving for 8 s. (No recovery claim: lost slots stay occupied by design.)
  *   A6 COLD START The held-ids read (REST's once-per-process question to the executor, "which document posts does the graph hold") is behind the same admission control. A REST that
@@ -258,14 +258,24 @@ test('A5 DRAIN: after the callers have gone the executor\'s outstanding queries 
   });
 });
 
-test('A4b BOUNDED QUEUE: with the declared cap C and queue bound Q, the executor never has more than C queries outstanding and at least 300 - C - Q of 300 distinct reads are refused with a 503 inside 2 s', { skip: SKIP, timeout: 180000 }, async () => {
+// #1680 — how many reads C + Q lets in depends on how many queries one read has open AT ONCE (each takes a slot or a place in the
+// queue; a read that asks one after the other holds one place). The row COUNTS that on a single held read, at the executor, first.
+// With the bound taken from it, a queue twice as long as declared fails; at one query a read assumed, it passed.
+test('A4b BOUNDED QUEUE: with the declared cap C and queue bound Q, the executor never has more than C queries outstanding, and of 300 distinct reads all but the (C + Q) / (queries one read has open at once) that fit are refused with a 503 inside 2 s', { skip: SKIP, timeout: 180000 }, async (t) => {
   await stack(async ({ base, proxy }) => {
+    proxy.holdMs = 500; proxy.resetCounts();
+    const [one] = await Promise.all(distinctReads(base, 1, 'a4bone')); const atOnce = proxy.peak;
+    assert.equal(one.status, 200, `CONTROL: the single read is answered (${one.text.slice(0, 120)})`);
+    assert.ok(atOnce >= 1 && atOnce <= CAP, `CONTROL: the single read reached the executor (${atOnce} queries open at once)`);
+    assert.ok(await until(() => proxy.outstanding === 0, 20000), 'CONTROL: nothing is left of it');
+    const fit = Math.floor((CAP + QUEUE) / atOnce);
+    t.diagnostic(`one read has ${atOnce} queries open at once, so at most ${fit} of ${FLOOD} reads fit`);
     proxy.holdMs = 10000; proxy.resetCounts();
     const { all } = await openFlood(base, 'a4b'); const rs = await Promise.all(all);
     answered(rs);
     const shed = rs.filter((r) => r.status === 503 && r.ms < 2000).length;
     assert.ok(proxy.peak <= CAP, `the executor peaked at ${proxy.peak} outstanding queries against the declared cap C=${CAP}`);
-    assert.ok(shed >= 300 - CAP - QUEUE, `${shed} of 300 reads were refused inside 2 s; with C=${CAP} and Q=${QUEUE} at most ${CAP + QUEUE} can be admitted, so at least ${300 - CAP - QUEUE} must be refused promptly`);
+    assert.ok(shed >= FLOOD - fit, `${shed} of ${FLOOD} reads were refused inside 2 s; with C=${CAP}, Q=${QUEUE} and ${atOnce} queries open at once a read, at most ${fit} fit, so at least ${FLOOD - fit} must be refused promptly`);
     proxy.holdMs = 0; await until(() => proxy.outstanding === 0, 90000);
   });
 });
