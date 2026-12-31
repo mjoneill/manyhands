@@ -20,7 +20,7 @@
  */
 import fs from 'node:fs';
 import { planHoldActive, planHoldApplies } from '../core/plan-hold.mjs';   // #2688, #2753
-import { budgetStopStep, stopNoticeText } from '../core/budget-stop.mjs';   // #2696
+import { budgetStopStep, stopNoticeText, nextMidnightUtc } from '../core/budget-stop.mjs';   // #2696
 import { usableBackup } from '../core/backup-model.mjs';   // #2716
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
@@ -41,6 +41,7 @@ import util from 'node:util';
 import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
 import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
+import { createSeatReporter, turnEnding } from '../core/seat-reporter.mjs';   // #2811
 import { makePatientGet } from '../core/patient-get.mjs';   // #2671
 import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry, lessNext, tryAfter, ENTRY_CALL, ENTRY_LESS } from '../core/entry-writer.mjs';   // #1438
 import { recordLedger, postsOfCalls } from '../core/guest-loop.mjs';   // #1438 — the entry call's own ledger row; the posts a cut's calls carried
@@ -188,6 +189,25 @@ const lock = dry ? { acquired: true } : acquireLock(lockPath);
 if (!lock.acquired) { console.log(`${agent.seatKey}: lock held by another run (pid ${lock.holder?.pid ?? '?'} since ${lock.holder?.at ?? '?'}) — doing nothing`); process.exit(0); }
 if (lock.broke) console.error(`[#1237] ${agent.seatKey}: broke a STALE lock (pid ${lock.broke.pid}, held ${Math.round(lock.heldMs / 1000)}s) — a run died mid-wake; check the log above this line`);
 if (!dry) { const done = () => releaseLock(lockPath); process.on('exit', done); for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { done(); process.exit(1); }); }
+// #2811 — WHAT THE SEAT IS DOING, told to the board so the room can say why an answer is slow (core/seat-reporter.mjs). Made
+// after the lock, so a later run always has the higher number. Nothing waits for it: a report has 3 s, and is never retried.
+// It carries times and counts only. Without the seat's own key nothing is sent: the board takes these from that key alone.
+const doing = dry || !SEAT_BEARER ? { check() {}, start() {}, end() {}, async flush() {} } : createSeatReporter({
+  send: async (body) => {
+    const r = await fetch(`${BOARD}/api/seats/${encodeURIComponent(agent.seatKey)}/now`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(3_000) });
+    await r.arrayBuffer();
+    return { status: r.status };
+  },
+  reread: () => rereadRoom(),
+  log: (l) => console.error(`${l} (${agent.seatKey})`),
+});
+/** Every early end of a run goes through here, so the last report can land (2 s at most). */
+const leave = async () => { await doing.flush(); process.exit(0); };
+const isoOf = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : undefined);
+const newestOf = (times) => times.filter((x) => typeof x === 'string').sort().at(-1);
+/** One look at the room, with whether the last answer in it failed (kept in the seat's state file until its next turn there). */
+const look = (x = {}) => doing.check({ ...x, ...(state.roomFailedAt ? { failedAt: state.roomFailedAt } : {}) });
+let roomRead = {};   // how far this run has read the room, and which messages to the seat still wait: { seenTo, waiting }
 const getPage = async (p) => {
   const r = await fetch(`${BOARD}${p}`);
   if (!r.ok) throw new Error(`GET ${p} → ${r.status}`);
@@ -246,7 +266,8 @@ if (state.outbox && !dry) {
   } catch (e) {
     console.error(`[#1631] ${agent.seatKey}: outbox POST failed (${e.message}) for mention ${ob.wakeId} — kept for the next run; no new turn this run`);
   }
-  process.exit(0);   // one publication per run; a new turn waits for the next run
+  look();   // #2811
+  await leave();   // one publication per run; a new turn waits for the next run
 }
 // #2688 — ON HOLD: the model plan is used up. Until this step ends nothing is claimed, no mention is scanned and no model is
 // called, so nothing sent to the seat is used up. The step is an hour at most; the next run after it makes one try.
@@ -269,7 +290,8 @@ if (planHoldActive(state.failureEpisode) && planHoldApplies(state.failureEpisode
   const ep = state.failureEpisode;
   const why = ep.holdKind === 'credit' ? 'the model account has no credit left' : `the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}`;   // #2744
   console.log(`[#2688] ${agent.seatKey}: on hold until ${ep.holdUntil} (${why}) — nothing claimed, nothing called`);
-  process.exit(0);
+  look({ hold: 'on-hold', until: isoOf(ep.resetAround) });   // #2811
+  await leave();
 }
 // #1237 — scan by SINCE cursor, not the newest 60: a mention buried under a busy
 // night was invisible for good. mentionScanPath is tested.
@@ -456,6 +478,10 @@ if (residents && !opt('--once-id')) {
   }
 }
 if (opt('--once-id')) wakes = messages.filter((m) => m.id === opt('--once-id')).map((m) => ({ kind: 'mention', ...m }));
+// #2811 — a run that scans for mentions knows what waits now; one that reads deliveries knows it further down
+if (scansMentions && window_.complete && !opt('--once-id')) {
+  roomRead = { seenTo: newestOf([state.scannedThrough, ...messages.map((m) => m.createdAt)]) ?? NOW, waiting: wakes.filter((w) => w.kind === 'mention').map((w) => w.createdAt) };
+}
 
 // #2696 — STOPPED ON ITS BUDGET: one check, before anything is claimed or any chat line is read, for every kind of wake.
 // What the seat has already said lives in this state file (`budgetStop`), so the room hears one line when it stops and one
@@ -489,10 +515,12 @@ async function budgetGate() {
   if (!dry && (next || step.line || notice || _b)) writeStateAtomic(stateFile, state);
   if (next) {
     console.log(`[#2696] ${agent.seatKey}: stopped since ${next.since} (${check.reason}${check.spent != null ? `, spent ${check.spent} of ${check.budget}` : ''}) — nothing claimed, nothing called`);
-    process.exit(0);
+    look({ ...roomRead, hold: 'stopped', until: check.reason === 'budget-breached' ? nextMidnightUtc(nowIso) : undefined });   // #2811
+    await leave();
   }
 }
 if (state.budgetStop || wakes.length) await budgetGate();
+if (scansMentions) look(roomRead);   // #2811 — before any chat line is looked at, so it is the same whatever is found there
 function channelMode0() { return agent.deliveryMode === 'channel'; }
 
 // #2660 — A LINE IN THE SEAT'S OWN CHAT COMES FIRST: someone wrote to it from its page, and it is woken with no @mention.
@@ -533,6 +561,28 @@ if (!opt('--once-id') && state.chatYield) {
 // #1617 — every delivery step of one loop in ONE request: the batch route applies them in order under one lock with one
 // document write (one per step was 3N full-document writes per digest turn). The answer is per entry, in order, each the
 // single route's own status and body. A server without the route (404/405) gets the per-id requests, as before.
+/** #2811 — a channel seat's look at the room: nothing open means nothing waits. A post of the last seconds may not have its
+ *  delivery yet, so it counts as read only up to five seconds ago. */
+async function openDeliveries() {
+  const upTo = new Date(Date.now() - 5_000).toISOString();
+  const list = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}&open=1`)).deliveries ?? [];
+  if (!list.length) roomRead = { seenTo: upTo, waiting: [] };
+  return list;
+}
+/** #2811 — the look a private turn takes once a minute, as an idle run would. It reads; it takes nothing and moves no cursor. */
+let rereadFrom = null;
+async function rereadRoom() {
+  if (channelMode0()) await openDeliveries();
+  else if (scansMentions && (rereadFrom ??= commitNext)) {
+    const w = await fetchCommitWindow(getFeed, rereadFrom);
+    if (w.status === 'ok' && roomRead.seenTo) {
+      rereadFrom = w.next;
+      const found = findMentions(w.messages, agent.seatKey, { residents, perHour, history });
+      roomRead = { seenTo: newestOf([roomRead.seenTo, ...w.messages.map((m) => m.createdAt)]), waiting: [...roomRead.waiting, ...found.map((m) => m.createdAt)] };
+    }
+  }
+  return roomRead;
+}
 async function deliverySteps(entries) {
   if (!entries.length) return [];
   // #1582 — every step carries its own requestId: a board with deliveries in the graph requires one (and a resend of the
@@ -564,14 +614,14 @@ async function readContext(since) {
   try { return { rows: await fetchBoundedChanges(getRaw, since), error: null }; }
   catch (e) { return { rows: [], error: e }; }
 }
-function holdOrGo(ctx) {
+async function holdOrGo(ctx) {
   if (!usesBoardContext(agent)) return;
   const prior = state.contextHolds ?? 0;
   const d = contextHoldDecision({ unreadable: !!ctx.error, holds: prior });
   if (d.hold) {
     if (!dry) writeStateAtomic(stateFile, { ...state, contextHolds: d.holds });
     console.error(`[#2288] ${agent.seatKey}: board context unreadable (${ctx.error.message}) — holding this wake for the next tick (${d.holds} in a row); nothing claimed, nothing answered`);
-    process.exit(0);
+    await leave();
   }
   if (ctx.error) console.error(`[#2288] ${agent.seatKey}: board context unreadable ${prior} ticks in a row — answering now, and the reply says so`);
   if (prior !== d.holds) { state = { ...state, contextHolds: d.holds }; if (!dry) writeStateAtomic(stateFile, state); }
@@ -597,6 +647,10 @@ async function writeKept(label) {
   for (const x of w.kept) console.error(`[#2475] ${agent.seatKey}: delivery ${x.entry.id}: outcome ${x.entry.state} still NOT recorded (${results.find((r) => r.id === x.entry.id)?.status ?? '?'}); kept for the next wake`);
 }
 await writeKept('a previous wake kept');
+if (channelMode && wakes.length) {   // #2811 — a wake that came before the room (a chat line, a card): the room is still looked at
+  try { await openDeliveries(); } catch { /* said as a check with no reading */ }
+  look(roomRead);
+}
 if (channelMode && !wakes.length) {
   let openList = [];
   try {
@@ -652,9 +706,10 @@ if (channelMode && !wakes.length) {
       state = { ...state, staleSweepAt: new Date().toISOString() };
       if (!dry) writeStateAtomic(stateFile, state);
     }
-    openList = (await get(`/api/deliveries?to=${encodeURIComponent(agent.seatKey)}&open=1`)).deliveries ?? [];
+    openList = await openDeliveries();
   }
   catch (e) { console.error(`[#1346] ${agent.seatKey}: deliveries unreadable — nothing drained this run: ${e.message}`); }
+  look(roomRead);   // #2811
   if (openList.length) {
     // The budget is read BEFORE any claim. A breached budget must leave the
     // deliveries open and unclaimed — a claim-then-halt every tick would burn
@@ -663,11 +718,12 @@ if (channelMode && !wakes.length) {
     const budget = await budgetCheck({ agent, spentToday });
     if (!budget.allowed) {
       console.log(`[#1346] ${agent.seatKey}: ${openList.length} deliver${openList.length === 1 ? 'y' : 'ies'} open, left unclaimed — ${budget.reason}${budget.spent != null ? ` (spent ${budget.spent} of ${budget.budget})` : ''}`);
-      process.exit(0);
+      look({ hold: 'stopped', until: budget.reason === 'budget-breached' ? nextMidnightUtc(new Date().toISOString()) : undefined });   // #2811
+      await leave();
     }
     contextReadAt = new Date().toISOString();   // #2653 — when this wake read the board: the next wake's news starts here
     earlyContext = await readContext(newsSince({ on: chatSettings(agent).on, state, wakeCreatedAt: null }));   // #2288 — before the claim; #2653 — a channel seat's news starts at its last read too
-    holdOrGo(earlyContext);
+    await holdOrGo(earlyContext);
     // #2688 — over the batch, the asks go first and the rest is settled with a count (core/channel-backlog.mjs). The posts
     // are read BEFORE the claim, so an ask beyond the batch is never claimed: it stays open for the next turn.
     const batch = channelBatchSize();
@@ -740,7 +796,7 @@ if (channelMode && !wakes.length) {
     }
   }
 }
-if (!wakes.length) { console.log(`${agent.seatKey}: nothing to wake for (${channelMode ? 'channel' : effectiveWakeOn(agent).join(', ')})`); process.exit(0); }
+if (!wakes.length) { console.log(`${agent.seatKey}: nothing to wake for (${channelMode ? 'channel' : effectiveWakeOn(agent).join(', ')})`); await leave(); }
 
 const wake = wakes[0];   // ONE wake per run — guest-once means once
 // #1446 — whose talk is it? Stamp the wake (and each post) with the seat the
@@ -762,7 +818,7 @@ const sinceIso = newsSince({ on: chatSettings(agent).on, state, wakeCreatedAt: w
 if (!earlyContext) contextReadAt = new Date().toISOString();
 // #1561 — an unreadable list is rethrown through changes() so the wake says "could not be read", never shows it empty
 const ctx = earlyContext ?? await readContext(sinceIso);
-if (!earlyContext) holdOrGo(ctx);   // #2288 — a channel wake already decided before its claim
+if (!earlyContext) await holdOrGo(ctx);   // #2288 — a channel wake already decided before its claim
 const rows = ctx.rows; const changesError = ctx.error;
 // #2705 — in a conversation, the earlier part of the hour before the message: a second, small read, from the start of the
 // hour to the last read, so "what is new" keeps its own window and its own counts. A failed read only leaves it out.
@@ -879,6 +935,13 @@ const asksWindowOf = () => (asksWindowRead ??= (async () => {
 const missedFor = () => ({ since: missedSince({ state, fallback: sinceIso }), asksSince: async () => (await asksWindowOf()).since });
 let handedReactions = null;   // #2029 — what this wake was handed, for the checkpoint below
 await budgetGate();   // #2696 — any other wake (an assignment, a schedule) is checked the same way, once
+// #2811 — THE TURN, from here to its end however it ends. What this turn answers no longer waits while it runs; a turn that
+// leaves its message owed gives it back below. A chat line's turn is private: it is reported apart, and the room is not told.
+const turnOrigin = wake.kind === 'chat' ? 'private' : 'room';
+const owedByTurn = wake.kind === 'mention' ? [wake.createdAt] : wake.kind === 'channel' ? findMentions(wake.posts, agent.seatKey).map((m) => m.createdAt) : [];
+if (wake.kind === 'channel') roomRead = { seenTo: newestOf(wake.posts.map((m) => m.createdAt)), waiting: waitingDeliveries.map((d) => d.offeredAt).filter((x) => typeof x === 'string') };
+else if (wake.kind === 'mention' && roomRead.waiting) { const i = roomRead.waiting.indexOf(wake.createdAt); if (i >= 0) roomRead = { ...roomRead, waiting: roomRead.waiting.toSpliced(i, 1) }; }
+doing.start(turnOrigin, 'working', { ...roomRead, about: owedByTurn.length === 1 ? owedByTurn[0] : null });   // several at once: none is named
 const r = await guestOnce({
   // #1631 — a mention's reply is made durable BEFORE its POST: the exact payload and a requestId derived from the mention
   // go into the state file's outbox (atomic), so a run killed after or during the POST re-sends THIS payload (drained
@@ -1020,6 +1083,13 @@ const r = await guestOnce({
   post,
   log: (l) => console.log(l), onError: (l) => console.error(l),
 });
+if (turnOrigin === 'room') {   // #2811
+  const ending = turnEnding(r, { kind: wake.kind, asked: owedByTurn.length > 0, deliveries: claimed });
+  if (ending === 'again' && roomRead.waiting) roomRead = { ...roomRead, waiting: [...roomRead.waiting, ...owedByTurn] };
+  const { roomFailedAt: _f, ...rest } = state;   // written with the rest of the state, below
+  state = ending === 'failed' ? { ...rest, roomFailedAt: new Date().toISOString() } : rest;
+}
+doing.end({ ...roomRead, failedAt: turnOrigin === 'room' ? state.roomFailedAt ?? null : null });
 // #1346 — the outcome goes on EVERY delivery this turn drained. published |
 // declined (the seat's own NO, reason: explicit) | failed (claimable again next
 // tick, attempt +1). A halt after the claim is a failure too — recorded, not
@@ -1157,7 +1227,9 @@ async function writeOneEntry() {
     const row = { ledger: 'pre-P6', agent: seat, model: agent.model.model, protocol: agent.model.protocol, provider: agent.model.baseUrl || null, backupFor: null,
       promptVersion: agent.promptVersion ?? null, wake: { kind: 'cut-entry', messageId: null, cut: cut.iri }, postId: null, postedText: null };
     try {
-      const out = await callModel(agent.model, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) });
+      // #2811 — after a private turn the notes are private work too: the room is told of notes only after a room turn
+      doing.start(turnOrigin, 'notes');
+      const out = await callModel(agent.model, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }).finally(() => doing.end());
       await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
       return out;
     } catch (e) {

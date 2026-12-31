@@ -40,6 +40,10 @@
   .mind:hover .mind-talk, .mind:focus-within .mind-talk { display: inline; }
   /* #2706 — a seat with a chat page shows its door all the time: the owner could not find it behind a hover */
   .mind .mind-chat { margin-left: 6px; font-size: 11px; opacity: .85; color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
+  /* #2811 — what a seat the board runs is doing now: under its name when there is no room beside it */
+  .mind.has-now { flex-wrap:wrap; row-gap:2px; max-width:100%; box-sizing:border-box; border-radius:14px; }
+  .mind .mind-now { font-size:12px; line-height:1.35; color:var(--muted); min-width:0; overflow-wrap:anywhere; }
+  .mind .mind-now[data-state="working"], .mind .mind-now[data-state="notes"], .mind .mind-now[data-state="waiting"] { color:var(--ink); }
   .mind .mind-chat:hover, .mind .mind-chat:focus-visible { opacity: 1; }
 </style>
 <link rel="stylesheet" href="./core/editor.css"><!-- #1367 -->
@@ -173,6 +177,8 @@
     import { renderChatMarkdown } from './core/render.mjs';
     import { roster, IDENTITIES, identityOf, presenceLevel, constellationOrder } from './core/identity.mjs';
     import { soloSendNote } from './core/solo-note.mjs';   // #2706
+    import { nowWords, hasNews } from './core/seat-now-view.mjs';   // #2811
+    import { visibleInterval } from './core/visible-interval.mjs';
     mountTopNav(document, 'commons'); // #303-2 shared nav
 
     // ── #2724 — the identity this browser acts as ──────────────────────────────
@@ -309,6 +315,29 @@
       try { renderConstellation(_lastByAuthor, Date.now()); } catch (e) { console.error('[#2154] the constellation could not re-render', e); }
     }
 
+    // #2811 — WHAT A GUEST IS DOING, beside its name: working, waiting, on hold, or nothing waiting. The board's answer for the
+    // room has no private work in it. Read every five seconds while the page is looked at, and only where a seat has a runner.
+    let _seatNow = {};   // seat key -> its state; a read that failed empties it, and the words are "not known yet"
+    const newsKeys = () => MINDS.filter((m) => m.agent === true && hasNews(_seatNow[m.key])).map((m) => m.key);
+    let _newsShown = '';
+    function writeNow(key, chip) {
+      const line = chip.querySelector('.mind-now'); const view = _seatNow[key]; const text = nowWords(view);
+      if (line.textContent !== text) line.textContent = text;
+      line.dataset.state = view?.state ?? 'unknown';
+    }
+    async function loadSeatNow() {
+      if (!MINDS.some((m) => m.agent === true)) return;
+      let seats = null;
+      try { const r = await fetch('/api/seats/now', { cache: 'no-store' }); if (r.ok) seats = (await r.json())?.seats ?? null; } catch { /* below */ }
+      // a guest that was out of the fold stays out while the board can't be read: its words change to "not known yet"
+      const keep = seats ? null : _newsShown;
+      _seatNow = seats ?? {};
+      for (const [key, chip] of mindEls) if (chip.classList.contains('has-now')) writeNow(key, chip);
+      // the bar is drawn again only when somebody goes in or out of the fold, so the keyboard keeps its place
+      const news = keep ?? newsKeys().join(' ');
+      if (news !== _newsShown) { _newsShown = news; rerenderConstellation(); }
+    }
+
     function chipFor(m) {
       let chip = mindEls.get(m.key);
       if (chip) return chip;
@@ -336,6 +365,10 @@
         talkBtn.addEventListener('click', (e) => { e.stopPropagation(); window.openTalkDoor?.(m.key); });
         chip.append(talkBtn);
       }
+      if (m.agent === true) {   // #2811
+        chip.classList.add('has-now'); chip.dataset.seat = m.key;
+        chip.append(Object.assign(document.createElement('span'), { className: 'mind-now' })); writeNow(m.key, chip);
+      }
       mindEls.set(m.key, chip);
       return chip;
     }
@@ -351,7 +384,11 @@
     // nothing to add. The overflow chip names them on hover and is the only
     // honest way to reclaim the space.
     function renderConstellation(lastByAuthor, now) {
-      const { live, quiet, quietCount } = constellationOrder(MINDS, lastByAuthor, now);
+      const order = constellationOrder(MINDS, lastByAuthor, now);
+      // #2811 — a guest with something to say is shown even if it has not posted for hours: that is when somebody wonders
+      const news = new Set(_newsShown ? _newsShown.split(' ') : []);
+      const live = [...order.live, ...order.quiet.filter((m) => news.has(m.key))];
+      const quiet = order.quiet.filter((m) => !news.has(m.key)); const quietCount = quiet.length;
       constellationEl.replaceChildren();
       constellationEl.appendChild(Object.assign(document.createElement('span'),
         { className: 'constellation-label', textContent: 'in the room' }));
@@ -360,7 +397,7 @@
       for (const m of live) {
         const chip = chipFor(m);
         const lvl = presenceLevel(m.lastPostMs, now);
-        chip.style.opacity = (0.26 + 0.74 * lvl).toFixed(3);
+        chip.style.opacity = Math.max(news.has(m.key) ? 0.9 : 0, 0.26 + 0.74 * lvl).toFixed(3);
         chip.classList.toggle('freshest', m.key === freshestKey && lvl > 0.5);
         chip.classList.toggle('soloed', _soloKey === m.key);
         constellationEl.appendChild(chip);
@@ -429,6 +466,7 @@
     let _lastMessages = [];
     setInterval(() => updateConstellation(_lastMessages), 30000);
     // #2170: every 5 min, not every minute. One report costs ~1.2–1.5 s of graph reads, and the pill says "N waiting since <day>".
+    loadSeatNow(); visibleInterval(loadSeatNow, 5000);   // #2811
     loadPullWaiting(); setInterval(() => { if (document.visibilityState !== 'hidden') loadPullWaiting(); }, 300000);   // #2154
 
     // The raised-hands panel = a REGISTRY OF OPEN ASKS.

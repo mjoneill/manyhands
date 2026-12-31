@@ -16,7 +16,7 @@
   h1 { font-family:var(--serif); font-weight:600; font-size:1.7rem; margin:24px 0 2px; overflow-wrap:anywhere; }
   .sub { color:var(--muted); font-size:.9rem; margin:0 0 10px; }
   .status { font-family:var(--mono); font-size:.8rem; color:var(--muted); }
-  .status[data-state="working"], .status[data-state="starting"] { color:var(--ember); }
+  .status[data-state="working"], .status[data-state="starting"], .status[data-state="notes"], .status[data-state="stuck"] { color:var(--ember); }
   .status[data-state="waiting"] { color:var(--link); }
   /* The top stays in view: the name, what the seat is doing and the bar are what the page is for. */
   .sc-top { position:sticky; top:env(safe-area-inset-top, 0px); z-index:5; background:var(--bg); padding:8px 0 4px; border-bottom:1px solid var(--line); margin-bottom:12px; }
@@ -122,6 +122,7 @@
   import { unreadableCounts, NOT_FOUND } from './core/guest-counts.mjs';   // #2729 slice 2
   import { renderChatMarkdown } from './core/render.mjs';
   import { visibleInterval } from './core/visible-interval.mjs';
+  import { pageStatus } from './core/seat-now-view.mjs';   // #2811
   // The room's own renderer: it escapes everything first, then adds bold, italics, lists and card links (core/render.mjs).
   const bodyInto = (node, text) => { node.classList.add('sc-md'); node.innerHTML = renderChatMarkdown(String(text ?? '')); };
   import { identityOf, roster } from './core/identity.mjs';
@@ -365,7 +366,19 @@
     if (document.visibilityState === 'hidden') return;
     const newest = [...rows.values()].sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1) ?? null;
     const s = await status(newest?.at ?? null, newest);
-    $('status').textContent = s.text; $('status').dataset.state = s.state;
+    oldStatus = s; drawStatus();
+  }
+  // #2811 — the runner says what it is doing: read every five seconds, in the same words as the room. Where it has said nothing,
+  // the page's own reading above stands. This page also shows its private work, which the room is never told.
+  let oldStatus = null; let nowView = null;
+  function drawStatus() {
+    const s = pageStatus(nowView, oldStatus); if (!s) return;
+    if ($('status').textContent !== s.text) $('status').textContent = s.text;
+    $('status').dataset.state = s.state;
+  }
+  async function nowTick() {
+    try { nowView = (await getJSON(`/api/seats/${encodeURIComponent(seat)}/now`))?.now ?? null; } catch { nowView = null; }
+    drawStatus();
   }
 
   async function start() {
@@ -387,6 +400,7 @@
     statusTick();
     visibleInterval(tick, POLL_MS);
     visibleInterval(statusTick, STATUS_MS);
+    nowTick(); visibleInterval(nowTick, POLL_MS);   // #2811
     visibleInterval(readCounts, COUNT_MS);   // #2729 slice 2 — the counts, once a minute, only while the tab is visible
   }
 

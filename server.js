@@ -115,6 +115,7 @@ import * as READING from './core/knowledge-reading.mjs';   // #1894
 import * as GRAPH_DOOR from './core/graph-door.mjs';   // #2586
 import { createDoorService } from './core/graph-door-service.mjs';   // #2586
 import { newestPosts, runnerCounts } from './core/seat-report.mjs';   // #2711
+import { createSeatNow } from './core/seat-now.mjs';   // #2811
 import { createQuestionVectors } from './core/question-vectors.mjs';   // #2593 — one question, one embedding
 import { createCardIndexer } from './core/card-index.mjs';   // #2572 — bounded single-flight background card indexing
 import { readRecallConfig, createRecallEngine, createRecallQueue, createOfferProjection, createRecallHook, publicItem as recallPublicItem, RECALL_COUNTS_MEANS,
@@ -8472,6 +8473,30 @@ async function handleSeatFetched(req, res, seat) {
   const queued = settled.filter((s) => s === null).length;
   attentionKept.clear();   // the report reads the marks: the next one, in either shape, is fresh
   sendJSON(res, 200, { checked: ids.length, marked, queued });
+}
+// ── #2811 — WHAT A SEAT IS DOING NOW, kept in memory (core/seat-now.mjs). A runner reports with its seat's own key; the
+// room's read holds nothing about private work, and the seat's own page reads the rest from its own route.
+const SEAT_NOW = createSeatNow();
+const SEAT_NOW_BODY_MAX = 8_192;
+async function handleSeatNowReport(req, res, seat) {
+  const caller = seatKeyOfActor(recallSeatActor(req));
+  if (!caller) { req.resume(); return sendJSON(res, 401, { error: 'what a seat is doing is reported with that seat\'s own key (Authorization: Bearer)', code: 'AUTH_REQUIRED' }); }
+  if (caller !== seat) { req.resume(); return sendJSON(res, 403, { error: `this key is ${caller}'s; it reports only what ${caller} is doing`, code: 'SEAT_NOT_SELF' }); }
+  if (chatSeatOf(seat).error) { req.resume(); return sendJSON(res, 404, { error: `${seat} is not a seat this board runs`, code: 'UNKNOWN_SEAT' }); }
+  let body;
+  try { body = JSON.parse(await readBody(req, SEAT_NOW_BODY_MAX)); } catch { return sendJSON(res, 400, { error: `the body must be JSON, at most ${SEAT_NOW_BODY_MAX} bytes`, code: 'SEAT_NOW_INVALID' }); }
+  // where sign-in is required the front door fills in `by` with the key's seat: the key has decided already, so it is dropped
+  if (body?.by === seat) delete body.by;
+  const r = SEAT_NOW.report(seat, body);
+  if (!r.ok) return sendJSON(res, 400, { error: r.error, code: r.code });
+  sendJSON(res, 200, { kept: r.kept });
+}
+/** A post is in: each seat it names has one more message waiting. In memory, and never a reason for the post to fail. */
+function seatNowHeard(post) {
+  try {
+    if (post?.author === 'board' || !Array.isArray(post?.mentions)) return;
+    for (const seat of post.mentions) if (seat !== post.author) SEAT_NOW.heard(seat, post.createdAt);
+  } catch (e) { console.error(`[#2811] post ${post?.id} was not counted as waiting: ${e?.message ?? e}`); }
 }
 const WAITING_PAGE_MAX = 50;
 /**
@@ -17075,6 +17100,7 @@ async function handleCreateConversation(req, res) {
       });
     }
     notifyMcpOfPost(talkWith ? { ...created, talkWith } : created);
+    seatNowHeard(created);   // #2811
     // #843 — say what was dropped. Present only when non-empty: an empty array
     // on every post is noise every seat learns to skip, which is how the
     // original silence went unnoticed. The stored record is NOT touched — the
@@ -17286,7 +17312,7 @@ async function createPostThroughGraph(res, body) {
     // retry never re-announces, and a crash between commit and notify loses a hint, never a post.
     // The hint carries the post's identity and nothing it said (decision 3dc9df18): a seat resolves it through discovery,
     // which never serves a redacted body, so a redaction at any moment after this cannot have leaked its text here.
-    if (!retry) notifyMcpOfPost({ id: post.id });
+    if (!retry) { notifyMcpOfPost({ id: post.id }); seatNowHeard(post); }   // #2811
     const ignoredFields = unconsumedConversationFields(body).filter((k) => k !== 'requestId');
     const out = ignoredFields.length ? { ...post, ignoredFields } : post;
     const withWake = wake ? { ...out, wakeNudge: wake } : out;   // #2308
@@ -18399,6 +18425,9 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/seats\/state$/,          fn: (req, res) => handleSeatStates(req, res) },   // #2770 limit: refuses
   { method: 'GET',    re: /^\/api\/seats\/attention$/,      fn: (req, res) => handleSeatsAttention(req, res) },   // #1902   // #2770 limit: none
   { method: 'GET',    re: /^\/api\/seats\/([^/]+)\/counts$/, fn: (req, res, m) => handleSeatCounts(req, res, decodeURIComponent(m[1])) },   // #2729 slice 2   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/seats\/now$/,            fn: (req, res) => sendJSON(res, 200, SEAT_NOW.room()) },   // #2811 — the room's: no private work   // #2770 limit: none
+  { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/now$/, fn: (req, res, m) => { const seat = decodeURIComponent(m[1]); sendJSON(res, 200, { seat, now: SEAT_NOW.seat(seat) }); } },   // #2811 — the seat's own page   // #2770 limit: none
+  { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/now$/, fn: (req, res, m) => handleSeatNowReport(req, res, decodeURIComponent(m[1])) },   // #2811
   { method: 'POST',   re: /^\/api\/seats\/([^\/]+)\/fetched$/, fn: (req, res, m) => handleSeatFetched(req, res, decodeURIComponent(m[1])) },   // #2154
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/waiting$/, fn: (req, res, m) => handleSeatWaiting(req, res, decodeURIComponent(m[1])) },   // #2154   // #2770 limit: uses
   { method: 'GET',    re: /^\/api\/seats\/([^\/]+)\/chat$/, fn: (req, res, m) => handleGetSeatChat(req, res, decodeURIComponent(m[1])) },   // #2660   // #2770 limit: uses
