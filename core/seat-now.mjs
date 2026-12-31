@@ -18,6 +18,7 @@
 export const LOST_MS = 30_000;        // a turn whose reports stopped is not called "working" after this
 export const SILENT_MS = 180_000;     // a runner looks once a minute; three missed looks and the board says so
 export const STUCK_MS = 600_000;      // still reporting, and longer than any normal turn
+export const SEATS_MAX = 100;         // names that have never checked in; far more than a board runs
 export const WAITING_MAX = 200;       // the count stops here; the words say "or more"
 const LIST_MAX = 50;                  // messages one report may list
 const AHEAD_MS = 60_000;              // how far ahead of this clock a reported time may be
@@ -62,6 +63,7 @@ const byTime = (a, b) => Date.parse(a) - Date.parse(b);
 export function createSeatNow({ now = () => Date.now() } = {}) {
   /** seat → { room: slot|null, private: slot|null, heard: [ISO…] }; a slot is { run, n, at, turn, hold, reading } */
   const seats = new Map();
+  const born = now();   // the board started: nothing before this is known
 
   function report(seat, b) {
     const t = now();
@@ -88,12 +90,21 @@ export function createSeatNow({ now = () => Date.now() } = {}) {
     return { ok: true, kept: true };
   }
 
-  /** A room message to the seat has landed. Counted until a report says how far the seat has read. */
+  /** A room message to a seat the board runs has landed. Counted from that moment, checked in yet or not, until a report says
+   *  how far the seat has read. */
   function heard(seat, at) {
-    const s = seats.get(seat);
-    if (!s?.room || !isTime(at) || s.heard.length >= WAITING_MAX) return;
-    if (s.room.reading && byTime(at, s.room.reading.seenTo) <= 0) return;
+    if (!isTime(at)) return;
+    const s = seats.get(seat) ?? { room: null, private: null, heard: [] };
+    if (s.heard.length >= WAITING_MAX || (!seats.has(seat) && seats.size >= SEATS_MAX)) return;
+    if (s.room?.reading && byTime(at, s.room.reading.seenTo) <= 0) return;
     s.heard.push(at);
+    seats.set(seat, s);
+  }
+
+  /** The seat has posted. One that does not report is there all the same, and what it was asked before is not counted on. */
+  function spoke(seat) {
+    const s = seats.get(seat);
+    if (s && !s.room) s.heard = [];
   }
 
   function turnView(turn, t) {
@@ -105,7 +116,11 @@ export function createSeatNow({ now = () => Date.now() } = {}) {
   /** What the ROOM slot says: the only thing the room is told. Null when it is not known. */
   function roomView(s, t) {
     const r = s?.room;
-    if (!r) return null;
+    if (!r) {   // it has not checked in since the board started, but a message to it is known
+      if (!s?.heard.length) return null;
+      if (t - Date.parse(s.heard[0]) > SILENT_MS) return { state: 'lost', since: new Date(born).toISOString(), waiting: null, waitingSince: null };
+      return { state: 'waiting', since: s.heard[0], waiting: s.heard.length, waitingSince: s.heard[0] };
+    }
     const list = [...(r.reading?.waiting ?? []), ...s.heard].sort(byTime).slice(0, WAITING_MAX);
     const count = { waiting: r.reading || list.length ? list.length : null, waitingSince: list[0] ?? null };
     if (r.turn) return { ...turnView(r.turn, t), ...count };
@@ -117,7 +132,7 @@ export function createSeatNow({ now = () => Date.now() } = {}) {
   }
 
   return {
-    report, heard,
+    report, heard, spoke,
     /** GET /api/seats/now: every seat whose runner has reported, room work only. */
     room() {
       const t = now(); const out = {};

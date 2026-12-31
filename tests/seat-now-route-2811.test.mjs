@@ -33,7 +33,7 @@ let exec, gc, open, strict;   // `open` observes sign-in, `strict` requires it: 
 const start = (auth) => {
   const dir = fs.mkdtempSync(path.join(TMP, 'data-'));
   return startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: ROSTER, SCRUM_SEAT_TOKENS: TOKENS, SCRUM_AUTH: auth, SCRUM_DATA_DIR: dir, SCRUM_GRAPH_DATASET_ID: DSID, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl,
-    SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1' } });
+    SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', SCRUM_GRAPH_UNIT_SMALLKINDS: '1' } });
 };
 const call = async (b, method, route, payload, seat = null) => {
   const r = await fetch(`${b.baseUrl}${route}`, { method, headers: { ...(seat ? { authorization: `Bearer ${TOK[seat]}` } : {}), ...(payload ? { 'content-type': 'application/json' } : {}) }, ...(payload ? { body: typeof payload === 'string' ? payload : JSON.stringify(payload) } : {}), signal: AbortSignal.timeout(60000) });
@@ -43,7 +43,7 @@ const call = async (b, method, route, payload, seat = null) => {
 async function boardWithPip(auth) {
   const b = await start(auth);
   const a = await call(b, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model: { model: 'fake', protocol: 'openai-completions', baseUrl: 'http://127.0.0.1:9' }, residency: 'guest', by: 'ada' }, 'ada');
-  assert.equal(a.status, 201, a.text);   // each board starts with an empty document, so the seat's record is made again
+  assert.ok(a.status === 201 || (a.status === 409 && /already exists/.test(a.text)), a.text);   // the boards share one graph, which keeps the seat's record
   return b;
 }
 before(async () => {
@@ -109,7 +109,8 @@ test('#2811 W4 private work is on the seat\'s page and nowhere in the room\'s an
   await check(open); const was = await call(open, 'GET', '/api/seats/now', null, 'kit');
   const r = await call(open, 'POST', '/api/seats/pip/now', { run: RUN, n: 1, origin: 'private', state: 'working', startedAt: new Date().toISOString() }, 'pip');
   assert.equal(r.status, 200, r.text);
-  assert.equal((await page(open)).now.state, 'working');
+  const mine = await page(open); assert.equal(mine.now.state, 'working');
+  assert.deepEqual([Object.keys(mine), Object.keys(mine.now).sort()], [['seat', 'now'], ['since', 'state', 'waiting', 'waitingSince']], 'a state, times and a count: nothing of what is said');
   assert.equal((await call(open, 'GET', '/api/seats/now', null, 'kit')).text, was.text, 'the same bytes');
   await call(open, 'POST', '/api/seats/pip/now', { run: RUN, n: 2, origin: 'private', state: 'ended' }, 'pip');
   assert.equal((await page(open)).now.state, 'quiet');
@@ -125,9 +126,37 @@ test('#2811 W5 nothing is written to the graph', T, async () => {
   assert.deepEqual(await all(), was);
 });
 
-test('#2811 W6 after a restart the board does not know, says nothing, and learns it from the next check', T, async () => {
+test('#2811 W6 after a restart the first message shows at once, before the seat has checked in; then its check is believed', T, async () => {
   await check(open); assert.ok((await room(open)).seats.pip);
   await open.stop(); open = await boardWithPip('');
-  assert.deepEqual(await room(open), { seats: {} }); assert.equal((await page(open)).now, null);
+  assert.deepEqual(await room(open), { seats: {} }, 'nothing is known, and nothing is said'); assert.equal((await page(open)).now, null);
+  await say(open, '@kit has no runner'); assert.deepEqual(await room(open), { seats: {} }, 'only a seat the board runs');
+  const p = await say(open, 'the first one, @pip'); const v = (await room(open)).seats.pip;
+  assert.equal(v.state, 'waiting'); assert.equal(v.waiting, 1); assert.equal(v.since, p.createdAt); assert.deepEqual((await page(open)).now, v);
   await check(open); assert.equal((await room(open)).seats.pip.state, 'quiet');
+});
+
+test('#2811 W7 a post in a 1:1 talk counts, because the room can see it; a line in the seat\'s own chat does not', T, async () => {
+  const t = await call(open, 'POST', '/api/talks', { by: 'ada', title: 'a small talk', with: 'pip' }, 'ada'); assert.equal(t.status, 201, t.text);
+  await check(open); const was = await call(open, 'GET', '/api/seats/now', null, 'kit');
+  assert.equal(JSON.parse(was.text).seats.pip.state, 'quiet');
+  const on = await call(open, 'PATCH', '/api/agents/pip', { by: 'ada', chatBox: true }, 'ada'); assert.equal(on.status, 200, on.text);
+  const line = await call(open, 'POST', '/api/seats/pip/chat', { by: 'ada', body: 'between us, @pip' }, 'ada'); assert.equal(line.status, 201, line.text);
+  assert.equal((await call(open, 'GET', '/api/seats/now', null, 'kit')).text, was.text, 'the same bytes');
+  const post = await call(open, 'POST', '/api/conversations', { author: 'ada', body: 'and in our talk, @pip', conversation: t.json.id }, 'ada'); assert.equal(post.status, 201, post.text);
+  assert.equal((await room(open)).seats.pip.state, 'waiting'); assert.equal((await room(open)).seats.pip.waiting, 1);
+});
+
+test('#2811 W8 a board without the graph hears its posts the same way', async () => {
+  const b = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: ROSTER, SCRUM_AUTH: '', SCRUM_DATA_DIR: fs.mkdtempSync(path.join(TMP, 'data-')) } });
+  try {
+    const a = await call(b, 'POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model: { model: 'fake', protocol: 'openai-completions', baseUrl: 'http://127.0.0.1:9' }, residency: 'guest', by: 'ada' }); assert.equal(a.status, 201, a.text);
+    const now = async () => (await call(b, 'GET', '/api/seats/now')).json.seats.pip;
+    const post = async (body, more = {}) => { const r = await call(b, 'POST', '/api/conversations', { author: 'ada', body, ...more }); assert.equal(r.status, 201, r.text); };
+    await post('nothing for anyone'); assert.equal(await now(), undefined);
+    await post('hello @pip'); assert.equal((await now()).waiting, 1);
+    const t = await call(b, 'POST', '/api/talks', { by: 'ada', title: 'a small talk', with: 'pip' }); assert.equal(t.status, 201, t.text);
+    await post('in our talk, @pip', { conversation: t.json.id }); assert.equal((await now()).waiting, 2);
+    await post('here I am', { author: 'pip' }); assert.equal(await now(), undefined, 'it answered, and it does not report: no old count is kept');
+  } finally { await b.stop(); }
 });

@@ -95,6 +95,14 @@ test('#2811 P7 a read of the room that fails or hangs in a private turn repeats 
   }
 });
 
+test('#2811 P12 a long turn in the room looks at the room once a minute too, so a restarted board learns what waits', async () => {
+  const later = { seenTo: '2026-01-05T11:00:30.000Z', waiting: ['2026-01-05T11:00:30.000Z'] }; const about = '2026-01-05T10:59:00.000Z';
+  const g = rig({ reread: async () => later }); g.r.start('room', 'working', { ...READ, about }); await settle();
+  for (let i = 0; i < CHECKS_EVERY; i++) await g.beat();
+  await g.beat(); const last = g.sent.at(-1);
+  assert.equal(last.state, 'working'); assert.equal(last.about, about); assert.equal(last.seenTo, later.seenTo); assert.deepEqual(last.waiting, later.waiting);
+});
+
 test('#2811 P8 notes after a turn: a new start, and what waited is said again', async () => {
   const g = rig(); g.r.check(READ); g.r.start('room', 'working', READ); g.r.end(READ); await settle(); await g.beat();
   g.r.start('room', 'notes'); await settle(); await g.beat(); g.r.end(); await settle();

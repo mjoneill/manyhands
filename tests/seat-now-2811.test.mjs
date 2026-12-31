@@ -141,6 +141,21 @@ test('#2811 N14 a seat that has not said what it read is not known, never quiet'
   assert.equal(b.room(), undefined, 'it is alive, and nobody knows whether something waits');
 });
 
+test('#2811 N22 the first message after a restart waits from the moment it lands, before the seat has checked in', () => {
+  const b = board(); b.wait(5000); const at = b.iso(); b.s.heard('pip', at);
+  assert.deepEqual(b.room(), { state: 'waiting', since: at, waiting: 1, waitingSince: at }); assert.deepEqual(b.page(), b.room());
+  b.wait(30_000); b.check({ seenTo: b.iso(-10_000), waiting: [at] }); assert.equal(b.room().state, 'waiting'); assert.equal(b.room().waiting, 1, 'counted once');
+  b.turn(b.iso(), { seenTo: b.iso(), waiting: [] }); assert.equal(b.room().state, 'working'); assert.equal(b.room().waiting, 0);
+});
+
+test('#2811 N23 a seat that never checks in: after three minutes it says so, with no count; its own post says it is there', () => {
+  const b = board(); const born = b.iso(); b.wait(600_000); b.s.heard('pip', b.iso());
+  assert.equal(b.room().state, 'waiting'); b.wait(SILENT_MS); assert.equal(b.room().state, 'waiting');
+  b.wait(1); assert.deepEqual(b.room(), { state: 'lost', since: born, waiting: null, waitingSince: null });
+  b.s.spoke('pip'); assert.equal(b.room(), undefined, 'it answers and does not report: not known, and no old count');
+  b.check(); b.s.heard('pip', b.iso(1)); b.s.spoke('pip'); assert.equal(b.room().waiting, 1, 'a seat that reports is believed about its own count');
+});
+
 // ── the private boundary ────────────────────────────────────────────────────────────────────────────────────────────────
 test('#2811 N15 private work changes NOTHING in the room\'s answer, at any moment, times and counts included', () => {
   // two boards with the same room events on the same clock. One seat is idle; the other is in a private chat for eleven
@@ -200,7 +215,7 @@ test('#2811 N19 a flood of messages or names keeps the memory small', () => {
   for (let i = 1; i <= 5000; i++) b.s.heard('pip', b.iso(i));
   assert.equal(b.room().waiting, 200, 'it stops counting at 200');
   for (let i = 0; i < 1000; i++) b.s.heard(`nobody${i}`, b.iso());
-  assert.deepEqual(Object.keys(b.s.room().seats), ['pip'], 'a name no runner has reported for is not kept');
+  assert.equal(Object.keys(b.s.room().seats).length, 100, 'and names stop at 100');
 });
 
 // ── the words ───────────────────────────────────────────────────────────────────────────────────────────────────────────

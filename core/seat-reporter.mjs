@@ -32,7 +32,7 @@ export function turnEnding(r, { kind, asked, deliveries = [] }) {
 
 /**
  * `send(body)` posts one report and resolves to { status }; it brings its own time limit. `reread()` reads the room again
- * for a private turn's check, and resolves to { seenTo, waiting }.
+ * once a minute in a turn, and resolves to { seenTo, waiting }.
  */
 export function createSeatReporter({ send, run = Date.now(), now = () => Date.now(), every = everyMs, reread = null, rereadMs = 5_000, log = () => {} }) {
   const n = { room: 0, private: 0 };
@@ -61,15 +61,17 @@ export function createSeatReporter({ send, run = Date.now(), now = () => Date.no
   function beat() {
     if (!turn) return;
     beats++;
-    if (turn.origin === 'private' && beats % CHECKS_EVERY === 0) look();
+    if (beats % CHECKS_EVERY === 0) look();
     if (!open) say();
   }
-  // a private turn's check: the room is read again, so the count is true even after the board restarted
+  // once a minute in a turn the room is read again, so the count is true even after the board restarted. A turn in the room
+  // says it on its next beat; a private turn sends the check an idle run would
   async function look() {
     if (looking) return;
     looking = true;
     try { last = reading(reread ? await within(Promise.resolve().then(reread), rereadMs) : null) ?? last; } catch { /* the last reading stands */ }
     looking = false;
+    if (turn?.origin === 'room') return;
     put('room', { state: 'checked', ...last, ...failed() });
   }
 

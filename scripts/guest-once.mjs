@@ -569,7 +569,7 @@ async function openDeliveries() {
   if (!list.length) roomRead = { seenTo: upTo, waiting: [] };
   return list;
 }
-/** #2811 — the look a private turn takes once a minute, as an idle run would. It reads; it takes nothing and moves no cursor. */
+/** #2811 — the look a turn takes once a minute, as an idle run would. It reads; it takes nothing and moves no cursor. */
 let rereadFrom = null;
 async function rereadRoom() {
   if (channelMode0()) await openDeliveries();

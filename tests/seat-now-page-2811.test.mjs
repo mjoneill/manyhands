@@ -39,7 +39,7 @@ test('#2811 B1–B7 the line beside the name, in the room and on the seat\'s pag
       await check();
 
       const room = await browser.newPage(); await room.setViewport({ width: 1100, height: 700 });
-      const asked = []; room.on('request', (r) => { if (new URL(r.url()).pathname === '/api/seats/now') asked.push(Date.now()); });
+      const asked = []; const ownPage = []; room.on('request', (r) => { if (/^\/api\/seats\/[^/]+\/(now|chat)$/.test(new URL(r.url()).pathname)) ownPage.push(r.url()); if (new URL(r.url()).pathname === '/api/seats/now') asked.push(Date.now()); });
       await room.goto(`${base}/commons.html`, { waitUntil: 'domcontentloaded' });
       const LINE = '.mind[data-seat="pip"] .mind-now';
       // a tab behind another is hidden and asks nothing (B6), so the one being read comes to the front
@@ -84,6 +84,8 @@ test('#2811 B1–B7 the line beside the name, in the room and on the seat\'s pag
       const setVisible = (v) => room.evaluate((x) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => x }); document.dispatchEvent(new Event('visibilitychange')); }, v);
       await setVisible('hidden'); await new Promise((r) => setTimeout(r, 500)); const was = asked.length; await new Promise((r) => setTimeout(r, 7000)); assert.equal(asked.length, was);
       await setVisible('visible'); await new Promise((r) => setTimeout(r, 1500)); assert.ok(asked.length > was, 'it asks as soon as it is looked at');
+
+      assert.deepEqual(ownPage, [], 'the room never asks for what only a seat\'s own page shows');
 
       // B7
       await send('/api/conversations', { author: 'ada', body: 'one more @pip' }); await says(room, LINE, /waiting since/);

@@ -8491,11 +8491,13 @@ async function handleSeatNowReport(req, res, seat) {
   if (!r.ok) return sendJSON(res, 400, { error: r.error, code: r.code });
   sendJSON(res, 200, { kept: r.kept });
 }
-/** A post is in: each seat it names has one more message waiting. In memory, and never a reason for the post to fail. */
+/** A post is in: each seat the board runs that it names has one more message waiting. A post in a talk counts too, because the
+ *  room can see it; a line in a seat's own chat is not a post and never comes here. In memory, and never a reason to fail. */
 function seatNowHeard(post) {
   try {
-    if (post?.author === 'board' || !Array.isArray(post?.mentions)) return;
-    for (const seat of post.mentions) if (seat !== post.author) SEAT_NOW.heard(seat, post.createdAt);
+    if (post?.author === 'board') return;
+    SEAT_NOW.spoke(post?.author);
+    for (const seat of Array.isArray(post?.mentions) ? post.mentions : []) if (seat !== post.author && !chatSeatOf(seat).error) SEAT_NOW.heard(seat, post.createdAt);
   } catch (e) { console.error(`[#2811] post ${post?.id} was not counted as waiting: ${e?.message ?? e}`); }
 }
 const WAITING_PAGE_MAX = 50;
