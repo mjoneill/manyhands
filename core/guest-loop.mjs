@@ -49,7 +49,7 @@ import { appendWithheldLog } from './withheld-log.mjs';   // #1952 — bounded p
 import { stripCode } from './people.mjs';   // #1954 — the fallback regex ignores code, like the board's extractor
 import { effectiveWakeOn } from './wake-rules.mjs';   // #1346, moved for #2308
 import { formatAttachmentNote } from './attachment-note.mjs';   // #2615
-import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, refusedFields, refusedText, toldOf, toldPostIds } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657, #2755
+import { changesCutLine, chatSettings, chatWindow, estimateTokens, keepTotals, lookupShareOf, newsRows, refusedFields, refusedText, toldOf, toldPostIds, wordsOf, oneLine, WHOSE_WORDS } from './guest-chat.mjs';   // #2653, #2672, #2705, #2657, #2755
 import { cutsBlock } from './cut-entries.mjs';   // #1438
 
 /**
@@ -591,7 +591,7 @@ function wakeIntro(wake, seatKey = null, { ids = false } = {}) {
       const posts = Array.isArray(wake.posts) ? wake.posts : [];
       const note = (m) => { const n = formatAttachmentNote(m.attachments, { postId: m.id ?? null }); return n ? `\n${n}` : ''; };
       return `${posts.length} post${posts.length === 1 ? '' : 's'} on the commons ${posts.length === 1 ? 'was' : 'were'} delivered to you since your last turn (oldest first). This is ONE turn for all of them: answer what calls for you. If nothing does, your whole reply is exactly NO_REPLY and nothing else — a NO_REPLY at the end of a post is a post.\n`
-        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${idMark(m, ids)}${talkMark(m, seatKey)}: ${m.body}${note(m)}`).join('\n')
+        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${oneLine(m.author)}${idMark(m, ids)}${talkMark(m, seatKey)}: ${wordsOf(m.body)}${note(m)}`).join('\n')
         + (posts.some((m) => talkMark(m, seatKey)) ? `\n\n${TALK_CONTRACT}` : '')
         + summarizedLine(wake.summarized)
         + failingRecallLine(posts);
@@ -605,13 +605,13 @@ function wakeIntro(wake, seatKey = null, { ids = false } = {}) {
         + 'Who can read this chat: the person writing, you, and anyone who opens your chat on purpose; it is never streamed to the room. '
         + `This is ONE turn for ${one ? 'it' : 'all of them'}. If you choose not to reply, your whole reply is exactly NO_REPLY and nothing else; that works here too. `
         + 'Notes you keep and your desk can be read by the room.\n'
-        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${m.author}${m.sentBeforeReply ? ' (sent before your last reply arrived)' : ''}: ${m.body}`).join('\n');
+        + posts.map((m) => `[${m.createdAt || 'unknown time'}] ${oneLine(m.author)}${m.sentBeforeReply ? ' (sent before your last reply arrived)' : ''}: ${wordsOf(m.body)}`).join('\n');
     }
-    case 'assignment': return `A card on the board was assigned to you and nobody holds it:\n#${wake.shortId ?? '?'} ${wake.title ?? ''}${wake.body ? `\n${String(wake.body).slice(0, 600)}` : ''}`;
+    case 'assignment': return `A card on the board was assigned to you and nobody holds it:\n#${wake.shortId ?? '?'} ${oneLine(wake.title)}${wake.body ? wordsOf(`\n${String(wake.body).slice(0, 600)}`) : ''}`;
     case 'schedule': return `Your scheduled wake (${wake.createdAt || 'now'}). Nobody asked you anything; look at your memory and what changed, and say what, if anything, you want to do or note.`;
     default: {
       const n = formatAttachmentNote(wake.attachments, { postId: wake.id ?? null });
-      return `A message on the commons mentioned you:\n[${wake.createdAt || 'unknown time'}] ${wake.author}${idMark(wake, ids)}${talkMark(wake, seatKey)}: ${wake.body}${n ? `\n${n}` : ''}`
+      return `A message on the commons mentioned you:\n[${wake.createdAt || 'unknown time'}] ${oneLine(wake.author)}${idMark(wake, ids)}${talkMark(wake, seatKey)}: ${wordsOf(wake.body)}${n ? `\n${n}` : ''}`
         + (talkMark(wake, seatKey) ? `\n\n${TALK_CONTRACT}` : '');
     }
   }
@@ -693,7 +693,7 @@ function renderReactions(read, seatKey) {
   const { handed, held: more } = reactionsHanded(read);
   if (!handed.length) return '';
   const shown = [...handed.filter((r) => r?.postAuthor === seatKey), ...handed.filter((r) => r?.postAuthor !== seatKey)];
-  const line = (r) => `- ${r.by} ${r.emoji} on ${r.postAuthor === seatKey ? 'YOUR post' : `${r.postAuthor}'s post`}: "${String(r.excerpt ?? '').slice(0, 80)}"`;
+  const line = (r) => oneLine(`- ${r.by} ${r.emoji} on ${r.postAuthor === seatKey ? 'YOUR post' : `${r.postAuthor}'s post`}: "${String(r.excerpt ?? '').slice(0, 80)}"`);
   return 'Emoji reactions given in the room since your last wake (a reaction is a small signal, like a nod: it does not ask you to reply):\n'
     + shown.map(line).join('\n')
     + (more > 0 ? `\n(${more} more will be shown on your next wake)` : '')
@@ -729,7 +729,7 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
   const spokenShown = new Set(spoken.slice(-10));
   const candidates = items.filter((x) => x.tier !== 'spoken' || spokenShown.has(x));
   const since = asks.window?.since ?? null;
-  const askLine = (x) => `- ${x.at || ''} ${x.author ? `${x.author} ` : ''}${x.id}: ${x.about || ''} (${[x.why, x.status, x.afterIt, x.open].filter(Boolean).join('; ')})`;
+  const askLine = (x) => oneLine(`- ${x.at || ''} ${x.author ? `${x.author} ` : ''}${x.id}: ${x.about || ''} (${[x.why, x.status, x.afterIt, x.open].filter(Boolean).join('; ')})`);
   // a quarter of the page at most: blockers and mentions first, then the rest, each part in time order
   // a guest with the conversation off has no page budget set: the quarter is then of the smallest page we run (8,000)
   const allowance = Math.floor((chatSettings(agent).budgetTokens ?? 8000) / 4);
@@ -758,7 +758,7 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
 }
 
 /** One row of "what changed", as the page shows it. */
-const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${String(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${c.by})` : ''}`
+const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${oneLine(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${oneLine(c.by)})` : ''}`
   // #2755 — a refused change shows what the kept notice shows: status, code, route, and whether a reason was left out
   + (c.op === 'refused' ? refusedText(refusedFields(c)) : '');
 
@@ -791,6 +791,7 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
     ? ', and that includes your notes' + (agent.deskCard ? ' and your desk' : '')
     : '';
   lines.push(`What you know is what you can see here${recallContext}. If something isn't here, don't assume you remember it. Look it up if you can, and it's always fine to say you don't know.`);
+  lines.push(WHOSE_WORDS);   // #2802
   if (agent.systemPrompt) lines.push(agent.systemPrompt);
   // #1376 — the ROLE the seat holds on the board, assembled at wake time by
   // the runner from the live declaration (core/role-section.mjs). State, not
@@ -1000,11 +1001,11 @@ export function buildMessages({ agent, wake, changes: changesIn = [], changesUnr
   if (Array.isArray(rulings) && rulings.length) {
     rulingsAt = ctx.length;
     ctx.push('Rulings that bind this seat (live decisions on the board — these are settled; do not re-open them from memory):\n'
-      + rulings.map((d) => `- [${String(d.decidedAt || '').slice(0, 16)} · ${d.decidedBy || '?'} · ${String(d.id || '').slice(0, 8)}] ${d.statement}${d.reopensIf ? ` (reopens if: ${String(d.reopensIf).slice(0, 160)})` : ''}`).join('\n'));
+      + rulings.map((d) => `- [${String(d.decidedAt || '').slice(0, 16)} · ${d.decidedBy || '?'} · ${String(d.id || '').slice(0, 8)}] ${wordsOf(d.statement)}${d.reopensIf ? ` (reopens if: ${oneLine(d.reopensIf).slice(0, 160)})` : ''}`).join('\n'));
   }
   // #2448 — the open `/goal` goals ride every wake, one line each (core/goal-command.mjs owns the filter and the shape).
   // An unreadable read hands nothing and so adds nothing: a missing line is never a claim that no goal is open.
-  const goalsText = openGoalsText(openGoals);
+  const goalsText = openGoalsText((openGoals ?? []).map((g) => ({ ...g, title: oneLine(g.title) })));
   if (goalsText) ctx.push(goalsText);
   // #1561 — unreadable is NOT empty (reviewers 14:48Z): an executor restart 503s the
   // whole feed, and a silent empty tail would read as "nothing changed" (the G1 pattern).

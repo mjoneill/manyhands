@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chatWindow } from '../core/guest-chat.mjs';
+import { pageLessNewLine } from './helpers/page-less-line-2802.mjs';
 import { buildMessages } from '../core/guest-loop.mjs';
 
 const AGENT = { seatKey: 'pip', name: 'pip', residency: 'resident', toolGrants: ['card_get'], deskCard: 9, chatBudgetTokens: 4000 };
@@ -97,7 +98,7 @@ test('O4 with the conversation on, the saved notes are notes the seat saved for 
 });
 
 test('O5 with the conversation off, the page is unchanged, byte for byte', () => {
-  const hash = (x) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  const hash = (x) => createHash('sha256').update(pageLessNewLine(x)).digest('hex');
   const plain = buildMessages({ agent: AGENT, wake: WAKE, memories: [{ body: 'sprint ends Friday', updatedAt: 't0' }] });
   const assembled = buildMessages({ agent: AGENT, wake: WAKE, memories: { assembled: true, included: [{ body: 'sprint ends Friday' }], text: '- sprint ends Friday' } });
   assert.match(plain.map((m) => m.content).join('\n'), /What YOU SAID on earlier wakes/, 'off: the old heading');

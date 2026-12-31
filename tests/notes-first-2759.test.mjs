@@ -21,7 +21,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildMessages, guestOnce } from '../core/guest-loop.mjs';
-import { chatWindow } from '../core/guest-chat.mjs';
+import { chatWindow, estimateTokens, WHOSE_WORDS } from '../core/guest-chat.mjs';
+import { pageLessNewLine } from './helpers/page-less-line-2802.mjs';
 
 const at = (n) => `2026-12-25T10:${String(n).padStart(2, '0')}:00.000Z`;
 const WAKE = { kind: 'mention', id: 'pNEW', author: 'orrin', body: '@tansy THE-NEW-QUESTION', createdAt: '2026-12-25T11:00:00.000Z' };
@@ -178,7 +179,8 @@ test('R4 the same seat and turns with long notes: 5 turns shown and historyBudge
 
   assert.equal(ledger.chat.shown, 5, 'same shown turns as today');
   assert.equal(ledger.chat.dropped, 7, 'same dropped turns as today');
-  assert.ok(Math.abs(ledger.chat.historyBudget - 2374) <= 3, `same room for earlier turns as today (${ledger.chat.historyBudget} within 3 of 2374)`);
+  const room = 2374 - estimateTokens(`${WHOSE_WORDS}\n\n`);   // #2802 — less the one sentence the page has gained
+  assert.ok(Math.abs(ledger.chat.historyBudget - room) <= 3, `same room for earlier turns as today (${ledger.chat.historyBudget} within 3 of ${room})`);
   assert.ok(ledger.chat.pageTokens <= 4000, `the whole page stays inside its 4,000 budget (${ledger.chat.pageTokens})`);
   const page = sent[0];
   assert.match(page[0].content, /note one alpha/, 'long notes are in the system message');
@@ -188,7 +190,7 @@ test('R4 the same seat and turns with long notes: 5 turns shown and historyBudge
 });
 
 test('R5 with the conversation off the page is byte for byte today\'s', () => {
-  const hash = (x) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  const hash = (x) => createHash('sha256').update(pageLessNewLine(x)).digest('hex');
   const agent = { ...AGENT, toolGrants: ['card_get', 'graph_query'], noteKeys: ['old-tansy'] };
   const assembled = {
     assembled: true, budgetBytes: 400, bytes: 120, included: ['m1'], omitted: [{ id: 'om1', title: 'Old note' }],

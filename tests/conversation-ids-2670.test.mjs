@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { buildMessages } from '../core/guest-loop.mjs';
 import { chatWindow, newsRows } from '../core/guest-chat.mjs';
+import { pageLessNewLine } from './helpers/page-less-line-2802.mjs';
 import { AGENT, CHANNEL, MENTION, CHANGES } from './helpers/conversation-ids-2670-fixture.mjs';
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
@@ -57,7 +58,7 @@ test('I3 a chat message shows no id: nothing the seat holds can use one', () => 
 
 test('I4 with the conversation off the page is unchanged, byte for byte', () => {
   // #2655 added the recall sentence; the conversation-off page is otherwise unchanged.
-  const hash = (wake) => createHash('sha256').update(JSON.stringify(buildMessages({ agent: AGENT, wake, changes: CHANGES }))).digest('hex');
+  const hash = (wake) => createHash('sha256').update(pageLessNewLine(buildMessages({ agent: AGENT, wake, changes: CHANGES }))).digest('hex');
   assert.equal(hash(CHANNEL), 'ab5da83d82c517b03194ee5baf029cb21efc1916df4a0fd3ab8b1b64a0069414');
   assert.equal(hash(MENTION), '0a77d227f6c55b7d2037ca28f716866fbd1ad99770ccb29dfd3071dee594d6b7');
 });

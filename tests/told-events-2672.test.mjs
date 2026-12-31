@@ -28,6 +28,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { toldOf, isToldEvent, toldPostIds, chatWindow, TOLD_CAP } from '../core/guest-chat.mjs';
+import { pageLessNewLine } from './helpers/page-less-line-2802.mjs';
 import { buildMessages, guestOnce } from '../core/guest-loop.mjs';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
@@ -127,7 +128,7 @@ test('T5 the next page starts with this page, byte for byte; with the conversati
   const b = buildMessages({ agent: AGENT, wake: { ...WAKE, id: 'pNEW2' }, chat: chatWindow({ rows: [turn(11, 'q1', t), turn(21, 'q2', toldOf([EVENTS[1]]))], posts, budgetTokens: 10_000 }) });
   assert.equal(JSON.stringify(b.slice(0, 3)), JSON.stringify(a.slice(0, 3)), 'system and the earlier turn, unchanged');
   const off = buildMessages({ agent: AGENT, wake: WAKE, changes: [...EVENTS, ...NOT_TOLD], memories: [] });
-  assert.equal(createHash('sha256').update(JSON.stringify(off)).digest('hex'), OFF_HASH);
+  assert.equal(createHash('sha256').update(pageLessNewLine(off)).digest('hex'), OFF_HASH);
 });
 
 test('T6 the runner records it: a wake with the conversation on keeps told on its ledger row', async () => {
