@@ -56,7 +56,7 @@ export function createSeatReporter({ send, run = Date.now(), now = () => Date.no
       } catch { /* the next beat says it again */ }
     }).finally(() => { open--; });
   }
-  const say = () => put(turn.origin, { state: turn.state, startedAt: turn.startedAt, ...(turn.origin === 'room' ? { ...last, ...(turn.about ? { about: turn.about } : {}) } : {}) });
+  const say = () => put(turn.origin, { state: turn.state, startedAt: turn.startedAt, ...(turn.modelSince ? { modelSince: turn.modelSince } : {}), ...(turn.origin === 'room' ? { ...last, ...(turn.about ? { about: turn.about } : {}) } : {}) });
 
   function beat() {
     if (!turn) return;
@@ -91,6 +91,13 @@ export function createSeatReporter({ send, run = Date.now(), now = () => Date.no
       beats = 0; quit();
       say();
       stopBeat = every(beat, BEAT_MS);
+    },
+    /** The turn's model call waits its turn since `since`; null when it doesn't (core/model-wait.mjs, #1228). Said at once,
+     *  or on the next beat when a report is still on its way. */
+    modelWait(since) {
+      if (!turn) return;
+      turn.modelSince = since;
+      if (!open) say();
     },
     end(read) {
       if (!turn) return;

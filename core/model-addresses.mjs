@@ -20,6 +20,8 @@
  * One loosening, for this machine only: an entry `{ "url": "http://127.0.0.1", "anyPort": true }` lists every port on
  * that loopback host. It is refused on any other host, and it can never carry a key. It exists for test servers, whose
  * stand-in models listen on a port chosen at start; a production list names its local model's port.
+ * An entry for a model on this machine may also carry `"queueAt": "/path"`: where its gate says who is waiting (#1228,
+ * core/model-wait.mjs). It decides nothing here, so a wrong one never stops a call.
  * Redirects are refused by the callers' fetch (`redirect: 'error'`), so a listed host cannot pass the call on.
  */
 import fs from 'node:fs';
@@ -78,7 +80,7 @@ export function readModelAddresses(file) {
     if (entry.anyPort !== undefined && typeof entry.anyPort !== 'boolean') throw new ModelAddressRefused('LIST_INVALID', `${where}: "anyPort" is true or false`);
     if (anyPort && !a.loopback) throw new ModelAddressRefused('LIST_INVALID', `${where}: "anyPort" is only for a model on this machine`);
     if (anyPort && new URL(entry.url).port) throw new ModelAddressRefused('LIST_INVALID', `${where}: "anyPort" lists every port, so the url names none`);
-    out.push({ origin: a.origin, loopback: a.loopback, key, ...(anyPort ? { anyPortOf: `${new URL(entry.url).protocol}//${new URL(entry.url).hostname}` } : {}) });
+    out.push({ origin: a.origin, loopback: a.loopback, key, ...(anyPort ? { anyPortOf: `${new URL(entry.url).protocol}//${new URL(entry.url).hostname}` } : {}), ...(entry.queueAt !== undefined ? { queueAt: entry.queueAt } : {}) });
   }
   return out;
 }

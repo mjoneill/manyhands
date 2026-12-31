@@ -28,6 +28,7 @@ export function nowWords(view, { fmt = nowTime, place = 'room' } = {}) {
   const also = (more) => (v.waiting > 0 ? `, ${messages(v.waiting, more)}` : '');
   switch (v.state) {
     case 'working': case 'notes': return `${DOING[v.state]} since ${fmt(v.since)}${on}${also(true)}`;
+    case 'model': return `waiting for the model${v.doing === 'notes' ? ' to write notes' : ''} since ${fmt(v.since)}${v.about ? `, for the message from ${fmt(v.about)}` : ''}${also(true)}`;
     case 'stuck': return `${DOING[v.doing] ?? DOING.working} since ${fmt(v.since)}${on}, may be stuck${also(true)}`;
     case 'waiting': return `${messages(v.waiting, false)} since ${fmt(v.since)}`;
     case 'failed': return `the last answer failed at ${fmt(v.since)}, ask again`;

@@ -25,8 +25,8 @@ const AHEAD_MS = 60_000;              // how far ahead of this clock a reported 
 
 const FIELDS = {
   checked: ['seenTo', 'waiting', 'hold', 'until', 'failedAt'],
-  working: ['startedAt', 'about', 'seenTo', 'waiting'],
-  notes: ['startedAt', 'seenTo', 'waiting'],
+  working: ['startedAt', 'about', 'modelSince', 'seenTo', 'waiting'],   // modelSince: its model call waits its turn (#1228)
+  notes: ['startedAt', 'modelSince', 'seenTo', 'waiting'],
   ended: ['seenTo', 'waiting', 'failedAt'],
 };
 const ROOM_ONLY = ['seenTo', 'waiting', 'hold', 'until', 'about', 'failedAt'];
@@ -48,6 +48,7 @@ function faultIn(b, now) {
   if (!Number.isSafeInteger(b.run) || b.run <= 0 || b.run > now + AHEAD_MS) return 'run must be the runner\'s start, in milliseconds';
   if (!Number.isSafeInteger(b.n) || b.n < 0) return 'n must be a whole number';
   if (FIELDS[b.state].includes('startedAt') && (!isTime(b.startedAt) || Date.parse(b.startedAt) > now + AHEAD_MS)) return 'startedAt must be a time, not in the future';
+  if (b.modelSince !== undefined && (!isTime(b.modelSince) || Date.parse(b.modelSince) > now + AHEAD_MS)) return 'modelSince must be a time, not in the future';
   if ((b.seenTo === undefined) !== (b.waiting === undefined)) return 'seenTo and waiting go together: how far it read, and what still waits';
   if (b.seenTo !== undefined && !isTime(b.seenTo)) return 'seenTo must be a time';
   if (b.waiting !== undefined && !(Array.isArray(b.waiting) && b.waiting.length <= LIST_MAX && b.waiting.every(isTime))) return `waiting must be a list of at most ${LIST_MAX} times`;
@@ -75,7 +76,7 @@ export function createSeatNow({ now = () => Date.now() } = {}) {
     // a later run starts clean, except for how far the seat has read
     const carried = was && was.run === b.run ? was : { turn: null, hold: null, failedAt: null, reading: was?.reading ?? null };
     const slot = { ...carried, run: b.run, n: b.n, at: t };
-    if (b.state === 'working' || b.state === 'notes') slot.turn = { state: b.state, startedAt: b.startedAt, about: b.about ?? null, at: t };
+    if (b.state === 'working' || b.state === 'notes') slot.turn = { state: b.state, startedAt: b.startedAt, about: b.about ?? null, modelSince: b.modelSince ?? null, at: t };
     if (b.state === 'ended') slot.turn = null;
     // the last answer failed: said by the runner at the end of that turn and in every check after it, until its next turn
     if (b.state === 'ended' || b.state === 'checked') slot.failedAt = b.failedAt ?? null;
@@ -109,7 +110,10 @@ export function createSeatNow({ now = () => Date.now() } = {}) {
 
   function turnView(turn, t) {
     if (t - turn.at > LOST_MS) return { state: 'lost', since: new Date(turn.at).toISOString() };
-    const it = { since: turn.startedAt, ...(turn.about ? { about: turn.about } : {}) };   // which message: its time, never whose
+    const about = turn.about ? { about: turn.about } : {};   // which message: its time, never whose
+    // said by a runner that is still reporting: however long it takes, the reason is known, so it isn't "may be stuck"
+    if (turn.modelSince) return { state: 'model', since: turn.modelSince, doing: turn.state, ...about };
+    const it = { since: turn.startedAt, ...about };
     return t - Date.parse(turn.startedAt) > STUCK_MS ? { state: 'stuck', doing: turn.state, ...it } : { state: turn.state, ...it };
   }
 

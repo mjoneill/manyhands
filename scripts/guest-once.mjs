@@ -42,6 +42,7 @@ import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
 import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
 import { createSeatReporter, turnEnding } from '../core/seat-reporter.mjs';   // #2811
+import { modelQueueFor, watchModelWait } from '../core/model-wait.mjs';   // #1228
 import { makePatientGet } from '../core/patient-get.mjs';   // #2671
 import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry, lessNext, tryAfter, ENTRY_CALL, ENTRY_LESS } from '../core/entry-writer.mjs';   // #1438
 import { recordLedger, postsOfCalls } from '../core/guest-loop.mjs';   // #1438 — the entry call's own ledger row; the posts a cut's calls carried
@@ -192,7 +193,7 @@ if (!dry) { const done = () => releaseLock(lockPath); process.on('exit', done); 
 // #2811 — WHAT THE SEAT IS DOING, told to the board so the room can say why an answer is slow (core/seat-reporter.mjs). Made
 // after the lock, so a later run always has the higher number. Nothing waits for it: a report has 3 s, and is never retried.
 // It carries times and counts only. Without the seat's own key nothing is sent: the board takes these from that key alone.
-const doing = dry || !SEAT_BEARER ? { check() {}, start() {}, end() {}, async flush() {} } : createSeatReporter({
+const doing = dry || !SEAT_BEARER ? { check() {}, start() {}, modelWait() {}, end() {}, async flush() {} } : createSeatReporter({
   send: async (body) => {
     const r = await fetch(`${BOARD}/api/seats/${encodeURIComponent(agent.seatKey)}/now`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(3_000) });
     await r.arrayBuffer();
@@ -201,6 +202,12 @@ const doing = dry || !SEAT_BEARER ? { check() {}, start() {}, end() {}, async fl
   reread: () => rereadRoom(),
   log: (l) => console.error(`${l} (${agent.seatKey})`),
 });
+/** A model call, with its wait for its turn said while it is open (#1228). A model without a gate is simply called. */
+const callSaying = async (model, ...rest) => {
+  const at = modelQueueFor(model);
+  const stop = at ? watchModelWait(at, { say: (since) => doing.modelWait(since) }) : () => {};
+  try { return await callModel(model, ...rest); } finally { stop(); }
+};
 /** Every early end of a run goes through here, so the last report can land (2 s at most). */
 const leave = async () => { await doing.flush(); process.exit(0); };
 const isoOf = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : undefined);
@@ -1036,7 +1043,7 @@ const r = await guestOnce({
   // #1567 PC5 — harness-only: SCRUM_HANDED_DUMP records every dispatch's exact
   // messages and tools BEFORE the key is added (core/handed-dump.mjs). Off by default.
   // #2530 — no key is read here: callModel takes it from the machine's model address list, for a listed address only.
-  callModel: handedCapture((a, m, o) => callModel(a, m, o)),
+  callModel: handedCapture((a, m, o) => callSaying(a, m, o)),
   // #1196 — the executor, bound to THIS board and acting AS this seat. Without
   // it the loop has tools it cannot run, which is indistinguishable from having
   // no tools at all: guestOnce takes the single-call path and a grant on the
@@ -1229,7 +1236,7 @@ async function writeOneEntry() {
     try {
       // #2811 — after a private turn the notes are private work too: the room is told of notes only after a room turn
       doing.start(turnOrigin, 'notes');
-      const out = await callModel(agent.model, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }).finally(() => doing.end());
+      const out = await callSaying(agent.model, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }).finally(() => doing.end());
       await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
       return out;
     } catch (e) {

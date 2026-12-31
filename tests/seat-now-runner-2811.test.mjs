@@ -13,6 +13,8 @@
  *   J8 on hold, and stopped on its budget
  *   J10 writing notes: said in the room after a room turn; after a private turn only the seat's page says it
  *   J9 a private turn that fails: the room's answer is the same bytes
+ *   J11 to J13 (#1228) a model behind a gate that holds the call: waiting for the model, then working; a private wait is
+ *      only on the seat's page; notes that wait say so; and a gate that never answers holds nothing up
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,7 +43,7 @@ const until = async (what, f, ms = 60_000) => {
   assert.fail(`never happened: ${what}`);
 };
 
-async function withBoard({ agent = {}, chatBox = false, patch = {} } = {}, body) {
+async function withBoard({ agent = {}, chatBox = false, patch = {}, gate = false } = {}, body) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nowr-2811-')); const store = tmpStore('nowr-2811-store-');
   const tok = { ada: mintToken(), pip: mintToken() };
   const file = (name, text) => { const f = path.join(dir, name); fs.writeFileSync(f, text, { mode: 0o600 }); return f; };
@@ -49,12 +51,13 @@ async function withBoard({ agent = {}, chatBox = false, patch = {} } = {}, body)
   const tokens = file('seat-tokens.json', JSON.stringify({ seats: Object.fromEntries(Object.entries(tok).map(([s, t]) => [s, { credentials: [{ tokenHash: hashToken(t), scope: s === 'ada' ? 'admin' : 'act', issuedAt: ISO(-1), expiresAt: ISO(24), issuedBy: 'test' }] }])) }));
   const dsid = `nowr-2811-${process.pid}-${Date.now()}`; const kids = new Set();
   let exec, rest, model, px;
-  const held = []; const ctl = { hold: false, holdNotes: false, long: false, now: 'pass', reports: [] }; const notes = [];
+  const held = []; const ctl = { hold: false, holdNotes: false, long: false, now: 'pass', reports: [], queue: { running: null, queue: [] }, asked: 0 }; const notes = [];
   try {
     exec = await startExecutor({ store, datasetId: dsid, create: true });
     rest = await startRestServer({ board: makeBoardFixture({ cards: [], nextShortId: 1 }), env: { SCRUM_ROSTER_FILE: roster, SCRUM_SEAT_TOKENS: tokens, SCRUM_AUTH: '', SCRUM_DATA_DIR: fs.mkdtempSync(path.join(dir, 'data-')),
       SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl, SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_DELIVERIES: '1', SCRUM_GRAPH_UNIT_LOGBORN: '1', SCRUM_GRAPH_UNIT_SMALLKINDS: '1' } });
     model = await listen((req, res) => {
+      if (req.url === '/gate/health') { ctl.asked++; if (ctl.queue === 'hang') return; res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify(ctl.queue)); }
       const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
         const writer = /You are writing one short entry/.test(String(JSON.parse(Buffer.concat(chunks)).messages?.[0]?.content ?? ''));
         const content = writer ? '- ada asked and was answered (turn 1)' : ctl.long ? `REPLY: here ${'y'.repeat(2400)}` : 'REPLY: here';
@@ -84,11 +87,12 @@ async function withBoard({ agent = {}, chatBox = false, patch = {} } = {}, body)
       const r = await fetch(`${rest.baseUrl}${p}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${tok[seat]}` }, body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(40_000) });
       const text = await r.text(); return { status: r.status, text, body: text ? JSON.parse(text) : null };
     };
-    const made = await api('POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model: { model: 'fake', protocol: 'openai-completions', baseUrl: model.base }, residency: 'guest', by: 'ada', ...agent });
+    const made = await api('POST', '/api/agents', { seatKey: 'pip', prompt: 'You are pip.', model: { model: 'fake', protocol: 'openai-completions', baseUrl: gate ? `${model.base}/pip/v1` : model.base }, residency: 'guest', by: 'ada', ...agent });
     assert.equal(made.status, 201, made.text);
     if (chatBox) { const x = await api('PATCH', '/api/agents/pip', { by: 'ada', chatBox: true, ...patch }); assert.equal(x.status, 200, x.text); }
     const stateFile = path.join(dir, 'pip.state.json');
-    const env = { SCRUM_BOARD_URL: px.base, SCRUM_GUEST_STATE_FILE: stateFile, SCRUM_SEAT_TOKEN_FILE: file('pip.token', tok.pip) };
+    const env = { SCRUM_BOARD_URL: px.base, SCRUM_GUEST_STATE_FILE: stateFile, SCRUM_SEAT_TOKEN_FILE: file('pip.token', tok.pip),
+      ...(gate ? { SCRUM_MODEL_ADDRESSES_FILE: file('models.json', JSON.stringify({ addresses: [{ url: model.base, queueAt: '/gate/health' }] })) } : {}) };
     const start = (more = {}) => {
       const p = spawn(process.execPath, [RUNNER, '--seat', 'pip'], { env: { ...process.env, ...env, ...more }, stdio: ['ignore', 'pipe', 'pipe'] });
       let out = ''; p.stdout.on('data', (c) => { out += c; }); p.stderr.on('data', (c) => { out += c; }); kids.add(p);
@@ -229,4 +233,43 @@ test('#2811 J10 writing notes: the room is told after a room turn, and only the 
   finish = await untilNotes((i) => b.line(`a quiet question ${i}`), same);
   await until('the page says notes', async () => (await b.page()).state === 'notes'); await same();
   await finish(); await same();
+}));
+
+const held = (s) => ({ running: null, queue: [{ job: 'pip', waiting_s: s }] }); const RUNNING = { running: 'pip', queue: [] };
+test('#1228 J11 the model is busy with something else: the room and the page say so, and then that it works', T, () => withBoard({ gate: true }, async (b) => {
+  await b.run(); assert.equal(b.ctl.asked, 0, 'no call, no question to the gate');
+  const first = await b.say('hello @pip'); b.ctl.hold = true; b.ctl.queue = held(0); const r = b.start();
+  await until('the model is asked', () => b.held.length); const asked = Date.now();
+  let v = await until('waiting for the model', async () => { const x = await b.room(); return x.state === 'model' ? x : null; }, 30_000);
+  assert.ok(Date.now() - asked < 30_000); assert.ok(Math.abs(Date.parse(v.since) - asked) < 30_000);
+  assert.equal(v.about, first.createdAt); assert.equal(v.doing, 'working'); assert.deepEqual(await b.page(), await b.room());
+  b.ctl.queue = RUNNING; v = await until('working', async () => { const x = await b.room(); return x.state === 'working' ? x : null; }, 30_000);
+  b.held.shift().answer(); assert.equal((await r.done).code, 0); assert.equal(await b.replies(), 1); assert.equal((await b.room()).state, 'quiet');
+}));
+
+test('#1228 J12 a private wait is on the seat\'s page only: the room\'s answer is the same bytes', T, () => withBoard({ gate: true, chatBox: true }, async (b) => {
+  await b.run(); const before = await b.roomText();
+  await b.line('between us'); b.ctl.hold = true; b.ctl.queue = held(0); const r = b.start();
+  await until('the page says it waits for the model', async () => { assert.equal(await b.roomText(), before); return (await b.page()).state === 'model'; }, 30_000);
+  b.ctl.queue = RUNNING; await until('the page says working', async () => { assert.equal(await b.roomText(), before); return (await b.page()).state === 'working'; }, 30_000);
+  b.held.shift().answer(); assert.equal((await r.done).code, 0); assert.equal(await b.roomText(), before); assert.equal((await b.page()).state, 'quiet');
+}));
+
+test('#1228 J13 a gate that never answers: the answer is posted all the same, and nothing is claimed', T, () => withBoard({ gate: true }, async (b) => {
+  await b.run(); await b.say('hello @pip'); b.ctl.hold = true; b.ctl.queue = 'hang'; const r = b.start();
+  await until('the gate is asked', () => b.ctl.asked > 0); assert.equal((await b.room()).state, 'working');
+  b.held.shift().answer(); await until('the reply is posted', async () => (await b.replies()) === 1, 10_000);
+  assert.equal((await r.done).code, 0); assert.ok(b.ctl.reports.every((x) => x.modelSince === undefined));
+}));
+
+test('#1228 J14 notes that wait for the model say so', T, () => withBoard({ gate: true, agent: { contextPolicy: 'artifact-only' }, patch: { chatBudgetTokens: 4000, entriesSince: '2026-01-01T00:00:00.000Z' }, chatBox: true }, async (b) => {
+  await b.run(); b.ctl.long = true; b.ctl.holdNotes = true; b.ctl.queue = RUNNING; let r;
+  for (let i = 1; i <= 12 && !b.notes.length; i++) {   // long answers fill the seat's chat, and then a wake writes its notes
+    await b.say(`@pip question ${i}`); r = b.start(); let over = false; r.done.then(() => { over = true; });
+    await until('the wake ends or writes its notes', () => over || b.notes.length);
+  }
+  assert.equal(b.notes.length, 1, 'the control: notes were due'); b.ctl.queue = held(0);
+  const v = await until('the notes wait for the model', async () => { const x = await b.room(); return x.state === 'model' ? x : null; }, 30_000); assert.equal(v.doing, 'notes');
+  b.ctl.queue = RUNNING; await until('the notes are being written', async () => (await b.room()).state === 'notes', 30_000);
+  b.ctl.holdNotes = false; b.notes.shift()(); assert.equal((await r.done).code, 0); assert.equal((await b.room()).state, 'quiet');
 }));
