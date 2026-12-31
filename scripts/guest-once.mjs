@@ -191,8 +191,8 @@ const clock = runClock({ startedAt: began, runMs: Number(process.env.SCRUM_GUEST
 if (!lock.acquired) { console.log(`${agent.seatKey}: lock held by another run (pid ${lock.holder?.pid ?? '?'} since ${lock.holder?.at ?? '?'}) — doing nothing`); process.exit(0); }
 if (lock.broke) console.error(`[#1237] ${agent.seatKey}: broke a STALE lock (pid ${lock.broke.pid}, held ${Math.round(lock.heldMs / 1000)}s) — a run died mid-wake; check the log above this line`);
 if (!dry) { const done = () => releaseLock(lockPath, lock.id); process.on('exit', done); for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { done(); process.exit(1); }); }
-// #1228 — the whole run has an end, not only its model calls: a board that is slow or silent cannot carry it past the age at
-// which another run may take its lock. The next run finds what this one saved, as it does after a run that died.
+// #1228 — the whole run has an end, not only its model calls: a board that is slow or silent does not keep it going until
+// its lock is old (runClock says what is left). The next run finds what this one saved, as it does after a run that died.
 if (!dry) setTimeout(() => { console.error(`[#1228] ${agent.seatKey}: this run did not finish in ${Math.round((Date.now() - began) / 1000)} s and ended itself; the next run goes on from what it saved`); process.exit(1); }, Math.max(0, clock.end())).unref();
 let state = {};   // read once the lock is held (#1228): a copy from before it could be older than what the last run saved
 try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* first wake */ }

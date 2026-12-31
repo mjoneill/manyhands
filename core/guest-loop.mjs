@@ -2377,8 +2377,12 @@ const HARD_END_MS = 10_000;    // a run ends itself this long before its lock is
 const TO_FINISH_MS = 60_000;   // to post the answer, record the call and save the state, on a slow board too
 /**
  * #1228 — how long one run may last. `left` is what it may still spend on model calls: they share it, their waits at the
- * model's gate included. `end` is when the run ends itself, whatever it is doing, so it is over before another may take its
- * lock. Ending a run does not take back a write the board has already accepted.
+ * model's gate included. `end` is when the run ends itself. A run is built to end before its lock is old, and an old lock is
+ * not taken while its process is still there, for up to 30 minutes. That makes two runs at once very unlikely, not impossible:
+ *   - the end is a timer, and a stopped or sleeping process runs none;
+ *   - looking at a lock and removing it are two steps, and another run could take it between them;
+ *   - after LOCK_TAKEN_ANYWAY_MS the lock is taken from a process that is still there.
+ * Ending a run does not take back a write the board has already accepted.
  */
 export function runClock({ startedAt = Date.now(), now = () => Date.now(), runMs = LOCK_STALE_MS } = {}) {
   const over = startedAt + Math.min(runMs, LOCK_STALE_MS); const left = () => over - TO_FINISH_MS - now();
