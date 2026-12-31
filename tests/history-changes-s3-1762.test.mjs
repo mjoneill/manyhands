@@ -33,7 +33,7 @@
  *         safe integers, and a marker with no commitSeq or two, are refused 503 (a marker fault: HISTORY_FRONTIER_INVALID or GRAPH_EXECUTOR_UNAVAILABLE, not pinned); CH25 a post keeps its payload and redaction with F on; CH27 and its backward paging; CH26 no F and a malformed marker term (type, datatype, range, incarnation syntax) is refused like CH24; CH28 F has ONE shape: the five history fields are required here too (missing or malformed: 503 HISTORY_FRONTIER_INVALID), and the reader does not walk the tree; CH24 no F and an unreadable or malformed store marker is a 503 GRAPH_EXECUTOR_UNAVAILABLE, never a log-only answer; CH23 the F read failing after the cards guard passed is
  *         503 GRAPH_EXECUTOR_UNAVAILABLE (CH18-CH22 are the integration review's reproductions at e32b0c2; CH9 now runs LAST because it kills the executor)
  *   CH16 reproject: derived, history-only (never latest, not counted by default; op update / nativeOp reproject with history:true, counted)
- *   CH15 walking backward: every native row exactly once, no commit split across pages
+ *   CH15 walking backward: every native row exactly once, no commit split across pages, whatever lands while it walks
  *   CH12 the no-log-access recorder: an F-present request opens nothing under the event-log dir; positive control: the no-F request does, and nothing reads it in the background
  *   CH13 F + the conversations unit OFF is 503 HISTORY_CONFIG_UNSUPPORTED (and no F + OFF is today's behaviour)
  *   CH9  the executor unreachable is a 503 (CARDS_UNAVAILABLE today, GRAPH_EXECUTOR_UNAVAILABLE in the contract), never a log-only answer
@@ -510,10 +510,15 @@ test('#1762 S3 CH15 — walking BACKWARD page by page, every native row is serve
   const t0 = new Date(Date.now() - 2000).toISOString();
   const single = async (n) => { for (let i = 0; i < n; i++) assert.equal((await W.send('POST', '/api/cards', { title: `native single ${i}`, description: 'x', createdBy: 'ada' })).status, 201, 'PRECONDITION: a single-card write'); };
   await single(2); await multiPartWrite('native multi A'); await single(1); await multiPartWrite('native multi B'); await single(1);
-  const all = (await changesOf(`since=${encodeURIComponent(t0)}&history=true&limitCards=500`)).changes.filter((r) => r.graph);
+  // #2274 — the board writes on its own while this reads (a delivery record, say), so one list is not the whole history for
+  // long. Two are read, and the walk lies between them: every row of the first is in it, and it has no row the second lacks.
+  const whole = async () => (await changesOf(`since=${encodeURIComponent(t0)}&history=true&limitCards=500`)).changes.filter((r) => r.graph);
+  const all = await whole();
   assert.ok(all.length >= 8, `the writes are served as native rows from the graph (${all.length}; on main there are none, so this is the red)`);
   const key = (r) => `${r.graph.opId}/${r.graph.part}`;
+  await single(1);   // a write that lands after the first list and before the walk: the walk holds it, the first list does not
   const pages = []; let page = await changesOf(`since=${encodeURIComponent(t0)}&history=true&limitCards=2`);
+  await single(1);   // and one that lands while the walk goes on
   for (let guard = 0; guard < 60; guard++) {
     pages.push(page.changes.filter((r) => r.graph));
     if (!page.nextBefore) break;
@@ -523,7 +528,10 @@ test('#1762 S3 CH15 — walking BACKWARD page by page, every native row is serve
   assert.ok(pages.length >= 3, `PRECONDITION: the history needed several pages (got ${pages.length})`);
   const seen = pages.flat().map(key);
   assert.equal(new Set(seen).size, seen.length, 'no (opId, part) is served twice across the walk');
-  assert.deepEqual(sorted(seen), sorted(all.map(key)), 'and none is missing: the pages together are exactly the whole history');
+  const before = all.map(key); const after = new Set((await whole()).map(key)); const got = new Set(seen);
+  assert.deepEqual(before.filter((k) => !got.has(k)), [], 'none is missing: every row there before the walk is in its pages');
+  assert.deepEqual(seen.filter((k) => !after.has(k)), [], 'and none is made up: every row of its pages is in the history');
+  assert.ok(seen.length > before.length && after.size > seen.length, 'the control: one write landed before the walk and one during it');
   const pageOf = new Map();
   pages.forEach((rows, i) => rows.forEach((r) => { const c = r.graph.commitSeq; assert.ok(!pageOf.has(c) || pageOf.get(c) === i, `commit ${c} is split across pages ${pageOf.get(c)} and ${i}`); pageOf.set(c, i); }));
 });
