@@ -4,7 +4,7 @@
  * core/seat-now.mjs keeps it, and core/seat-now-view.mjs puts it in words. No server and no real clock here.
  *
  *   Q1–Q3 which address is asked, from the machine's own list only
- *   L1–L8 what the answers mean: waiting, running, the pause between two tries, a gate that doesn't answer
+ *   L1–L9 what the answers mean: waiting, running, the pause between two tries, a gate that doesn't answer
  *   R1–R4 the runner's reports · B1–B7 the board and the words
  */
 import { test } from 'node:test';
@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { modelQueueFor, watchModelWait, LOOK_MS } from '../core/model-wait.mjs';
+import { modelQueueFor, watchModelWait, sayingModelWait, LOOK_MS } from '../core/model-wait.mjs';
 import { readModelAddresses, authorizeModelCall } from '../core/model-addresses.mjs';
 import { createSeatReporter, BEAT_MS } from '../core/seat-reporter.mjs';
 import { createSeatNow, LOST_MS, STUCK_MS } from '../core/seat-now.mjs';
@@ -105,6 +105,17 @@ test('#1228 L8 the call ends: the wait is taken back, and nobody is asked again,
   let give; const said = []; let tick;
   const stop = watchModelWait({ url: 'http://127.0.0.1:9001/q', job: 'pip' }, { say: (x) => said.push(x), now: () => T0, get: () => new Promise((r) => { give = r; }), later: (fn) => { tick = fn; return () => {}; } });
   tick(); await settle(); stop(); give(WAIT(1)); await settle(); assert.deepEqual(said, []);
+});
+
+test('#1228 L9 the watch ends with the call, answered or failed, and a call without a gate is only made', async () => {
+  for (const fails of [false, true]) {
+    const said = []; let tick = null; let end;
+    const how = { say: (x) => said.push(x), now: () => T0, get: async () => WAIT(0), later: (fn) => { tick = fn; return () => { tick = null; }; } };
+    const done = sayingModelWait({ url: 'http://127.0.0.1:9001/q', job: 'pip' }, how, () => new Promise((ok, no) => { end = () => (fails ? no(new Error('died')) : ok('here')); }));
+    const fn = tick; tick = null; fn(); await settle(); assert.deepEqual(said, [iso(0)]); assert.ok(tick, 'the control: it goes on looking');
+    end(); assert.equal(await done.catch((e) => e.message), fails ? 'died' : 'here'); assert.deepEqual(said, [iso(0), null]); assert.equal(tick, null);
+  }
+  assert.equal(await sayingModelWait(null, {}, async () => 'here'), 'here');
 });
 
 function rig(answer = async () => ({ status: 200 })) {

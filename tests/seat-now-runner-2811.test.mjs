@@ -15,6 +15,7 @@
  *   J9 a private turn that fails: the room's answer is the same bytes
  *   J11 to J13 (#1228) a model behind a gate that holds the call: waiting for the model, then working; a private wait is
  *      only on the seat's page; notes that wait say so; and a gate that never answers holds nothing up
+ *   J15, J16 (#1228) a model that never answers ends in the run's own time; notes that don't fit in it wait for a later run
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -272,4 +273,20 @@ test('#1228 J14 notes that wait for the model say so', T, () => withBoard({ gate
   const v = await until('the notes wait for the model', async () => { const x = await b.room(); return x.state === 'model' ? x : null; }, 30_000); assert.equal(v.doing, 'notes');
   b.ctl.queue = RUNNING; await until('the notes are being written', async () => (await b.room()).state === 'notes', 30_000);
   b.ctl.holdNotes = false; b.notes.shift()(); assert.equal((await r.done).code, 0); assert.equal((await b.room()).state, 'quiet');
+}));
+
+test('#1228 J15 a model that never answers: the run ends in its own time, and the room is told how long it waited', T, () => withBoard({ gate: true }, async (b) => {
+  await b.run(); await b.say('hello @pip'); b.ctl.hold = true; const r = await b.start({ SCRUM_GUEST_RUN_MS: '70000' }).done;   // ten seconds for the model
+  assert.equal(r.code, 0, r.out); assert.equal(b.held.length, 1, 'the control: it was asked'); assert.equal(await b.replies(), 0);
+  const line = (await b.api('GET', '/api/conversations?author=pip&limit=50')).body.map((m) => m.body).find((x) => /model call failed/.test(x)) ?? '';
+  assert.match(line, /no answer from the model after \d+ s, its waiting included \(limit \d+ s\)/); assert.equal((await b.room()).state, 'failed');
+}));
+
+test('#1228 J16 notes that might not end before the run must are left for a later run', T, () => withBoard({ gate: true, agent: { contextPolicy: 'artifact-only' }, patch: { chatBudgetTokens: 4000, entriesSince: '2026-01-01T00:00:00.000Z' }, chatBox: true }, async (b) => {
+  await b.run(); b.ctl.long = true; b.ctl.holdNotes = true; let out = '';
+  for (let i = 1; i <= 12 && !/no-time-left/.test(out); i++) {
+    await b.say(`@pip question ${i}`); const r = await b.start({ SCRUM_GUEST_RUN_MS: '330000' }).done; assert.equal(r.code, 0, r.out); out = r.out;   // 270 s, and notes may take 290
+  }
+  assert.match(out, /no-time-left/); assert.equal(b.notes.length, 0, 'the model was not asked for them');
+  b.ctl.holdNotes = false; await b.say('@pip one more'); const next = await b.run(); assert.doesNotMatch(next.out, /no-time-left/);
 }));

@@ -73,3 +73,9 @@ export function watchModelWait({ url, job }, { say, get = getJson, now = () => D
   undo = later(look, FIRST_LOOK_MS);
   return () => { over = true; undo?.(); tell(null); };
 }
+
+/** Make the call, watched from its start to its end, however it ends. `at` null: simply make it. */
+export async function sayingModelWait(at, how, call) {
+  const stop = at ? watchModelWait(at, how) : () => {};
+  try { return await call(); } finally { stop(); }
+}

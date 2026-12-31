@@ -2367,12 +2367,24 @@ export async function fetchMentionWindow(getPage, state = {}, now = new Date().t
   };
 }
 
+/** A run that has held the lock this long is taken for dead, and another may start. */
+export const LOCK_STALE_MS = 10 * 60_000;
+const TO_FINISH_MS = 60_000;   // to post the answer, record the call and save the state, on a slow board too
+/**
+ * #1228 — what one run may still spend on model calls. All its calls share it, their waits at the model's gate included, so a
+ * run is over before another may take its lock and answer the same message again.
+ */
+export function runClock({ startedAt = Date.now(), now = () => Date.now(), runMs = LOCK_STALE_MS } = {}) {
+  const left = () => startedAt + Math.min(runMs, LOCK_STALE_MS) - TO_FINISH_MS - now();
+  return { left, fits: (ms) => left() >= ms, limit: (own = Infinity) => Math.max(1, Math.min(own, left())) };
+}
+
 // A lock beside the state file, so the tick and a hand run cannot both answer
 // one mention. mkdir is atomic on every filesystem we run on; the holder's pid
 // and start time live inside so a refusal can NAME the holder and a stale lock
 // (a run that died mid-model-call) is broken rather than wedging the seat
 // forever — and the break is reported, not silent.
-export function acquireLock(lockPath, { pid = process.pid, now = Date.now(), staleMs = 10 * 60_000 } = {}) {
+export function acquireLock(lockPath, { pid = process.pid, now = Date.now(), staleMs = LOCK_STALE_MS } = {}) {
   const infoFile = `${lockPath}/holder.json`;
   const readHolder = () => { try { return JSON.parse(fs.readFileSync(infoFile, 'utf8')); } catch { return null; } };
   // Build the lock COMPLETE in a sibling temp dir, then rename it into place:

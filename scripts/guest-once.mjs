@@ -33,7 +33,7 @@ import { handBackFromState, defaultWithheldStatePath } from '../core/withheld-st
 import { defaultWithheldLogPath } from '../core/withheld-log.mjs';   // #1952 — bounded local record of every withheld reply
 import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
 import { wakePostOf } from '../core/guest-loop.mjs';   // #2615
-import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
+import { runClock, findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
 import { scanWindowSince, fetchCommitWindow, COMMIT_TIP_PATH, mergeRecent } from '../core/guest-loop.mjs';   // #2627
 import { makeExecutor, readMissedAsks, toolsFor } from '../core/board-tools.mjs';
 import { makeHandedCapture } from '../core/handed-dump.mjs';   // #1567 PC5
@@ -42,7 +42,7 @@ import { openGoalsOf, allGoalCards } from '../core/goal-command.mjs';   // #2448
 import { chatSettings, newsSince, seenWindow, seenRows, nextReadAt, chatOutcomeOf, missedSince, asksWindow, asksSwitchedOn } from '../core/guest-chat.mjs';   // #2653, #2672, #2676
 import { retryPendingCuts, trimPending } from '../core/cut-record.mjs';   // #1438
 import { createSeatReporter, turnEnding } from '../core/seat-reporter.mjs';   // #2811
-import { modelQueueFor, watchModelWait } from '../core/model-wait.mjs';   // #1228
+import { modelQueueFor, sayingModelWait } from '../core/model-wait.mjs';   // #1228
 import { makePatientGet } from '../core/patient-get.mjs';   // #2671
 import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry, lessNext, tryAfter, ENTRY_CALL, ENTRY_LESS } from '../core/entry-writer.mjs';   // #1438
 import { recordLedger, postsOfCalls } from '../core/guest-loop.mjs';   // #1438 — the entry call's own ledger row; the posts a cut's calls carried
@@ -187,6 +187,7 @@ try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* first
 // both answer one mention. The lock sits beside the state file.
 const lockPath = `${stateFile}.lock`;
 const lock = dry ? { acquired: true } : acquireLock(lockPath);
+const clock = runClock({ runMs: Number(process.env.SCRUM_GUEST_RUN_MS) || undefined });   // #1228 — started with the lock; the setting can only shorten it
 if (!lock.acquired) { console.log(`${agent.seatKey}: lock held by another run (pid ${lock.holder?.pid ?? '?'} since ${lock.holder?.at ?? '?'}) — doing nothing`); process.exit(0); }
 if (lock.broke) console.error(`[#1237] ${agent.seatKey}: broke a STALE lock (pid ${lock.broke.pid}, held ${Math.round(lock.heldMs / 1000)}s) — a run died mid-wake; check the log above this line`);
 if (!dry) { const done = () => releaseLock(lockPath); process.on('exit', done); for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { done(); process.exit(1); }); }
@@ -202,12 +203,10 @@ const doing = dry || !SEAT_BEARER ? { check() {}, start() {}, modelWait() {}, en
   reread: () => rereadRoom(),
   log: (l) => console.error(`${l} (${agent.seatKey})`),
 });
-/** A model call, with its wait for its turn said while it is open (#1228). A model without a gate is simply called. */
-const callSaying = async (model, ...rest) => {
-  const at = modelQueueFor(model);
-  const stop = at ? watchModelWait(at, { say: (since) => doing.modelWait(since) }) : () => {};
-  try { return await callModel(model, ...rest); } finally { stop(); }
-};
+/** A model call, inside what this run has left, with its wait for its turn said while it is open (#1228). A model without a
+ *  gate is simply called. */
+const callSaying = (model, messages, opts = {}) => sayingModelWait(modelQueueFor(model), { say: (since) => doing.modelWait(since) },
+  () => callModel(model, messages, { ...opts, timeoutMs: clock.limit(opts.timeoutMs) }));
 /** Every early end of a run goes through here, so the last report can land (2 s at most). */
 const leave = async () => { await doing.flush(); process.exit(0); };
 const isoOf = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : undefined);
@@ -1246,11 +1245,12 @@ async function writeOneEntry() {
   };
   // the last look before paying (core/entry-writer.mjs lastLook): whatever waits for the seat now, by fresh reads, never
   // the page this wake already built. Every open delivery and unanswered chat line; mentions posted since this run began.
-  const stillClear = () => lastLook({ seat, channelMode, get, mentions: async () => {
+  // #1228 — notes that may not end before this run must are left for a later one
+  const stillClear = async () => (clock.fits(ENTRY_CALL.timeoutMs) ? lastLook({ seat, channelMode, get, mentions: async () => {
     const w = await fetchMentionWindow(getPage, { lastAnsweredAt: NOW }, new Date().toISOString(), { maxPages: 2 });
     const found = w.complete ? findMentions(w.messages, seat, { since: NOW, residents }) : [];
     return { complete: w.complete, count: found.length, times: found.map((m) => m.createdAt) };
-  } });
+  } }) : 'no-time-left');
   const beforeCall = () => noteTry({ read: () => fs.readFileSync(stateFile, 'utf8'), write: (v) => writeStateAtomic(stateFile, v), cut: cut.iri, less });
   const done = await writeEntry({ seat, cut, rows, posts, unreadable, recent: recentEntries(cuts, cut), callModel: call, write: send('entry'), skip: send('skip'), stillClear, beforeCall, less });
   // which cut and how it went, by code and numbers only: a refusal's detail quotes the entry, and the log is not private

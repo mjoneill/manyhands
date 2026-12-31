@@ -33,6 +33,7 @@
 
 import { authorizeModelCall, ModelAddressRefused } from './model-addresses.mjs';   // #2530
 import crypto from 'node:crypto';
+import http from 'node:http';
 
 /** Measured in #58, kept verbatim from the vendored source. */
 export const RUNAWAY_RATIO = 3.0;
@@ -319,6 +320,7 @@ function samplingOf(opts = {}) {
  */
 // #2530 — module-private: the only way to it is senderFor(), after the model address decision.
 async function defaultTransport(request) {
+  if (new URL(request.url).protocol === 'http:') return localTransport(request);   // the address list allows http on this machine only
   const res = await fetch(request.url, {
     method: 'POST',
     redirect: 'error',   // #2530 — a listed host may not pass the call (and its key) on to another
@@ -331,6 +333,40 @@ async function defaultTransport(request) {
   try { json = text ? JSON.parse(text) : null; } catch { /* keep the raw body */ }
   return { status: res.status, body: json, rawBody: text };
 }
+
+/**
+ * #1228 — A MODEL ON THIS MACHINE, without fetch. Node's fetch gives up when a server has sent nothing for 300 s, and a model
+ * that is busy, loading or thinking sends nothing for longer: finished answers were thrown away. node:http has no such limit;
+ * the call ends when its own does (`request.signal`, always set by callModel). A connection of its own each time, so none is
+ * reused after the model restarted.
+ */
+async function localTransport(request) {
+  const payload = Buffer.from(JSON.stringify(request.body));
+  const res = await new Promise((resolve, reject) => {
+    const q = http.request(request.url, { method: 'POST', agent: false, signal: request.signal, headers: { ...request.headers, 'content-length': payload.length } }, resolve);
+    // the shape fetch gives a failure, so its readers (isModelDown) find the code where they look; and the code is said
+    q.on('error', (e) => reject(new TypeError(`fetch failed${e?.code ? ` (${e.code})` : ''}`, { cause: e })));
+    q.end(payload);
+  });
+  if (res.statusCode >= 300 && res.statusCode < 400) { res.destroy(); throw new TypeError('fetch failed: the model answered with a redirect, which is refused'); }   // #2530
+  const chunks = []; for await (const c of res) chunks.push(c);
+  const text = Buffer.concat(chunks).toString('utf8');
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch { /* keep the raw body */ }
+  return { status: res.statusCode, body: json, rawBody: text };
+}
+
+/** How long a call to a model on this machine may take when the caller names no limit: a stuck server still ends it. */
+export const LOCAL_LIMIT_MS = 30 * 60_000;
+
+/** #1228 — the call ran out of time. Its name is the one AbortSignal.timeout uses, which the entry writer looks for. */
+export class ModelTimeoutError extends Error {
+  constructor({ waitedMs, limitMs, cause }) {
+    super(`no answer from the model after ${Math.round(waitedMs / 1000)} s, its waiting included (${limitMs ? `limit ${Math.round(limitMs / 1000)} s` : 'the connection\'s own limit'})`, { cause });
+    this.name = 'TimeoutError'; this.code = 'MODEL_TIMEOUT'; this.waitedMs = waitedMs;
+  }
+}
+const FETCH_GAVE_UP = new Set(['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
 
 /** ─── protocol adapters ────────────────────────────────────────────────────
  * Each one only knows how to SHAPE a request and READ a response. None of them
@@ -636,13 +672,24 @@ export async function callModel(agent, messages, opts = {}) {
   // OpenRouter hosts only: the field is theirs, and another OpenAI-shaped host
   // may reject a parameter it does not know.
   withDataPolicy(base, body);
-  // #1438 — `opts.timeoutMs`: how long the whole call may take, its tries included. Without it there is no limit here.
-  const request = { url: base + path, headers, body, ...(opts.timeoutMs ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}) };
+  // #1438 — `opts.timeoutMs`: how long the whole call may take, its tries included. Without it there is no limit here,
+  // except for a model on this machine (LOCAL_LIMIT_MS, #1228).
+  const limitMs = opts.timeoutMs || (base.startsWith('http:') ? LOCAL_LIMIT_MS : null);
+  const request = { url: base + path, headers, body, ...(limitMs ? { signal: AbortSignal.timeout(limitMs) } : {}) };
+  const startedAt = Date.now();
+  const send = async () => {
+    try { return await transport(request); }
+    catch (e) {
+      const ranOut = request.signal?.aborted === true;
+      if (!ranOut && !FETCH_GAVE_UP.has(e?.cause?.code)) throw e;
+      throw new ModelTimeoutError({ waitedMs: Date.now() - startedAt, limitMs: ranOut ? limitMs : null, cause: e });
+    }
+  };
 
   let attempt = 0; let lastRetryable = null;
   for (;;) {
     attempt += 1;
-    const res = await transport(request);
+    const res = await send();
     const klass = classifyStatus(res.status);
 
     if (klass.action === 'retry') {
