@@ -150,15 +150,28 @@ async function build() {
   fs.writeFileSync(tokens, JSON.stringify({ seats: { ada: { credentials: [{ tokenHash: hashToken(TOK), scope: 'admin', issuedAt: at(-1), expiresAt: at(24) }] } } }));
   const roster = path.join(os.tmpdir(), `ch1762-roster-${process.pid}.json`); owned.files.push(roster);
   fs.writeFileSync(roster, JSON.stringify({ seats: { ada: { name: 'Ada', glyph: 'a', color: '#7cc4a0' }, bob: { name: 'Bob', glyph: 'b', color: '#a07cc4' } } }));
-  const baseEnv = { SCRUM_GRAPH_DATASET_ID: WB_DATASET, SCRUM_GRAPH_EXECUTOR_URL: w.exec.baseUrl, SCRUM_ROSTER_FILE: roster, ...UNITS, ...SOURCES, SCRUM_BOARD_DOCUMENT: 'off', SCRUM_SEAT_TOKENS: tokens, SCRUM_AUTH: 'required', SCRUM_EVENT_LOG_DIR: evdir, SCRUM_HISTORY_NATIVE: '1' };
+  // #2274 — no seat's inbox here: that job writes delivery rows for posts every ten seconds, and one burst of them inside a test failed CH15 and CH16 on CI
+  const baseEnv = { SCRUM_SEAT_INBOX: '0', SCRUM_GRAPH_DATASET_ID: WB_DATASET, SCRUM_GRAPH_EXECUTOR_URL: w.exec.baseUrl, SCRUM_ROSTER_FILE: roster, ...UNITS, ...SOURCES, SCRUM_BOARD_DOCUMENT: 'off', SCRUM_SEAT_TOKENS: tokens, SCRUM_AUTH: 'required', SCRUM_EVENT_LOG_DIR: evdir, SCRUM_HISTORY_NATIVE: '1' };
   const rest = await startRestServer({ boardFile: w.boardFile, env: baseEnv });
+  /** #2274 — a page read twice while the store moved answers 503 "ask again" (CH18 allows that refusal). A write can still be landing from the
+   *  lines above a read, and on a slow machine that failed CH17 and CH16 on CI. So a read here asks again, as the answer says, at most four
+   *  times; a board that never settles is still refused. `once` is the first answer, whatever it is. */
+  const MOVED = /the store moved while this answer was being read/;
+  const reader = (baseUrl) => async (u, { once = false } = {}) => {
+    for (let i = 0; ; i++) {
+      const r = await fetch(`${baseUrl}${u}`, { headers: { authorization: `Bearer ${TOK}` }, signal: AbortSignal.timeout(60000) });
+      const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not json */ }
+      if (once || i === 4 || !(r.status === 503 && MOVED.test(json?.error ?? ''))) return { status: r.status, text, json };
+      await new Promise((res) => setTimeout(res, 250));
+    }
+  };
   /** a SECOND REST over the same executor (own log-dir copy, a recorder, a unit switched off...): `over` replaces env entries */
   // the harness's stop() UNLINKS the board file it was given (found by #1710's probe), so a second REST must put it back, in the mode the main one needs
   const boardAs = (mode) => { try { fs.chmodSync(w.boardFile, 0o644); } catch { /* gone */ } fs.writeFileSync(w.boardFile, kept); fs.chmodSync(w.boardFile, mode); };
   const startRest = async (over = {}, { readableDocument = false } = {}) => {
     if (readableDocument) boardAs(0o644);
     const r2 = await startRestServer({ boardFile: w.boardFile, env: { ...baseEnv, ...over } }).catch((e) => { boardAs(0o000); throw e; });
-    const g = async (u) => { const r = await fetch(`${r2.baseUrl}${u}`, { headers: { authorization: `Bearer ${TOK}` }, signal: AbortSignal.timeout(60000) }); const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not json */ } return { status: r.status, text, json }; };
+    const g = reader(r2.baseUrl);
     return { rest: r2, get: g, stop: async () => { await r2.stop(); boardAs(0o000); } };
   };
   // REST appended its own events at boot (a board-meta roster event, stamped now): the log is what it is, so read it back, project what the
@@ -168,11 +181,7 @@ async function build() {
   assert.equal(p2.status, 0, `PRECONDITION: the projector caught up with REST's own boot events (exit ${p2.status}: ${(p2.err || p2.out).slice(-300)})`);
   const extra = logEvents.filter((e) => e.seq > K);
   if (extra.length) await update(`INSERT DATA { ${extra.map((e) => `<${node(e.seq)}> <${LOGAT}> "${e.recorded_at}"^^<${XSD}dateTime> .`).join('\n')} }`);
-  const get = async (u) => {
-    const r = await fetch(`${rest.baseUrl}${u}`, { headers: { authorization: `Bearer ${TOK}` }, signal: AbortSignal.timeout(60000) });
-    const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not json */ }
-    return { status: r.status, text, json };
-  };
+  const get = reader(rest.baseUrl);
   const send = async (method, route, payload) => {
     const r = await fetch(`${rest.baseUrl}${route}`, { method, headers: { authorization: `Bearer ${TOK}`, ...(payload ? { 'content-type': 'application/json' } : {}) }, ...(payload ? { body: JSON.stringify(payload) } : {}), signal: AbortSignal.timeout(60000) });
     const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not json */ }
@@ -589,20 +598,9 @@ test('#1762 S3 CH17 CONTROL — a KNOWN lane keeps its cursor when F appears, an
   await W.plantFrontier();
   assert.equal((await reg()).json.fresh, false, 'a known lane is not fresh once F exists');
   assert.deepEqual(await state(), before, 'planting F moved nothing: the lane keeps exactly the cursor it had');
-  // #2274 — a page read twice while the store moved answers 503 HISTORY_FRONTIER_INVALID "ask again" (CH18 pins that
-  // refusal). This row is about the LANE, not about a quiet store: a write still landing from the writes above failed it on
-  // CI (12-07). So a read here asks again, as the answer says, a bounded number of times, and the lane is checked after.
-  const settled = async (q) => {
-    for (let i = 0; ; i++) {
-      const r = await W.get(`/api/changes?${q}`);
-      if (!(r.status === 503 && r.json?.code === 'HISTORY_FRONTIER_INVALID' && /ask again/.test(r.json?.error ?? '')) || i === 4) return r;
-      await new Promise((res) => setTimeout(res, 250));
-    }
-  };
-  const firstR = await settled(`since=${SINCE_ALL}&history=true&limitCards=2`);
-  assert.equal(firstR.status, 200, `/api/changes answered 200 (got ${firstR.status}: ${firstR.text.slice(0, 300)})`);
-  const first = firstR.json;
-  for (const q of [`since=${SINCE_ALL}`, `since=${SINCE_ALL}&history=true`, `since=${encodeURIComponent(first.cursor)}`]) assert.equal((await settled(q)).status, 200, `/api/changes?${q} answered`);
+  // #2274 — this row is about the LANE, not about a quiet store: W.get asks again when the store moved under a read
+  const first = await changesOf(`since=${SINCE_ALL}&history=true&limitCards=2`);
+  for (const q of [`since=${SINCE_ALL}`, `since=${SINCE_ALL}&history=true`, `since=${encodeURIComponent(first.cursor)}`]) await changesOf(q);
   assert.deepEqual(await state(), before, 'and four /api/changes reads with F present did not move it either');
 });
 
@@ -693,7 +691,7 @@ test('#1762 S3 CH18 — a write that lands BETWEEN the page\'s reads never yield
     server = await W.startRest({ SCRUM_GRAPH_EXECUTOR_URL: proxy.url });
     armed = true;
     const before = Number((await W.health()).commitSeq);
-    const r = await server.get(`/api/changes?since=${SINCE_ALL}&history=true`);
+    const r = await server.get(`/api/changes?since=${SINCE_ALL}&history=true`, { once: true });
     const after = Number((await W.health()).commitSeq);
     assert.ok(changed && after > before, `PRECONDITION: a write landed between the page's reads (fired ${changed}; commitSeq ${before} -> ${after})`);
     if (r.status === 503) return;                                      // refusing is allowed: the contract's retry-once-or-refuse
@@ -708,6 +706,32 @@ test('#1762 S3 CH18 — a write that lands BETWEEN the page\'s reads never yield
     await W.update(`DELETE { <${node(1)}> <${COLUMN_AFTER}> ?v } INSERT { <${node(1)}> <${COLUMN_AFTER}> "backlog" } WHERE { <${node(1)}> <${COLUMN_AFTER}> ?v }`).catch(() => {});
     if (server) await server.stop(); await proxy.close();
   }
+});
+
+test('#2274 — a read of this file asks again when the store moved under it, and only then: twice moved is refused, the next answer is the page, and after five asks the refusal stands', T, async () => {
+  await W.plantFrontier();
+  let moves = 0, most = 2, armed = false, queries = 0;
+  const proxy = await interpose({
+    afterForward: async (q) => {
+      queries += 1;
+      if (!armed || !LEGACY_READ(q) || moves >= most) return;
+      moves += 1; const r = await W.send('POST', '/api/cards', { title: `moved ${moves}`, createdBy: 'ada' }); assert.equal(r.status, 201);
+    },
+  });
+  let server = null;
+  try {
+    server = await W.startRest({ SCRUM_GRAPH_EXECUTOR_URL: proxy.url });
+    const url = `/api/changes?since=${SINCE_ALL}&history=true`;
+    armed = true; const refused = await server.get(url, { once: true });
+    assert.equal(moves, 2, 'PRECONDITION: the store moved under both of the page\'s tries'); assert.equal(refused.status, 503); assert.match(refused.json.error, /the store moved while this answer was being read.*ask again/);
+    moves = 0; const r = await server.get(url);
+    assert.equal(moves, 2, 'PRECONDITION: and again under this one'); assert.equal(r.status, 200, r.text.slice(0, 200));
+    moves = 0; most = Infinity; const never = await server.get(url);
+    assert.equal(never.status, 503, 'a store that never settles is still refused'); assert.equal(moves, 10, 'after five asks of two tries each');
+    armed = false; await W.plantFrontier({ commitSeq: null });
+    const costOf = async (o) => { const from = queries; const x = await server.get(url, o); assert.equal(x.status, 503); assert.doesNotMatch(x.json.error, /the store moved/); return queries - from; };
+    const one = await costOf({ once: true }); assert.ok(one >= 1, 'PRECONDITION: a refusal costs the store a query'); assert.equal(await costOf(), one, 'any other refusal is asked once');
+  } finally { if (server) await server.stop(); await proxy.close(); }
 });
 
 // ── CH19 post-F refusal records ──
