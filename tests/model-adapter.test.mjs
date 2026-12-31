@@ -230,15 +230,16 @@ test('#1438 a call that asks for more room gets it, and only that call', async (
   await assert.rejects(() => ask(32769, { maxTokens: 400 }), RunawayGenerationError); assert.equal((await ask(32768, { maxTokens: 400 })).text, 'fine', 'asking for less changes nothing here');
 });
 
-test('#1438 a call may be given a time limit: past it the call fails, tries included; with none, nothing is sent', async () => {
+test('#1438 a call may be given a time limit: past it the call fails, tries included; with none, nothing is sent, except to a model on this machine (#1228)', async () => {
   const seen = []; const agent = { model: 'm', protocol: 'openai-completions', baseUrl: 'http://x' };
   const never = (request) => { seen.push(request.signal); return new Promise((_, no) => { if (request.signal?.aborted) no(request.signal.reason); request.signal?.addEventListener('abort', () => no(request.signal.reason)); }); };
   const keep = setTimeout(() => {}, 20_000);   // the limit's own timer does not hold a test process open
   try { await assert.rejects(() => callModel(agent, MSGS, { transport: never, timeoutMs: 40 }), (e) => e.name === 'TimeoutError'); } finally { clearTimeout(keep); }
   let n = 0; const busy = async (request) => { n += 1; if (request.signal.aborted) throw request.signal.reason; return { status: 503, body: null, rawBody: '' }; };
   await assert.rejects(() => callModel(agent, MSGS, { transport: busy, timeoutMs: 40, backoffMs: 90 }), (e) => e.name === 'TimeoutError'); assert.equal(n, 2, 'the limit is for the call, not for each try');
-  await callModel(agent, MSGS, { transport: async (request) => { seen.push(request.signal); return openaiOk('fine'); } });
-  assert.equal(seen[1], undefined);
+  const noLimit = (baseUrl) => callModel({ ...agent, baseUrl }, MSGS, { transport: async (request) => { seen.push(request.signal); return openaiOk('fine'); } });
+  await noLimit('https://x'); assert.equal(seen[1], undefined);
+  await noLimit('http://x'); assert.ok(seen[2] instanceof AbortSignal, 'http is a model on this machine: a stuck one still ends (LOCAL_LIMIT_MS)');
 });
 
 test('#1198 a runaway is a DIFFERENT error from a malformed answer', () => {
