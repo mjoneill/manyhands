@@ -16,6 +16,8 @@
  *   J11 to J13 (#1228) a model behind a gate that holds the call: waiting for the model, then working; a private wait is
  *      only on the seat's page; notes that wait say so; and a gate that never answers holds nothing up
  *   J15, J16 (#1228) a model that never answers ends in the run's own time; notes that don't fit in it wait for a later run
+ *   J17, J18 (#1228) a board that stops answering: the run ends itself, before its lock can be taken; and a run that is still
+ *      there keeps its lock, however old
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -69,6 +71,7 @@ async function withBoard({ agent = {}, chatBox = false, patch = {}, gate = false
     // the runner's board: its status reports are recorded, and can be left without an answer or without a route
     px = await listen((req, res) => {
       const chunks = []; req.on('data', (c) => chunks.push(c));
+      if (ctl.stuck && req.url.startsWith('/api/conversations')) { ctl.stuck++; return; }   // a board that takes the read and never answers
       req.on('end', async () => {
         const data = chunks.length ? Buffer.concat(chunks) : undefined;
         if (req.method === 'POST' && req.url === '/api/seats/pip/now') {
@@ -101,7 +104,7 @@ async function withBoard({ agent = {}, chatBox = false, patch = {}, gate = false
       return { p, done };
     };
     const run = async (more) => { const r = await start(more).done; assert.equal(r.code, 0, r.out); return r; };
-    return await body({
+    return await body({ lock: `${stateFile}.lock`,
       ctl, held, notes, start, run, stateFile, api,
       roomText: async () => (await api('GET', '/api/seats/now')).text,
       room: async () => (await api('GET', '/api/seats/now')).body.seats.pip ?? null,
@@ -289,4 +292,20 @@ test('#1228 J16 notes that might not end before the run must are left for a late
   }
   assert.match(out, /no-time-left/); assert.equal(b.notes.length, 0, 'the model was not asked for them');
   b.ctl.holdNotes = false; await b.say('@pip one more'); const next = await b.run(); assert.doesNotMatch(next.out, /no-time-left/);
+}));
+
+test('#1228 J17 a board that never answers: the run ends itself, its lock goes, and the next run answers', T, () => withBoard({}, async (b) => {
+  await b.run(); await b.say('hello @pip'); b.ctl.stuck = 1;
+  const r = await b.start({ SCRUM_GUEST_RUN_MS: '13000' }).done; assert.ok(b.ctl.stuck > 1, 'the control: a read was left without an answer'); b.ctl.stuck = 0;
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /did not finish in \d+ s and ended itself/); assert.equal(fs.existsSync(b.lock), false);
+  assert.equal(await b.replies(), 0); assert.equal((await b.run()).code, 0); assert.equal(await b.replies(), 1);
+}));
+
+test('#1228 J18 a run that is still there keeps its lock however old it is, and removes no other run\'s', T, () => withBoard({}, async (b) => {
+  await b.run(); await b.say('hello @pip'); b.ctl.hold = true; const first = b.start(); await until('the model is asked', () => b.held.length === 1);
+  const file = `${b.lock}/holder.json`; const mine = JSON.parse(fs.readFileSync(file, 'utf8')); const old = new Date(Date.now() - 11 * 60_000).toISOString();
+  fs.writeFileSync(file, JSON.stringify({ ...mine, at: old })); const second = await b.run();
+  assert.match(second.out, /lock held by another run/); assert.equal(b.held.length, 1, 'the message was not taken up a second time');
+  fs.writeFileSync(file, JSON.stringify({ pid: 1, at: old, id: 'another run' })); b.held[0].answer(); assert.equal((await first.done).code, 0); assert.equal(await b.replies(), 1);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).id, 'another run');
 }));

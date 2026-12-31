@@ -12,8 +12,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs';
 import { callModel, LOCAL_LIMIT_MS } from '../core/model-adapter.mjs';
-import { isModelDown, LOCK_STALE_MS, runClock } from '../core/guest-loop.mjs';
+import { isModelDown, LOCK_STALE_MS, LOCK_TAKEN_ANYWAY_MS, runClock, acquireLock, releaseLock } from '../core/guest-loop.mjs';
 import { timedOut } from '../core/entry-writer.mjs';
 
 const T = { timeout: 60_000 };
@@ -83,6 +87,47 @@ test('#1228 M8 a run\'s clock: under the lock, shared by its calls, and never ab
   let t = 1_000; const c = runClock({ startedAt: 1_000, now: () => t });
   assert.ok(c.left() <= LOCK_STALE_MS - 60_000, 'room is left to post the answer before another run may take the lock'); assert.ok(c.left() >= 540_000, 'and nearly all of it is the model\'s');
   assert.equal(c.limit(290_000), 290_000); const all = c.limit(); t += 400_000; assert.equal(c.limit(), all - 400_000); assert.equal(c.limit(290_000), all - 400_000);
-  assert.equal(c.fits(100_000), true); assert.equal(c.fits(290_000), false); t += 400_000; assert.equal(c.limit(), 1, 'never zero or less, which would mean no limit');
+  assert.equal(c.fits(100_000), true); assert.equal(c.fits(290_000), false); t += 400_000; assert.throws(() => c.limit(), (e) => /no time left/.test(e.message) && !isModelDown(e), 'with none left nothing is asked, and the model is not called down');
   assert.ok(LOCAL_LIMIT_MS >= 1_800_000, 'without a limit from the caller there is still an end');
 });
+
+// ── the lock a run's time is measured against ───────────────────────────────
+const MIN = 60_000; const NOON = Date.parse('2026-01-01T12:00:00Z');
+const withLock = (body) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lock-1228-')); try { return body(path.join(dir, 'guest.lock')); } finally { fs.rmSync(dir, { recursive: true, force: true }); } };
+const holderOf = (lock) => JSON.parse(fs.readFileSync(`${lock}/holder.json`, 'utf8')).pid;
+
+test('#1228 M9 a run ends itself before its lock is old enough to be taken, and after its last model call had to', () => {
+  const c = runClock({ startedAt: NOON, now: () => NOON });
+  assert.ok(c.end() < LOCK_STALE_MS, 'over before another may start'); assert.ok(c.end() > c.left(), 'with time after the model to post and save');
+  const short = runClock({ startedAt: NOON, now: () => NOON, runMs: 70_000 }); assert.ok(short.end() < 70_000 && short.end() > short.left());
+  assert.equal(runClock({ startedAt: NOON, now: () => NOON, runMs: 99 * MIN }).end(), c.end(), 'a setting cannot make it longer');
+});
+
+test('#1228 M10 a run removes its own lock and nobody else\'s', () => withLock((lock) => {
+  const old = acquireLock(lock, { pid: 111, now: NOON, alive: () => false }); const next = acquireLock(lock, { pid: 222, now: NOON + 11 * MIN, alive: () => false });
+  assert.equal(next.acquired, true); assert.equal(next.broke.pid, 111);
+  releaseLock(lock, old.id); assert.equal(holderOf(lock), 222, 'the older run ends, and the newer one keeps its lock');
+  releaseLock(lock); assert.equal(holderOf(lock), 222, 'no id, nothing removed');
+  releaseLock(lock, next.id); assert.equal(fs.existsSync(lock), false);
+}));
+
+test('#1228 M11 an old lock is not taken from a run that is still alive, but not kept for ever: a dead run\'s number can be given to another program', () => withLock((lock) => {
+  acquireLock(lock, { pid: 111, now: NOON }); const seen = [];
+  const at = (min, alive) => acquireLock(lock, { pid: 222, now: NOON + min * MIN, alive: (pid) => { seen.push(pid); return alive; } });
+  assert.equal(at(9, false).acquired, false, 'young: not taken, dead or alive'); assert.equal(at(11, true).acquired, false); assert.deepEqual(seen, [111], 'it asks about the holder');
+  assert.equal(at(LOCK_TAKEN_ANYWAY_MS / MIN - 1, true).acquired, false); assert.ok(LOCK_TAKEN_ANYWAY_MS > 2 * LOCK_STALE_MS);
+  const taken = at(LOCK_TAKEN_ANYWAY_MS / MIN, true); assert.equal(taken.acquired, true); assert.equal(taken.broke.pid, 111);
+}));
+
+test('#1228 M12 alive is asked of the machine itself: this process is, so is one of another user\'s, and one that has ended is not', async () => {
+  const gone = spawn(process.execPath, ['-e', '0']); await new Promise((r) => gone.on('close', r));
+  for (const pid of [process.pid, 1]) withLock((lock) => { acquireLock(lock, { pid, now: NOON }); assert.equal(acquireLock(lock, { pid: 222, now: NOON + 11 * MIN }).acquired, false); });
+  withLock((lock) => { acquireLock(lock, { pid: gone.pid, now: NOON }); assert.equal(acquireLock(lock, { pid: 222, now: NOON + 11 * MIN }).acquired, true); });
+});
+
+test('#1228 M13 two runs that find the same old lock: one gets it', () => withLock((lock) => {
+  acquireLock(lock, { pid: 111, now: NOON, alive: () => false }); const now = NOON + 11 * MIN; let first;
+  // the other run takes the lock between this run's look at it and its taking
+  const second = acquireLock(lock, { pid: 333, now, alive: () => { first ??= acquireLock(lock, { pid: 222, now, alive: () => false }); return false; } });
+  assert.equal(first.acquired, true); assert.equal(second.acquired, false); assert.equal(second.holder.pid, 222); assert.equal(holderOf(lock), 222);
+}));

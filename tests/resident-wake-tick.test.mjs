@@ -44,14 +44,14 @@ test('#1237 acquireLock: second holder is refused and told who holds it; release
   assert.equal(a.acquired, true);
   const b = acquireLock(lock, { pid: 222, now: Date.parse('2026-09-06T10:00:30Z'), staleMs: 10 * 60_000 });
   assert.equal(b.acquired, false); assert.equal(b.holder?.pid, 111);
-  releaseLock(lock);
+  releaseLock(lock, a.id);
   const c = acquireLock(lock, { pid: 222, now: Date.parse('2026-09-06T10:01:00Z'), staleMs: 10 * 60_000 });
-  assert.equal(c.acquired, true); releaseLock(lock);
+  assert.equal(c.acquired, true); releaseLock(lock, c.id);
   // stale: held for longer than staleMs → broken, and the break is reported
   acquireLock(lock, { pid: 333, now: Date.parse('2026-09-06T10:00:00Z'), staleMs: 10 * 60_000 });
-  const d = acquireLock(lock, { pid: 444, now: Date.parse('2026-09-06T10:20:00Z'), staleMs: 10 * 60_000 });
+  const d = acquireLock(lock, { pid: 444, now: Date.parse('2026-09-06T10:20:00Z'), staleMs: 10 * 60_000, alive: () => false });
   assert.equal(d.acquired, true); assert.equal(d.broke?.pid, 333);
-  releaseLock(lock);
+  releaseLock(lock, d.id);
   assert.equal(fs.existsSync(lock), false);
 });
 

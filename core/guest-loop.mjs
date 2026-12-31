@@ -37,6 +37,7 @@ import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError, modelProvider } from './plan-hold.mjs';   // #2688, #2753
 import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError } from './backup-model.mjs';   // #2695, #2716
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runToolLoop } from './tool-loop.mjs';
@@ -2367,24 +2368,36 @@ export async function fetchMentionWindow(getPage, state = {}, now = new Date().t
   };
 }
 
-/** A run that has held the lock this long is taken for dead, and another may start. */
+/** A lock this old may be taken by another run, if the run that holds it is gone. */
 export const LOCK_STALE_MS = 10 * 60_000;
+/** A lock this old is taken even if its run seems to be there: a dead run's process number can be given to another program,
+ *  and no run lasts this long (#1228). */
+export const LOCK_TAKEN_ANYWAY_MS = 30 * 60_000;
+const HARD_END_MS = 10_000;    // a run ends itself this long before its lock is old
 const TO_FINISH_MS = 60_000;   // to post the answer, record the call and save the state, on a slow board too
 /**
- * #1228 — what one run may still spend on model calls. All its calls share it, their waits at the model's gate included, so a
- * run is over before another may take its lock and answer the same message again.
+ * #1228 — how long one run may last. `left` is what it may still spend on model calls: they share it, their waits at the
+ * model's gate included. `end` is when the run ends itself, whatever it is doing, so it is over before another may take its
+ * lock. Ending a run does not take back a write the board has already accepted.
  */
 export function runClock({ startedAt = Date.now(), now = () => Date.now(), runMs = LOCK_STALE_MS } = {}) {
-  const left = () => startedAt + Math.min(runMs, LOCK_STALE_MS) - TO_FINISH_MS - now();
-  return { left, fits: (ms) => left() >= ms, limit: (own = Infinity) => Math.max(1, Math.min(own, left())) };
+  const over = startedAt + Math.min(runMs, LOCK_STALE_MS); const left = () => over - TO_FINISH_MS - now();
+  const limit = (own = Infinity) => {
+    if (left() < 1_000) throw Object.assign(new Error('this run has no time left for another model call'), { name: 'TimeoutError' });
+    return Math.min(own, left());
+  };
+  return { left, fits: (ms) => left() >= ms, limit, end: () => over - HARD_END_MS - now() };
 }
 
 // A lock beside the state file, so the tick and a hand run cannot both answer
 // one mention. mkdir is atomic on every filesystem we run on; the holder's pid
 // and start time live inside so a refusal can NAME the holder and a stale lock
 // (a run that died mid-model-call) is broken rather than wedging the seat
-// forever — and the break is reported, not silent.
-export function acquireLock(lockPath, { pid = process.pid, now = Date.now(), staleMs = LOCK_STALE_MS } = {}) {
+// forever — and the break is reported, not silent. #1228 — the lock carries an
+// id: a run removes only its own (releaseLock), never a later run's.
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; } };   // signal 0 only asks
+export function acquireLock(lockPath, { pid = process.pid, now = Date.now(), staleMs = LOCK_STALE_MS, alive = isAlive } = {}) {
+  const id = randomUUID();
   const infoFile = `${lockPath}/holder.json`;
   const readHolder = () => { try { return JSON.parse(fs.readFileSync(infoFile, 'utf8')); } catch { return null; } };
   // Build the lock COMPLETE in a sibling temp dir, then rename it into place:
@@ -2392,22 +2405,25 @@ export function acquireLock(lockPath, { pid = process.pid, now = Date.now(), sta
   // written, and a second run can never mistake a fresh lock for a stale one.
   const take = () => {
     const tmp = fs.mkdtempSync(`${lockPath}.tmp-`);
-    fs.writeFileSync(`${tmp}/holder.json`, JSON.stringify({ pid, at: new Date(now).toISOString() }));
+    fs.writeFileSync(`${tmp}/holder.json`, JSON.stringify({ pid, at: new Date(now).toISOString(), id }));
     try { fs.renameSync(tmp, lockPath); return true; }
     catch (e) { fs.rmSync(tmp, { recursive: true, force: true }); if (e?.code === 'ENOTEMPTY' || e?.code === 'EEXIST' || e?.code === 'EPERM') return false; throw e; }
   };
-  if (take()) return { acquired: true };
+  if (take()) return { acquired: true, id };
   const holder = readHolder();
   let heldMs;
   if (holder?.at) heldMs = now - Date.parse(holder.at);
   else { try { heldMs = now - fs.statSync(lockPath).mtimeMs; } catch { heldMs = 0; } }
-  if (!(heldMs >= staleMs)) return { acquired: false, holder, heldMs };
-  // stale: break it and say so
-  fs.rmSync(lockPath, { recursive: true, force: true });
+  if (!(heldMs >= staleMs) || (heldMs < LOCK_TAKEN_ANYWAY_MS && Number.isInteger(holder?.pid) && alive(holder.pid))) return { acquired: false, holder, heldMs };
+  // stale: break it and say so. Only the lock that was looked at: another run may have taken it since.
+  if (JSON.stringify(readHolder()) === JSON.stringify(holder)) fs.rmSync(lockPath, { recursive: true, force: true });
   if (!take()) { const h = readHolder(); return { acquired: false, holder: h, heldMs: h?.at ? now - Date.parse(h.at) : 0 }; }
-  return { acquired: true, broke: holder ?? { pid: null, at: null }, heldMs };
+  return { acquired: true, id, broke: holder ?? { pid: null, at: null }, heldMs };
 }
-export function releaseLock(lockPath) { fs.rmSync(lockPath, { recursive: true, force: true }); }
+export function releaseLock(lockPath, id) {
+  let holder = null; try { holder = JSON.parse(fs.readFileSync(`${lockPath}/holder.json`, 'utf8')); } catch { return; }
+  if (id && holder?.id === id) fs.rmSync(lockPath, { recursive: true, force: true });
+}
 /**
  * #2653 / #1438 — the posts and chat messages a list of call records answered or was told about, read by id. The seat's
  * page (the runner's chat reader) and the entry writer read them alike. A read that fails for any reason but the message

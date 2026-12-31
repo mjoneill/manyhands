@@ -182,16 +182,20 @@ const recordCut = async (seat, calls) => {
   return r.json();
 };
 
-let state = {};
-try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* first wake */ }
 // #1237 — one run at a time per seat: the launchd tick and a hand run must not
 // both answer one mention. The lock sits beside the state file.
 const lockPath = `${stateFile}.lock`;
+const began = Date.now();   // before the lock is taken, so never later than the time written in it
 const lock = dry ? { acquired: true } : acquireLock(lockPath);
-const clock = runClock({ runMs: Number(process.env.SCRUM_GUEST_RUN_MS) || undefined });   // #1228 — started with the lock; the setting can only shorten it
+const clock = runClock({ startedAt: began, runMs: Number(process.env.SCRUM_GUEST_RUN_MS) || undefined });   // #1228 — started with the lock; the setting can only shorten it
 if (!lock.acquired) { console.log(`${agent.seatKey}: lock held by another run (pid ${lock.holder?.pid ?? '?'} since ${lock.holder?.at ?? '?'}) — doing nothing`); process.exit(0); }
 if (lock.broke) console.error(`[#1237] ${agent.seatKey}: broke a STALE lock (pid ${lock.broke.pid}, held ${Math.round(lock.heldMs / 1000)}s) — a run died mid-wake; check the log above this line`);
-if (!dry) { const done = () => releaseLock(lockPath); process.on('exit', done); for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { done(); process.exit(1); }); }
+if (!dry) { const done = () => releaseLock(lockPath, lock.id); process.on('exit', done); for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { done(); process.exit(1); }); }
+// #1228 — the whole run has an end, not only its model calls: a board that is slow or silent cannot carry it past the age at
+// which another run may take its lock. The next run finds what this one saved, as it does after a run that died.
+if (!dry) setTimeout(() => { console.error(`[#1228] ${agent.seatKey}: this run did not finish in ${Math.round((Date.now() - began) / 1000)} s and ended itself; the next run goes on from what it saved`); process.exit(1); }, Math.max(0, clock.end())).unref();
+let state = {};   // read once the lock is held (#1228): a copy from before it could be older than what the last run saved
+try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* first wake */ }
 // #2811 — WHAT THE SEAT IS DOING, told to the board so the room can say why an answer is slow (core/seat-reporter.mjs). Made
 // after the lock, so a later run always has the higher number. Nothing waits for it: a report has 3 s, and is never retried.
 // It carries times and counts only. Without the seat's own key nothing is sent: the board takes these from that key alone.
@@ -206,8 +210,11 @@ const doing = dry || !SEAT_BEARER ? { check() {}, start() {}, modelWait() {}, en
 });
 /** A model call, inside what this run has left, with its wait for its turn said while it is open (#1228). A model without a
  *  gate is simply called. */
-const callSaying = (model, messages, opts = {}) => sayingModelWait(modelQueueFor(model), { say: (since) => doing.modelWait(since) },
-  () => callModel(model, messages, { ...opts, timeoutMs: clock.limit(opts.timeoutMs) }));
+const callSaying = async (model, messages, opts = {}) => {
+  const timeoutMs = clock.limit(opts.timeoutMs);   // with no time left it throws, and the model is not asked
+  return sayingModelWait(modelQueueFor(model), { say: (since) => doing.modelWait(since) },
+    () => callModel(model, messages, { ...opts, timeoutMs }));
+};
 /** Every early end of a run goes through here, so the last report can land (2 s at most). */
 const leave = async () => { await doing.flush(); process.exit(0); };
 const isoOf = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : undefined);
