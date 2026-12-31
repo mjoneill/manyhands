@@ -473,6 +473,104 @@
           "at": "2026-12-28T10:44:06.734Z"
         }
       }
+    },
+    {
+      "file": "tests/card-save-linear-1898.test.mjs",
+      "rows": [
+        "#1898 L1: an edit asks for work that grows with the lines it replaces and writes, not with their product"
+      ],
+      "cards": {
+        "#1898 L1: an edit asks for work that grows with the lines it replaces and writes, not with their product": 1898
+      },
+      "proven": {
+        "#1898 L1: an edit asks for work that grows with the lines it replaces and writes, not with their product": {
+          "red": "27b31b2094474b18df63f2e2a5e9f59a11d1720b",
+          "green": "0c9e4811a7f71260fcea8bc0a84a2d68dfbc9483",
+          "at": "2026-12-31T11:04:15.260Z"
+        }
+      }
+    },
+    {
+      "file": "tests/knowledge-extraction-playlist-2186.test.mjs",
+      "rows": [
+        "#2186 Y2 a playlist is read as its videos, in order, one video number each"
+      ],
+      "cards": {
+        "#2186 Y2 a playlist is read as its videos, in order, one video number each": 2186
+      },
+      "proven": {
+        "#2186 Y2 a playlist is read as its videos, in order, one video number each": {
+          "red": "3606619ff1190165ecd4df904147683f259f721c",
+          "green": "890f17db212f4e8598aefb62844f633df9348b42",
+          "at": "2026-12-31T11:04:16.137Z",
+          "redKind": "load",
+          "allowLoadRed": "the playlist reader itself is the fix; before it there was no function to read a playlist with"
+        }
+      }
+    },
+    {
+      "file": "tests/knowledge-extraction-entities-2303.test.mjs",
+      "rows": [
+        "E1 the fixture: numeric and named references become characters, and &amp;#x27; decodes once"
+      ],
+      "cards": {
+        "E1 the fixture: numeric and named references become characters, and &amp;#x27; decodes once": 2303
+      },
+      "proven": {
+        "E1 the fixture: numeric and named references become characters, and &amp;#x27; decodes once": {
+          "red": "0cc1bff4f0f4826cb649863db04c5e67808f3d57",
+          "green": "48c8465f5252cf786ac5fb17c916398a6bb03c92",
+          "at": "2026-12-31T11:04:17.033Z"
+        }
+      }
+    },
+    {
+      "file": "tests/patient-tools-2764.test.mjs",
+      "rows": [
+        "T1 SEAM: desk_rewrite retries its 503 desk read and saves the desk in the same call"
+      ],
+      "cards": {
+        "T1 SEAM: desk_rewrite retries its 503 desk read and saves the desk in the same call": 2764
+      },
+      "proven": {
+        "T1 SEAM: desk_rewrite retries its 503 desk read and saves the desk in the same call": {
+          "red": "ac9f42bcf831bef1b0aa1f1914e847118b3c4171",
+          "green": "b2fd0c06daf094317d6cce154ff9aba42f1cdb2f",
+          "at": "2026-12-31T11:04:18.685Z"
+        }
+      }
+    },
+    {
+      "file": "tests/origin-outcome-settle-1629-s3.test.mjs",
+      "rows": [
+        "#2788 (GR8) a post.create never reads the reservations' ids to compare them: each time it asks who holds an id, it names the id or the one reservation"
+      ],
+      "cards": {
+        "#2788 (GR8) a post.create never reads the reservations' ids to compare them: each time it asks who holds an id, it names the id or the one reservation": 2788
+      },
+      "proven": {
+        "#2788 (GR8) a post.create never reads the reservations' ids to compare them: each time it asks who holds an id, it names the id or the one reservation": {
+          "red": "a864cd05a560e6ee7ba82d9aaa9d82ddbdf207fc",
+          "green": "5b8cbafe330fe46f593d4ce971b8c7bc7631ce0b",
+          "at": "2026-12-31T11:04:19.773Z"
+        }
+      }
+    },
+    {
+      "file": "tests/graph-door-service-2586.test.mjs",
+      "rows": [
+        "S25 #2591 past the hour with the version unreadable or moved, a question waits for the new reading instead of refusing at once"
+      ],
+      "cards": {
+        "S25 #2591 past the hour with the version unreadable or moved, a question waits for the new reading instead of refusing at once": 2591
+      },
+      "proven": {
+        "S25 #2591 past the hour with the version unreadable or moved, a question waits for the new reading instead of refusing at once": {
+          "red": "4ffa3ac2e18afd7c4ea64b584311547b24a15272",
+          "green": "0922c591444c1e48b7881f31d01933504bf916e2",
+          "at": "2026-12-31T11:04:20.710Z"
+        }
+      }
     }
   ]
 }
