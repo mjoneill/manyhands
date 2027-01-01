@@ -18,7 +18,7 @@
  */
 import { isMain } from '../core/is-main.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,6 +99,20 @@ export function extractTree(repo, sha) {
   return { ok: true, tree };
 }
 
+/**
+ * Delete a tree extractTree made, after tests have run in it. A test may leave a folder read-only (a release locks what it
+ * serves, #2828), and a folder that can't be written can't be emptied, so each one is unlocked first. Links are not
+ * followed: node_modules is a link to the repo's own modules.
+ */
+export function removeTree(tree) {
+  const unlock = (dir) => {
+    chmodSync(dir, 0o700);
+    for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) unlock(path.join(dir, e.name));
+  };
+  if (existsSync(tree)) unlock(tree);
+  rmSync(tree, { recursive: true, force: true });
+}
+
 export function runInventory({ repo, target = 'HEAD', nodeBin = process.execPath, timeoutMs = 120000, list: listPath = LIST, optional = false }) {
   const res = { ok: false, code: 4, target, files: [], ms: 0, why: '' };
   let sha;
@@ -142,7 +156,7 @@ export function runInventory({ repo, target = 'HEAD', nodeBin = process.execPath
     }
   } finally {
     res.ms = Date.now() - started;
-    rmSync(tree, { recursive: true, force: true });
+    removeTree(tree);
   }
   const bad = res.files.flatMap((f) => f.rows.filter((r) => r.status !== 'ok').map((r) => ({ file: f.file, ...r })));
   if (bad.length) {

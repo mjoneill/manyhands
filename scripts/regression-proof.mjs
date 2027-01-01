@@ -24,9 +24,9 @@
  */
 import { isMain } from '../core/is-main.mjs';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { extractTree, parseTap } from './inventory-check.mjs';
+import { extractTree, parseTap, removeTree } from './inventory-check.mjs';
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const short = (s) => String(s).slice(0, 8);
@@ -128,7 +128,7 @@ export function proveRegression({ repo, fix, file, row, card = null, allowLoadRe
     }
     return done(out);
   } finally {
-    for (const t of trees) if (t) rmSync(t, { recursive: true, force: true });
+    for (const t of trees) if (t) removeTree(t);
   }
 }
 

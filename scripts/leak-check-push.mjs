@@ -36,10 +36,10 @@
  */
 import { isMain } from '../core/is-main.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractTree } from './inventory-check.mjs';
+import { extractTree, removeTree } from './inventory-check.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DETECTOR = 'scripts/tmp-leak-check-1672.mjs';
@@ -116,7 +116,7 @@ export function runLeakCheck({ repo, target = 'HEAD', upstream = 'refs/remotes/o
     }
   } finally {
     res.ms = Date.now() - started;
-    rmSync(x.tree, { recursive: true, force: true });
+    removeTree(x.tree);
   }
   const bad = res.files.filter((f) => REFUSES.has(f.status));
   if (bad.length) {

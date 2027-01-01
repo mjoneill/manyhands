@@ -12,7 +12,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,6 +129,34 @@ test('#2434 K6 a changed file in which nothing ran is refused as NOT MEASURED, n
   const r = check(f, commitAll(f.dir, 'a test that does not load'));
   assert.equal(r.code, 2, r.out);
   assert.deepEqual(verdicts(r.json), [['tests/new.test.mjs', 'not measured']]);
+});
+
+// #2828 — a release test leaves the folder it released read-only, inside the temporary copy. Deleting that copy failed with
+// EACCES, so the check crashed and its answer was lost.
+test('#2828 K19 a test that leaves a read-only folder in the copy still gets its answer, the copy is deleted, and a folder it only links to is left alone', () => {
+  const f = repo();
+  const temp = path.join(f.root, 'temp');
+  const outside = path.join(f.root, 'outside');
+  mkdirSync(temp);
+  mkdirSync(outside);
+  writeFileSync(path.join(outside, 'keep.txt'), 'kept');
+  chmodSync(outside, 0o555);
+  write(f.dir, 'tests/new.test.mjs', `${HEAD}test('#9 locks what it made', () => {
+  fs.mkdirSync('made/deep', { recursive: true });
+  fs.writeFileSync('made/deep/file.txt', 'x');
+  fs.symlinkSync(${JSON.stringify(outside)}, 'made/link');
+  for (const d of ['made/deep', 'made']) fs.chmodSync(d, 0o555);
+});\n`);
+  try {
+    const r = check(f, commitAll(f.dir, 'a test that locks a folder'), { ...ENV, TMPDIR: temp });
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(verdicts(r.json), [['tests/new.test.mjs', 'clean']]);
+    assert.deepEqual(readdirSync(temp), [], 'the copy is gone');
+    assert.equal(statSync(outside).mode & 0o777, 0o555, 'the linked folder is still read-only');
+    assert.equal(readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'kept');
+  } finally {
+    execFileSync('chmod', ['-R', 'u+w', f.root]);   // so this file's own cleanup works when the check did not
+  }
 });
 
 test('#2434 K7 a file that runs, skips a row and leaks nothing passes: a skip does not hide the rows that ran', () => {
