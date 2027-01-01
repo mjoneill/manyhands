@@ -421,6 +421,84 @@ test('#2752 room_search accepts valid zero and >10 totals, and asks for commonsO
   assert.equal('note' in capped, false, 'a non-empty answer carries no empty-room note');
 });
 
+test('#2752 room_search says when there are more matches than shown, from earliest to latest shown, and points to the other end and time window', async () => {
+  const posts = Array.from({ length: 10 }, (_, i) => roomPost(String(i + 1), { body: `MORE-HIT ${i + 1}` }));
+  const first = posts[0].createdAt, last = posts[posts.length - 1].createdAt;
+  const seen = [];
+  const exec = (reply, args) => makeExecutor({
+    get: async (p) => { seen.push(new URL(p, 'http://x')); return reply; },
+    post: async () => ({}), by: 'pip',
+  })('room_search', args);
+  const newest = await exec({ conversations: posts, total: 23 }, { q: 'MORE-HIT' });
+  const newestLine = `These are the newest 10 of 23, from ${first} to ${last}. For the first ones, search again with order: oldest. For a stretch of time, add since and before.`;
+  assert.equal(newest.more, newestLine);
+  assert.ok(JSON.stringify(newest).includes(newestLine), 'the more-matches line appears in the answer text');
+  assert.equal(newest.readHint, 'To read one in full, call room_search with its id.');
+  assert.deepEqual(newest.results.map((r) => r.id), posts.map((p) => p.id).reverse(), 'newest first by default');
+
+  const oldest = await exec({ conversations: posts, total: 23 }, { q: 'MORE-HIT', order: 'oldest' });
+  assert.equal(oldest.more, `These are the oldest 10 of 23, from ${first} to ${last}. For the first ones, search again with order: newest. For a stretch of time, add since and before.`);
+  assert.deepEqual(oldest.results.map((r) => r.id), posts.map((p) => p.id), 'oldest first is not reversed');
+
+  for (const [reply, args] of [
+    [{ conversations: [], total: 0 }, { q: 'MORE-HIT' }],
+    [{ conversations: posts.slice(0, 1), total: 1 }, { q: 'MORE-HIT' }],
+    [{ conversations: posts, total: 10 }, { q: 'MORE-HIT' }],
+    [{ conversations: posts, total: 10 }, { q: 'MORE-HIT', order: 'oldest' }],
+  ]) {
+    const out = await exec(reply, args);
+    assert.equal('more' in out, false, `no more-matches line when total <= 10 (${JSON.stringify(args)})`);
+    assert.ok(!JSON.stringify(out).includes('These are the newest') && !JSON.stringify(out).includes('These are the oldest'));
+  }
+});
+
+test('#2752 room_search refuses a bad order or bad since/before before any request, and forwards order/since/before as query params', async () => {
+  let calls = 0;
+  const exec = (args, reply = { conversations: [], total: 0 }) => makeExecutor({
+    get: async (p) => { calls += 1; return reply; }, post: async () => ({}), by: 'pip',
+  })('room_search', args);
+  const bad = [
+    [{ q: 'zebra', order: 'oldest-first' }, /order must be newest or oldest/],
+    [{ q: 'zebra', order: 'NEWEST' }, /order must be newest or oldest/],
+    [{ q: 'zebra', order: '' }, /order must be newest or oldest/],
+    [{ q: 'zebra', since: 'yesterday' }, /since must be a date like 2026-08-01 or a full time/],
+    [{ q: 'zebra', before: '2026/08/01' }, /before must be a date like 2026-08-01 or a full time/],
+    [{ q: 'zebra', since: '2026-13-01' }, /since must be a date like 2026-08-01 or a full time/],
+    [{ q: 'zebra', before: '2026-02-30' }, /before must be a date like 2026-08-01 or a full time/],
+    [{ q: 'zebra', since: '2026-08-01T25:00:00Z' }, /since must be a date like 2026-08-01 or a full time/],
+    [{ q: 'zebra', since: '2026-08-01T12:00:00' }, /since must be a date like 2026-08-01 or a full time/],
+    [{ q: 'zebra', since: 20260801 }, /since must be a date like 2026-08-01 or a full time/],
+    [{ q: 'zebra', since: '2026-08-02', before: '2026-08-01' }, /since must be earlier than before/],
+    [{ q: 'zebra', since: '2026-08-01', before: '2026-08-01' }, /since must be earlier than before/],
+  ];
+  for (const [args, re] of bad) {
+    calls = 0;
+    await assert.rejects(() => exec(args), re, `refused: ${JSON.stringify(args)}`);
+    assert.equal(calls, 0, `no request reaches the route for ${JSON.stringify(args)}`);
+  }
+  for (const good of ['2026-08-01', '2026-08-01T12:00:00Z', '2026-08-01T12:00:30.123Z', '2026-08-01T12:00:00+02:00', '2026-08-01T12:00:00-05:30']) {
+    calls = 0;
+    const out = await exec({ q: 'zebra', since: good, before: '2026-09-01' });
+    assert.notEqual(out.failed, true, `accepted: ${good}`);
+    assert.equal(calls, 1);
+  }
+  const seen = [];
+  const out = await makeExecutor({
+    get: async (p) => { seen.push(new URL(p, 'http://x')); return { conversations: [], total: 0 }; },
+    post: async () => ({}), by: 'pip',
+  })('room_search', { q: 'zebra', order: 'oldest', since: '2026-08-01', before: '2026-08-31T23:59:59Z' });
+  assert.notEqual(out.failed, true);
+  assert.equal(seen.length, 1);
+  const sp = seen[0].searchParams;
+  assert.equal(sp.get('order'), 'oldest');
+  assert.equal(sp.get('since'), '2026-08-01');
+  assert.equal(sp.get('before'), '2026-08-31T23:59:59Z');
+  assert.equal(sp.get('q'), 'zebra');
+  assert.equal(sp.get('limit'), '10');
+  assert.equal(sp.get('commonsOnly'), '1');
+  assert.equal(sp.get('includeTotal'), '1');
+});
+
 const roomExcerpt = async (body, q, extra = {}) => {
   const reply = { conversations: [roomPost('1', { body, ...extra })], total: 1 };
   const out = await makeExecutor({ get: async () => reply, post: async () => ({}), by: 'pip' })('room_search', { q });
@@ -512,12 +590,18 @@ test('#2752 room_search description names comments on cards and the one-word/sid
   assert.match(tool.function.description, /never both/i);
   assert.match(tool.function.description, /whole text/i);
   assert.match(tool.function.description, /card number/i);
-  assert.deepEqual(Object.keys(tool.function.parameters.properties), ['q', 'id']);
+  assert.match(tool.function.description, /\border\b/i);
+  assert.match(tool.function.description, /oldest/i);
+  assert.match(tool.function.description, /\bsince\b/);
+  assert.match(tool.function.description, /\bbefore\b/);
+  assert.match(tool.function.description, /2026-08-01/);
+  assert.deepEqual(Object.keys(tool.function.parameters.properties), ['q', 'id', 'order', 'since', 'before']);
   assert.deepEqual(tool.function.parameters.required, []);
-  for (const name of ['q', 'id']) {
+  for (const name of ['q', 'id', 'order', 'since', 'before']) {
     assert.equal(tool.function.parameters.properties[name].type, 'string');
     assert.ok(tool.function.parameters.properties[name].description.length > 5, `${name} is described`);
   }
+  assert.deepEqual(tool.function.parameters.properties.order.enum, ['newest', 'oldest']);
 });
 
 // #2752 part 2 review — a multi-word query gets a hint on hit and no-hit answers; a one-word query gets none.
@@ -667,17 +751,27 @@ test('#2752 room_search id cuts a body over 8,000 characters to 8,000 and says i
   }
 });
 
-test('#2752 room_search id refusal: 404s and a talk-tagged reply say not a commons post with no retry hint; network/5xx and bad replies are failed reads to try again later', async () => {
+test('#2752 room_search id refusal: 404s and a talk-tagged or taken-out reply say I can\'t open that id with no retry hint; network/5xx and bad replies are failed reads to try again later', async () => {
+  const NOT_COMMONS = "I can't open that id: it isn't a commons post";
   const exec = (get) => makeExecutor({ get, post: async () => ({}), by: 'pip' })('room_search', { id: 'x' });
   const unknown = await exec(async () => { throw Object.assign(new Error('GET /api/conversations/x?commonsOnly=1 → 404: not a commons post I can open'), { status: 404 }); });
+  const unknownByMessage = await exec(async () => { throw new Error('GET /api/conversations/x?commonsOnly=1 → 404: not a commons post I can open'); });
   const talkReply = await exec(async () => ({ id: 'x', conversation: 'talk-secret', body: 'PRIVATE-TALK-TEXT' }));
-  for (const [label, out] of [['unknown id', unknown], ['talk-tagged reply', talkReply]]) {
-    roomFailed(out, label);
-    assert.equal(out.error, 'not a commons post I can open', `${label}: same message`);
-    assert.match(out.note, /not a commons post I can open/, `${label}: note says the same thing`);
+  const redactedReply = await exec(async () => ({ id: 'x', redacted: true, body: null }));
+  const chatReply = await exec(async () => { throw Object.assign(new Error('GET /api/conversations/x?commonsOnly=1 → 404: not a commons post I can open'), { status: 404 }); });
+  for (const [label, out] of [['unknown id', unknown], ['unknown id by message', unknownByMessage], ['talk-tagged reply', talkReply], ['taken-out reply', redactedReply], ['private chat id', chatReply]]) {
+    assert.equal(out.failed, true, `${label}: failed-style answer`);
+    assert.deepEqual(out.results, [], `${label}: no results leak`);
+    assert.equal(out.total, null, `${label}: no total leak`);
+    assert.equal(out.covered, ROOM_FAILED_COVERED, `${label}: coverage kept`);
+    assert.equal(out.error, NOT_COMMONS, `${label}: same error wording`);
+    assert.equal(out.note, NOT_COMMONS, `${label}: note is the same wording`);
+    assert.doesNotMatch(out.note, /^The room search failed/, `${label}: never starts with The room search failed`);
     assert.doesNotMatch(out.note, /try again later/i, `${label}: no retry hint when trying again cannot help`);
   }
   assert.equal(JSON.stringify(talkReply), JSON.stringify(unknown), 'talk post and unknown id answer word for word alike');
+  assert.equal(JSON.stringify(redactedReply), JSON.stringify(unknown), 'taken-out post and unknown id answer word for word alike');
+  assert.equal(JSON.stringify(chatReply), JSON.stringify(unknown), 'private chat id and unknown id answer word for word alike');
   assert.ok(!JSON.stringify(talkReply).includes('PRIVATE-TALK-TEXT'), 'no talk text leaks');
 
   const failures = [
@@ -692,8 +786,9 @@ test('#2752 room_search id refusal: 404s and a talk-tagged reply say not a commo
     roomFailed(out, label);
     assert.equal(out.error, reason, `${label}: the error is the reason`);
     assert.ok(out.note.includes(reason), `${label}: note carries the reason`);
+    assert.match(out.note, /^The room search failed/, `${label}: failed reads keep the failed-read answer`);
     assert.match(out.note, /try again later/i, `${label}: a failed read says Try again later`);
-    assert.notEqual(out.error, 'not a commons post I can open', `${label}: not the 404 answer`);
+    assert.notEqual(out.error, NOT_COMMONS, `${label}: not the 404 answer`);
   }
 });
 

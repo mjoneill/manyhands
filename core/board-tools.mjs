@@ -72,7 +72,27 @@ const ROOM_COVERED = 'Searched: posts in the commons, including comments on card
 const ROOM_FAILED_COVERED = 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.';
 const ROOM_MULTI_WORD_HINT = 'One distinctive word works best; several words are looked for side by side, in that order.';
 const ROOM_READ_HINT = 'To read one in full, call room_search with its id.';
-const ROOM_NOT_COMMONS = 'not a commons post I can open';
+const ROOM_NOT_COMMONS = "I can't open that id: it isn't a commons post";
+const ROOM_DATE_EXAMPLE = 'a date like 2026-08-01 or a full time like 2026-08-01T12:00:00Z';
+const ROOM_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2}))?$/;
+const roomDateMs = (s) => {
+  const m = ROOM_DATE_RE.exec(s);
+  if (!m) return null;
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1) return null;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day > days) return null;
+  if (m[4] !== undefined) {
+    if (Number(m[4]) > 23 || Number(m[5]) > 59 || (m[6] !== undefined && Number(m[6]) > 59)) return null;
+    if (m[8] !== 'Z') {
+      const off = /^([+-])(\d{2}):?(\d{2})$/.exec(m[8]);
+      if (!off || Number(off[2]) > 23 || Number(off[3]) > 59) return null;
+    }
+  }
+  const ms = Date.parse(s);
+  return Number.isNaN(ms) ? null : ms;
+};
 
 export const BOARD_TOOLS = Object.freeze([
   {
@@ -149,12 +169,15 @@ export const BOARD_TOOLS = Object.freeze([
       // #2752 part 2 — the room's own word search, and ONLY the commons: never a talk-tagged post, a private chat, a
       // card, or a saved document. Read-only and granted per agent by name like every tool here.
       name: 'room_search',
-      description: 'Search the commons (what people and seats posted in the room) by words in `q`, or open ONE post in full by its `id` (from a previous result): give q or id, never both. With q it returns the newest matching posts, at most 10, newest first, each with its id, author, time and a short excerpt, plus the total number of matching posts. With id it opens that one post in full: the whole text, and the card number if it is a card comment. It searches posts in the commons, including comments on cards; it does not search the cards themselves, saved documents, private talks, or private chats. ' + ROOM_MULTI_WORD_HINT + ' A search that could not run says it failed, never that the room is empty.',
+      description: 'Search the commons (what people and seats posted in the room) by words in `q`, or open ONE post in full by its `id` (from a previous result): give q or id, never both. With q it returns matching posts, at most 10, newest first by default (or oldest first with order: "oldest"), each with its id, author, time and a short excerpt, plus the total number of matching posts. Narrow the search to a stretch of time with since and/or before (' + ROOM_DATE_EXAMPLE + '). When there are more than 10 matches, the answer says so and how to see the other end or a stretch of time. With id it opens that one post in full: the whole text, and the card number if it is a card comment. It searches posts in the commons, including comments on cards; it does not search the cards themselves, saved documents, private talks, or private chats. ' + ROOM_MULTI_WORD_HINT + ' A search that could not run says it failed, never that the room is empty.',
       parameters: {
         type: 'object',
         properties: {
           q: { type: 'string', description: 'the word or phrase to find in the commons (give q or id, not both)' },
           id: { type: 'string', description: 'one post id from a previous result, to open that post in full (give q or id, not both)' },
+          order: { type: 'string', enum: ['newest', 'oldest'], description: 'which end to start from: newest (the default) or oldest (the first times it was said)' },
+          since: { type: 'string', description: `only posts at or after this time: ${ROOM_DATE_EXAMPLE}` },
+          before: { type: 'string', description: `only posts before this time: ${ROOM_DATE_EXAMPLE}` },
         },
         required: [],
       },
@@ -896,18 +919,36 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         const id = typeof args?.id === 'string' ? args.id.trim() : (args?.id === undefined || args?.id === null ? '' : String(args.id).trim());
         if (q && id) throw new Error('room_search takes words (q) or a post id (id), not both');
         if (!q && !id) throw new Error('room_search needs words (q) or a post id (id)');
+        // #2752 part 3 — search order and time window are validated HERE, before any request: the route turns some
+        // malformed values into an unfiltered search instead of refusing them, and a bad filter must never do that.
+        const rawOrder = args?.order;
+        const order = rawOrder === undefined || rawOrder === null ? 'newest' : (typeof rawOrder === 'string' ? rawOrder.trim() : rawOrder);
+        if (order !== 'newest' && order !== 'oldest') throw new Error('order must be newest or oldest');
+        const roomDate = (name) => {
+          const raw = args?.[name];
+          if (raw === undefined || raw === null) return null;
+          if (typeof raw !== 'string') throw new Error(`${name} must be ${ROOM_DATE_EXAMPLE}`);
+          const value = raw.trim();
+          if (roomDateMs(value) === null) throw new Error(`${name} must be ${ROOM_DATE_EXAMPLE}`);
+          return value;
+        };
+        const since = roomDate('since');
+        const before = roomDate('before');
+        if (since !== null && before !== null && roomDateMs(since) >= roomDateMs(before)) {
+          throw new Error('since must be earlier than before');
+        }
         const attachedOf = (p) => (typeof p?.attachedTo === 'string' && p.attachedTo && p.attachedTo !== 'null' ? p.attachedTo : null);
         if (id) {
-          // #2752 part 2 review — only an HTTP 404 (or an older server handing back a talk-tagged post) means "not a
-          // commons post I can open"; trying again won't help, so that answer carries no retry hint. A missing, failed
-          // or malformed reply is a failed READ, like the word search's failed() answer, and says to try again later.
+          // #2752 part 2 review — only an HTTP 404 (or an older server handing back a talk-tagged or taken-out post) means
+          // the id is not a commons post we can open; trying again won't help, so that answer carries no retry hint. A
+          // missing, failed or malformed reply is a failed READ, like the word search's failed() answer, and says to try again later.
           const notCommons = () => ({
             covered: ROOM_FAILED_COVERED,
             failed: true,
             error: ROOM_NOT_COMMONS,
             total: null,
             results: [],
-            note: `The room search failed: ${ROOM_NOT_COMMONS}. This says nothing about what is in the commons.`,
+            note: ROOM_NOT_COMMONS,
           });
           const failedRead = (reason) => ({
             covered: ROOM_FAILED_COVERED,
@@ -923,13 +964,14 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             post = await get(`/api/conversations/${encodeURIComponent(id)}?commonsOnly=1`);
           } catch (e) {
             const reason = String(e?.message ?? e);
-            if (e?.status === 404 || /→ 404$/.test(reason)) return notCommons();
+            if (e?.status === 404 || /→ 404\b/.test(reason)) return notCommons();
             return failedRead(reason);
           }
           if (!post || typeof post !== 'object' || Array.isArray(post)) return failedRead('the board answered without a post');
           if (typeof post.error === 'string' && post.error.trim()) return failedRead(post.error.trim());
-          // fail closed on an older server that ignored commonsOnly and handed back a talk-tagged post
+          // fail closed on an older server that ignored commonsOnly and handed back a talk-tagged or taken-out post
           if (typeof post.conversation === 'string' && post.conversation) return notCommons();
+          if (post.redacted === true) return notCommons();
           const attachedTo = attachedOf(post);
           let card;
           if (attachedTo) {
@@ -978,7 +1020,10 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         });
         let out;
         try {
-          out = await get(`/api/conversations?${new URLSearchParams({ q, limit: '10', commonsOnly: '1', includeTotal: '1' })}`);
+          const params = new URLSearchParams({ q, limit: '10', commonsOnly: '1', includeTotal: '1', order });
+          if (since !== null) params.set('since', since);
+          if (before !== null) params.set('before', before);
+          out = await get(`/api/conversations?${params}`);
         } catch (e) {
           return failed(String(e?.message ?? e));
         }
@@ -1043,7 +1088,8 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             if (card && card.shortId !== undefined && card.shortId !== null) cardByAttached.set(attachedTo, card.shortId);
           } catch { /* leave card off this result */ }
         }));
-        const results = posts.slice(-10).slice().reverse().map((p) => {
+        const ordered = order === 'oldest' ? posts.slice() : posts.slice(-10).slice().reverse();
+        const results = ordered.map((p) => {
           const attachedTo = attachedOf(p);
           return {
             id: p?.id ?? null,
@@ -1053,12 +1099,23 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             ...(attachedTo && cardByAttached.has(attachedTo) ? { card: cardByAttached.get(attachedTo) } : {}),
           };
         });
+        let more;
+        if (total > results.length) {
+          const times = results.map((r) => r.at).filter((t) => typeof t === 'string' && t);
+          const first = times.length ? times.reduce((a, b) => (b < a ? b : a)) : null;
+          const last = times.length ? times.reduce((a, b) => (b > a ? b : a)) : null;
+          const span = first !== null && last !== null ? `, from ${first} to ${last}` : '';
+          const which = order === 'oldest' ? 'oldest' : 'newest';
+          const other = order === 'oldest' ? 'newest' : 'oldest';
+          more = `These are the ${which} 10 of ${total}${span}. For the first ones, search again with order: ${other}. For a stretch of time, add since and before.`;
+        }
         return {
           covered,
           total,
           results,
           ...(results.length > 0 ? { readHint: ROOM_READ_HINT } : {}),
           ...hint,
+          ...(more !== undefined ? { more } : {}),
           ...(total === 0 ? { note: `No commons post matched ${JSON.stringify(q)}.` } : {}),
         };
       }

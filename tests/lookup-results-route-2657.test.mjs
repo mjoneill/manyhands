@@ -209,9 +209,9 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
   // #2752 part 2 — the tool exists, is read-only, takes q or id (both optional), and no existing guest grant reaches it.
   const tool = BOARD_TOOLS.find((t) => t.function.name === 'room_search');
   assert.ok(tool, 'room_search is on the surface');
-  assert.deepEqual(tool.function.parameters.properties && Object.keys(tool.function.parameters.properties), ['q', 'id']);
+  assert.deepEqual(tool.function.parameters.properties && Object.keys(tool.function.parameters.properties), ['q', 'id', 'order', 'since', 'before']);
   assert.deepEqual(tool.function.parameters.required, []);
-  for (const word of [/commons/i, /comments on cards/i, /cards themselves/i, /documents/i, /private talks/i, /private chats/i, /side by side, in that order/i, /whole text/i, /card number/i, /never both/i]) assert.match(tool.function.description, word);
+  for (const word of [/commons/i, /comments on cards/i, /cards themselves/i, /documents/i, /private talks/i, /private chats/i, /side by side, in that order/i, /whole text/i, /card number/i, /never both/i, /\border\b/i, /oldest/i, /\bsince\b/, /\bbefore\b/, /2026-08-01/]) assert.match(tool.function.description, word);
   const existingGuestGrants = ['card_get', 'board_search', 'graph_query', 'predicate_list', 'kind_list', 'seat_declare', 'seat_clear', 'memory_update', 'link_decide', 'reactions_recent', 'reaction_add', 'witness_record', 'desk_rewrite'];
   assert.ok(!toolsFor({ toolGrants: existingGuestGrants }).some((t) => t.function.name === 'room_search'), 'not handed to existing guest grants');
   assert.deepEqual(toolsFor({}).map((t) => t.function.name), [], 'no grants, no tools');
@@ -356,6 +356,7 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.ok(longRead.text.length <= 8000);
     assert.ok(!JSON.stringify(shortRead).includes(LONG_MARK));
     // A talk-tagged post id, a made-up id and a private-chat id all get the SAME answer and no post text.
+    const NOT_COMMONS = "I can't open that id: it isn't a commons post";
     const idRefusals = {};
     for (const [label, rid, secret] of [
       ['talk', talkIds[0], `talk-0 ${longQuery}`],
@@ -364,8 +365,9 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     ]) {
       const refused = await execute('room_search', { id: rid });
       assert.equal(refused.failed, true, `${label}: failed-style answer`);
-      assert.equal(refused.error, 'not a commons post I can open', `${label}: same message`);
-      assert.match(refused.note, /not a commons post I can open/, `${label}: note says the same thing`);
+      assert.equal(refused.error, NOT_COMMONS, `${label}: same error wording`);
+      assert.equal(refused.note, NOT_COMMONS, `${label}: same note wording`);
+      assert.doesNotMatch(refused.note, /^The room search failed/, `${label}: never starts with The room search failed`);
       assert.doesNotMatch(refused.note, /try again later/i, `${label}: no retry hint when trying again cannot help`);
       assert.match(refused.covered, /posts in the commons/i, `${label}: commons-only coverage kept`);
       assert.deepEqual(refused.results, [], `${label}: no results leak`);
@@ -414,7 +416,40 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.equal(capped.results.length, 10, 'at most 10 results');
     assert.deepEqual(capped.results.map((r) => r.id), limitIds.slice(1).reverse(), 'the 10 newest matches, newest first');
     for (const r of capped.results) assert.deepEqual([r.author, typeof r.at, typeof r.excerpt], ['ada', 'string', 'string']);
+    const cappedTimes = capped.results.map((r) => r.at).sort();
+    assert.equal(capped.more, `These are the newest 10 of 11, from ${cappedTimes[0]} to ${cappedTimes[cappedTimes.length - 1]}. For the first ones, search again with order: oldest. For a stretch of time, add since and before.`);
   });
+});
+
+test('S7e room_search order=oldest with since/before narrows on the real route and returns the total, oldest first', { skip: SKIP, timeout: 180000 }, async () => {
+  const M = mark('s7e');
+  const EPOCH = '11111111-2222-4333-8444-555555555555';
+  const mk = (label, at, postSeq) => ({ id: `${label}-${M}`, body: `${M} ${label}`, author: 'ada', attachedTo: null, attachments: [], mentions: [], createdAt: at, postSeq });
+  const before = mk('before', '2026-07-15T12:00:00.000Z', 1);
+  const first = mk('first', '2026-08-05T09:00:00.000Z', 2);
+  const second = mk('second', '2026-08-20T18:30:00.000Z', 3);
+  const after = mk('after', '2026-09-10T08:00:00.000Z', 4);
+  const board = makeBoardFixture({ conversations: [before, first, second, after], postSeqEpoch: EPOCH, nextPostSeq: 10 });
+  await world(async ({ base }) => {
+    const callRest = async (method, route, body) => {
+      const r = await api(base, method, route, body);
+      if (r.status >= 400) throw Object.assign(new Error(`${method} ${route} → ${r.status}: ${r.body?.error ?? r.text}`), { status: r.status });
+      return r.body;
+    };
+    const execute = makeExecutor({ get: (p) => callRest('GET', p), post: (p, b) => callRest('POST', p, b), by: 'pip' });
+    const routeRead = await callRest('GET', `/api/conversations?${new URLSearchParams({ q: M, limit: '10', commonsOnly: '1', includeTotal: '1', order: 'oldest', since: '2026-08-01', before: '2026-09-01' })}`);
+    assert.equal(routeRead.total, 2, 'the route counts only posts in the time window');
+    assert.deepEqual(routeRead.conversations.map((p) => p.id), [first.id, second.id], 'order=oldest returns the oldest first');
+    const oldest = await execute('room_search', { q: M, order: 'oldest', since: '2026-08-01', before: '2026-09-01' });
+    assert.equal(oldest.total, 2);
+    assert.deepEqual(oldest.results.map((r) => r.id), [first.id, second.id]);
+    assert.deepEqual(oldest.results.map((r) => r.at), [first.createdAt, second.createdAt]);
+    assert.equal('more' in oldest, false, 'two matches are all shown, so no more-matches line');
+    const newest = await execute('room_search', { q: M, since: '2026-08-01T00:00:00Z', before: '2026-09-01T00:00:00Z' });
+    assert.equal(newest.total, 2);
+    assert.deepEqual(newest.results.map((r) => r.id), [second.id, first.id], 'newest is the default and returns newest first');
+    assert.ok(!JSON.stringify(oldest).includes(before.id) && !JSON.stringify(oldest).includes(after.id), 'posts outside the window are not returned');
+  }, { board });
 });
 
 test('S7c room_search id and the commonsOnly route refuse a talk-tagged post still held only in the board file', { skip: SKIP, timeout: 180000 }, async () => {
@@ -440,8 +475,9 @@ test('S7c room_search id and the commonsOnly route refuse a talk-tagged post sti
     assert.ok(!routeRead.text.includes(talkPost.body), 'no talk text on the route');
     const refused = await execute('room_search', { id: talkPost.id });
     assert.equal(refused.failed, true, 'failed-style answer');
-    assert.equal(refused.error, 'not a commons post I can open');
-    assert.match(refused.note, /not a commons post I can open/);
+    assert.equal(refused.error, "I can't open that id: it isn't a commons post");
+    assert.equal(refused.note, "I can't open that id: it isn't a commons post");
+    assert.doesNotMatch(refused.note, /^The room search failed/, 'never starts with The room search failed');
     assert.doesNotMatch(refused.note, /try again later/i, 'no retry hint when trying again cannot help');
     assert.deepEqual(refused.results, []);
     assert.equal(refused.total, null);
@@ -477,8 +513,9 @@ test('S7d room_search id and the commonsOnly route refuse a redacted post with t
     assert.ok(!routeRead.text.includes(secret), 'no redacted text on the route');
     const refused = await execute('room_search', { id });
     assert.equal(refused.failed, true, 'failed-style answer');
-    assert.equal(refused.error, 'not a commons post I can open');
-    assert.match(refused.note, /not a commons post I can open/);
+    assert.equal(refused.error, "I can't open that id: it isn't a commons post");
+    assert.equal(refused.note, "I can't open that id: it isn't a commons post");
+    assert.doesNotMatch(refused.note, /^The room search failed/, 'never starts with The room search failed');
     assert.doesNotMatch(refused.note, /try again later/i, 'no retry hint when trying again cannot help');
     assert.deepEqual(refused.results, []);
     assert.equal(refused.total, null);
