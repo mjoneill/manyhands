@@ -571,6 +571,22 @@
           "at": "2026-12-31T11:04:20.710Z"
         }
       }
+    },
+    {
+      "file": "tests/commons-e2e.test.mjs",
+      "rows": [
+        "#1933 presence: the quiet count says what the page checked, never that a seat has not posted"
+      ],
+      "cards": {
+        "#1933 presence: the quiet count says what the page checked, never that a seat has not posted": 1933
+      },
+      "proven": {
+        "#1933 presence: the quiet count says what the page checked, never that a seat has not posted": {
+          "red": "956b3a8a9a22ca061d61dd733820fd6f45caf731",
+          "green": "8e3d36619515b99a040fe5a79a75b0660b948ef5",
+          "at": "2027-01-01T17:36:40.709Z"
+        }
+      }
     }
   ]
 }
