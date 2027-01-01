@@ -328,3 +328,95 @@ test('#2752 board_search coverage absent coverage says nothing about new ones st
   assert.doesNotMatch(out.covered, /still being indexed/);
   assert.equal('coverage' in out, false);
 });
+
+// #2752 part 2 follow-up — room_search asks for commonsOnly=1 and includeTotal=1, so it must fail closed on any
+// response that is not that exact commons-only envelope. A bare array is an older server that may hold a talk post;
+// a missing/malformed total must never be filled in from the returned page length.
+const ROOM_COVERED = 'Searched: commons posts only. Not searched: cards, saved documents, private talks, and private chats.';
+const ROOM_FAILED_COVERED = 'Not searched: the commons posts (the search failed), cards, saved documents, private talks, and private chats.';
+const roomPost = (id, extra = {}) => ({ id, author: 'ada', createdAt: `2027-01-01T00:00:${String(id).padStart(2, '0').slice(-2)}Z`, body: `body ${id}`, ...extra });
+const roomFailed = (out, label) => {
+  assert.equal(out.failed, true, `${label}: marked failed`);
+  assert.deepEqual(out.results, [], `${label}: no results leak`);
+  assert.equal(out.total, null, `${label}: no inferred total`);
+  assert.equal(out.covered, ROOM_FAILED_COVERED, `${label}: clear failure coverage`);
+  assert.match(out.note, /failed/i, `${label}: note says failed`);
+  assert.doesNotMatch(out.note, /No commons post matched/i, `${label}: never says the room is empty`);
+};
+
+test('#2752 room_search fails closed on a bare array, including one carrying a private talk marker', async () => {
+  const TALK_MARK = 'PRIVATE-TALK-MARKER-room-search-old-server';
+  const bare = [roomPost('talk-1', { body: `private words ${TALK_MARK}`, conversation: 'talk-secret-id' })];
+  const out = await makeExecutor({ get: async () => bare, post: async () => ({}), by: 'pip' })('room_search', { q: 'private' });
+  roomFailed(out, 'bare array');
+  assert.ok(!JSON.stringify(out).includes(TALK_MARK), 'the private talk body never appears');
+  assert.ok(!JSON.stringify(out).includes('talk-1'), 'the private talk post id never appears');
+  assert.match(out.error, /bare list|envelope/i, 'the reason names the unexpected envelope');
+});
+
+test('#2752 room_search fails closed on an absent, null or malformed total (never infer it from the list)', async () => {
+  const cases = [
+    ['missing total with an empty list', { conversations: [] }],
+    ['missing total with a post', { conversations: [roomPost('1')] }],
+    ['null total', { conversations: [], total: null }],
+    ['null total with a post', { conversations: [roomPost('1')], total: null }],
+    ['string total "0"', { conversations: [], total: '0' }],
+    ['string total "1"', { conversations: [roomPost('1')], total: '1' }],
+    ['fractional total', { conversations: [roomPost('1')], total: 1.5 }],
+    ['NaN total', { conversations: [], total: Number.NaN }],
+    ['infinite total', { conversations: [], total: Number.POSITIVE_INFINITY }],
+    ['negative total', { conversations: [], total: -1 }],
+    ['boolean total', { conversations: [], total: true }],
+    ['missing conversations list', { total: 0 }],
+    ['conversations not a list', { conversations: {}, total: 0 }],
+    ['null envelope', null],
+  ];
+  for (const [label, reply] of cases) {
+    const out = await makeExecutor({ get: async () => reply, post: async () => ({}), by: 'pip' })('room_search', { q: 'anything' });
+    roomFailed(out, label);
+  }
+});
+
+test('#2752 room_search fails closed when total and results are inconsistent', async () => {
+  const ten = Array.from({ length: 10 }, (_, i) => roomPost(String(i + 1)));
+  const eleven = [...ten, roomPost('11')];
+  const cases = [
+    ['total 0 with one result', { conversations: [roomPost('1')], total: 0 }],
+    ['total 1 with two results', { conversations: [roomPost('1'), roomPost('2')], total: 1 }],
+    ['total 2 with only one result', { conversations: [roomPost('1')], total: 2 }],
+    ['total 1 with no results', { conversations: [], total: 1 }],
+    ['total 11 with only nine results', { conversations: ten.slice(0, 9), total: 11 }],
+    ['total 10 with eleven results', { conversations: eleven, total: 10 }],
+    ['total 11 with eleven results', { conversations: eleven, total: 11 }],
+  ];
+  for (const [label, reply] of cases) {
+    const out = await makeExecutor({ get: async () => reply, post: async () => ({}), by: 'pip' })('room_search', { q: 'anything' });
+    roomFailed(out, label);
+  }
+});
+
+test('#2752 room_search accepts valid zero and >10 totals, and asks for commonsOnly=1 and includeTotal=1', async () => {
+  const paths = [];
+  const get = async (p) => { paths.push(p); return { conversations: [], total: 0 }; };
+  const zero = await makeExecutor({ get, post: async () => ({}), by: 'pip' })('room_search', { q: 'zebra' });
+  const url = new URL(paths[0], 'http://x');
+  assert.equal(url.pathname, '/api/conversations');
+  assert.equal(url.searchParams.get('q'), 'zebra');
+  assert.equal(url.searchParams.get('limit'), '10');
+  assert.equal(url.searchParams.get('commonsOnly'), '1');
+  assert.equal(url.searchParams.get('includeTotal'), '1');
+  assert.notEqual(zero.failed, true, 'valid zero is an answer, not a failure');
+  assert.equal(zero.total, 0);
+  assert.deepEqual(zero.results, []);
+  assert.equal(zero.covered, ROOM_COVERED);
+  assert.equal(zero.note, 'No commons post matched "zebra".');
+
+  const posts = Array.from({ length: 10 }, (_, i) => roomPost(String(i + 1), { body: `LIMIT-HIT ${i + 1}` }));
+  const capped = await makeExecutor({ get: async () => ({ conversations: posts, total: 11 }), post: async () => ({}), by: 'pip' })('room_search', { q: 'LIMIT-HIT' });
+  assert.notEqual(capped.failed, true, 'valid total >10 is an answer, not a failure');
+  assert.equal(capped.total, 11, 'the server total is kept, not replaced by the ten returned');
+  assert.equal(capped.results.length, 10);
+  assert.deepEqual(capped.results.map((r) => r.id), posts.map((p) => p.id).reverse(), 'newest first');
+  assert.equal(capped.covered, ROOM_COVERED);
+  assert.equal('note' in capped, false, 'a non-empty answer carries no empty-room note');
+});

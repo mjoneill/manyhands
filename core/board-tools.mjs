@@ -898,19 +898,28 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         } catch (e) {
           return failed(String(e?.message ?? e));
         }
-        let posts; let total;
-        if (Array.isArray(out)) {
-          posts = out;
-          total = Number.isFinite(Number(out.total)) ? Number(out.total) : out.length;
-        } else if (out && Array.isArray(out.conversations)) {
-          posts = out.conversations;
-          total = Number.isFinite(Number(out.total)) ? Number(out.total) : posts.length;
-        } else {
-          const reason = out && typeof out === 'object' && typeof out.error === 'string' && out.error.trim()
-            ? out.error.trim() : 'the board answered without a list of posts';
+        // #2752 part 2 follow-up — FAIL CLOSED on every envelope this request did not ask for. It asked for
+        // commonsOnly=1 and includeTotal=1, so only { conversations: [...<=10], total: non-negative integer } is an
+        // answer; a bare array is an older server that may hand back a talk post, and a missing total must never be
+        // inferred from a truncated list. Say the search failed, with no results and no total, and say what was missed.
+        if (!out || typeof out !== 'object' || Array.isArray(out)) {
+          const reason = Array.isArray(out)
+            ? 'the board answered with a bare list instead of the requested { conversations, total } envelope'
+            : out && typeof out === 'object' && typeof out.error === 'string' && out.error.trim()
+              ? out.error.trim()
+              : 'the board answered without the requested { conversations, total } envelope';
           return failed(reason);
         }
-        if (!Number.isFinite(total) || total < 0) total = posts.length;
+        if (typeof out.error === 'string' && out.error.trim()) return failed(out.error.trim());
+        if (!Array.isArray(out.conversations)) return failed('the board answered without a list of posts');
+        if (!Number.isSafeInteger(out.total) || out.total < 0) {
+          return failed('the board answered without a non-negative integer total');
+        }
+        const total = out.total;
+        const posts = out.conversations;
+        if (posts.length > 10 || posts.length !== Math.min(total, 10)) {
+          return failed(`the board answered with ${posts.length} posts for a total of ${total}, which cannot be a complete page of up to 10`);
+        }
         const excerpt = (body) => {
           const t = String(body ?? '').replace(/\s+/g, ' ').trim();
           return t.length > 160 ? `${t.slice(0, 159)}…` : t;
