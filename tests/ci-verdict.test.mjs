@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { verdict, askGh, EXIT } from '../tools/ci-verdict.mjs';
+import { verdict, askGh, EXIT, OWN_WORKFLOW } from '../tools/ci-verdict.mjs';
 import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -64,6 +64,39 @@ test('#837 ⛔ PENDING is not GREEN — an unfinished run is refused with its ow
   assert.equal(verdict([run('queued', null)]).code, EXIT.PENDING);
   // a finished red beside a pending one: still not green, and pending is reported first (wait, then judge)
   assert.equal(verdict([run('in_progress', null), run('completed', 'failure')]).code, EXIT.PENDING);
+});
+
+// #2828 — GitHub's code scan is a second run on every commit, and it finishes long before our tests do.
+const scan = (status, conclusion) => run(status, conclusion, { databaseId: 2, workflowName: 'Code scan' });
+
+test('#2828 ⛔ a passed code scan alone is not green: our own tests have no run yet, and it says so', () => {
+  const v = verdict([scan('completed', 'success')]);
+  assert.equal(v.code, EXIT.NO_RUN);
+  assert.match(v.why, /no run of our own tests/i);
+  assert.match(v.why, /Code scan/, 'it names what it did find');
+});
+
+test('#2828 our own passed run beside the scan is green, and the answer names that run by number', () => {
+  const v = verdict([scan('completed', 'success'), run('completed', 'success', { databaseId: 4242 })]);
+  assert.equal(v.code, EXIT.GREEN);
+  assert.match(v.why, /\b4242\b/);
+});
+
+test('#2828 ⛔ a failed scan is red beside our own green run, and is named', () => {
+  const v = verdict([scan('completed', 'failure'), run('completed', 'success')]);
+  assert.equal(v.code, EXIT.RED);
+  assert.match(v.why, /Code scan/);
+  assert.doesNotMatch(v.why, /\bCI\b/, 'the run that passed is not blamed');
+});
+
+test('#2828 ⛔ our own run still going beside a passed scan is pending, and so is the other way round', () => {
+  assert.equal(verdict([scan('completed', 'success'), run('in_progress', null)]).code, EXIT.PENDING);
+  assert.equal(verdict([scan('in_progress', null), run('completed', 'success')]).code, EXIT.PENDING);
+});
+
+test('#2828 the name it looks for is the name our workflow file has', () => {
+  const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.equal(yml.match(/^name:\s*(.+?)\s*$/m)?.[1], OWN_WORKFLOW, 'renaming the workflow without this makes every commit read as not ready');
 });
 
 test('#837 ⛔ NO RUN and UNKNOWN are distinct from each other and from RED', () => {

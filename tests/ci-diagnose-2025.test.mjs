@@ -132,7 +132,7 @@ test('D8 THE POST: rows, files, in-diff, class and evidence, with short excerpts
 });
 
 test('D9 GREEN comes only from the runs: all completed and successful', () => {
-  const ok = diagnose({ sha: 'b'.repeat(40), runs: [{ databaseId: 2, attempt: 1, status: 'completed', conclusion: 'success' }, { databaseId: 3, attempt: 2, status: 'completed', conclusion: 'success' }], failedLogs: [], diffFiles: [], newTokens: [] });
+  const ok = diagnose({ sha: 'b'.repeat(40), runs: [{ databaseId: 2, attempt: 1, status: 'completed', conclusion: 'success', workflowName: 'CI' }, { databaseId: 3, attempt: 2, status: 'completed', conclusion: 'success' }], failedLogs: [], diffFiles: [], newTokens: [] });
   assert.equal(ok.verdict, 'GREEN');
   assert.deepEqual(ok.findings, []);
   const pending = diagnose({ sha: 'b'.repeat(40), runs: [{ databaseId: 2, attempt: 1, status: 'in_progress', conclusion: null }], failedLogs: [], diffFiles: [], newTokens: [] });
@@ -147,7 +147,7 @@ test('parseFailedLog reads gh\'s job<TAB>step<TAB>timestamp shape, BOM included,
 
 test('D10 A RERUN IS EVIDENCE: attempt 1 red, attempt 2 of the same run green — GREEN, and the red attempt is a probable flake citing attempt 2', () => {
   const { meta, input } = load('29871cc-main-a1');
-  const a1 = { databaseId: meta.runId, attempt: 1, event: meta.event, status: 'completed', conclusion: 'failure' };
+  const a1 = { databaseId: meta.runId, attempt: 1, event: meta.event, status: 'completed', conclusion: 'failure', workflowName: 'CI' };
   const a2 = { ...a1, attempt: 2, conclusion: 'success' };
   const d = diagnose({ ...input, runs: [a2, a1] });
   assert.equal(d.verdict, 'GREEN', 'the verdict follows the latest attempt');

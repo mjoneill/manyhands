@@ -11,11 +11,12 @@
  * different remedy, because "cannot tell" and "red" and "not finished" are
  * opposite facts and a gate that renders them alike trains the bypass:
  *
- *     0  GREEN     every completed run for the sha concluded success
+ *     0  GREEN     our own test run is among the runs, and every run concluded success
  *     1  RED       a completed run concluded failure/cancelled/timed_out
  *     2  UNKNOWN   `gh` missing, not authenticated, or the API errored —
  *                  the gate could not ask. Not "no news is good news".
- *     3  NO RUN    CI has no run for this sha (not pushed? workflow off?)
+ *     3  NO RUN    CI has no run for this sha (not pushed? workflow off?), or only
+ *                  other runs are listed, such as the code scan (#2828)
  *     4  PENDING   a run exists and has not completed — wait, don't guess
  *     5  CANCELLED the verdict was DESTROYED, not earned: ci.yml's
  *                  cancel-in-progress is keyed on the REF, so any push to
@@ -38,6 +39,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const EXIT = { GREEN: 0, RED: 1, UNKNOWN: 2, NO_RUN: 3, PENDING: 4, CANCELLED: 5 };
+// #2828 — our own tests, by the `name:` of .github/workflows/ci.yml. GitHub's code scan is a run on the same sha too, and
+// it finishes long before the tests, so "every run passed" can be true before the tests have started.
+export const OWN_WORKFLOW = 'CI';
+const names = (runs) => [...new Set(runs.map((r) => r.workflowName || 'unnamed run'))].join(', ');
 
 /** Decide from the runs `gh run list --commit <sha>` returned. */
 export function verdict(runs) {
@@ -49,13 +54,15 @@ export function verdict(runs) {
   }
   const red = runs.filter((r) => r.conclusion !== 'success' && r.conclusion !== 'cancelled');
   if (red.length) {
-    return { code: EXIT.RED, why: `${red.length} run(s) concluded ${[...new Set(red.map((r) => r.conclusion))].join('/')}`, runs: red };
+    return { code: EXIT.RED, why: `${red.length} run(s) concluded ${[...new Set(red.map((r) => r.conclusion))].join('/')}: ${names(red)}`, runs: red };
   }
   const cancelled = runs.filter((r) => r.conclusion === 'cancelled');
   if (cancelled.length) {
     return { code: EXIT.CANCELLED, why: `${cancelled.length} run(s) CANCELLED — the verdict was destroyed, not earned (a later push to the same ref cancels re-runs of older shas, #1108). Re-run it: gh run rerun ${cancelled[0].databaseId ?? '<id>'}`, runs: cancelled };
   }
-  return { code: EXIT.GREEN, why: `${runs.length} run(s), all success`, runs };
+  const own = runs.find((r) => r.workflowName === OWN_WORKFLOW);
+  if (!own) return { code: EXIT.NO_RUN, why: `no run of our own tests (${OWN_WORKFLOW}) for this sha yet, only ${names(runs)}. Not ready: a passed scan says nothing about the tests`, runs };
+  return { code: EXIT.GREEN, why: `${OWN_WORKFLOW} run ${own.databaseId ?? '?'} passed; ${runs.length} run(s), all success`, runs };
 }
 
 // #1141 — gh resolves the REPOSITORY from its working directory, and deploy.sh
