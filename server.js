@@ -11206,7 +11206,7 @@ function validateBlockers(blockers, current, incoming) {
     }
     // #2151 — the wait's age is the server's too: `openedBy` / `openedAt` are stamped when a blocker opens. A caller
     // may send back exactly what it read (a read-modify-write echo); any other value would let it set the age.
-    if (b.openedBy !== undefined || b.openedAt !== undefined) {
+    if ((b.openedBy !== undefined || b.openedAt !== undefined) && !storedFor.get(b)?.copied) {   // #2832: a finished entry's, copied
       const stored = storedFor.get(b)?.entry;
       if (!stored || stored.openedBy !== b.openedBy || stored.openedAt !== b.openedAt) {
         return 'openedBy and openedAt are stamped by the server from the write\'s `by` and its clock, on the write '
@@ -12024,13 +12024,15 @@ const ARRAY_UPSERT_KEY = {
  * #2832 — and a card may wait on the same person for the same kind of thing TWICE, one after the other: a finished
  * review of part 1, then an open one of part 2. A finished entry (cleared, with what was checked and who recorded it) is
  * history: only a write that carries its own times, or re-asks a permission for the very same act, means that entry. So:
- *   - times sent back (`openedAt`, `recordedAt`) pick the entry they were read from;
+ *   - times sent back (`openedAt`, `recordedAt`) pick the entry they were read from. A finished entry's `openedAt` sent
+ *     with a different `object`, or as an open wait, is a copy of that entry with something else in it: it means a check
+ *     of its own, the copied times are not its times (`copied`), and the rules below place it;
  *   - otherwise an open entry comes first: clearing by kind clears the open wait;
  *   - with none open, a new wait or a check of something else is a NEW entry, beside the finished one. An entry cleared
  *     without a record (it went moot) holds no history and is reopened in place, as before;
  *   - a PERMISSION asked again for the same act takes its finished entry's place, which withdraws the earlier yes;
  *   - without a kind, the rules above still hold when every stored entry is of one kind and the rest are finished.
- * Returns { index, entry, hits, ambiguous, kind }: `hits` are the stored entries the write could mean; `kind` is the one
+ * Returns { index, entry, hits, ambiguous, kind, copied }: `hits` are the stored entries the write could mean; `kind` is the one
  * a write that leaves it out means, which a new entry takes too.
  * `resolve` turns a card number in `object` into the id it is stored as. `taken` holds indexes already matched.
  */
@@ -12051,13 +12053,20 @@ function blockerMatch(list, b, { resolve = (o) => o, taken } = {}) {
     const exact = idx.filter((i) => all[i].kind === b.kind);
     idx = exact.length ? exact : idx.filter((i) => all[i].kind === undefined);
   }
-  if (!idx.length) return none;
   if (b.openedAt !== undefined || b.recordedAt !== undefined) {
     const own = idx.filter((i) => all[i].openedAt === b.openedAt && (b.recordedAt === undefined || all[i].recordedAt === b.recordedAt));
     // two entries stamped in one write share `openedAt`: one sent without `recordedAt` is the one that has none yet
     const unrecorded = b.recordedAt === undefined ? own.filter((i) => all[i].recordedAt === undefined) : [];
-    if (own.length) return one((unrecorded.length ? unrecorded : own)[0]);
+    const isItself = (i) => b.status === 'cleared' && (b.object === undefined || String(all[i].object) === String(resolve(b.object)));
+    const mine = own.find((i) => unrecorded.includes(i)) ?? own[0];
+    if (mine !== undefined && (!isFinishedBlocker(all[mine]) || b.recordedAt !== undefined || isItself(mine))) return one(mine);
+    // whether or not the finished entry was sent along too (`taken`), times copied from it are not this entry's own
+    if (b.recordedAt === undefined && same.some((i) => isFinishedBlocker(all[i]) && all[i].openedAt === b.openedAt && (!named || all[i].kind === b.kind) && !isItself(i))) {
+      const { openedBy, openedAt, ...bare } = b;
+      return { ...blockerMatch(list, bare, { resolve, taken }), copied: true };
+    }
   }
+  if (!idx.length) return none;
   // No kind and no times: with two kinds stored, or one that was cleared without a record, it could mean any of them.
   if (!named && same.length > 1 && !(oneKind && same.every((i) => all[i].status !== 'cleared' || isFinishedBlocker(all[i])))) return pick(same);
   const object = b.object === undefined ? undefined : String(resolve(b.object));
@@ -12086,9 +12095,11 @@ function matchBlockers(list, written, opts = {}) {
     const i = all.findIndex((s, n) => !taken.has(n) && isDeepStrictEqual(s, b));
     if (i >= 0) { taken.add(i); found.set(b, { index: i, entry: all[i], hits: [all[i]], ambiguous: false, kind: all[i].kind }); }
   }
+  const copies = [];
   for (const timed of [true, false]) for (const b of rows) {
-    if (found.has(b) || (b.openedAt !== undefined || b.recordedAt !== undefined) !== timed) continue;
+    if (found.has(b) || ((b.openedAt !== undefined || b.recordedAt !== undefined) && !copies.includes(b)) !== timed) continue;
     const m = blockerMatch(all, b, { ...opts, taken });
+    if (timed && m.copied) { copies.push(b); continue; }   // placed after every entry that carries its own times
     if (m.index >= 0) taken.add(m.index);
     found.set(b, m);
   }

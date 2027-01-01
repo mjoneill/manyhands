@@ -91,8 +91,20 @@ function describePermissions(blockers) {
 }
 
 /**
+ * #2832 — a finished yes stays on its card as history, so it must also stop counting when a newer deploy is asked about
+ * there (before, the newer ask wrote over it). Newer: opened at or after the moment the yes was recorded, for the same
+ * destination, whoever it waits on and however it ended. An ask that was turned down keeps no `object`, so a newer one
+ * that names no act counts too: asking again is cheap, and a no that goes unheard is not. Named other acts never count.
+ */
+function newerDeployAsk(blockers, yes, digest) {
+  const destination = digest.slice(0, digest.indexOf('@') + 1);
+  return blockers.find((b) => b && b !== yes && b.kind === 'permission' && b.openedAt && yes.recordedAt && Date.parse(b.openedAt) >= Date.parse(yes.recordedAt)
+    && (b.object === undefined || String(b.object).startsWith(destination)));
+}
+
+/**
  * Check the yes and claim it. Resolves { runId, claimKey, digest }; rejects with GateRefused (code NO_CARD, NO_YES,
- * YES_USED or CLAIM_FAILED) and writes nothing unless the yes is there.
+ * YES_REPLACED, YES_USED or CLAIM_FAILED) and writes nothing unless the yes is there.
  */
 export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
   if (!FULL_SHA.test(String(sha))) throw new GateRefused('BAD_INPUT', `the sha must be the full 40 lowercase hex characters (got ${JSON.stringify(sha)})`);
@@ -103,12 +115,19 @@ export async function claimDeploy({ api, card, sha, by, fetchImpl = fetch }) {
   const got = await call(api, 'GET', `/api/cards/${card}`, undefined, fetchImpl);
   if (got.status !== 200) throw new GateRefused('NO_CARD', `card #${card} could not be read (HTTP ${got.status}), so no yes was found for ${digest}`);
   const blockers = Array.isArray(got.json?.blockers) ? got.json.blockers : [];
-  const yes = blockers.find((b) => b && b.kind === 'permission' && b.status === 'cleared' && String(b.object) === digest && b.recordedBy);
+  // the newest, when two people each said yes to this commit
+  const yes = blockers.filter((b) => b && b.kind === 'permission' && b.status === 'cleared' && String(b.object) === digest && b.recordedBy)
+    .sort((a, b) => String(b.recordedAt ?? '').localeCompare(String(a.recordedAt ?? '')))[0];
   if (!yes) {
     throw new GateRefused('NO_YES', `card #${card} holds no yes for ${digest}. It has: ${describePermissions(blockers)}. `
       + 'A yes covers the act it was asked about. Write it with the verbs (#2337): '
       + `\`deploy-yes-gate.mjs ask --card ${card} --sha ${sha} --deployer ${by} --by <seat>\`, then a seat that isn't ${by} runs `
       + `\`deploy-yes-gate.mjs give --card ${card} --sha ${sha} --by <seat> --serve <serve dir>\`.`);
+  }
+  const newer = newerDeployAsk(blockers, yes, digest);
+  if (newer) {
+    throw new GateRefused('YES_REPLACED', `the yes on card #${card} for ${digest} (recorded ${yes.recordedAt}) was replaced by a newer ask: ${describeBlocker(newer)}. `
+      + `A newer ask usually means something was wrong with the older commit. Nothing was claimed; to deploy ${sha} after all, ask again for it.`);
   }
   // #2478 — a SEAT yes carries `give`'s plan line (#2477). One without it was cleared by hand, so what this deploy
   // restarts was never recorded; refuse before the run is claimed, so the yes is not spent. A person's or any-human yes
