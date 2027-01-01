@@ -231,7 +231,7 @@ test('E9 SEAM, the runner: a writer seat\'s cut gets its entry in the same run, 
     // it ends before node's fetch gives up on a silent answer (300 s), and well before another run may take the seat's lock (600 s)
     assert.ok(ENTRY_CALL.timeoutMs < 300_000 && ENTRY_CALL.maxTokens / (ENTRY_CALL.timeoutMs / 1000) <= 165, 'and the time is enough for all of it at the slowest speed seen, 165 to 248 tokens a second');
     assert.equal(pip.cuts[0].state, 'written', pip.out);
-    assert.match(pip.cuts[0].text, /^- ada asked and was answered \([0-9a-f-]{36} at 2026-[^)]+\)$/, 'turn 1 became its call id and time');
+    assert.match(pip.cuts[0].text, /^- ada asked and was answered \([0-9a-f-]{36} at \d{4}-\d\d-\d\dT[^)]+\)$/, 'turn 1 became its call id and time');
     const handed = v.writerCalls()[0].messages.map((m) => String(m.content)).join('\n');
     assert.match(handed, /\[Turn 1 · /); assert.match(handed, /QUESTION-1/);
     const rows = (await api(base, 'GET', '/api/model-calls?agent=pip')).body.calls;

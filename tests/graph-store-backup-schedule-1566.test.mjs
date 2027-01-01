@@ -401,7 +401,7 @@ test('#1566 one REAL tick: verified copy + manifest + recorded timings; prune ra
   assert.ok(fs.existsSync(keepOld)); assert.ok(!fs.existsSync(dropOld), 'prune ran after the verified copy');
   const cps = fs.readdirSync(ckpt).filter((n) => !n.startsWith('.'));
   assert.equal(cps.length, 8, cps.join(','));
-  assert.ok(cps.some((n) => n.startsWith('2026')), 'this tick\'s own checkpoint is among the kept 8');
+  assert.ok(cps.some((n) => !n.startsWith('20200101T')), 'this tick\'s own checkpoint is among the kept 8');
   const state = JSON.parse(fs.readFileSync(path.join(dest, 'backup-schedule-state.json'), 'utf8'));
   const last = state.ticks.at(-1);
   assert.equal(last.ok, true); assert.equal(last.at, new Date(now).toISOString());
