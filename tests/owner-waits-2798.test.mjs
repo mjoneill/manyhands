@@ -167,6 +167,93 @@ test('#2798 --since boundaries stay times, inclusive at the boundary, and missin
   } finally { s.close(); }
 });
 
+test('#2798 two waits on one card with the same opening time and opener stay separate and each is judged on its own note', async () => {
+  const t = '2026-12-12T10:00:00Z';
+  const rowsFor = (firstNote, secondNote) => [
+    { b: 'entity:b801a', id: '801', t, by: 'person:bex', note: firstNote, post: 'entity:p801', author: 'person:gizmo', text: 'why only him: the first wait' },
+    { b: 'entity:b801b', id: '801', t, by: 'person:bex', note: secondNote },
+  ];
+  const cases = [
+    ['neither', undefined, undefined, false, false, ['801', '801']],
+    ['first only', 'stops: the first wait blocks the release', undefined, true, false, ['801']],
+    ['second only', undefined, 'stops: the second wait blocks the release', false, true, ['801']],
+  ];
+  for (const [label, firstNote, secondNote, wantFirst, wantSecond, wantMissing] of cases) {
+    const s = await stub(graphOK(rowsFor(firstNote, secondNote)));
+    try {
+      const r = await cli(['--person', 'ada', '--api', s.api, '--json']);
+      assert.equal(r.code, 0, `${label}: ${r.stdout}${r.stderr}`);
+      const q = JSON.parse(s.seen[0].body).query;
+      assert.match(q, /SELECT\s+\?b\b/, 'the graph query selects the blocker identity');
+      assert.equal(r.json.open, 2, `${label}: both waits are counted`);
+      assert.equal(r.json.waits.length, 2, `${label}: one wait per actual blocker, not one per card/time/opener`);
+      const first = r.json.waits.find((w) => w.why.status === 'yes');
+      const second = r.json.waits.find((w) => w.why.status === 'no');
+      assert.ok(first && second, `${label}: both waits are present`);
+      for (const w of [first, second]) {
+        assert.equal(w.card, '801');
+        assert.equal(w.openedAt, t);
+        assert.equal(w.openedBy, 'bex');
+      }
+      assert.equal(first.stops, wantFirst, `${label}: the first wait's own stops line decides it`);
+      assert.equal(second.stops, wantSecond, `${label}: the second wait's own stops line decides it`);
+      assert.deepEqual(r.json.missingStops, wantMissing, `${label}: every missing wait is listed`);
+      const h = await cli(['--person', 'ada', '--api', s.api]);
+      assert.equal(h.code, 0, `${label}: ${h.stdout}${h.stderr}`);
+      assert.equal(h.stdout.trim().split('\n').length, 3, `${label}: two wait lines and a summary`);
+      if (wantMissing.length === 2) assert.match(h.stdout, /2 missing a stops: line: #801, #801/);
+      else assert.match(h.stdout, /1 missing a stops: line: #801/);
+    } finally { s.close(); }
+  }
+});
+
+test('#2798 joined comments do not duplicate the wait row or its missing-stops listing', async () => {
+  const t = '2026-12-13T10:00:00Z';
+  const rows = [
+    { b: 'entity:b802', id: '802', t, by: 'person:bex', note: 'no stops line here', post: 'entity:p1', author: 'person:gizmo', created: '2026-12-13T11:00:00Z', text: 'why only him: first comment' },
+    { b: 'entity:b802', id: '802', t, by: 'person:bex', note: 'no stops line here', post: 'entity:p2', author: 'person:other', created: '2026-12-13T12:00:00Z', text: 'why only him: second comment' },
+  ];
+  const s = await stub(graphOK(rows));
+  try {
+    const r = await cli(['--person', 'ada', '--api', s.api, '--json']);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.open, 1);
+    assert.equal(r.json.waits.length, 1, 'two joined comments on one blocker are still one wait');
+    assert.deepEqual(r.json.missingStops, ['802'], 'the wait is listed once');
+    assert.deepEqual(row(r, '802').why, { status: 'yes', seat: 'gizmo', post: 'entity:p1' });
+  } finally { s.close(); }
+});
+
+test('#2798 a stops marker with no substantive text on its own line does not count; **Stops:** wait for the key does', async () => {
+  const t = '2026-12-14T10:00:00Z';
+  const rows = [
+    { id: '901', t, by: 'person:bex', note: 'stops:' },
+    { id: '902', t, by: 'person:bex', note: 'stops:   ' },
+    { id: '903', t, by: 'person:bex', note: '**Stops:**' },
+    { id: '904', t, by: 'person:bex', note: '**Stops:**   ' },
+    { id: '905', t, by: 'person:bex', note: 'stops: *' },
+    { id: '906', t, by: 'person:bex', note: 'stops:\nrelease waits for review' },
+    { id: '907', t, by: 'person:bex', note: 'context\nstops:   \nmore context' },
+    { id: '908', t, by: 'person:bex', note: '**Stops:**\nwait for the key on the next line' },
+    { id: '909', t, by: 'person:bex', note: '**Stops:** wait for the key' },
+    { id: '910', t, by: 'person:bex', note: '  stops:  release waits  ' },
+    { id: '911', t, by: 'person:bex', note: 'context first\n\tStops:\twait for the key\nmore' },
+    { id: '912', t, by: 'person:bex', note: 'stops: \t\r\nmore context' },
+  ];
+  const s = await stub(graphOK(rows));
+  try {
+    const r = await cli(['--person', 'ada', '--api', s.api, '--json']);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    for (const id of ['901', '902', '903', '904', '905', '906', '907', '908', '912']) {
+      assert.equal(row(r, id).stops, false, `#${id}: a marker with no substantive text on its own line does not count`);
+    }
+    for (const id of ['909', '910', '911']) {
+      assert.equal(row(r, id).stops, true, `#${id}: substantive text on the marker line counts`);
+    }
+    assert.deepEqual(r.json.missingStops, ['901', '902', '903', '904', '905', '906', '907', '908', '912']);
+  } finally { s.close(); }
+});
+
 test('#2798 read errors stay unknown with exit 3: HTTP error, malformed JSON, truncated read, bad since', async () => {
   const httpErr = await stub((req, res) => { res.writeHead(500, { 'content-type': 'application/json' }); res.end('{"error":"down"}'); });
   try {

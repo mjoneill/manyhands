@@ -26,13 +26,24 @@ import path from 'node:path';
 // The person's own key is accepted in place of him/her/them (a seat writing about a person often uses the name).
 // The key is validated before it gets here, so it is safe inside the pattern.
 const markerFor = (key) => new RegExp(`^[\\s>*_#-]*(?:\\d+[.)]\\s*)?why only (him|her|them|${key})\\s*[*_]*\\s*:`, 'im');
-const STOPS_LINE = /^[\s>*_#-]*(?:\d+[.)]\s*)?stops\s*[*_]*\s*:/im;
+const STOPS_MARK = /^[\s>*_#-]*(?:\d+[.)]\s*)?stops\s*[*_]*\s*:(.*)$/i;
+/**
+ * A stops marker counts only when its own line says something after the colon. A bare `stops:` (or `**Stops:**`
+ * with only its closing emphasis) hands nothing to a reader; text on a later line is context, not the marker line.
+ */
+function hasStopsLine(note) {
+  if (typeof note !== 'string') return false;
+  return note.split(/\r?\n/).some((line) => {
+    const m = STOPS_MARK.exec(line);
+    return !!m && /[\p{L}\p{N}]/u.test(m[1]);
+  });
+}
 const ms = (t) => (t == null ? NaN : Date.parse(t));
 const KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const LIMIT = 1000;
 
 export function buildQuery(person) {
-  return `SELECT ?id ?t ?by ?note ?post ?author ?text WHERE {
+  return `SELECT ?b ?id ?t ?by ?note ?post ?author ?text WHERE {
   ?b a scrum:Blocker ; scrum:blockedByPerson person:${person} ; scrum:status ?status ; scrum:blocks ?c .
   FILTER(?status = "open")
   ?c schema:identifier ?id .
@@ -53,11 +64,19 @@ export function judge(rows, since, person) {
   const sinceMs = since ? ms(since) : NaN;
   const byBlocker = new Map();
   for (const r of rows) {
-    const k = `${r.id}|${r.t ?? ''}|${r.by ?? ''}`;
-    if (!byBlocker.has(k)) byBlocker.set(k, { card: String(r.id), openedAt: r.t ?? null, openedBy: seat(r.by), note: r.note ?? null, posts: [] });
+    // Each actual blocker (?b) is its own wait. Two waits on one card can share time and opener; only the legacy
+    // row shape without ?b falls back to the old composite key.
+    const k = r.b != null ? `b:${r.b}` : `row:${r.id}|${r.t ?? ''}|${r.by ?? ''}`;
+    if (!byBlocker.has(k)) byBlocker.set(k, { card: String(r.id), openedAt: r.t ?? null, openedBy: seat(r.by), note: r.note ?? null, posts: [], postKeys: new Set() });
     const blocked = byBlocker.get(k);
     if (r.note != null) blocked.note = r.note;
-    if (r.post && r.text) blocked.posts.push({ post: r.post, author: seat(r.author), text: r.text, created: r.created ?? null });
+    if (r.post && r.text) {
+      const postKey = `${r.post}|${r.author ?? ''}|${r.created ?? ''}|${r.text}`;
+      if (!blocked.postKeys.has(postKey)) {
+        blocked.postKeys.add(postKey);
+        blocked.posts.push({ post: r.post, author: seat(r.author), text: r.text, created: r.created ?? null });
+      }
+    }
   }
   const waits = [...byBlocker.values()].map((w) => {
     // Times compare as TIMES: a string compare called an offset or non-ISO --since wrong with full confidence.
@@ -73,7 +92,7 @@ export function judge(rows, since, person) {
       why = second ? { status: 'yes', seat: second.author, post: second.post } : { status: 'no' };
     }
     // #2798 — the wait's OWN note says what stops if the person never answers. Comments on the card are not the note.
-    const stops = typeof w.note === 'string' && STOPS_LINE.test(w.note);
+    const stops = hasStopsLine(w.note);
     return { card: w.card, openedAt: w.openedAt, openedBy: w.openedBy, new: isNew, why, stops };
   }).sort((a, b) => Number(a.card) - Number(b.card) || String(a.card).localeCompare(String(b.card)));
 
