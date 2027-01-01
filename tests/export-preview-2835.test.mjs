@@ -127,7 +127,7 @@ test('#2835 a pending old preview answer cannot overwrite a newer selection chec
     page.on('request', (req) => {
       if (!isPreview(req)) return req.continue();
       previews.push(req);
-      if (previews.length === 1) return;   // hold the first answer until after the newer check
+      if (previews.length === 1) return;   // hold the first answer until the selection changes
       return respondJson(req, 200, REFUSE);
     });
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
@@ -143,6 +143,15 @@ test('#2835 a pending old preview answer cannot overwrite a newer selection chec
     assert.doesNotMatch(changed, /checking|will pass|REFUSE/i, `the pending check is no longer presented as current: ${changed}`);
     assert.match(changed, /Check this selection/i);
 
+    // The older request finally answers with a stale "will pass". It must not appear,
+    // and must finish before a second check can start (single-flight).
+    await respondJson(previews[0], 200, PASS);
+    await page.waitForFunction(() => !document.getElementById('export-check')?.disabled, { timeout: 8000 });
+    const stale = await previewText(page);
+    assert.doesNotMatch(stale, /will pass|REFUSE/i, `the stale answer never appears: ${stale}`);
+    assert.match(stale, /Check this selection/i);
+    assert.equal(previews.length, 1, 'the stale answer does not start another preview');
+
     await page.click('#export-check');
     await waitForPreviewRequests(previews, 2);
     await page.waitForFunction(() => /REFUSE/i.test(document.querySelector('#export-panel [data-export-preview]')?.textContent || ''), { timeout: 8000 });
@@ -150,8 +159,6 @@ test('#2835 a pending old preview answer cannot overwrite a newer selection chec
     assert.match(fresh, /REFUSE/i);
     assert.match(fresh, /\b4\b/);
 
-    // The older request finally answers with a stale "will pass". It must not replace the newer result.
-    await respondJson(previews[0], 200, PASS);
     await sleep(350);
     const final = await previewText(page);
     assert.match(final, /REFUSE/i, `the newer result stays on screen: ${final}`);
