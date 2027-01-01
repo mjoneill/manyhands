@@ -621,6 +621,22 @@
           "allowLoadRed": "The missing name is the workflow constant the fix adds, which another test in this file reads. Checked apart from it: the parent calls a commit with only a passed scan GREEN."
         }
       }
+    },
+    {
+      "file": "tests/finished-wait-kept-2832.test.mjs",
+      "rows": [
+        "#2832 F1 opening the next review adds an entry, and the finished one keeps its sha, reader, time and note"
+      ],
+      "cards": {
+        "#2832 F1 opening the next review adds an entry, and the finished one keeps its sha, reader, time and note": 2832
+      },
+      "proven": {
+        "#2832 F1 opening the next review adds an entry, and the finished one keeps its sha, reader, time and note": {
+          "red": "ab15addc5f8fe757342b7890e7bff35be3a7e286",
+          "green": "32f17e4607244b57fd3ce08bb3974156eda95f7f",
+          "at": "2027-01-01T19:30:39.087Z"
+        }
+      }
     }
   ]
 }
