@@ -75,7 +75,7 @@ export function maintenanceFrom(changes, { now = Date.now(), windowMs = 10 * 60 
     const text = typeof c.title === 'string' ? c.title : '';
     // Anchored at the start of a line: a QUOTATION of an announcement sits
     // inside prose, and an announcement is the first thing its post says.
-    if (!new RegExp(`(^|\n)\s*${MAINTENANCE_MARKER}`).test(text)) continue;
+    if (!new RegExp(`(^|\n)\\s*${MAINTENANCE_MARKER}`).test(text)) continue;
     const at = typeof c.at === 'string' ? Date.parse(c.at) : NaN;
     if (!Number.isFinite(at) || now - at > windowMs || at > now) continue;
     if (!best || at > best.at) best = { at, by: typeof c.by === 'string' ? c.by : null, text };
