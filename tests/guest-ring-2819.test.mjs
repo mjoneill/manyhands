@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { withBrowserServer } from './helpers/harness.mjs';
-import { nowWords, ringOf } from '../core/seat-now-view.mjs';
+import { nowTime, nowWords, ringOf } from '../core/seat-now-view.mjs';
 
 const ROSTER_FILE = path.join(os.tmpdir(), `guest-ring-2819-${process.pid}.json`);
 const COLOR = '#57acc2'; const OWN = 'rgb(87, 172, 194)';
@@ -166,8 +166,12 @@ test('#2819 R1–R8 the ring and the popup, on the real page', { timeout: 240_00
 
     // R8, the last part: a guest that has not posted for a while is folded when it has nothing to say, popup and all
     now = VIEWS.quiet; const late = await open({ width: 1100, height: 700 });
-    await late.page.evaluate(() => { const real = Date.now; Date.now = () => real() + 3 * 3600_000; });
-    await becomes(late.page, VIEWS.working); await late.page.focus(`${CHIP} .mind-chat`); await shown(late.page, nowWords(VIEWS.working));
+    // #2837 — the page is three hours ahead, which late in the evening is tomorrow, and then it names the day. So the words it must
+    // show are made on its clock, not on this test's.
+    const AHEAD = 3 * 3600_000;
+    await late.page.evaluate((ms) => { const real = Date.now; Date.now = () => real() + ms; }, AHEAD);
+    await becomes(late.page, VIEWS.working); await late.page.focus(`${CHIP} .mind-chat`);
+    await shown(late.page, nowWords(VIEWS.working, { fmt: (t) => nowTime(t, Date.now() + AHEAD) }));
     await late.page.waitForFunction((s) => Number(getComputedStyle(document.querySelector(s)).opacity) <= 0.9, { timeout: 5000, polling: 50 }, CHIP);   // the guest itself has faded, as far as a guest with news does
     assert.ok((await popup(late.page)).opacity > 0.99, 'and the words are not');
     now = VIEWS.quiet; const left = await late.page.waitForFunction((s) => !document.querySelector(s) && { popup: !document.getElementById('seat-now-popup').hidden }, { timeout: 15_000, polling: 50 }, CHIP);
