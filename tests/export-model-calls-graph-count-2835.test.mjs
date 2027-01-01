@@ -60,7 +60,11 @@ test('#2835 export-space model-calls count comes from the graph, matches the old
 test('#2835 model-calls count is null ("not read"), never 0, when the graph cannot answer', async () => {
   const s = await startRestServer({
     board: makeBoardFixture({ modelCalls: [call(1), call(2)] }),
-    env: { SCRUM_GRAPH_QUERY_SOURCE: 'executor', SCRUM_GRAPH_EXECUTOR_URL: 'http://127.0.0.1:1' },
+    env: {
+      SCRUM_GRAPH_QUERY_SOURCE: 'executor',
+      SCRUM_GRAPH_EXECUTOR_URL: 'http://127.0.0.1:1',
+      SCRUM_GRAPH_DATASET_ID: 'x2835-outage-dataset',
+    },
   });
   try {
     const r = await fetch(`${s.baseUrl}/api/export/spaces`);
