@@ -147,7 +147,7 @@ export function decodeCharRefs(s) {
 
 export function htmlToText(html) {
   const stripped = String(html)
-    .replace(/<script[\s\S]*?<\/script\b[^>]*>/gi, ' ').replace(/<style[\s\S]*?<\/style\b[^>]*>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script\b[^<>]*>/gi, ' ').replace(/<style[\s\S]*?<\/style\b[^<>]*>/gi, ' ')
     .replace(/<\/(p|div|section|article|h[1-6]|li|blockquote|pre|tr|title|head|body|html)\s*>|<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, ' ');
   return decodeCharRefs(stripped)   // #2303 — AFTER the tags are gone, so a decoded "&lt;b&gt;" is text, never a tag
@@ -229,7 +229,7 @@ function dropLinkLists(html) {
   }
 }
 export function mainContentHtml(html) {
-  const s = String(html).replace(/<script[\s\S]*?<\/script\b[^>]*>/gi, ' ').replace(/<style[\s\S]*?<\/style\b[^>]*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+  const s = String(html).replace(/<script[\s\S]*?<\/script\b[^<>]*>/gi, ' ').replace(/<style[\s\S]*?<\/style\b[^<>]*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
   const title = (s.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
   const tidy = (k) => dropLinkLists(removeElements(removeElements(k, openTag('nav'), 'nav'), /<([a-zA-Z][\w-]*)\b[^>]*\brole\s*=\s*["']?navigation\b[^>]*>/gi));
   const body = onlyInner(s, 'body') ?? s;

@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { htmlToText, mainContentHtml, articleText } from '../core/knowledge-extraction-fetch.mjs';
+import { htmlToText, mainContentHtml, articleText, cleanHtmlInOwnProcess } from '../core/knowledge-extraction-fetch.mjs';
 
 const text = (html) => htmlToText(html);
 const article = (html) => articleText(html);
@@ -52,3 +52,13 @@ test('#2826 controls: plain closing tags still strip script and style', () => {
   assert.ok(!article(html).includes('var plain'), 'articleText drops plain script close');
   assert.ok(!article(html).includes('color: green'), 'articleText drops plain style close');
 });
+
+// A closing tag's extra words stop at the next `<`. If they don't, every half-written closing tag is read to the end
+// of the page again from every opening one: this 34 KB page then takes longer than the whole time a page is allowed.
+for (const tag of ['script', 'style']) {
+  test(`#2826 a page full of half-written </${tag} tags is still read within the time a page is allowed`, async () => {
+    const html = '<p>the article</p>' + `<${tag}>`.repeat(2000) + `</${tag} `.repeat(2000);
+    const { text } = await cleanHtmlInOwnProcess(html);
+    assert.match(text, /the article/);
+  });
+}
