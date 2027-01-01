@@ -41,6 +41,7 @@ test('B1 NO CONTROL IS LEFT IN THE BROWSER\'S COLORS: the room, its talk form, a
     await page.waitForFunction(() => document.querySelector('#talk-with')?.options.length > 0, { timeout: 8000 });
     await page.type('#talk-title', 'the harbor'); await page.click('#talk-form button[type=submit]');
     await page.waitForSelector('.talk-actions button', { visible: true, timeout: 15000 });
+    await page.waitForSelector('.talk-meta a', { visible: true, timeout: 15000 });   // drawn with the posts, so it can come after the buttons (#2816)
     assert.deepEqual(await pale(page), [], 'a talk\'s own page');
     // brightness of each color, 0 to 255. The link was the browser's dark blue (17), the error a dark red (40), the line near white (221)
     const c = await page.evaluate(() => {
