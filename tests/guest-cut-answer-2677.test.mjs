@@ -519,6 +519,59 @@ test('#2677 (n) a model failure with no cut leaves the cut note as it was and ma
   }
 });
 
+test('#2677 (o) a private chat leaves the cut note as it was: onCutAnswer is never called, whatever happened in it', async () => {
+  const chatWake = { ...WAKE, kind: 'chat', messageIds: ['m1'] };
+  const run = async (callModel, prior = 'tokens') => {
+    const ledgerFile = tmpFile('ledger.jsonl');
+    const cutCalls = []; const posts = [];
+    const r = await guestOnce({
+      agent: { ...agentWithLimit(), chatBudgetTokens: 4000 }, wake: chatWake, ledgerFile,
+      chat: async () => ({ rows: [], posts: {} }),
+      callModel,
+      post: async (p) => { posts.push(p); return { id: `p${posts.length}` }; },
+      priorCutAnswer: prior,
+      onCutAnswer: async (shown) => { cutCalls.push(shown); },
+    });
+    assert.equal(r.ledger.chat.state, 'read', 'the chat reader ran');
+    return { r, cutCalls, posts };
+  };
+
+  // 1. the chat model answers normally and the answer is posted
+  {
+    let calls = 0;
+    const { r, cutCalls, posts } = await run(async () => {
+      calls += 1;
+      return reply('REPLY: private answer.', { promptTokens: 20, completionTokens: 5 });
+    });
+    assert.equal(calls, 1);
+    assert.equal(r.posted, true);
+    assert.equal(posts.length, 1);
+    assert.deepEqual(cutCalls, [], 'chat answer posted: onCutAnswer never called');
+  }
+
+  // 2. the chat answer is cut, then the one retry answers normally
+  {
+    let calls = 0;
+    const { r, cutCalls, posts } = await run(async () => {
+      calls += 1;
+      if (calls === 1) throw cutError({ promptTokens: 30, completionTokens: 20 });
+      return reply('REPLY: retried private answer.', { promptTokens: 20, completionTokens: 5 });
+    });
+    assert.equal(calls, 2, 'one cut try and one retry');
+    assert.equal(r.posted, true);
+    assert.equal(posts.length, 1);
+    assert.deepEqual(cutCalls, [], 'chat answer cut then retried: onCutAnswer never called');
+  }
+
+  // 3. the chat model fails
+  {
+    const { r, cutCalls } = await run(async () => { throw new Error('model down'); });
+    assert.equal(r.posted, false);
+    assert.equal(r.reason, 'model-failed');
+    assert.deepEqual(cutCalls, [], 'chat model failure: onCutAnswer never called');
+  }
+});
+
 test('#2677 (j) two rows with the same at, in both id orders, give no failed line', () => {
   const at = '2026-09-06T10:01:05.000Z';
   const wake = { kind: 'mention', messageId: 'm1' };
