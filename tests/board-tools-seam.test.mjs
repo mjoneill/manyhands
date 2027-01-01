@@ -22,6 +22,7 @@ import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 const ARGS = {
   card_get: { shortId: 1 },
   board_search: { q: 'anything', k: 2 },
+  room_search: { q: 'anything' },   // #2752 part 2 — GET /api/conversations with commonsOnly=1
   graph_query: { query: 'SELECT ?s WHERE { ?s ?p ?o } LIMIT 1' },
   kind_list: {},
   predicate_list: {},

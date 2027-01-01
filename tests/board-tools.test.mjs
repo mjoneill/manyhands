@@ -26,7 +26,9 @@ test('#1196B/#1383/#1470/#1558/#1574 the surface is seven reads plus the seat\'s
   // separate, permission-changing act. Pinned in this list on purpose, as every new tool is.
   // #2676 — missed_list joins as a READ (what the seat missed while away, and one of those posts by id; never a private talk or
   // chat). Built off: granted to no agent by this change, and refused unless the runner gives it the window. Fences: missed-list-2676.
-  assert.deepEqual(names, ['board_search', 'card_get', 'conversation_get', 'desk_rewrite', 'graph_authority', 'graph_query', 'kind_list', 'link_attach', 'link_decide', 'memory_update', 'missed_list', 'predicate_list', 'reaction_add', 'reactions_recent', 'seat_clear', 'seat_declare', 'witness_record']);   // #2029: reactions_recent (a READ) and reaction_add (the seat's OWN reaction), granted to no agent by this change
+  // #2752 part 2 — room_search joins as a READ of commons posts only (never cards, documents, private talks or chats), granted to
+  // no agent by this change; its fence is S7 in lookup-results-route-2657.test.mjs.
+  assert.deepEqual(names, ['board_search', 'card_get', 'conversation_get', 'desk_rewrite', 'graph_authority', 'graph_query', 'kind_list', 'link_attach', 'link_decide', 'memory_update', 'missed_list', 'predicate_list', 'reaction_add', 'reactions_recent', 'room_search', 'seat_clear', 'seat_declare', 'witness_record']);   // #2029: reactions_recent (a READ) and reaction_add (the seat's OWN reaction), granted to no agent by this change
   // #2456 — witness_record joins as the FIRST tool on this surface that writes a CARD, and it is the room's decision, not a
   // drift: decision 7b94f008 (PO, under the owner's /goal #2470). It clears one witness or review blocker with an object and may
   // ride a Done move on it; permission and decision blockers are refused by name, and the server's Done gate is unchanged.

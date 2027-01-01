@@ -138,6 +138,22 @@ export const BOARD_TOOLS = Object.freeze([
   {
     type: 'function',
     function: {
+      // #2752 part 2 — the room's own word search, and ONLY the commons: never a talk-tagged post, a private chat, a
+      // card, or a saved document. Read-only and granted per agent by name like every tool here.
+      name: 'room_search',
+      description: 'Search the commons (what people and seats posted in the room) by words: the newest matching commons posts, at most 10, newest first, each with its id, author, time and a short excerpt, plus the total number of matching commons posts. It searches commons posts only: it does not search cards, saved documents, private talks, or private chats. A search that could not run says it failed, never that the room is empty.',
+      parameters: {
+        type: 'object',
+        properties: {
+          q: { type: 'string', description: 'the word or phrase to find in commons posts' },
+        },
+        required: ['q'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'graph_query',
       // #2586 — the wording Round 1 measured (7 right of 11 with no map, against 1 of 11 before): plain words first
       description: 'Ask the whole question in the person\'s own words, as you were given it, not shortened to search terms: shortening loses the second part of a question (#2581). Look something up in the knowledge graph: ideas and facts read from the documents this team has saved, with the source\'s own words. Ask in PLAIN WORDS ("how long is a sprint") and you get the closest ideas, what each one is, what was said about it, where it was read, and the ideas around it to step to next. ' + RESULTS_ARE_QUOTED + 'You can also ask a precise question in SPARQL when you need facts and their relationships rather than documents: who holds what, what changed when, which cards belong to a body of work. ' + DATE_ADVICE,   // #2609
@@ -860,6 +876,57 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           ? `No card matched ${JSON.stringify(q)}. The saved documents could not be read this time, and people may still have talked about it in the room, which this tool does not search.`
           : `No card or saved document matched ${JSON.stringify(q)}. People may still have talked about it in the room, which this tool does not search.`;
         return { covered, ...out, results, note };
+      }
+      case 'room_search': {
+        // #2752 part 2 — READ-ONLY word search over commons posts only. The route enforces commons-only BEFORE its
+        // count and limit (`commonsOnly=1`), so talk posts can never crowd out a commons match, and `includeTotal=1`
+        // asks for the matching total in the same answer (X-Total-Count stays on the route for every other caller).
+        const q = String(args?.q ?? '').trim();
+        if (!q) throw new Error('room_search needs a q — the word or phrase to find in the commons');
+        const covered = 'Searched: commons posts only. Not searched: cards, saved documents, private talks, and private chats.';
+        const failed = (reason) => ({
+          covered: 'Not searched: the commons posts (the search failed), cards, saved documents, private talks, and private chats.',
+          failed: true,
+          error: reason,
+          total: null,
+          results: [],
+          note: `The room search failed: ${reason}. This says nothing about what is in the commons. Try again later.`,
+        });
+        let out;
+        try {
+          out = await get(`/api/conversations?${new URLSearchParams({ q, limit: '10', commonsOnly: '1', includeTotal: '1' })}`);
+        } catch (e) {
+          return failed(String(e?.message ?? e));
+        }
+        let posts; let total;
+        if (Array.isArray(out)) {
+          posts = out;
+          total = Number.isFinite(Number(out.total)) ? Number(out.total) : out.length;
+        } else if (out && Array.isArray(out.conversations)) {
+          posts = out.conversations;
+          total = Number.isFinite(Number(out.total)) ? Number(out.total) : posts.length;
+        } else {
+          const reason = out && typeof out === 'object' && typeof out.error === 'string' && out.error.trim()
+            ? out.error.trim() : 'the board answered without a list of posts';
+          return failed(reason);
+        }
+        if (!Number.isFinite(total) || total < 0) total = posts.length;
+        const excerpt = (body) => {
+          const t = String(body ?? '').replace(/\s+/g, ' ').trim();
+          return t.length > 160 ? `${t.slice(0, 159)}…` : t;
+        };
+        const results = posts.slice(-10).slice().reverse().map((p) => ({
+          id: p?.id ?? null,
+          author: p?.author ?? null,
+          at: p?.createdAt ?? null,
+          excerpt: p?.redacted === true ? '(taken out)' : excerpt(p?.body),
+        }));
+        return {
+          covered,
+          total,
+          results,
+          ...(total === 0 ? { note: `No commons post matched ${JSON.stringify(q)}.` } : {}),
+        };
       }
       case 'graph_query': {
         const query = String(args?.query ?? '').trim();

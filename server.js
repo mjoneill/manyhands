@@ -15966,6 +15966,8 @@ const CONVERSATION_PARAMS = new Set([
   'attachedTo', 'author', 'since', 'mentions_me', 'before', 'limit', 'q',
   'order',   // #2616 — `order=oldest`: the OLDEST N matches ("when did we first say this?"); `newest` is the default
   'conversation',   // #1401 — the 1:1 view: only posts carrying this talk tag
+  'commonsOnly',    // #2752 part 2 — 1/true: only posts with NO talk tag (commons posts); excluded before limit and total
+  'includeTotal',   // #2752 part 2 — 1/true: opt-in { conversations, total } envelope; the default stays a bare array
   ...SEQ_PARAMS,   // #1592 — afterSeq, beforeSeq, tail: opt-in seq mode (core/post-seq.mjs)
   'afterCommit',    // #1574 R3 — graph discovery by commit order (core/post-discovery.mjs), conversations unit ON only
 ]);
@@ -16022,6 +16024,11 @@ async function handleListConversations(req, res) {
     // refused request writes nothing.
     const seqReq = SEQ_PARAM_PRESENT(q) ? parseSeqSyntax(q, MAX_CONV_LIST_LIMIT) : { mode: null };
     if (seqReq.error) return sendJSON(res, seqReq.error.status, seqReq.error.body);
+    const boolParam = (v) => (v === undefined ? false : v === '1' || v === 'true' ? true : v === '0' || v === 'false' ? false : null);
+    const commonsOnly = boolParam(q.commonsOnly);
+    if (commonsOnly === null) return sendJSON(res, 400, { error: `commonsOnly must be 1 or 0, not ${JSON.stringify(String(q.commonsOnly).slice(0, 40))}`, code: 'BAD_COMMONS_ONLY' });
+    const includeTotal = boolParam(q.includeTotal);
+    if (includeTotal === null) return sendJSON(res, 400, { error: `includeTotal must be 1 or 0, not ${JSON.stringify(String(q.includeTotal).slice(0, 40))}`, code: 'BAD_INCLUDE_TOTAL' });
     // #1574 T3–T5 — the unit on and a PLAIN `?limit=N` (optionally author or attachedTo, nothing else): the newest N
     // matching visible posts and the matching total, without reading every post. Any other shape takes the bulk path below.
     // #1607 — a `since` or `before` read with NO limit is targeted too (the browser's poll): the window is every match
@@ -16042,13 +16049,14 @@ async function handleListConversations(req, res) {
     const needle = typeof q.q === 'string' && q.q.trim() !== '' ? q.q.trim().toLowerCase() : null;
     if (ANNOUNCE_EXECUTOR && !seqReq.mode && (hasLimit || typeof q.since === 'string' || typeof q.before === 'string' || needle !== null)
       && (q.limit === undefined || hasLimit)
-      && Object.keys(q).every((k) => q[k] === undefined || ['limit', 'author', 'attachedTo', 'since', 'before', 'mentions_me', 'q', 'order'].includes(k))
+      && Object.keys(q).every((k) => q[k] === undefined || ['limit', 'author', 'attachedTo', 'since', 'before', 'mentions_me', 'q', 'order', 'commonsOnly', 'includeTotal'].includes(k))
       && (q.attachedTo === undefined || q.attachedTo === 'null' || data.cards.some((c) => c.id === q.attachedTo))) {
       const capped = hasLimit ? Math.min(parseInt(q.limit, 10), MAX_CONV_LIST_LIMIT) : Infinity;   // no limit: every match, as the bulk path answers
       let t;
       try {
         t = await targetedPosts(data.conversations, {
           limit: capped, bulk: !hasLimit || needle !== null,   // #1609 — every match requested: the long budget; #2616 — a word search reads the whole history for its matches, so it gets it too
+          ...(commonsOnly ? { commonsOnly: true } : {}),   // #2752 part 2 — exclude talk-tagged posts inside the graph query, before count and limit
           ...(q.author !== undefined ? { author: [...new Set([q.author, ...seatSpellings(q.author)])] } : {}),   // #2258
           ...(q.attachedTo !== undefined ? { attachedTo: q.attachedTo === 'null' ? null : q.attachedTo } : {}),
           ...(typeof q.since === 'string' ? { since: q.since } : {}),
@@ -16058,13 +16066,21 @@ async function handleListConversations(req, res) {
           ...(oldest ? { oldest: true } : {}),
         });
       } catch (e) { if (e && e.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${e.unavailable}`, code: 'GRAPH_UNAVAILABLE' }); throw e; }
-      if (t) { res.setHeader('X-Total-Count', String(t.total)); return sendJSON(res, 200, t.posts.map(withRecall)); }   // #1689
+      if (t) {
+        res.setHeader('X-Total-Count', String(t.total));
+        const list = t.posts.map(withRecall);   // #1689
+        return sendJSON(res, 200, includeTotal ? { conversations: list, total: t.total } : list);
+      }
     }
     let convs = data.conversations;
     if (ANNOUNCE_EXECUTOR) {   // #1574 R1 — the graph's posts too, the graph winning by identity
       try { convs = await mergedConversations(data.conversations); }
       catch (e) { if (e && e.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${e.unavailable}`, code: 'GRAPH_UNAVAILABLE' }); throw e; }
     }
+    // #2752 part 2 — COMMONS ONLY, BEFORE every other filter, the total and the limit: a talk-tagged post is not a
+    // commons post, so a page of talk posts can never crowd a commons match out of the newest N. Other callers keep
+    // the talk posts: only the opt-in flag excludes them.
+    if (commonsOnly) convs = convs.filter((c) => !(typeof c?.conversation === 'string' && c.conversation));
     if (typeof q.conversation === 'string' && q.conversation) {   // #1401
       if (!talksOf(data).some((t) => talkIdOf(t) === q.conversation)) return sendJSON(res, 400, { error: `no talk with id ${q.conversation}`, code: 'NO_SUCH_TALK' });
       convs = convs.filter((c) => c.conversation === q.conversation);
@@ -16190,7 +16206,8 @@ async function handleListConversations(req, res) {
       const page = checkSeqEpoch(seqReq, postEpoch);
       if (page.error) return sendJSON(res, page.error.status, page.error.body);
       const seqPage = selectSeqPage(convs, page, postEpoch);
-      return sendJSON(res, 200, { ...seqPage, conversations: seqPage.conversations.map(withRecall) });   // #1689
+      const seqBody = { ...seqPage, conversations: seqPage.conversations.map(withRecall) };   // #1689
+      return sendJSON(res, 200, includeTotal ? { ...seqBody, total: matchTotal } : seqBody);
     }
 
     if (typeof q.limit === 'string' && q.limit !== '') {
@@ -16200,7 +16217,8 @@ async function handleListConversations(req, res) {
         convs = capped <= 0 ? [] : q.order === 'oldest' ? convs.slice(0, capped) : convs.slice(-capped);   // the N most-recent (#2616: or oldest)
       }
     }
-    sendJSON(res, 200, convs.map(withRecall));   // #1689
+    const list = convs.map(withRecall);   // #1689
+    sendJSON(res, 200, includeTotal ? { conversations: list, total: matchTotal } : list);
   } catch (e) {
     if (e instanceof PostSeqStateCorrupt) return sendJSON(res, 500, e.body);   // #1592
     console.error('GET /api/conversations:', e.message);
@@ -16354,7 +16372,7 @@ function searchPattern(text) {
   if (typeof text !== 'string' || !text || text.length > SEARCH_MAX || /[\u0000-\u001f\u007f]/.test(text)) return null;
   return JSON.stringify(text.replace(/[.\\?*+{}()[\]^$|-]/g, '\\$&'));
 }
-async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, since, before, mentions, order = 'seq', bulk = false, text, named = [], oldest = false } = {}) {
+async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, since, before, mentions, order = 'seq', bulk = false, text, named = [], oldest = false, commonsOnly = false } = {}) {
   // #2258 — author and mentions may each be one key or several (a seat and its aliases)
   const authors = author === undefined ? undefined : [].concat(author);
   const mentionsAny = mentions === undefined ? undefined : [].concat(mentions);
@@ -16376,6 +16394,7 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
     && (since === undefined || (typeof p.createdAt === 'string' && p.createdAt >= since))
     && (before === undefined || (typeof p.createdAt === 'string' && p.createdAt < before))
     && (mentionsAny === undefined || (Array.isArray(p.mentions) && p.mentions.some((m) => mentionsAny.includes(m))))
+    && (!commonsOnly || !(typeof p.conversation === 'string' && p.conversation))   // #2752 part 2 — commons posts only
     // #1010/#1931 — body OR author key OR the author's display name, case-insensitive substring: the meaning the box always had
     && (text === undefined || (typeof p.body === 'string' && p.body.toLowerCase().includes(text))
       || (typeof p.author === 'string' && (p.author.toLowerCase().includes(text) || namedKeys.some((k) => k.toLowerCase() === p.author.toLowerCase()))));
@@ -16397,6 +16416,7 @@ async function targetedPosts(docPosts, { limit = Infinity, author, attachedTo, s
     if (since !== undefined) where += ` FILTER(STR(?sinceC) >= ${JSON.stringify(since)})`;
     if (before !== undefined) where += ` FILTER(STR(?sinceC) < ${JSON.stringify(before)})`;
   }
+  if (commonsOnly) where += ` FILTER NOT EXISTS { ?s <${G.NS}conversation> ?talkTag }`;   // #2752 part 2 — before COUNT and LIMIT
   const fail = (q) => { throw Object.assign(new Error('graph unavailable'), { unavailable: q.reason || 'unreadable' }); };
   const bounded = Number.isFinite(limit);
   const margin = order === 'created' ? 10 : 0;   // equal createdAt across the window edge: a few extra candidates settle it

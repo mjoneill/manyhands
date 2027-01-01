@@ -31,6 +31,7 @@ import path from 'node:path';
 import { makeBoardFixture, startRestServer } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 import { createGraphClient } from '../core/graph-client.mjs';
+import { BOARD_TOOLS, toolsFor, makeExecutor } from '../core/board-tools.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
 const PT = 'urn:scrum:private-text';
@@ -194,6 +195,148 @@ test('S7 NOWHERE ELSE: not the room, the changes feed, search or a graph query',
     }
     assert.equal(surfaces.calls.status, 200, 'CONTROL: the call list answered');
     assert.equal(surfaces.graph.status, 200, `CONTROL: the graph query answered: ${surfaces.graph.text.slice(0, 200)}`);
+  });
+});
+
+test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in results or totals, talk posts excluded before limit and count on graph and fallback, with coverage, excerpts, empty, error and grants', { skip: SKIP, timeout: 240000 }, async () => {
+  // #2752 part 2 — the tool exists, is read-only, takes only q, and no existing guest grant reaches it.
+  const tool = BOARD_TOOLS.find((t) => t.function.name === 'room_search');
+  assert.ok(tool, 'room_search is on the surface');
+  assert.deepEqual(tool.function.parameters.properties && Object.keys(tool.function.parameters.properties), ['q']);
+  assert.deepEqual(tool.function.parameters.required, ['q']);
+  for (const word of [/commons/i, /cards/i, /documents/i, /private talks/i, /private chats/i]) assert.match(tool.function.description, word);
+  const existingGuestGrants = ['card_get', 'board_search', 'graph_query', 'predicate_list', 'kind_list', 'seat_declare', 'seat_clear', 'memory_update', 'link_decide', 'reactions_recent', 'reaction_add', 'witness_record', 'desk_rewrite'];
+  assert.ok(!toolsFor({ toolGrants: existingGuestGrants }).some((t) => t.function.name === 'room_search'), 'not handed to existing guest grants');
+  assert.deepEqual(toolsFor({}).map((t) => t.function.name), [], 'no grants, no tools');
+  assert.deepEqual(toolsFor({ toolGrants: ['room_search'] }).map((t) => t.function.name), ['room_search'], 'an explicit grant yields only room_search');
+  // A failed search says failed, never an empty room; an empty search says so without saying failed.
+  const failed = await makeExecutor({ get: async () => { throw new Error('GET /api/conversations → 503'); }, post: async () => ({}), by: 'pip' })('room_search', { q: 'anything' });
+  assert.equal(failed.failed, true, 'a failed search says failed');
+  assert.match(failed.note, /failed/i);
+  assert.deepEqual(failed.results, []);
+  assert.equal(failed.total, null, 'a failed search has no zero total that could read as empty');
+  assert.match(failed.covered, /commons posts/i);
+  assert.doesNotMatch(failed.note, /No commons post matched/i);
+  const seenUrls = [];
+  const empty = await makeExecutor({
+    get: async (p) => { seenUrls.push(p); return { conversations: [], total: 0 }; }, post: async () => ({}), by: 'pip',
+  })('room_search', { q: 'zebra' });
+  const emptyUrl = new URL(seenUrls[0], 'http://x');
+  assert.equal(emptyUrl.pathname, '/api/conversations');
+  assert.equal(emptyUrl.searchParams.get('q'), 'zebra');
+  assert.equal(emptyUrl.searchParams.get('limit'), '10');
+  assert.equal(emptyUrl.searchParams.get('commonsOnly'), '1', 'commons-only is asked of the server, never filtered after a limit on the client');
+  assert.equal(emptyUrl.searchParams.get('includeTotal'), '1');
+  assert.deepEqual([empty.total, empty.results], [0, []]);
+  assert.notEqual(empty.failed, true);
+  assert.match(empty.note, /No commons post matched/i);
+  assert.match(empty.covered, /Searched: commons posts only\./);
+  assert.match(empty.covered, /Not searched: cards, saved documents, private talks, and private chats\./);
+  await assert.rejects(() => makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' })('room_search', {}), /needs a q/i);
+
+  await world(async ({ base }) => {
+    const callRest = async (method, route, body) => {
+      const r = await api(base, method, route, body);
+      if (r.status >= 400) throw Object.assign(new Error(`${method} ${route} → ${r.status}: ${r.body?.error ?? r.text}`), { status: r.status });
+      return r.body;
+    };
+    const execute = makeExecutor({
+      get: (p) => callRest('GET', p),
+      post: (p, b) => callRest('POST', p, b),
+      by: 'pip',
+    });
+    assert.equal((await agent(base, 'pip')).status, 201);
+    assert.equal((await api(base, 'PATCH', '/api/agents/pip', { by: 'ada', chatBox: true })).status, 200);
+    const Q = mark('s7room');
+    const pad = 'x'.repeat(180);
+    const longQuery = `${Q} ${pad}`;   // over the graph fast path's 200-character pattern limit, so this one takes the fallback path
+    assert.ok(longQuery.length > 200);
+    const CHAT_MARK = `PRIVATE-CHAT-MARKER-${Q}`;
+    const LOOKUP_MARK = `KEPT-LOOKUP-ONLY-${Q}`;
+    // A private chat message containing the same query words: it is not a commons post and must never be found or counted.
+    const chat = await api(base, 'POST', '/api/seats/pip/chat', { by: 'ada', body: `${CHAT_MARK} ${longQuery}` });
+    assert.equal(chat.status, 201, chat.text);
+    // A lookup result kept privately in the private text graph: readable on the seat's lookup route, never in the room.
+    const mc = await api(base, 'POST', '/api/model-calls', call('pip', [{ index: 0, hopId: 'h0', text: `${LOOKUP_MARK} ${longQuery}` }]));
+    assert.ok([200, 201].includes(mc.status), mc.text);
+    assert.match((await api(base, 'GET', '/api/seats/pip/lookups')).text, new RegExp(LOOKUP_MARK), 'CONTROL: the lookup text is kept and readable on the seat\'s route');
+    // A private talk with 11 matching talk posts NEWER than one matching commons post: they would fill the newest-10
+    // window and the total if talk posts were not excluded on the server before the limit and count.
+    const talk = await api(base, 'POST', '/api/talks', { by: 'ada', title: `S7 room search talk ${Q}`, with: 'board' });
+    assert.equal(talk.status, 201, talk.text);
+    const commons = await api(base, 'POST', '/api/conversations', { author: 'ada', body: `COMMONS-HIT ${longQuery} ${'detail '.repeat(40)}` });
+    assert.equal(commons.status, 201, commons.text);
+    const talkIds = [];
+    for (let i = 0; i < 11; i += 1) {
+      const p = await api(base, 'POST', '/api/conversations', { author: 'ada', body: `talk-${i} ${longQuery}`, conversation: talk.body.id });
+      assert.equal(p.status, 201, p.text);
+      talkIds.push(p.body.id);
+    }
+    // CONTROL: the ordinary route for other callers still includes talk posts, so without commons-only the 11 newer talk
+    // posts fill limit=10 and the commons hit is absent — the reason the exclusion must happen on the server.
+    const ordinaryRes = await fetch(`${base}/api/conversations?${new URLSearchParams({ q: Q, limit: '10' })}`);
+    assert.equal(ordinaryRes.status, 200);
+    const ordinary = await ordinaryRes.json();
+    assert.equal(ordinaryRes.headers.get('x-total-count'), '12', 'CONTROL: other callers still count talk posts');
+    assert.equal(ordinary.length, 10);
+    assert.ok(ordinary.every((p) => talkIds.includes(p.id)), 'CONTROL: newest 10 are the talk posts');
+    assert.ok(!ordinary.some((p) => p.id === commons.body.id), 'CONTROL: without commons-only the commons hit is crowded out');
+    // GRAPH (fast) path: the newest common match is returned with total 1, and the chat/lookup/talk markers and ids absent.
+    const fast = await execute('room_search', { q: Q });
+    assert.match(fast.covered, /Searched: commons posts only\./);
+    assert.match(fast.covered, /Not searched: cards, saved documents, private talks, and private chats\./);
+    assert.equal(fast.total, 1, 'total counts only the matching commons post: no talk posts, private chat or kept lookup');
+    assert.equal(fast.results.length, 1);
+    const hit = fast.results[0];
+    assert.deepEqual(Object.keys(hit).sort(), ['at', 'author', 'excerpt', 'id']);
+    assert.equal(hit.id, commons.body.id);
+    assert.equal(hit.author, 'ada');
+    assert.equal(hit.at, commons.body.createdAt);
+    assert.match(hit.excerpt, /COMMONS-HIT/);
+    assert.ok(hit.excerpt.length <= 160, `short excerpt: ${hit.excerpt.length}`);
+    assert.ok(hit.excerpt.endsWith('…'), 'a long body is cut with an ellipsis, not returned whole');
+    const fastText = JSON.stringify(fast);
+    for (const marker of [CHAT_MARK, LOOKUP_MARK]) assert.ok(!fastText.includes(marker), `room_search (including totals) carries no ${marker}`);
+    for (const id of [...talkIds, chat.body.id]) assert.ok(!fastText.includes(id), `room_search carries no private/talk id ${id}`);
+    // The route itself still answers a bare array with X-Total-Count for a caller that does not ask for the envelope.
+    const fastRoute = await fetch(`${base}/api/conversations?${new URLSearchParams({ q: Q, limit: '10', commonsOnly: '1' })}`);
+    assert.equal(fastRoute.status, 200);
+    const fastBody = await fastRoute.json();
+    assert.ok(Array.isArray(fastBody), 'commonsOnly alone preserves the bare-array route shape');
+    assert.equal(fastRoute.headers.get('x-total-count'), '1');
+    assert.deepEqual(fastBody.map((p) => p.id), [commons.body.id]);
+    // FALLBACK path: the same long query is over 200 characters so it goes through mergedConversations + JS filter;
+    // the exclusion must still happen before matchTotal and limit.
+    const fallback = await execute('room_search', { q: longQuery });
+    assert.match(fallback.covered, /Searched: commons posts only\./);
+    assert.equal(fallback.total, 1, 'fallback route also excludes talk posts, private chat and kept lookup from its total');
+    assert.deepEqual(fallback.results.map((p) => p.id), [commons.body.id]);
+    const fallbackText = JSON.stringify(fallback);
+    for (const marker of [CHAT_MARK, LOOKUP_MARK]) assert.ok(!fallbackText.includes(marker), `fallback room_search (including total) carries no ${marker}`);
+    const fallbackRoute = await fetch(`${base}/api/conversations?${new URLSearchParams({ q: longQuery, limit: '10', commonsOnly: '1' })}`);
+    assert.equal(fallbackRoute.status, 200);
+    const fallbackBody = await fallbackRoute.json();
+    assert.ok(Array.isArray(fallbackBody), 'fallback commonsOnly preserves the bare-array route shape');
+    assert.equal(fallbackRoute.headers.get('x-total-count'), '1');
+    assert.deepEqual(fallbackBody.map((p) => p.id), [commons.body.id]);
+    // Empty on the real route: no matches is an answer with total 0 and a note, never failed.
+    const none = await execute('room_search', { q: mark('s7none') });
+    assert.deepEqual([none.total, none.results], [0, []]);
+    assert.match(none.note, /No commons post matched/i);
+    assert.notEqual(none.failed, true);
+    // At most 10 newest matches, with the total of all matches: 11 commons posts, 10 newest ids returned newest first.
+    const LIM = mark('s7limit');
+    const limitIds = [];
+    for (let i = 0; i < 11; i += 1) {
+      const p = await api(base, 'POST', '/api/conversations', { author: 'ada', body: `LIMIT-${i} ${LIM}` });
+      assert.equal(p.status, 201, p.text);
+      limitIds.push(p.body.id);
+    }
+    const capped = await execute('room_search', { q: LIM });
+    assert.equal(capped.total, 11, 'the total is every matching commons post, not only the page');
+    assert.equal(capped.results.length, 10, 'at most 10 results');
+    assert.deepEqual(capped.results.map((r) => r.id), limitIds.slice(1).reverse(), 'the 10 newest matches, newest first');
+    for (const r of capped.results) assert.deepEqual([r.author, typeof r.at, typeof r.excerpt], ['ada', 'string', 'string']);
   });
 });
 
