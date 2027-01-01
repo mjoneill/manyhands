@@ -423,8 +423,9 @@
         rest.style.opacity = '0.34';
         // Named, so "who is missing" is answerable without a query. The count
         // is the honest part: it says people exist here who are not speaking.
-        rest.title = 'quiet — not seen in the last 45 minutes:\n'
-          + quiet.map((m) => `${m.glyph} ${m.name}` + (m.lastPostMs ? '' : ' (never posted here)')).join('\n');
+        // #1933 — worked out from the posts this page has loaded, so both lines say that and nothing about the whole board.
+        rest.title = 'quiet — going by the posts loaded here, nothing in the last 45 minutes:\n'
+          + quiet.map((m) => `${m.glyph} ${m.name}` + (m.lastPostMs ? '' : ' (no posts loaded here)')).join('\n');
         rest.textContent = _quietOpen ? 'hide quiet' : `+${quietCount} quiet`;
         constellationEl.appendChild(rest);
       }

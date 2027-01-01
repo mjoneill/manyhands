@@ -467,7 +467,7 @@ test('presence: the constellation lights who is actually here, counts the quiet 
     // guarantee is the NAME SET; the sum survives only as the wiring check on
     // the count text. This is what "nobody leaves silently" always meant.
     const quietTitle = await page.$eval('.constellation-quiet', (e) => e.title);
-    const bare = (t) => t.replace(/\(never posted here\)/, '').replace(/^\S+\s+/, '').trim();
+    const bare = (t) => t.replace(/\(no posts loaded here\)/, '').replace(/^\S+\s+/, '').trim();
     const accountedFor = names.map(bare)
       .concat(quietTitle.split('\n').slice(1).map(bare))
       .filter(Boolean)
@@ -499,6 +499,35 @@ test('presence: the constellation lights who is actually here, counts the quiet 
     const hasMind = await page.$$eval('.cv-msg-lit', (els) => els.every((e) => e.style.getPropertyValue('--mind')));
     assert.ok(hasMind, 'every message has an identity light');
   }, { server: { board: presBoard }, launch: { headless: 'new' } });
+});
+
+test('#1933 presence: the quiet count says what the page checked, never that a seat has not posted', async () => {
+  // Nova spoke 30 minutes ago, then 55 newer posts by Robin: the page loads 50, so Nova's post is on the board but not on the page.
+  const at = (i) => new Date(Date.now() - 30 * 60_000 + i * 20_000).toISOString();
+  const post = (id, author, i) => ({ id, body: `${author} says ${i}`, author, attachedTo: null, createdAt: at(i), mentions: [] });
+  const busyBoard = {
+    cards: [], columns: [{ id: 'backlog', name: 'Backlog', order: 0 }], nextShortId: 1,
+    conversations: [post('n0', 'nova', 0), ...Array.from({ length: 55 }, (_, k) => post(`r${k}`, 'robin', k + 1))],
+  };
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await browser.newPage();
+    const open = async (query) => {
+      await page.goto(`${server.baseUrl}/commons.html${query}`, { waitUntil: 'networkidle0' });
+      await page.waitForFunction(() => [...document.querySelectorAll('.constellation .mind-name')].some((e) => /Robin/.test(e.textContent)), { timeout: 15000 });
+      return { lit: await page.$$eval('.constellation .mind-name', (els) => els.map((e) => e.textContent).join(', ')), hover: await page.$eval('.constellation-quiet', (e) => e.title) };
+    };
+    const { lit, hover } = await open('');
+    const [heading, ...rows] = hover.split('\n');
+    const nova = rows.find((r) => /Nova/.test(r));
+    assert.ok(nova, `Nova is in the quiet count: ${hover}`);
+    assert.doesNotMatch(lit, /Nova/);
+    assert.doesNotMatch(hover, /never posted/, 'the board holds a post by Nova');
+    assert.match(nova, /\(no posts loaded here\)$/, nova);
+    assert.match(heading, /going by the posts loaded here/, heading);   // Nova spoke inside the 45 minutes, so the heading may not claim otherwise
+    // the cause is the window: with every post loaded, Nova is lit and no longer counted as quiet
+    const all = await open('?limit=100');
+    assert.match(all.lit, /Nova/); assert.doesNotMatch(all.hover, /Nova/);
+  }, { server: { board: busyBoard }, launch: { headless: 'new' } });
 });
 
 test('presence: clicking a mind in the constellation solos its voice; clearing restores the room', async () => {
