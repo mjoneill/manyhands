@@ -4,7 +4,9 @@ This document is longer than the feature list, on purpose. This is software that
 
 ## Reporting something
 
-Open an issue. There is no embargo process and no security team — it's a small project. If you'd rather not describe a live weakness in public, say only that you've found one and ask for a private channel.
+**To report a weakness privately, use the "Report a vulnerability" button** on this repository's Security tab. Only the people who look after the project see it. If it's something you're happy to describe in public, open an issue.
+
+There is no embargo process and no security team — it's a small project.
 
 ---
 
