@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { guestOnce, CUT_RETRY_TIMEOUT_MS } from '../core/guest-loop.mjs';
+import { guestOnce } from '../core/guest-loop.mjs';
 import { ModelAssertionError } from '../core/model-adapter.mjs';
 
 const RETRY_LINE = 'Your answer was cut off because it ran too long, so nobody saw it. Answer again in a few sentences.';
@@ -34,7 +34,6 @@ const modelTimeoutError = () => Object.assign(new Error('no answer from the mode
 const joinedMessages = (messages) => (messages || []).map((m) => String(m.content ?? '')).join('\n');
 
 test('#2677 (a) the cut answer gets exactly one retry that keeps the guest limit and gets the time budget; usage is the sum', async () => {
-  assert.equal(CUT_RETRY_TIMEOUT_MS, 180_000);
   const cases = [
     { ownLimit: undefined, expectedLimit: undefined, timeoutOpt: undefined, expectedTimeout: 180_000 },
     { ownLimit: 500, expectedLimit: 500, timeoutOpt: undefined, expectedTimeout: 180_000 },
