@@ -653,6 +653,22 @@
           "at": "2027-01-01T22:33:49.264Z"
         }
       }
+    },
+    {
+      "file": "tests/silent-reply-suppression-1623.test.mjs",
+      "rows": [
+        "#1623 document path: bare NO_REPLY returns 200 {posted:false,suppressed:true}, no id, no write, no fanout, one text-free log line"
+      ],
+      "cards": {
+        "#1623 document path: bare NO_REPLY returns 200 {posted:false,suppressed:true}, no id, no write, no fanout, one text-free log line": 1623
+      },
+      "proven": {
+        "#1623 document path: bare NO_REPLY returns 200 {posted:false,suppressed:true}, no id, no write, no fanout, one text-free log line": {
+          "red": "8e957b1018e448bbd6b1d789d0069253787b701f",
+          "green": "852dcc1ffb7e4e8be5f25a71286f21ff1ec0df65",
+          "at": "2027-01-01T23:02:24.933Z"
+        }
+      }
     }
   ]
 }
