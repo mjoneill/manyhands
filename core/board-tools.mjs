@@ -68,7 +68,16 @@ const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers',
 
 // #2752 part 2 review — one wording for the commons-only coverage line, and one multi-word hint shared by the
 // tool description and every answer to a multi-word query.
-const ROOM_COVERED = 'Searched: posts in the commons, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+// #2752 part 3 follow-up — when since and/or before narrows the search, the coverage line names the stretch in
+// the caller's own words; without either bound it stays the plain commons coverage line.
+const roomCovered = (since, before) => {
+  if (since === null && before === null) return 'Searched: posts in the commons, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+  const stretch = since !== null && before !== null
+    ? `from ${since} to ${before}`
+    : since !== null ? `since ${since}` : `before ${before}`;
+  return `Searched: posts in the commons ${stretch}, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.`;
+};
+const ROOM_COVERED = roomCovered(null, null);
 const ROOM_FAILED_COVERED = 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.';
 const ROOM_MULTI_WORD_HINT = 'One distinctive word works best; several words are looked for side by side, in that order.';
 const ROOM_READ_HINT = 'To read one in full, call room_search with its id.';
@@ -1006,7 +1015,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             } : {}),
           };
         }
-        const covered = ROOM_COVERED;
+        const covered = roomCovered(since, before);
         const multiWord = q.split(/\s+/).length > 1;
         const hint = multiWord ? { hint: ROOM_MULTI_WORD_HINT } : {};
         const failed = (reason) => ({
@@ -1107,7 +1116,8 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           const span = first !== null && last !== null ? `, from ${first} to ${last}` : '';
           const which = order === 'oldest' ? 'oldest' : 'newest';
           const other = order === 'oldest' ? 'newest' : 'oldest';
-          more = `These are the ${which} 10 of ${total}${span}. For the first ones, search again with order: ${other}. For a stretch of time, add since and before.`;
+          const stretch = since !== null || before !== null ? ' in that stretch' : '';
+          more = `These are the ${which} 10 of ${total}${stretch}${span}. For the first ones, search again with order: ${other}. For a stretch of time, add since and before.`;
         }
         return {
           covered,

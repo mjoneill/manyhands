@@ -444,10 +444,12 @@ test('S7e room_search order=oldest with since/before narrows on the real route a
     assert.equal(oldest.total, 2);
     assert.deepEqual(oldest.results.map((r) => r.id), [first.id, second.id]);
     assert.deepEqual(oldest.results.map((r) => r.at), [first.createdAt, second.createdAt]);
+    assert.equal(oldest.covered, 'Searched: posts in the commons from 2026-08-01 to 2026-09-01, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.', 'the route-backed answer names the stretch in the caller\'s words');
     assert.equal('more' in oldest, false, 'two matches are all shown, so no more-matches line');
     const newest = await execute('room_search', { q: M, since: '2026-08-01T00:00:00Z', before: '2026-09-01T00:00:00Z' });
     assert.equal(newest.total, 2);
     assert.deepEqual(newest.results.map((r) => r.id), [second.id, first.id], 'newest is the default and returns newest first');
+    assert.equal(newest.covered, 'Searched: posts in the commons from 2026-08-01T00:00:00Z to 2026-09-01T00:00:00Z, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.', 'full-time bounds are echoed verbatim');
     assert.ok(!JSON.stringify(oldest).includes(before.id) && !JSON.stringify(oldest).includes(after.id), 'posts outside the window are not returned');
   }, { board });
 });

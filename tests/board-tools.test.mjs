@@ -452,6 +452,60 @@ test('#2752 room_search says when there are more matches than shown, from earlie
   }
 });
 
+// #2752 part 3 follow-up — a stretch search names the stretch in the caller's own words, in `covered` even when empty.
+test('#2752 room_search coverage names the stretch searched when since and/or before is given, and echoes the caller\'s strings', async () => {
+  const exec = (args, reply = { conversations: [], total: 0 }) => makeExecutor({
+    get: async () => reply, post: async () => ({}), by: 'pip',
+  })('room_search', args);
+  const BOTH = 'Searched: posts in the commons from 2026-06-01 to 2026-07-01, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+  const SINCE = 'Searched: posts in the commons since 2026-06-01, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+  const BEFORE = 'Searched: posts in the commons before 2026-07-01, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+
+  const bothEmpty = await exec({ q: 'zebra', since: '2026-06-01', before: '2026-07-01' });
+  assert.notEqual(bothEmpty.failed, true);
+  assert.deepEqual([bothEmpty.total, bothEmpty.results], [0, []]);
+  assert.equal(bothEmpty.covered, BOTH, 'since+before empty answer echoes both bounds');
+
+  const exactSince = '2026-06-01T12:00:00+02:00';
+  const exactBefore = '2026-07-01T23:59:59Z';
+  const bothExact = await exec({ q: 'zebra', since: exactSince, before: exactBefore });
+  assert.equal(bothExact.covered, `Searched: posts in the commons from ${exactSince} to ${exactBefore}, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.`, 'full-time strings are echoed verbatim');
+
+  const sinceOnly = await exec({ q: 'zebra', since: '2026-06-01' });
+  assert.equal(sinceOnly.covered, SINCE, 'since-only wording');
+  const beforeOnly = await exec({ q: 'zebra', before: '2026-07-01' });
+  assert.equal(beforeOnly.covered, BEFORE, 'before-only wording');
+
+  const plain = await exec({ q: 'zebra' });
+  assert.equal(plain.covered, ROOM_COVERED, 'without since/before the coverage line stays exactly as it was');
+
+  const failedStretch = await makeExecutor({
+    get: async () => { throw new Error('GET /api/conversations → 503'); }, post: async () => ({}), by: 'pip',
+  })('room_search', { q: 'zebra', since: '2026-06-01', before: '2026-07-01' });
+  assert.equal(failedStretch.failed, true);
+  assert.equal(failedStretch.covered, ROOM_FAILED_COVERED, 'failed answers keep the failed coverage line, not the stretch line');
+});
+
+test('#2752 room_search more-matches line says in that stretch only when since and/or before is given', async () => {
+  const posts = Array.from({ length: 10 }, (_, i) => roomPost(String(i + 1), { body: `STRETCH-HIT ${i + 1}` }));
+  const first = posts[0].createdAt, last = posts[posts.length - 1].createdAt;
+  const exec = (args) => makeExecutor({
+    get: async () => ({ conversations: posts, total: 40 }), post: async () => ({}), by: 'pip',
+  })('room_search', args);
+  const plain = await exec({ q: 'STRETCH-HIT' });
+  assert.equal(plain.more, `These are the newest 10 of 40, from ${first} to ${last}. For the first ones, search again with order: oldest. For a stretch of time, add since and before.`, 'no stretch: wording unchanged');
+  for (const [label, bounds] of [
+    ['since only', { since: '2026-06-01' }],
+    ['before only', { before: '2026-07-01' }],
+    ['both', { since: '2026-06-01', before: '2026-07-01' }],
+  ]) {
+    const newest = await exec({ q: 'STRETCH-HIT', ...bounds });
+    assert.equal(newest.more, `These are the newest 10 of 40 in that stretch, from ${first} to ${last}. For the first ones, search again with order: oldest. For a stretch of time, add since and before.`, `${label}: newest`);
+    const oldest = await exec({ q: 'STRETCH-HIT', order: 'oldest', ...bounds });
+    assert.equal(oldest.more, `These are the oldest 10 of 40 in that stretch, from ${first} to ${last}. For the first ones, search again with order: newest. For a stretch of time, add since and before.`, `${label}: oldest`);
+  }
+});
+
 test('#2752 room_search refuses a bad order or bad since/before before any request, and forwards order/since/before as query params', async () => {
   let calls = 0;
   const exec = (args, reply = { conversations: [], total: 0 }) => makeExecutor({
