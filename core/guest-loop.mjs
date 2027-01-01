@@ -757,8 +757,9 @@ export function asksBlock(asks, { wake = null, agent = {} } = {}) {
     + `\n${tail}` };
 }
 
-/** One row of "what changed", as the page shows it. */
-const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.title ? `: ${oneLine(c.title).slice(0, 120)}` : ''}${c.by ? ` (by ${oneLine(c.by)})` : ''}`
+const firstPart = (t) => (t.length >= 120 ? `${t.slice(0, 120)}…` : t);   // the change list hands at most 120 characters of a post
+/** One row of "what changed", as the page shows it: when, what and who, then the words, quoted (#2802). */
+const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.shortId != null ? `#${c.shortId}` : (c.id || '')}${c.by ? ` (by ${oneLine(c.by)})` : ''}${c.title ? `: "${firstPart(oneLine(c.title))}"` : ''}`
   // #2755 — a refused change shows what the kept notice shows: status, code, route, and whether a reason was left out
   + (c.op === 'refused' ? refusedText(refusedFields(c)) : '');
 

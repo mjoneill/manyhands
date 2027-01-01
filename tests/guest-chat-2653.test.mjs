@@ -292,10 +292,10 @@ test('A1 A BUSY WAKE DOES NOT MOVE THE CUT: the news has its own allowance, trim
   const news = sent.at(-1).at(-2).content;
   const newsTokens = Math.ceil((news.length + sent.at(-1).at(-1).content.length) / 4);
   assert.ok(newsTokens <= 750, `the news and the message keep to their quarter of the budget (${newsTokens} ≤ 750)`);
-  assert.ok(!news.includes('#120:'), 'trimmed past what the 20-row list would show anyway');
+  assert.ok(!news.includes('#120 '), 'trimmed past what the 20-row list would show anyway');
   assert.match(news, /Left out of this list to keep it short: \d+ of 40 card changes/, 'the trimmed news says how much it left out');
-  assert.ok(!news.includes('#100:'), 'the oldest rows are the ones trimmed');
-  assert.ok(news.includes('#139:'), 'the newest stay');
+  assert.ok(!news.includes('#100 '), 'the oldest rows are the ones trimmed');
+  assert.ok(news.includes('#139 '), 'the newest stay');
   fs.rmSync(base.ledgerFile, { force: true });
 });
 

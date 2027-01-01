@@ -104,7 +104,7 @@ test('#1201 bounded context: the mention plus a SHORT window of changes; artifac
   const m = buildMessages({ agent: AGENT, wake: MSGS[1], changes });
   assert.equal(m[0].role, 'system'); assert.match(m[0].content, /seat key is "gizmo"/);
   assert.match(m[1].content, /what is the board for/);
-  assert.match(m[1].content, /#39: card 39/); assert.doesNotMatch(m[1].content, /#5: card 5\b/, 'bounded to the newest 20, never the unbounded payload (#644)');
+  assert.match(m[1].content, /#39: "card 39"/); assert.doesNotMatch(m[1].content, /#5: "card 5"/, 'bounded to the newest 20, never the unbounded payload (#644)');
   const only = buildMessages({ agent: { ...AGENT, contextPolicy: 'artifact-only' }, wake: MSGS[1], changes });
   assert.doesNotMatch(only[1].content, /What changed/, 'artifact-only hands no thread');
 });

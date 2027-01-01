@@ -45,7 +45,7 @@ test('A3 a channel wake is unchanged: no closing repeat, the changes are still l
   const text = userText(buildMessages({ agent, wake, changes }));
   assert.equal(text.split('hello room').length - 1, 1, 'the delivered post appears once');
   assert.ok(!/the message to answer/i.test(text), 'no closing line on a channel wake');
-  assert.ok(text.trimEnd().endsWith('(by mira)'), 'the changes block is still the last thing');
+  assert.ok(text.trimEnd().endsWith('#12 (by mira): "Some card"'), 'the changes block is still the last thing');
 });
 
 test('A4 with nothing after it, the waking message is not repeated', () => {

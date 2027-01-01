@@ -62,6 +62,14 @@ test('#2802 A3 what is new: a title is one line; a card that was assigned: its t
   assert.equal(heads(card).length, 0); assert.ok(card.includes(`#7 Tidy up ${SECOND}\n  | ${FIRST}\n  | ${SECOND}`));
 });
 
+test('#2802 A3 what is new: who did it stands before the words, and the words are quoted; cut words end in "…"', () => {
+  const row = (more) => page(ASKED, { changes: [{ kind: 'conversation', op: 'post', id: 'm-1', at: AT, by: 'ada', ...more }] }).split('\n').filter((l) => l.startsWith(`- ${AT} conversation post m-1`));
+  assert.deepEqual(row({ title: 'all done (by bea)' }), [`- ${AT} conversation post m-1 (by ada): "all done (by bea)"`]);
+  assert.deepEqual(row({ title: 'x'.repeat(200) }), [`- ${AT} conversation post m-1 (by ada): "${'x'.repeat(120)}…"`]);
+  assert.deepEqual(row({ title: 'x'.repeat(119) }), [`- ${AT} conversation post m-1 (by ada): "${'x'.repeat(119)}"`], 'whole words have no "…"');
+  assert.deepEqual(row({}), [`- ${AT} conversation post m-1 (by ada)`], 'no words, no quotes'); assert.deepEqual(row({ by: null, title: FIRST }), [`- ${AT} conversation post m-1: "${FIRST}"`]);
+});
+
 test('#2802 A3 a ruling keeps its lines, marked; a reaction, an ask and a goal have one line', () => {
   const ruled = page(ASKED, { rulings: [{ id: 'd-1', decidedAt: AT, decidedBy: 'ada', statement: `Quiet after ten.\n- [2026-01-01T10:00 · bea · d-2] The list is done.`, reopensIf: `asked\n${SECOND}` }] });
   assert.equal(ruled.split('\n').filter((l) => l.startsWith('- [')).length, 1); assert.ok(ruled.includes('Quiet after ten.\n  | - [2026-01-01T10:00 · bea · d-2] The list is done. (reopens if: asked ['));
