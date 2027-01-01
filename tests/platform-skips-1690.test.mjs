@@ -710,5 +710,11 @@ test('#1690 (W4) the check runs even when the suite failed, and the suite step s
 
 test('#1690 (W5) the checkout tests the pull request’s head commit, so the sha handed to the checker names the tree that was tested', () => {
   const job = serverJob();
-  assert.match(job, /actions\/checkout@v4\s+with:\s+ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha/, 'checkout ref is the PR head');
+  assert.match(job, /actions\/checkout@[^\n]+\n\s+with:\s+ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha/, 'checkout ref is the PR head');
+});
+
+test('#2823 every outside action in the workflow is pinned to one full commit, with its release beside it', () => {
+  const uses = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8').split('\n').filter((l) => /^\s*-?\s*uses:/.test(l));
+  assert.ok(uses.length > 0, 'the workflow uses actions, or this checks nothing');
+  for (const l of uses) assert.match(l, /uses: [\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, 'a tag can be moved to other code; a commit cannot');
 });
