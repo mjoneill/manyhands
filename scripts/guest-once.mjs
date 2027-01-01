@@ -973,6 +973,13 @@ const r = await guestOnce({
   // refusal on the next wake is withheld instead of posted again, and the first success posts one recovery line.
   failureEpisode: state.failureEpisode ?? null,
   stopNotice: stopNoticeText(state.budgetNotice),   // #2696 — told on the next turn after a budget stop
+  // #2677 — the next wake is told once that its last answer was cut off; no cut text is kept, only this flag
+  priorCutAnswer: Boolean(state.answerCut),
+  onCutAnswer: dry ? null : async (shown) => {
+    const { answerCut: _prev, ...rest } = state;
+    state = shown ? { ...rest, answerCut: true } : rest;
+    writeStateAtomic(stateFile, state);
+  },
   // #2695 — on the backup model since when, and when the seat's own model was last tried; in this seat's state file
   backupEpisode: state.backupEpisode ?? null,
   onBackupEpisode: dry ? null : async (ep) => {
