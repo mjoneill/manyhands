@@ -204,7 +204,7 @@ export function settledRoomOutcome(row) {
  */
 export function settledRoomTurns(rows) {
   const ordered = (Array.isArray(rows) ? rows : []).filter((r) => r && r.wake?.kind !== 'chat' && wakeMessageIds(r).length > 0)
-    .sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.id).localeCompare(String(a.id)));
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)) || (Number(isTurn(b)) - Number(isTurn(a))) || String(b.id).localeCompare(String(a.id)));
   const seen = new Set(); const out = [];
   for (const r of ordered) {
     const outcome = settledRoomOutcome(r);

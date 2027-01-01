@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { guestOnce } from '../core/guest-loop.mjs';
+import { settledRoomTurns } from '../core/guest-chat.mjs';
 import { ModelAssertionError } from '../core/model-adapter.mjs';
 
 const RETRY_LINE = 'Your answer was cut off because it ran too long, so nobody saw it. Answer again in a few sentences.';
@@ -33,7 +34,7 @@ const modelTimeoutError = () => Object.assign(new Error('no answer from the mode
   { name: 'TimeoutError', code: 'MODEL_TIMEOUT' });
 const joinedMessages = (messages) => (messages || []).map((m) => String(m.content ?? '')).join('\n');
 
-test('#2677 (a) the cut answer gets exactly one retry that keeps the guest limit and gets the time budget; usage is the sum', async () => {
+test('#2677 (a) the cut answer gets exactly one retry, with no tools, keeping the guest limit and getting the time budget; each row keeps its own usage', async () => {
   const cases = [
     { ownLimit: undefined, expectedLimit: undefined, timeoutOpt: undefined, expectedTimeout: 180_000 },
     { ownLimit: 500, expectedLimit: 500, timeoutOpt: undefined, expectedTimeout: 180_000 },
@@ -64,18 +65,20 @@ test('#2677 (a) the cut answer gets exactly one retry that keeps the guest limit
       assert.equal(calls[1].opts.maxTokens, expectedLimit, `the retry keeps the guest's own limit of ${expectedLimit}`);
     }
     assert.equal(calls[1].opts.timeoutMs, expectedTimeout, 'the retry passes the time budget as timeoutMs');
+    assert.equal('tools' in calls[1].opts, false, 'the retry is called without tools');
     assert.equal(r.posted, true);
     assert.equal(posts.length, 1);
     assert.equal(posts[0].body, 'short answer.');
     const rows = ledgerRows(ledgerFile);
     assert.equal(rows.length, 2, 'the cut try is its own failed row; the retry is its own row');
     assert.equal(rows[0].ok, false); assert.equal(rows[0].stopReason, 'length');
-    assert.equal(rows[0].usage.promptTokens, 100); assert.equal(rows[0].usage.completionTokens, 60);
+    assert.deepEqual(rows[0].usage, { promptTokens: 100, completionTokens: 60, reasoningTokens: 5, cachedPromptTokens: 10 },
+      'the first row carries only its own usage');
     assert.equal(rows[1].ok, true);
-    assert.equal(rows[1].usage.promptTokens, 140, 'wake usage is both calls summed');
-    assert.equal(rows[1].usage.completionTokens, 75);
-    assert.equal(rows[1].usage.reasoningTokens, 5);
-    assert.equal(rows[1].usage.cachedPromptTokens, 10);
+    assert.deepEqual(rows[1].usage, { promptTokens: 40, completionTokens: 15 },
+      'the retry row carries only its own usage, not the first try re-added');
+    assert.equal(rows[0].usage.promptTokens + rows[1].usage.promptTokens, 140, 'the two rows add up to what was used');
+    assert.equal(rows[0].usage.completionTokens + rows[1].usage.completionTokens, 75);
   }
 });
 
@@ -98,7 +101,7 @@ test('#2677 (b) when both tries are cut there is no third call, the notice says 
   assert.ok(rows.at(-1).cutRetry.elapsedMs >= 0);
   assert.equal(posts.length, 1, 'one failure notice');
   const notice = posts[0].body;
-  assert.match(notice, /too long/i);
+  assert.match(notice, /ran too long/i);
   assert.match(notice, /nothing was posted/i);
   assert.doesNotMatch(notice, /assertion/i);
   assert.doesNotMatch(notice, /expected stop/i);
@@ -109,7 +112,7 @@ test('#2677 (b) when both tries are cut there is no third call, the notice says 
   assert.match(notice, /won't repeat this notice/);
 });
 
-test('#2677 (c) no time left for the retry makes no second call and still says the answer was too long', async () => {
+test('#2677 (c) no time left for the retry makes no second call and still says the answer ran too long', async () => {
   const ledgerFile = tmpFile('ledger.jsonl');
   const posts = []; let modelCalls = 0; let invocations = 0;
   const r = await guestOnce({
@@ -127,7 +130,7 @@ test('#2677 (c) no time left for the retry makes no second call and still says t
   assert.equal(r.posted, false); assert.equal(r.reason, 'model-failed');
   assert.equal(posts.length, 1);
   const notice = posts[0].body;
-  assert.match(notice, /answer was too long/i);
+  assert.match(notice, /answer ran too long/i);
   assert.match(notice, /nothing was posted/i);
   assert.doesNotMatch(notice, /ran out of time/i);
   assert.doesNotMatch(notice, /assertion|expected stop|got length/i);
@@ -263,4 +266,131 @@ test('#2677 (f) the retry ending by the clock says it ran out of time, records t
   assert.match(nextText, /nobody saw it/i);
   assert.doesNotMatch(nextText, /cut off because it ran too long/i);
   assert.equal(cutState, null, 'the notice is handed once and cleared');
+});
+
+test('#2677 (g) a cut after a tool call retries once with no tools, keeps the tool result and the first try\'s hops/results on the final record', async () => {
+  const ledgerFile = tmpFile('ledger.jsonl');
+  const posts = []; const calls = []; const rowsSeen = [];
+  let toolRuns = 0; let n = 0;
+  const agent = { ...agentWithLimit(), toolGrants: ['card_get'] };
+  const callModel = async (model, messages, opts) => {
+    n += 1;
+    calls.push({ model, messages, opts: { ...opts } });
+    if (n === 1) {
+      return { text: '', toolCalls: [{ id: 'c1', name: 'card_get', arguments: { shortId: 42 } }], stopReason: 'tool_calls',
+        usage: { promptTokens: 100, completionTokens: 10 } };
+    }
+    if (n === 2) throw cutError({ promptTokens: 120, completionTokens: 20 });
+    return reply('REPLY: card 42 says the tool result.', { promptTokens: 30, completionTokens: 12 });
+  };
+  const r = await guestOnce({
+    agent, wake: WAKE, ledgerFile, callModel,
+    ledgerSink: async (row) => { rowsSeen.push(row); return { id: `row-${rowsSeen.length}` }; },
+    execute: async (name, args) => {
+      toolRuns += 1;
+      assert.equal(name, 'card_get');
+      assert.equal(args.shortId, 42);
+      return { rows: [{ shortId: 42, title: 'THE-TOOL-RESULT' }] };
+    },
+    post: async (p) => { posts.push(p); return { id: `p${posts.length}` }; },
+  });
+  assert.equal(toolRuns, 1, 'the tool ran exactly once');
+  assert.equal(calls.length, 3, 'tool-turn, cut call, and exactly one retry');
+  const retry = calls[2];
+  assert.equal('tools' in retry.opts, false, 'the retry call has no tools in its opts');
+  assert.ok(retry.messages.some((m) => m.role === 'tool' && String(m.content).includes('THE-TOOL-RESULT')),
+    'the retry messages include the tool result from the first try');
+  assert.equal(retry.messages.at(-1).role, 'user');
+  assert.match(retry.messages.at(-1).content, /^Your answer was cut off because it ran too long/);
+  assert.equal(r.posted, true);
+  assert.equal(posts.length, 1, 'the final answer is posted once');
+  assert.equal(posts[0].body, 'card 42 says the tool result.');
+  assert.equal(rowsSeen.length, 2, 'the cut try and the retry each have their own row');
+  const cutRow = rowsSeen[0];
+  const finalRow = rowsSeen[1];
+  assert.equal(cutRow.ok, false);
+  assert.equal('toolHops' in cutRow, false, 'the lookups are on the last row only, not the first cut row');
+  assert.equal('lookupResults' in cutRow, false);
+  assert.equal(finalRow.ok, true);
+  assert.equal(finalRow.toolHops.length, 1, 'the final record carries the first try\'s hops');
+  assert.equal(finalRow.toolHops[0].name, 'card_get');
+  assert.equal(finalRow.toolHops[0].ok, true);
+  assert.ok(Array.isArray(finalRow.lookupResults) && finalRow.lookupResults.length === 1, 'and the first try\'s lookup results');
+  assert.match(finalRow.lookupResults[0].text, /THE-TOOL-RESULT/);
+});
+
+test('#2677 (h) the two cut rows\' tokens add up to what was used, each row carrying only its own', async () => {
+  const ledgerFile = tmpFile('ledger.jsonl');
+  let calls = 0;
+  const r = await guestOnce({
+    agent: agentWithLimit(), wake: WAKE, ledgerFile,
+    callModel: async () => {
+      calls += 1;
+      if (calls === 1) throw cutError({ promptTokens: 100, completionTokens: 60, reasoningTokens: 5, cachedPromptTokens: 10 });
+      return reply('REPLY: short answer.', { promptTokens: 40, completionTokens: 15, reasoningTokens: 7, cachedPromptTokens: 3 });
+    },
+    post: async () => ({ id: 'p1' }),
+  });
+  assert.equal(r.posted, true);
+  const rows = ledgerRows(ledgerFile);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0].usage, { promptTokens: 100, completionTokens: 60, reasoningTokens: 5, cachedPromptTokens: 10 },
+    'the first row carries only the cut try\'s own usage');
+  assert.deepEqual(rows[1].usage, { promptTokens: 40, completionTokens: 15, reasoningTokens: 7, cachedPromptTokens: 3 },
+    'the second row carries only the retry\'s own usage');
+  const sum = (k) => rows[0].usage[k] + rows[1].usage[k];
+  assert.deepEqual({ promptTokens: sum('promptTokens'), completionTokens: sum('completionTokens'),
+    reasoningTokens: sum('reasoningTokens'), cachedPromptTokens: sum('cachedPromptTokens') },
+  { promptTokens: 140, completionTokens: 75, reasoningTokens: 12, cachedPromptTokens: 13 },
+  'the two rows add up to what was used, with no double counting');
+});
+
+test('#2677 (i) a told guest whose model is down is told again on the wake after; a wake that answers clears the note', async () => {
+  const ledgerFile = tmpFile('ledger.jsonl');
+  const posts = []; const cutCalls = [];
+  let cutState = true;
+  const onCutAnswer = async (shown) => { cutCalls.push(shown); cutState = shown ?? null; };
+  const first = await guestOnce({
+    agent: agentWithLimit(), wake: WAKE, ledgerFile,
+    callModel: async () => { throw new Error('model down'); },
+    post: async (p) => { posts.push(p); return { id: `p${posts.length}` }; },
+    priorCutAnswer: cutState, onCutAnswer,
+  });
+  assert.equal(first.posted, false);
+  assert.equal(first.reason, 'model-failed');
+  assert.equal(cutCalls.includes(null), false, 'onCutAnswer is not called with null on a failed wake');
+  assert.equal(cutState, true, 'the cut note is kept for the wake after');
+  const secondCalls = [];
+  const second = await guestOnce({
+    agent: agentWithLimit(), wake: { ...WAKE, id: 'm2' }, ledgerFile,
+    callModel: async (agent, messages, opts) => { secondCalls.push({ agent, messages, opts }); return reply('REPLY: here again.', { promptTokens: 20, completionTokens: 5 }); },
+    post: async (p) => { posts.push(p); return { id: `p${posts.length}` }; },
+    priorCutAnswer: cutState, onCutAnswer,
+  });
+  assert.equal(second.posted, true);
+  assert.match(joinedMessages(secondCalls[0].messages), /Your last answer was cut off because it ran too long/i,
+    'the wake after the failed one still gets the notice');
+  assert.equal(cutState, null, 'a wake that answers clears the note');
+  assert.ok(cutCalls.includes(null), 'clearing was recorded');
+  const thirdCalls = [];
+  await guestOnce({
+    agent: agentWithLimit(), wake: { ...WAKE, id: 'm3' }, ledgerFile,
+    callModel: async (agent, messages, opts) => { thirdCalls.push({ agent, messages, opts }); return reply('REPLY: clear now.', { promptTokens: 20, completionTokens: 5 }); },
+    post: async (p) => { posts.push(p); return { id: `p${posts.length}` }; },
+    priorCutAnswer: cutState, onCutAnswer,
+  });
+  assert.doesNotMatch(joinedMessages(thirdCalls[0].messages), /last answer was cut off/i, 'the cleared note is not repeated');
+});
+
+test('#2677 (j) two rows with the same at, in both id orders, give no failed line', () => {
+  const at = '2026-09-06T10:01:05.000Z';
+  const wake = { kind: 'mention', messageId: 'm1' };
+  const turn = (id) => ({ id, at, ok: true, producedPost: 'p1', postedText: 'REPLY: the answer.', wake });
+  const failed = (id) => ({ id, at, ok: false, error: 'model failed', wake });
+  for (const [turnId, failId] of [['a-turn', 'z-fail'], ['z-turn', 'a-fail']]) {
+    assert.deepEqual(settledRoomTurns([turn(turnId), failed(failId)]), [],
+      `a turn and a failed row at the same at give no failed line (${turnId}, ${failId})`);
+    assert.deepEqual(settledRoomTurns([failed(failId), turn(turnId)]), [],
+      `...and input order does not matter (${turnId}, ${failId})`);
+  }
 });

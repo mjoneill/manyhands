@@ -133,6 +133,7 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
         addUsage(e.usage);
         e.usage = seen.size ? { ...usage } : (e.usage ?? null);
         e.hops = hops; e.modelCalls = modelCalls + 1;
+        e.messages = convo; e.results = results;
       }
       throw e;
     }
@@ -229,6 +230,7 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
         addUsage(e.usage);
         e.usage = seen.size ? { ...usage } : (e.usage ?? null);
         e.hops = hops; e.modelCalls = modelCalls + 1;
+        e.messages = convo; e.results = results;
       }
       throw e;
     }

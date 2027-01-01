@@ -771,10 +771,9 @@ const newsLine = (c) => `- ${c.at || ''} ${c.kind || ''} ${c.op || ''} ${c.short
   // #2755 — a refused change shows what the kept notice shows: status, code, route, and whether a reason was left out
   + (c.op === 'refused' ? refusedText(refusedFields(c)) : '');
 
-export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null, seen = [], stopNotice = '', cutNotice = false, priorCutAnswer = false, priorAnswerCut = false, lastAnswerCut = false, priorCutNotice = false, answerCut = false }) {
-  const cutNotices = [cutNotice, priorCutAnswer, priorAnswerCut, lastAnswerCut, priorCutNotice, answerCut];
-  const cutAnswerNotice = cutNotices.some(Boolean);
-  const cutByTime = cutNotices.some((v) => v === 'time');
+export function buildMessages({ agent, wake, changes: changesIn = [], changesUnreadable = false, memories = [], rulings = [], refusedMemory = [], priorWithheld = [], reactions = null, openGoals = [], desk = null, chat = null, asks = null, seen = [], stopNotice = '', cutNotice = false }) {
+  const cutAnswerNotice = Boolean(cutNotice);
+  const cutByTime = cutNotice === 'time';
   const policy = agent.contextPolicy || 'thread';
   // #2653 — in a conversation the message that woke the seat is shown once, last, and the seat's own posts are already
   // its own turns: neither is repeated in "what is new". (The cut line still counts what the board left out.)
@@ -1220,7 +1219,7 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError, h
   // #2744 — no credit left (a 402) has no reset time: it ends when credit is added, and the hourly try notices within the hour
   const cutWhy = cut === 'time'
     ? 'my answer ran out of time, so nothing was posted'
-    : 'my answer was too long to finish, so nothing was posted';
+    : 'my answer ran too long, so nothing was posted';
   const body = hold?.kind === 'credit'
     ? `⏸ ${name}: my model account has no credit left, so I'm on hold. I try again every hour, so I'll be back within an hour of credit being added. Messages to me wait, and none is lost. I'll post once when my calls work again.`
     : hold
@@ -1313,21 +1312,19 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, cutNotice = false, priorCutAnswer = false, onCutAnswer = null, priorAnswerCut = false, onAnswerCut = null, lastAnswerCut = false, onLastAnswerCut = null, priorCutNotice = false, onPriorCutNotice = null, onCutNotice = null, answerCut = false }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, priorCutAnswer = false, onCutAnswer = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
   // drafts on this Mac and hand them back to the next wake to publish; a chat draft there is private text in a local file,
   // and a room wake would be invited to post it. The failure episode (#2169) is the room's: a chat failure the room never
   // heard of must not mute its next notice, nor earn it a "works again". One place, so no later path can reach them.
-  if (wake?.kind === 'chat') { priorWithheld = null; withheldStateFile = null; withheldLogFile = null; failureEpisode = null; onFailureEpisode = null; cutNotice = false; priorCutAnswer = false; onCutAnswer = null; priorAnswerCut = false; onAnswerCut = null; lastAnswerCut = false; onLastAnswerCut = null; priorCutNotice = false; onPriorCutNotice = null; onCutNotice = null; answerCut = false; }
-  const priorCutFlags = [cutNotice, priorCutAnswer, priorAnswerCut, lastAnswerCut, priorCutNotice, answerCut];
-  const priorCut = priorCutFlags.some(Boolean);
-  const priorCutTime = priorCutFlags.some((v) => v === 'time');
-  const onCut = onCutAnswer || onAnswerCut || onLastAnswerCut || onPriorCutNotice || onCutNotice || null;
+  if (wake?.kind === 'chat') { priorWithheld = null; withheldStateFile = null; withheldLogFile = null; failureEpisode = null; onFailureEpisode = null; priorCutAnswer = false; onCutAnswer = null; }
+  const priorCut = Boolean(priorCutAnswer);
+  const priorCutTime = priorCutAnswer === 'time';
   const recordCutNotice = async (shown) => {
-    if (!onCut || wake?.kind === 'chat') return;
-    try { await onCut(shown ? (shown === 'time' ? 'time' : 'tokens') : null); }
+    if (!onCutAnswer || wake?.kind === 'chat') return;
+    try { await onCutAnswer(shown ? (shown === 'time' ? 'time' : 'tokens') : null); }
     catch (x) { onError(`[#2677] ${agent.seatKey}: cut notice not recorded (${x?.message ?? x})`); }
   };
   // #1202 — the budget gate, BEFORE any context is fetched or any call is made.
@@ -1494,7 +1491,6 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     }
   }
   const messages = buildMessages({ ...pageArgs, ...(chatOut ? { chat: chatOut } : {}) });
-  if (priorCut) await recordCutNotice(false);   // #2677 — handed once on this wake, then cleared
   const started = Date.now();
   const base = {
     ledger: 'pre-P6', agent: agent.seatKey, model: agent.model.model, protocol: agent.model.protocol,
@@ -1603,7 +1599,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   const useSpec = (spec) => { calledSpec = spec; base.model = spec.model; base.protocol = spec.protocol; base.provider = spec.baseUrl || null; base.backupFor = spec !== agent.model ? agent.model.model : null; };
   if (calledSpec !== agent.model) useSpec(calledSpec);
   let result; let hops = []; let lookupResults = []; let modelCalls = 1; let stoppedBecause = null; let finalTurn = null;   // #1444, #2657
-  let sawCut = false; let preRecordedCut = null; let cutRetry = null;
+  let sawCut = false; let preRecordedCut = null; let cutRetry = null; let cutLookups = {};
   const runCall = async (spec, msgs, opts) => {
     if (useTools) {
       const loop = await runToolLoop({
@@ -1631,8 +1627,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       result = outcome.direct;
     }
     if (retryOf) {
-      result = { ...(result || {}), usage: sumUsage(retryOf.cutUsage, result?.usage ?? null) };
-      modelCalls = retryOf.cutCalls + modelCalls;
+      if (Array.isArray(retryOf.hops)) hops = retryOf.hops;
+      if (Array.isArray(retryOf.results)) lookupResults = retryOf.results;
     }
   };
   try {
@@ -1645,40 +1641,42 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
    } catch (e) {
     if (isCutLengthError(e) && !sawCut) {
       // #2677 — THE ANSWER WAS CUT AT THE LENGTH LIMIT. Record this try as
-      // today, then make exactly ONE retry with the cut request appended and a
-      // smaller answer limit. The cut text is never kept: the error's excerpt
-      // does not ride the row, the state, the logs, or the retry — only the
-      // fixed instruction and the retry's own answer do.
+      // today, then make exactly ONE retry with the cut request appended, the
+      // conversation so far, and NO tools: the retry keeps the guest's own
+      // token limit and is bounded by time instead. The cut text is never
+      // kept: the error's excerpt does not ride the row, the state, the logs,
+      // or the retry — only the fixed instruction and the retry's own answer do.
       sawCut = true;
       const cutRow = { ...base, ok: false, error: e?.message ?? String(e), latencyMs: Date.now() - started,
         usage: e?.usage ?? null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null,
-        ...(Array.isArray(e?.hops) ? { toolHops: e.hops, modelCalls: e.modelCalls ?? null } : {}) };
-      const cutUsage = e?.usage ?? null;
-      const cutCalls = Number.isInteger(e?.modelCalls) ? e.modelCalls : 1;
+        modelCalls: Number.isInteger(e?.modelCalls) ? e.modelCalls : 1 };
+      cutLookups = {
+        ...(Array.isArray(e?.hops) ? { toolHops: e.hops } : {}),
+        ...(Array.isArray(e?.results) && e.results.length ? { lookupResults: e.results } : {}),
+      };
       const sampling = samplingFor(calledSpec);
-      const retryMessages = [...messages, { role: 'user', content: CUT_RETRY_MESSAGE }];
+      const retryMessages = [...(e?.messages ?? messages), { role: 'user', content: CUT_RETRY_MESSAGE }];
       // #2677 — the retry keeps the guest's own token limit (no shorter cap) and is bounded by TIME instead: at most
       // three minutes, or what the wake has left (the runner's clock.limit already picks the smaller of the two).
       const retryOpts = { ...sessionFor(calledSpec), ...sampling, ...thinkingOpt, timeoutMs: cutRetryTimeoutMs };
       const retryStarted = Date.now();
       try {
-        const retryOutcome = await runCall(calledSpec, retryMessages, retryOpts);
+        const retryOut = await callModel(calledSpec, retryMessages, retryOpts);
         await recordLedger({ sink: ledgerSink, file: ledgerFile, row: cutRow, onError });
-        applyCallOutcome(retryOutcome, { cutUsage, cutCalls });
+        applyCallOutcome({ direct: retryOut }, { hops: e?.hops, results: e?.results });
         break;
       } catch (e2) {
         const elapsedMs = Math.max(0, Date.now() - retryStarted);
         if (isNoTimeLeftError(e2)) {
           // no time left for the retry: no second try, the cut failure stands, and the row says the clock refused it
           cutRetry = { endedBy: 'no-time', elapsedMs };
-          preRecordedCut = { ...cutRow, cutRetry };
+          preRecordedCut = { ...cutRow, cutRetry, ...cutLookups };
           await recordLedger({ sink: ledgerSink, file: ledgerFile, row: preRecordedCut, onError });
           throw e;
         }
         await recordLedger({ sink: ledgerSink, file: ledgerFile, row: cutRow, onError });
         if (isCutLengthError(e2)) cutRetry = { endedBy: 'tokens', elapsedMs };
         else if (isModelTimeoutError(e2)) cutRetry = { endedBy: 'time', elapsedMs };
-        if (e2 && typeof e2 === 'object') e2.usage = sumUsage(cutUsage, e2.usage);
         throw e2;
       }
     }
@@ -1701,7 +1699,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     const row = reuseCutRow ? preRecordedCut : { ...base, ok: false, error: e?.message ?? String(e), latencyMs: Date.now() - started,
       usage: e?.usage ?? null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null,
       ...(Array.isArray(e?.hops) ? { toolHops: e.hops, modelCalls: e.modelCalls ?? null } : {}),
-      ...(cutRetry ? { cutRetry } : {}) };
+      ...(sawCut ? { modelCalls: 1, ...(cutRetry ? { cutRetry } : {}), ...cutLookups } : {}) };
     if (!reuseCutRow) await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
     if (sawCut) await recordCutNotice(cutRetry?.endedBy === 'time' ? 'time' : 'tokens');
     onError(`[#1201] model call failed for ${agent.seatKey}; NO post made: ${row.error}`);
@@ -2173,6 +2171,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   if (recoveryFailed) log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${calledSpec.model} (recovery-failed: ${withheldStateOutcome})`);
   else log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${calledSpec.model} (${row.usage?.completionTokens ?? '?'} tokens, ${row.stopReason})`);
   if (sawCut && !posted) await recordCutNotice(cutRetry?.endedBy === 'time' ? 'time' : 'tokens');
+  else if (posted && priorCut) await recordCutNotice(false);
   return { posted: Boolean(posted), ...(reason ? { reason } : {}), ...(declined ? { declined: true } : {}),
     postId: row.postId, ledger: row, text: publishBody, remember, claims: claimed,
     ...(recoveryFailed ? { recoveryFailed: true } : {}) };

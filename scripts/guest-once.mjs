@@ -1158,9 +1158,9 @@ if (wake.kind === 'chat' && !dry) {
     } catch (e) { console.error(`[#2660] ${agent.seatKey}: the chat outcome (${outcome}) was NOT recorded: ${e.message}`); }
   }
 }
-// #2696 — the notice rode a page that was answered: it is not handed again
-if (!dry && state.budgetNotice && !r.halted && r.reason !== 'model-failed') {
-  const { budgetNotice: _n, ...rest } = state; state = rest;
+// #2696 / #2677 — the notices rode a page that was answered: they are not handed again. A failed wake keeps the cut note.
+if (!dry && (state.budgetNotice || state.answerCut) && !r.halted && r.reason !== 'model-failed') {
+  const { budgetNotice: _n, answerCut: _c, ...rest } = state; state = rest;
   try { writeStateAtomic(stateFile, state); } catch (e) { console.error(`[#2696] the stop notice was not cleared: ${e.message}`); }
 }
 // Advance the cursor only on an outcome that settles the mention; a halt leaves
