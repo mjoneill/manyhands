@@ -12365,10 +12365,12 @@ function finishBlockerRecords(data, blockers, prev, by, cited = null) {
  * so every human on a board gets the same question. Agent seats are not asked about: the cost being saved is a
  * human's attention.
  *
- * His question is kept in his words (PO, b13ee5bb), with the PO's second line after it.
+ * His question is kept in his words (PO, b13ee5bb), with the PO's second line after it. #2798 appends the question
+ * that asks what still stops if the person never answers, so a wait that stops nothing can be taken off.
  */
 const WAIT_ASK_QUESTION = 'Is this a real block because of safety, security, privacy, or clarity, or something the room '
-  + 'should be able to resolve itself? Please weigh in.';
+  + 'should be able to resolve itself? Please weigh in. '
+  + 'First: does anything stop if they don\'t answer? If nothing does, take the wait off, without starting anything that still needs their permission.';
 function humanWaitsOpened(blockers, prev, roster) {
   const seats = roster && typeof roster === 'object' ? roster : {};
   const storedFor = matchBlockers(prev, blockers);

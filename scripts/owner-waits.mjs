@@ -10,6 +10,10 @@
  * seat OTHER than the blocker's opener. A post carries its author; card text does not, so only a post can show a
  * second seat.
  *
+ * #2798 — it also reads the wait's OWN note (not the card's comments) for a line that STARTS with `stops:`: what
+ * stops if the person never answers. Waits whose own note has no such line are listed in `missingStops`, so an
+ * unanswered wait that stops nothing can be taken off instead of left standing.
+ *
  * Never a count it did not measure: a failed or truncated read prints "unknown" and exits 3. A blocker with no
  * recorded opening time is "unknown" for --since; one with no recorded opener is "unknown" for second-seat.
  *
@@ -22,17 +26,19 @@ import path from 'node:path';
 // The person's own key is accepted in place of him/her/them (a seat writing about a person often uses the name).
 // The key is validated before it gets here, so it is safe inside the pattern.
 const markerFor = (key) => new RegExp(`^[\\s>*_#-]*(?:\\d+[.)]\\s*)?why only (him|her|them|${key})\\s*[*_]*\\s*:`, 'im');
+const STOPS_LINE = /^[\s>*_#-]*(?:\d+[.)]\s*)?stops\s*[*_]*\s*:/im;
 const ms = (t) => (t == null ? NaN : Date.parse(t));
 const KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const LIMIT = 1000;
 
 export function buildQuery(person) {
-  return `SELECT ?id ?t ?by ?post ?author ?text WHERE {
+  return `SELECT ?id ?t ?by ?note ?post ?author ?text WHERE {
   ?b a scrum:Blocker ; scrum:blockedByPerson person:${person} ; scrum:status ?status ; scrum:blocks ?c .
   FILTER(?status = "open")
   ?c schema:identifier ?id .
   OPTIONAL { ?b scrum:openedAt ?t }
   OPTIONAL { ?b scrum:openedBy ?by }
+  OPTIONAL { ?b scrum:note ?note }
   OPTIONAL { ?post a schema:Comment ; schema:about ?c ; schema:author ?author ; schema:text ?text .
              FILTER(CONTAINS(LCASE(?text), "why only"))
              OPTIONAL { ?post schema:dateCreated ?created } }
@@ -48,8 +54,10 @@ export function judge(rows, since, person) {
   const byBlocker = new Map();
   for (const r of rows) {
     const k = `${r.id}|${r.t ?? ''}|${r.by ?? ''}`;
-    if (!byBlocker.has(k)) byBlocker.set(k, { card: String(r.id), openedAt: r.t ?? null, openedBy: seat(r.by), posts: [] });
-    if (r.post && r.text) byBlocker.get(k).posts.push({ post: r.post, author: seat(r.author), text: r.text, created: r.created ?? null });
+    if (!byBlocker.has(k)) byBlocker.set(k, { card: String(r.id), openedAt: r.t ?? null, openedBy: seat(r.by), note: r.note ?? null, posts: [] });
+    const blocked = byBlocker.get(k);
+    if (r.note != null) blocked.note = r.note;
+    if (r.post && r.text) blocked.posts.push({ post: r.post, author: seat(r.author), text: r.text, created: r.created ?? null });
   }
   const waits = [...byBlocker.values()].map((w) => {
     // Times compare as TIMES: a string compare called an offset or non-ISO --since wrong with full confidence.
@@ -64,10 +72,12 @@ export function judge(rows, since, person) {
       const second = marked.find((p) => p.author && p.author !== w.openedBy);
       why = second ? { status: 'yes', seat: second.author, post: second.post } : { status: 'no' };
     }
-    return { card: w.card, openedAt: w.openedAt, openedBy: w.openedBy, new: isNew, why };
+    // #2798 — the wait's OWN note says what stops if the person never answers. Comments on the card are not the note.
+    const stops = typeof w.note === 'string' && STOPS_LINE.test(w.note);
+    return { card: w.card, openedAt: w.openedAt, openedBy: w.openedBy, new: isNew, why, stops };
   }).sort((a, b) => Number(a.card) - Number(b.card) || String(a.card).localeCompare(String(b.card)));
 
-  const out = { open: waits.length, waits };
+  const out = { open: waits.length, missingStops: waits.filter((w) => !w.stops).map((w) => w.card), waits };
   if (since) {
     const fresh = waits.filter((w) => w.new === true);
     out.since = {
@@ -108,7 +118,8 @@ export function humanLines(r) {
     const opened = w.openedAt ? `opened ${w.openedAt.slice(0, 16)}Z by ${w.openedBy ?? '?'}` : 'opened: unknown';
     const isNew = w.new === true ? ' NEW' : w.new === 'unknown' ? ' new?' : '';
     const why = w.why.status === 'yes' ? `why: ${w.why.seat} (${w.why.post})` : `why: ${w.why.status}`;
-    return `#${w.card}${isNew}  ${opened}  ${why}`;
+    const stops = w.stops ? 'stops: yes' : 'stops: MISSING';
+    return `#${w.card}${isNew}  ${opened}  ${why}  ${stops}`;
   });
   let sum = `${r.open} open on ${r.person}`;
   if (r.since) {
@@ -116,6 +127,9 @@ export function humanLines(r) {
     sum += `; ${s.cards.length} opened since ${s.date}: ${s.withWhy} with a second seat's why, ${s.withoutWhy} without`
       + (s.whyUnknown ? `, ${s.whyUnknown} unknown (no opener)` : '')
       + (s.unknownDate.length ? `; ${s.unknownDate.length} with no opening date` : '');
+  }
+  if (r.missingStops.length) {
+    sum += `; ${r.missingStops.length} missing a stops: line: ${r.missingStops.map((c) => `#${c}`).join(', ')}`;
   }
   return [...lines, sum];
 }
