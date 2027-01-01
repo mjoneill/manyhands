@@ -4,7 +4,7 @@
  * One retry (bounded by time, keeping the guest's own token limit), a plain-words failure notice of what happened,
  * and a one-shot next-wake line saying the last answer was cut off or ran out of time. No cut text is kept anywhere.
  */
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +16,9 @@ import { ModelAssertionError } from '../core/model-adapter.mjs';
 const RETRY_LINE = 'Your answer was cut off because it ran too long, so nobody saw it. Answer again in a few sentences.';
 const WAKE = { kind: 'mention', id: 'm1', author: 'author-x', body: '@seat-x what is the board for?', createdAt: '2026-09-06T10:01:00Z' };
 
-const tmpFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cut-2677-')), name);
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'cut-2677-'));   // every file here lives in one folder, gone at the end
+after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+const tmpFile = (name) => path.join(fs.mkdtempSync(path.join(ROOT, 't-')), name);
 const ledgerRows = (f) => fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 
 const agentWithLimit = (maxTokens) => ({
@@ -182,7 +184,7 @@ test('#2677 (d) the next wake says its last answer was cut off once, and the wak
 });
 
 test('#2677 (e) no cut text is kept: a sentinel in the cut answer appears in no row, state file, log or error output', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cut-2677-keep-'));
+  const dir = fs.mkdtempSync(path.join(ROOT, 'keep-'));
   const ledgerFile = path.join(dir, 'ledger.jsonl');
   const stateFile = path.join(dir, 'seat.state.json');
   const SENTINEL = 'CUT-SENTINEL-2677-NEVER-KEEP-ME';
@@ -583,4 +585,35 @@ test('#2677 (j) two rows with the same at, in both id orders, give no failed lin
     assert.deepEqual(settledRoomTurns([failed(failId), turn(turnId)]), [],
       `...and input order does not matter (${turnId}, ${failId})`);
   }
+});
+
+test('#2677 (p) the second try keeps the guest\'s thinking setting, and a second try that is cut too counts as one call', async () => {
+  for (const thinking of [true, false]) {
+    const ledgerFile = tmpFile('ledger.jsonl'); const seen = [];
+    await guestOnce({
+      agent: { ...agentWithLimit(), thinking }, wake: WAKE, ledgerFile,
+      callModel: async (agent, messages, opts) => { seen.push(opts.thinking); throw cutError({ promptTokens: 10, completionTokens: 10 }); },
+      post: async () => ({ id: 'p1' }),
+    });
+    assert.deepEqual(seen, [thinking, thinking], 'both tries carry the setting');
+    assert.deepEqual(ledgerRows(ledgerFile).map((row) => row.modelCalls), [1, 1], 'each row counts its own call');
+  }
+});
+
+test('#2677 (q) a cut on the last answer after the lookups ran out still hands the second try what was found', async () => {
+  const calls = [];
+  const r = await guestOnce({
+    agent: { ...agentWithLimit(), toolGrants: ['card_get'] }, wake: WAKE, ledgerFile: tmpFile('ledger.jsonl'), maxHops: 1,
+    callModel: async (model, messages, opts) => {
+      calls.push({ messages, tools: 'tools' in opts });
+      if (calls.length <= 2) return { text: '', toolCalls: [{ id: `c${calls.length}`, name: 'card_get', arguments: { shortId: 42 } }], stopReason: 'tool_calls', usage: null };
+      if (calls.length === 3) throw cutError({ promptTokens: 10, completionTokens: 10 });
+      return reply('REPLY: found it.', null);
+    },
+    execute: async () => ({ rows: [{ title: 'THE-TOOL-RESULT' }] }),
+    post: async () => ({ id: 'p1' }),
+  });
+  assert.equal(r.posted, true);
+  assert.deepEqual(calls.map((c) => c.tools), [true, true, false, false], 'the last answer and the second try have no tools');
+  assert.match(joinedMessages(calls[3].messages), /THE-TOOL-RESULT/);
 });
