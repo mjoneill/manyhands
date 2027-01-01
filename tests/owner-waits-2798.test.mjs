@@ -115,7 +115,9 @@ test('#2798 made-up waits: a line starting stops: in the wait note counts; open 
     assert.equal(row(r, '501').stops, true);
     assert.equal(row(r, '502').stops, false);
     assert.deepEqual(r.json.missingStops, ['502', '503', '504'], 'open waits with no stops: line are named, in card order');
-    assert.match(r.stdout, /missing a stops: line: #502, #503, #504/);
+    const h = await cli(['--person', 'ada', '--api', s.api]);
+    assert.equal(h.code, 0, h.stdout + h.stderr);
+    assert.match(h.stdout, /missing a stops: line: #502, #503, #504/);
   } finally { s.close(); }
 });
 
