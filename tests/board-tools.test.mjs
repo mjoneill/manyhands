@@ -334,6 +334,7 @@ test('#2752 board_search coverage absent coverage says nothing about new ones st
 // a missing/malformed total must never be filled in from the returned page length.
 const ROOM_COVERED = 'Searched: posts in the commons, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
 const ROOM_FAILED_COVERED = 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.';
+const ROOM_NOT_COMMONS_COVERED = 'Only posts in the commons can be opened here, including comments on cards.';
 const roomPost = (id, extra = {}) => ({ id, author: 'ada', createdAt: `2027-01-01T00:00:${String(id).padStart(2, '0').slice(-2)}Z`, body: `body ${id}`, ...extra });
 const roomFailed = (out, label) => {
   assert.equal(out.failed, true, `${label}: marked failed`);
@@ -437,7 +438,7 @@ test('#2752 room_search says when there are more matches than shown, from earlie
   assert.deepEqual(newest.results.map((r) => r.id), posts.map((p) => p.id).reverse(), 'newest first by default');
 
   const oldest = await exec({ conversations: posts, total: 23 }, { q: 'MORE-HIT', order: 'oldest' });
-  assert.equal(oldest.more, `These are the oldest 10 of 23, from ${first} to ${last}. For the first ones, search again with order: newest. For a stretch of time, add since and before.`);
+  assert.equal(oldest.more, `These are the oldest 10 of 23, from ${first} to ${last}. For the latest ones, search again with order: newest. For a stretch of time, add since and before.`);
   assert.deepEqual(oldest.results.map((r) => r.id), posts.map((p) => p.id), 'oldest first is not reversed');
 
   for (const [reply, args] of [
@@ -502,7 +503,7 @@ test('#2752 room_search more-matches line says in that stretch only when since a
     const newest = await exec({ q: 'STRETCH-HIT', ...bounds });
     assert.equal(newest.more, `These are the newest 10 of 40 in that stretch, from ${first} to ${last}. For the first ones, search again with order: oldest. For a stretch of time, add since and before.`, `${label}: newest`);
     const oldest = await exec({ q: 'STRETCH-HIT', order: 'oldest', ...bounds });
-    assert.equal(oldest.more, `These are the oldest 10 of 40 in that stretch, from ${first} to ${last}. For the first ones, search again with order: newest. For a stretch of time, add since and before.`, `${label}: oldest`);
+    assert.equal(oldest.more, `These are the oldest 10 of 40 in that stretch, from ${first} to ${last}. For the latest ones, search again with order: newest. For a stretch of time, add since and before.`, `${label}: oldest`);
   }
 });
 
@@ -545,12 +546,55 @@ test('#2752 room_search refuses a bad order or bad since/before before any reque
   assert.equal(seen.length, 1);
   const sp = seen[0].searchParams;
   assert.equal(sp.get('order'), 'oldest');
-  assert.equal(sp.get('since'), '2026-08-01');
-  assert.equal(sp.get('before'), '2026-08-31T23:59:59Z');
+  assert.equal(sp.get('since'), '2026-08-01T00:00:00.000Z');
+  assert.equal(sp.get('before'), '2026-08-31T23:59:59.000Z');
   assert.equal(sp.get('q'), 'zebra');
   assert.equal(sp.get('limit'), '10');
   assert.equal(sp.get('commonsOnly'), '1');
   assert.equal(sp.get('includeTotal'), '1');
+});
+
+// #2752 part 3 follow-up — since/before are parsed and sent to the board as UTC ISO with milliseconds, so offsets and
+// no-seconds times compare correctly as text; the coverage line still echoes the caller's own strings.
+test('#2752 room_search sends since/before as UTC ISO (offset and no-seconds) and echoes the caller\'s strings in covered', async () => {
+  const posts = [
+    roomPost('early', { createdAt: '2026-05-19T01:59:59.000Z', body: 'word early' }),
+    roomPost('start', { createdAt: '2026-05-19T02:00:00.000Z', body: 'word start' }),
+    roomPost('middle', { createdAt: '2026-05-19T02:30:00.000Z', body: 'word middle' }),
+    roomPost('no-seconds-edge', { createdAt: '2026-05-19T02:56:00.000Z', body: 'word edge' }),
+    roomPost('no-seconds-after', { createdAt: '2026-05-19T02:56:03.000Z', body: 'word after' }),
+    roomPost('end', { createdAt: '2026-05-19T04:00:00.000Z', body: 'word end' }),
+  ];
+  const seen = [];
+  const get = async (path) => {
+    const url = new URL(path, 'http://x');
+    seen.push(url);
+    if (url.pathname !== '/api/conversations') return { conversations: [], total: 0 };
+    const since = url.searchParams.get('since');
+    const before = url.searchParams.get('before');
+    const matched = posts.filter((p) => (since === null || p.createdAt >= since) && (before === null || p.createdAt < before));
+    const ordered = url.searchParams.get('order') === 'oldest' ? matched : matched.slice().reverse();
+    return { conversations: ordered.slice(0, 10), total: ordered.length };
+  };
+  const exec = (args) => makeExecutor({ get, post: async () => ({}), by: 'pip' })('room_search', args);
+
+  const offsetSince = '2026-05-19T04:00:00+02:00';
+  const offsetBefore = '2026-05-19T06:00:00+02:00';
+  const offset = await exec({ q: 'word', order: 'oldest', since: offsetSince, before: offsetBefore });
+  assert.notEqual(offset.failed, true, 'offset search runs');
+  assert.equal(seen.at(-1).searchParams.get('since'), '2026-05-19T02:00:00.000Z', 'offset since is sent in UTC ISO');
+  assert.equal(seen.at(-1).searchParams.get('before'), '2026-05-19T04:00:00.000Z', 'offset before is sent in UTC ISO');
+  assert.deepEqual(offset.results.map((r) => r.id), ['start', 'middle', 'no-seconds-edge', 'no-seconds-after'], 'offset bounds find the posts in the moment range');
+  assert.equal(offset.covered, `Searched: posts in the commons from ${offsetSince} to ${offsetBefore}, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.`, 'covered echoes the caller\'s offset strings');
+
+  const noSecondsSince = '2026-05-19T02:00:00Z';
+  const noSecondsBefore = '2026-05-19T02:56Z';
+  const noSeconds = await exec({ q: 'word', order: 'oldest', since: noSecondsSince, before: noSecondsBefore });
+  assert.notEqual(noSeconds.failed, true, 'no-seconds search runs');
+  assert.equal(seen.at(-1).searchParams.get('since'), '2026-05-19T02:00:00.000Z', 'Z since is sent with milliseconds');
+  assert.equal(seen.at(-1).searchParams.get('before'), '2026-05-19T02:56:00.000Z', 'no-seconds before is completed to UTC ISO with milliseconds');
+  assert.deepEqual(noSeconds.results.map((r) => r.id), ['start', 'middle'], 'before 02:56Z does not match 02:56:03');
+  assert.equal(noSeconds.covered, `Searched: posts in the commons from ${noSecondsSince} to ${noSecondsBefore}, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.`, 'covered echoes the caller\'s no-seconds strings');
 });
 
 const roomExcerpt = async (body, q, extra = {}) => {
@@ -649,7 +693,11 @@ test('#2752 room_search description names comments on cards and the one-word/sid
   assert.match(tool.function.description, /\bsince\b/);
   assert.match(tool.function.description, /\bbefore\b/);
   assert.match(tool.function.description, /2026-08-01/);
+  assert.match(tool.function.description, /plain dates like 2026-08-01 are read as UTC/i);
   assert.deepEqual(Object.keys(tool.function.parameters.properties), ['q', 'id', 'order', 'since', 'before']);
+  for (const name of ['since', 'before']) {
+    assert.ok(tool.function.parameters.properties[name].description.includes('Plain dates like 2026-08-01 are read as UTC.'), `${name} says plain dates are UTC`);
+  }
   assert.deepEqual(tool.function.parameters.required, []);
   for (const name of ['q', 'id', 'order', 'since', 'before']) {
     assert.equal(tool.function.parameters.properties[name].type, 'string');
@@ -817,7 +865,8 @@ test('#2752 room_search id refusal: 404s and a talk-tagged or taken-out reply sa
     assert.equal(out.failed, true, `${label}: failed-style answer`);
     assert.deepEqual(out.results, [], `${label}: no results leak`);
     assert.equal(out.total, null, `${label}: no total leak`);
-    assert.equal(out.covered, ROOM_FAILED_COVERED, `${label}: coverage kept`);
+    assert.equal(out.covered, ROOM_NOT_COMMONS_COVERED, `${label}: commons-only coverage wording`);
+    assert.doesNotMatch(out.covered, /search failed/i, `${label}: coverage does not say the search failed`);
     assert.equal(out.error, NOT_COMMONS, `${label}: same error wording`);
     assert.equal(out.note, NOT_COMMONS, `${label}: note is the same wording`);
     assert.doesNotMatch(out.note, /^The room search failed/, `${label}: never starts with The room search failed`);

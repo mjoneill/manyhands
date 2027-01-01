@@ -79,6 +79,7 @@ const roomCovered = (since, before) => {
 };
 const ROOM_COVERED = roomCovered(null, null);
 const ROOM_FAILED_COVERED = 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.';
+const ROOM_NOT_COMMONS_COVERED = 'Only posts in the commons can be opened here, including comments on cards.';
 const ROOM_MULTI_WORD_HINT = 'One distinctive word works best; several words are looked for side by side, in that order.';
 const ROOM_READ_HINT = 'To read one in full, call room_search with its id.';
 const ROOM_NOT_COMMONS = "I can't open that id: it isn't a commons post";
@@ -178,15 +179,15 @@ export const BOARD_TOOLS = Object.freeze([
       // #2752 part 2 — the room's own word search, and ONLY the commons: never a talk-tagged post, a private chat, a
       // card, or a saved document. Read-only and granted per agent by name like every tool here.
       name: 'room_search',
-      description: 'Search the commons (what people and seats posted in the room) by words in `q`, or open ONE post in full by its `id` (from a previous result): give q or id, never both. With q it returns matching posts, at most 10, newest first by default (or oldest first with order: "oldest"), each with its id, author, time and a short excerpt, plus the total number of matching posts. Narrow the search to a stretch of time with since and/or before (' + ROOM_DATE_EXAMPLE + '). When there are more than 10 matches, the answer says so and how to see the other end or a stretch of time. With id it opens that one post in full: the whole text, and the card number if it is a card comment. It searches posts in the commons, including comments on cards; it does not search the cards themselves, saved documents, private talks, or private chats. ' + ROOM_MULTI_WORD_HINT + ' A search that could not run says it failed, never that the room is empty.',
+      description: 'Search the commons (what people and seats posted in the room) by words in `q`, or open ONE post in full by its `id` (from a previous result): give q or id, never both. With q it returns matching posts, at most 10, newest first by default (or oldest first with order: "oldest"), each with its id, author, time and a short excerpt, plus the total number of matching posts. Narrow the search to a stretch of time with since and/or before (' + ROOM_DATE_EXAMPLE + '); plain dates like 2026-08-01 are read as UTC. When there are more than 10 matches, the answer says so and how to see the other end or a stretch of time. With id it opens that one post in full: the whole text, and the card number if it is a card comment. It searches posts in the commons, including comments on cards; it does not search the cards themselves, saved documents, private talks, or private chats. ' + ROOM_MULTI_WORD_HINT + ' A search that could not run says it failed, never that the room is empty.',
       parameters: {
         type: 'object',
         properties: {
           q: { type: 'string', description: 'the word or phrase to find in the commons (give q or id, not both)' },
           id: { type: 'string', description: 'one post id from a previous result, to open that post in full (give q or id, not both)' },
           order: { type: 'string', enum: ['newest', 'oldest'], description: 'which end to start from: newest (the default) or oldest (the first times it was said)' },
-          since: { type: 'string', description: `only posts at or after this time: ${ROOM_DATE_EXAMPLE}` },
-          before: { type: 'string', description: `only posts before this time: ${ROOM_DATE_EXAMPLE}` },
+          since: { type: 'string', description: `only posts at or after this time: ${ROOM_DATE_EXAMPLE}. Plain dates like 2026-08-01 are read as UTC.` },
+          before: { type: 'string', description: `only posts before this time: ${ROOM_DATE_EXAMPLE}. Plain dates like 2026-08-01 are read as UTC.` },
         },
         required: [],
       },
@@ -938,12 +939,15 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           if (raw === undefined || raw === null) return null;
           if (typeof raw !== 'string') throw new Error(`${name} must be ${ROOM_DATE_EXAMPLE}`);
           const value = raw.trim();
-          if (roomDateMs(value) === null) throw new Error(`${name} must be ${ROOM_DATE_EXAMPLE}`);
-          return value;
+          const ms = roomDateMs(value);
+          if (ms === null) throw new Error(`${name} must be ${ROOM_DATE_EXAMPLE}`);
+          // #2752 part 3 follow-up — the board compares since/before as text, so send one UTC ISO form (with milliseconds);
+          // keep `value` for the coverage line, which echoes what the caller sent.
+          return { value, ms, utc: new Date(ms).toISOString() };
         };
         const since = roomDate('since');
         const before = roomDate('before');
-        if (since !== null && before !== null && roomDateMs(since) >= roomDateMs(before)) {
+        if (since !== null && before !== null && since.ms >= before.ms) {
           throw new Error('since must be earlier than before');
         }
         const attachedOf = (p) => (typeof p?.attachedTo === 'string' && p.attachedTo && p.attachedTo !== 'null' ? p.attachedTo : null);
@@ -952,7 +956,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           // the id is not a commons post we can open; trying again won't help, so that answer carries no retry hint. A
           // missing, failed or malformed reply is a failed READ, like the word search's failed() answer, and says to try again later.
           const notCommons = () => ({
-            covered: ROOM_FAILED_COVERED,
+            covered: ROOM_NOT_COMMONS_COVERED,
             failed: true,
             error: ROOM_NOT_COMMONS,
             total: null,
@@ -1015,7 +1019,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             } : {}),
           };
         }
-        const covered = roomCovered(since, before);
+        const covered = roomCovered(since?.value ?? null, before?.value ?? null);
         const multiWord = q.split(/\s+/).length > 1;
         const hint = multiWord ? { hint: ROOM_MULTI_WORD_HINT } : {};
         const failed = (reason) => ({
@@ -1030,8 +1034,8 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         let out;
         try {
           const params = new URLSearchParams({ q, limit: '10', commonsOnly: '1', includeTotal: '1', order });
-          if (since !== null) params.set('since', since);
-          if (before !== null) params.set('before', before);
+          if (since !== null) params.set('since', since.utc);
+          if (before !== null) params.set('before', before.utc);
           out = await get(`/api/conversations?${params}`);
         } catch (e) {
           return failed(String(e?.message ?? e));
@@ -1117,7 +1121,8 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           const which = order === 'oldest' ? 'oldest' : 'newest';
           const other = order === 'oldest' ? 'newest' : 'oldest';
           const stretch = since !== null || before !== null ? ' in that stretch' : '';
-          more = `These are the ${which} 10 of ${total}${stretch}${span}. For the first ones, search again with order: ${other}. For a stretch of time, add since and before.`;
+          const otherEnd = order === 'oldest' ? 'latest' : 'first';
+          more = `These are the ${which} 10 of ${total}${stretch}${span}. For the ${otherEnd} ones, search again with order: ${other}. For a stretch of time, add since and before.`;
         }
         return {
           covered,

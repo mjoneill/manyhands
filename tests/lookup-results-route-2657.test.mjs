@@ -357,6 +357,7 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.ok(!JSON.stringify(shortRead).includes(LONG_MARK));
     // A talk-tagged post id, a made-up id and a private-chat id all get the SAME answer and no post text.
     const NOT_COMMONS = "I can't open that id: it isn't a commons post";
+    const NOT_COMMONS_COVERED = 'Only posts in the commons can be opened here, including comments on cards.';
     const idRefusals = {};
     for (const [label, rid, secret] of [
       ['talk', talkIds[0], `talk-0 ${longQuery}`],
@@ -367,9 +368,10 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
       assert.equal(refused.failed, true, `${label}: failed-style answer`);
       assert.equal(refused.error, NOT_COMMONS, `${label}: same error wording`);
       assert.equal(refused.note, NOT_COMMONS, `${label}: same note wording`);
+      assert.equal(refused.covered, NOT_COMMONS_COVERED, `${label}: commons-only coverage wording`);
+      assert.doesNotMatch(refused.covered, /search failed/i, `${label}: coverage never says the search failed`);
       assert.doesNotMatch(refused.note, /^The room search failed/, `${label}: never starts with The room search failed`);
       assert.doesNotMatch(refused.note, /try again later/i, `${label}: no retry hint when trying again cannot help`);
-      assert.match(refused.covered, /posts in the commons/i, `${label}: commons-only coverage kept`);
       assert.deepEqual(refused.results, [], `${label}: no results leak`);
       assert.equal(refused.total, null, `${label}: no total leak`);
       if (secret) assert.ok(!JSON.stringify(refused).includes(secret), `${label}: no post text leaks`);
@@ -450,6 +452,11 @@ test('S7e room_search order=oldest with since/before narrows on the real route a
     assert.equal(newest.total, 2);
     assert.deepEqual(newest.results.map((r) => r.id), [second.id, first.id], 'newest is the default and returns newest first');
     assert.equal(newest.covered, 'Searched: posts in the commons from 2026-08-01T00:00:00Z to 2026-09-01T00:00:00Z, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.', 'full-time bounds are echoed verbatim');
+    // Offset and no-seconds bounds are sent to the route in UTC ISO and find the same posts, while coverage echoes the caller's words.
+    const offset = await execute('room_search', { q: M, order: 'oldest', since: '2026-08-05T11:00+02:00', before: '2026-08-20T21:00:00+02:00' });
+    assert.equal(offset.total, 2, 'offset/no-seconds window matches the same two posts on the route');
+    assert.deepEqual(offset.results.map((r) => r.id), [first.id, second.id], 'offset/no-seconds bounds return them oldest first');
+    assert.equal(offset.covered, 'Searched: posts in the commons from 2026-08-05T11:00+02:00 to 2026-08-20T21:00:00+02:00, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.', 'offset bounds echo the caller\'s own strings');
     assert.ok(!JSON.stringify(oldest).includes(before.id) && !JSON.stringify(oldest).includes(after.id), 'posts outside the window are not returned');
   }, { board });
 });
@@ -479,6 +486,8 @@ test('S7c room_search id and the commonsOnly route refuse a talk-tagged post sti
     assert.equal(refused.failed, true, 'failed-style answer');
     assert.equal(refused.error, "I can't open that id: it isn't a commons post");
     assert.equal(refused.note, "I can't open that id: it isn't a commons post");
+    assert.equal(refused.covered, 'Only posts in the commons can be opened here, including comments on cards.');
+    assert.doesNotMatch(refused.covered, /search failed/i, 'coverage never says the search failed');
     assert.doesNotMatch(refused.note, /^The room search failed/, 'never starts with The room search failed');
     assert.doesNotMatch(refused.note, /try again later/i, 'no retry hint when trying again cannot help');
     assert.deepEqual(refused.results, []);
@@ -517,6 +526,8 @@ test('S7d room_search id and the commonsOnly route refuse a redacted post with t
     assert.equal(refused.failed, true, 'failed-style answer');
     assert.equal(refused.error, "I can't open that id: it isn't a commons post");
     assert.equal(refused.note, "I can't open that id: it isn't a commons post");
+    assert.equal(refused.covered, 'Only posts in the commons can be opened here, including comments on cards.');
+    assert.doesNotMatch(refused.covered, /search failed/i, 'coverage never says the search failed');
     assert.doesNotMatch(refused.note, /^The room search failed/, 'never starts with The room search failed');
     assert.doesNotMatch(refused.note, /try again later/i, 'no retry hint when trying again cannot help');
     assert.deepEqual(refused.results, []);
