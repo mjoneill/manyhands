@@ -500,13 +500,24 @@ test('#2752 room_search handles a body with no hit and a search with no matches 
   assert.match(none.note, /No commons post matched/i);
 });
 
-// #2752 part 2 review — the tool description carries the same scope wording and the multi-word hint.
+// #2752 part 2 review — the tool description carries the same scope wording and the multi-word hint, plus q or id.
 test('#2752 room_search description names comments on cards and the one-word/side-by-side sentence', () => {
   const tool = BOARD_TOOLS.find((t) => t.function.name === 'room_search');
   assert.ok(tool, 'room_search is on the surface');
   assert.match(tool.function.description, /posts in the commons, including comments on cards/i);
   assert.match(tool.function.description, /does not search the cards themselves, saved documents, private talks, or private chats/i);
   assert.ok(tool.function.description.includes('One distinctive word works best; several words are looked for side by side, in that order.'));
+  assert.match(tool.function.description, /\bq\b/);
+  assert.match(tool.function.description, /\bid\b/);
+  assert.match(tool.function.description, /never both/i);
+  assert.match(tool.function.description, /whole text/i);
+  assert.match(tool.function.description, /card number/i);
+  assert.deepEqual(Object.keys(tool.function.parameters.properties), ['q', 'id']);
+  assert.deepEqual(tool.function.parameters.required, []);
+  for (const name of ['q', 'id']) {
+    assert.equal(tool.function.parameters.properties[name].type, 'string');
+    assert.ok(tool.function.parameters.properties[name].description.length > 5, `${name} is described`);
+  }
 });
 
 // #2752 part 2 review — a multi-word query gets a hint on hit and no-hit answers; a one-word query gets none.
@@ -575,4 +586,106 @@ test('#2752 room_search adds card shortId to card-comment hits, omits it on boar
     assert.equal(partial.results[0].id, '1');
     assert.equal('card' in partial.results[0], false, `${label}: card is left off`);
   }
+});
+
+test('#2752 room_search takes words (q) or a post id (id), never both and never neither', async () => {
+  const exec = makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' });
+  await assert.rejects(() => exec('room_search', { q: 'zebra', id: 'post-1' }), /words.*id.*not both/i);
+  await assert.rejects(() => exec('room_search', { q: 'zebra', id: 'post-1' }), /room_search takes/);
+  await assert.rejects(() => exec('room_search', {}), /room_search needs words \(q\) or a post id \(id\)/i);
+  await assert.rejects(() => exec('room_search', { q: '   ', id: '  ' }), /needs words \(q\) or a post id \(id\)/i);
+  await assert.rejects(() => exec('room_search', undefined), /needs words \(q\) or a post id \(id\)/i);
+});
+
+test('#2752 room_search id opens one post in full and carries its card number when attachedTo', async () => {
+  const CARD_UUID = '11111111-2222-4333-8444-555555555555';
+  const paths = [];
+  const get = async (p) => {
+    paths.push(p);
+    if (p === `/api/cards/${CARD_UUID}`) return { shortId: 4321 };
+    if (p === '/api/conversations/post-42?commonsOnly=1') {
+      return { id: 'post-42', author: 'ada', createdAt: '2027-01-01T00:00:00.000Z', attachedTo: CARD_UUID, body: 'the whole post body' };
+    }
+    throw new Error(`unexpected GET ${p}`);
+  };
+  const out = await makeExecutor({ get, post: async () => ({}), by: 'pip' })('room_search', { id: 'post-42' });
+  assert.notEqual(out.failed, true);
+  assert.equal(out.id, 'post-42');
+  assert.equal(out.author, 'ada');
+  assert.equal(out.at, '2027-01-01T00:00:00.000Z');
+  assert.equal(out.card, 4321);
+  assert.equal(out.text, 'the whole post body');
+  assert.equal('truncated' in out, false);
+  assert.match(out.covered, /Searched: posts in the commons, including comments on cards\./);
+  assert.deepEqual(paths, ['/api/conversations/post-42?commonsOnly=1', `/api/cards/${CARD_UUID}`], 'one post read, one card lookup');
+
+  const noCardPaths = [];
+  const boardOnly = await makeExecutor({
+    get: async (p) => { noCardPaths.push(p); return { id: 'post-43', author: 'ada', createdAt: '2027-01-01T00:00:00.000Z', body: 'board post' }; },
+    post: async () => ({}), by: 'pip',
+  })('room_search', { id: 'post-43' });
+  assert.equal('card' in boardOnly, false, 'a board post has no card field');
+  assert.deepEqual(noCardPaths, ['/api/conversations/post-43?commonsOnly=1'], 'no card lookup when attachedTo is absent');
+
+  const failedCard = await makeExecutor({
+    get: async (p) => {
+      if (p.startsWith('/api/cards/')) throw new Error('GET /api/cards/… → 500');
+      return { id: 'post-44', author: 'ada', createdAt: '2027-01-01T00:00:00.000Z', attachedTo: CARD_UUID, body: 'a card comment' };
+    },
+    post: async () => ({}), by: 'pip',
+  })('room_search', { id: 'post-44' });
+  assert.notEqual(failedCard.failed, true, 'a failed card lookup leaves the card off, never fails the open');
+  assert.equal('card' in failedCard, false);
+  assert.equal(failedCard.text, 'a card comment');
+});
+
+test('#2752 room_search id cuts a body over 8,000 characters to 8,000 and says it was cut', async () => {
+  const body = `${'A'.repeat(8000)}TAIL`;
+  const out = await makeExecutor({
+    get: async () => ({ id: 'long-1', author: 'ada', createdAt: '2027-01-01T00:00:00.000Z', body }),
+    post: async () => ({}), by: 'pip',
+  })('room_search', { id: 'long-1' });
+  assert.equal(out.id, 'long-1');
+  assert.equal(out.text.length, 8000, 'cut to 8,000');
+  assert.equal(out.text, body.slice(0, 8000));
+  assert.equal(out.truncated, true);
+  assert.match(out.note, /cut|truncat/i);
+  assert.ok(out.text.length <= 8000, 'marked length stays at most 8,000');
+
+  for (const exact of ['B'.repeat(8000), 'short body']) {
+    const whole = await makeExecutor({
+      get: async () => ({ id: 'ok-1', author: 'ada', createdAt: '2027-01-01T00:00:00.000Z', body: exact }),
+      post: async () => ({}), by: 'pip',
+    })('room_search', { id: 'ok-1' });
+    assert.equal(whole.text, exact, 'a body of 8,000 or fewer characters is returned whole');
+    assert.equal('truncated' in whole, false, 'no truncated flag');
+  }
+});
+
+test('#2752 room_search id refusal is the same failed-style answer on 404, network/5xx, and a talk-tagged reply', async () => {
+  const outcomes = [
+    await makeExecutor({ get: async () => { throw Object.assign(new Error('GET /api/conversations/x?commonsOnly=1 → 404: not a commons post I can open'), { status: 404 }); }, post: async () => ({}), by: 'pip' })('room_search', { id: 'x' }),
+    await makeExecutor({ get: async () => { throw new Error('network down'); }, post: async () => ({}), by: 'pip' })('room_search', { id: 'x' }),
+    await makeExecutor({ get: async () => ({ id: 'x', conversation: 'talk-secret', body: 'PRIVATE-TALK-TEXT' }), post: async () => ({}), by: 'pip' })('room_search', { id: 'x' }),
+  ];
+  for (const out of outcomes) {
+    roomFailed(out, 'id refusal');
+    assert.equal(out.error, 'not a commons post I can open');
+    assert.match(out.note, /not a commons post I can open/);
+  }
+  assert.equal(new Set(outcomes.map((o) => JSON.stringify(o))).size, 1, 'all refusals answer alike');
+  assert.ok(outcomes.every((o) => !JSON.stringify(o).includes('PRIVATE-TALK-TEXT')), 'no talk text leaks');
+});
+
+test('#2752 room_search q answers with results carry the read-in-full line; empty answers do not', async () => {
+  const LINE = 'To read one in full, call room_search with its id.';
+  const hit = await makeExecutor({
+    get: async () => ({ conversations: [roomPost('1')], total: 1 }), post: async () => ({}), by: 'pip',
+  })('room_search', { q: 'body' });
+  assert.equal(hit.readHint, LINE);
+  const none = await makeExecutor({
+    get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip',
+  })('room_search', { q: 'zebra' });
+  assert.equal('readHint' in none, false);
+  assert.ok(!JSON.stringify(none).includes(LINE));
 });

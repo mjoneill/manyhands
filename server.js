@@ -16603,17 +16603,27 @@ const postsUnavailable = (res, e) => {
 
 async function handleGetConversation(req, res, id) {
   try {
+    // #2752 part 2 — opt-in commonsOnly=1: refuse BEFORE giving any of a post (no body, author or id) when it is not a
+    // commons post. A talk-tagged post and an unknown id answer with the same 404; without the flag the route is as before.
+    const q = parseQuery(req.url);
+    const boolParam = (v) => (v === undefined ? false : v === '1' || v === 'true' ? true : v === '0' || v === 'false' ? false : null);
+    const commonsOnly = boolParam(q.commonsOnly);
+    if (commonsOnly === null) return sendJSON(res, 400, { error: `commonsOnly must be 1 or 0, not ${JSON.stringify(String(q.commonsOnly).slice(0, 40))}`, code: 'BAD_COMMONS_ONLY' });
+    const isTalkTagged = (p) => typeof p?.conversation === 'string' && p.conversation;
+    const noSuchCommonsPost = () => sendJSON(res, 404, { error: 'not a commons post I can open', code: 'NO_SUCH_COMMONS_POST' });
     // With the conversations unit ON the graph is authoritative for a post it holds (a redaction lives there); a post it does
     // not hold falls back to the document (not yet migrated). An unreadable graph is a 503, never a silent document answer.
     if (ANNOUNCE_EXECUTOR) {
       const g = await readGraphPost(id);
       if (g.unavailable) return sendJSON(res, 503, { error: `the graph could not be read: ${g.unavailable}`, code: 'GRAPH_UNAVAILABLE' });
       if (g.redacted) {   // #1689 — a tombstone read drops the post's id from the recall files (after the answer, no query)
+        if (commonsOnly) return noSuchCommonsPost();   // a tombstone carries no talk tag, so it cannot be shown to be a commons post
         sendJSON(res, 200, g.redacted);
         if (_recall) setImmediate(() => recallForget([id]));
         return;
       }
       if (g.post) {
+        if (commonsOnly && isTalkTagged(g.post)) return noSuchCommonsPost();
         // #449 — a post's live reactions ride its read, and only when it has some: a post with none is byte-for-byte as before.
         let post = g.post;
         if (SMALLKINDS_UNIT) {
@@ -16627,8 +16637,10 @@ async function handleGetConversation(req, res, id) {
     }
     const data = readBoard();
     const idx = findConversationIndex(data, id);
-    if (idx < 0) return sendJSON(res, 404, { error: 'Conversation not found' });
-    const shown = withRecall(data.conversations[idx]);   // #1689
+    if (idx < 0) return commonsOnly ? noSuchCommonsPost() : sendJSON(res, 404, { error: 'Conversation not found' });
+    const post = data.conversations[idx];
+    if (commonsOnly && isTalkTagged(post)) return noSuchCommonsPost();
+    const shown = withRecall(post);   // #1689
     sendJSON(res, 200, shown);
     noteRecallRead(req, shown);
     noteSeatFetch(req, shown);   // #1902

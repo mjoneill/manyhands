@@ -206,12 +206,12 @@ test('S7 NOWHERE ELSE: not the room, the changes feed, search or a graph query',
 });
 
 test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in results or totals, talk posts excluded before limit and count on graph and fallback, with coverage, excerpts, empty, error and grants', { skip: SKIP, timeout: 240000 }, async () => {
-  // #2752 part 2 — the tool exists, is read-only, takes only q, and no existing guest grant reaches it.
+  // #2752 part 2 — the tool exists, is read-only, takes q or id (both optional), and no existing guest grant reaches it.
   const tool = BOARD_TOOLS.find((t) => t.function.name === 'room_search');
   assert.ok(tool, 'room_search is on the surface');
-  assert.deepEqual(tool.function.parameters.properties && Object.keys(tool.function.parameters.properties), ['q']);
-  assert.deepEqual(tool.function.parameters.required, ['q']);
-  for (const word of [/commons/i, /comments on cards/i, /cards themselves/i, /documents/i, /private talks/i, /private chats/i, /side by side, in that order/i]) assert.match(tool.function.description, word);
+  assert.deepEqual(tool.function.parameters.properties && Object.keys(tool.function.parameters.properties), ['q', 'id']);
+  assert.deepEqual(tool.function.parameters.required, []);
+  for (const word of [/commons/i, /comments on cards/i, /cards themselves/i, /documents/i, /private talks/i, /private chats/i, /side by side, in that order/i, /whole text/i, /card number/i, /never both/i]) assert.match(tool.function.description, word);
   const existingGuestGrants = ['card_get', 'board_search', 'graph_query', 'predicate_list', 'kind_list', 'seat_declare', 'seat_clear', 'memory_update', 'link_decide', 'reactions_recent', 'reaction_add', 'witness_record', 'desk_rewrite'];
   assert.ok(!toolsFor({ toolGrants: existingGuestGrants }).some((t) => t.function.name === 'room_search'), 'not handed to existing guest grants');
   assert.deepEqual(toolsFor({}).map((t) => t.function.name), [], 'no grants, no tools');
@@ -239,7 +239,10 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
   assert.match(empty.note, /No commons post matched/i);
   assert.match(empty.covered, /Searched: posts in the commons, including comments on cards\./);
   assert.match(empty.covered, /Not searched: the cards themselves, saved documents, private talks, and private chats\./);
-  await assert.rejects(() => makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' })('room_search', {}), /needs a q/i);
+  assert.equal('readHint' in empty, false, 'an empty answer does not carry the read-in-full line');
+  assert.ok(!JSON.stringify(empty).includes('To read one in full, call room_search with its id.'));
+  await assert.rejects(() => makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' })('room_search', {}), /needs words \(q\) or a post id \(id\)/i);
+  await assert.rejects(() => makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' })('room_search', { q: 'zebra', id: 'post-1' }), /words.*id.*not both/i);
 
   await world(async ({ base }) => {
     const callRest = async (method, route, body) => {
@@ -273,6 +276,10 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.equal(talk.status, 201, talk.text);
     const commons = await api(base, 'POST', '/api/conversations', { author: 'ada', body: `COMMONS-HIT ${longQuery} ${'detail '.repeat(40)}` });
     assert.equal(commons.status, 201, commons.text);
+    const LONG_MARK = mark('s7long');
+    const LONG_BODY = `${LONG_MARK} ${'z'.repeat(8200)}`;
+    const longCommons = await api(base, 'POST', '/api/conversations', { author: 'ada', body: LONG_BODY });
+    assert.equal(longCommons.status, 201, longCommons.text);
     const talkIds = [];
     for (let i = 0; i < 11; i += 1) {
       const p = await api(base, 'POST', '/api/conversations', { author: 'ada', body: `talk-${i} ${longQuery}`, conversation: talk.body.id });
@@ -302,6 +309,7 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.match(hit.excerpt, /COMMONS-HIT/);
     assert.ok(hit.excerpt.length <= 160, `short excerpt: ${hit.excerpt.length}`);
     assert.ok(hit.excerpt.endsWith('…'), 'a long body is cut with an ellipsis, not returned whole');
+    assert.equal(fast.readHint, 'To read one in full, call room_search with its id.');
     const fastText = JSON.stringify(fast);
     for (const marker of [CHAT_MARK, LOOKUP_MARK]) assert.ok(!fastText.includes(marker), `room_search (including totals) carries no ${marker}`);
     for (const id of [...talkIds, chat.body.id]) assert.ok(!fastText.includes(id), `room_search carries no private/talk id ${id}`);
@@ -326,11 +334,68 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.ok(Array.isArray(fallbackBody), 'fallback commonsOnly preserves the bare-array route shape');
     assert.equal(fallbackRoute.headers.get('x-total-count'), '1');
     assert.deepEqual(fallbackBody.map((p) => p.id), [commons.body.id]);
+    // ID READ: a commons post id opens its whole text (short whole; >8000 cut at 8000 and marked).
+    const shortRead = await execute('room_search', { id: commons.body.id });
+    assert.notEqual(shortRead.failed, true, 'a commons post id opens');
+    assert.equal(shortRead.id, commons.body.id);
+    assert.equal(shortRead.author, 'ada');
+    assert.equal(shortRead.at, commons.body.createdAt);
+    assert.equal(shortRead.text, commons.body.body, 'a shorter body is returned whole');
+    assert.equal('truncated' in shortRead, false, 'no truncated flag on a shorter body');
+    assert.match(shortRead.covered, /posts in the commons/i);
+    const longRead = await execute('room_search', { id: longCommons.body.id });
+    assert.equal(longRead.id, longCommons.body.id);
+    assert.equal(longRead.text.length, 8000, 'a body over 8,000 characters comes back cut at 8,000');
+    assert.equal(longRead.text, LONG_BODY.slice(0, 8000));
+    assert.equal(longRead.truncated, true);
+    assert.match(longRead.note, /cut|truncat/i);
+    assert.ok(longRead.text.length <= 8000);
+    assert.ok(!JSON.stringify(shortRead).includes(LONG_MARK));
+    // A talk-tagged post id, a made-up id and a private-chat id all get the SAME answer and no post text.
+    const idRefusals = {};
+    for (const [label, rid, secret] of [
+      ['talk', talkIds[0], `talk-0 ${longQuery}`],
+      ['unknown', `no-such-post-${Q}`, null],
+      ['chat', chat.body.id, CHAT_MARK],
+    ]) {
+      const refused = await execute('room_search', { id: rid });
+      assert.equal(refused.failed, true, `${label}: failed-style answer`);
+      assert.equal(refused.error, 'not a commons post I can open', `${label}: same message`);
+      assert.match(refused.note, /not a commons post I can open/, `${label}: note says the same thing`);
+      assert.match(refused.covered, /posts in the commons/i, `${label}: commons-only coverage kept`);
+      assert.deepEqual(refused.results, [], `${label}: no results leak`);
+      assert.equal(refused.total, null, `${label}: no total leak`);
+      if (secret) assert.ok(!JSON.stringify(refused).includes(secret), `${label}: no post text leaks`);
+      idRefusals[label] = refused;
+    }
+    assert.equal(JSON.stringify(idRefusals.talk), JSON.stringify(idRefusals.unknown), 'talk post and unknown id answer identically');
+    assert.equal(JSON.stringify(idRefusals.chat), JSON.stringify(idRefusals.unknown), 'private chat id and unknown id answer identically');
+    // THE ROUTE ITSELF: commonsOnly=1 refuses a talk-tagged post and an unknown id with the same 404 body, validates the
+    // value like the list route, and leaves the route unchanged without the flag.
+    for (const [label, rid] of [['talk', talkIds[0]], ['unknown', `no-such-post-${Q}`], ['chat', chat.body.id]]) {
+      const r = await api(base, 'GET', `/api/conversations/${encodeURIComponent(rid)}?commonsOnly=1`);
+      assert.equal(r.status, 404, `${label}: 404`);
+      assert.deepEqual(r.body, { error: 'not a commons post I can open', code: 'NO_SUCH_COMMONS_POST' }, `${label}: same refusal body`);
+      assert.ok(!r.text.includes('COMMONS-HIT') && !r.text.includes('talk-0') && !r.text.includes(CHAT_MARK), `${label}: no post text`);
+    }
+    const commonsRoute = await api(base, 'GET', `/api/conversations/${encodeURIComponent(commons.body.id)}?commonsOnly=1`);
+    assert.equal(commonsRoute.status, 200, commonsRoute.text);
+    assert.equal(commonsRoute.body.id, commons.body.id);
+    const badFlag = await api(base, 'GET', `/api/conversations/${encodeURIComponent(commons.body.id)}?commonsOnly=yes`);
+    assert.equal(badFlag.status, 400);
+    assert.equal(badFlag.body.code, 'BAD_COMMONS_ONLY');
+    const talkNoFlag = await api(base, 'GET', `/api/conversations/${encodeURIComponent(talkIds[0])}`);
+    assert.equal(talkNoFlag.status, 200, 'without the flag the talk post route is unchanged');
+    const unknownNoFlag = await api(base, 'GET', `/api/conversations/${encodeURIComponent(`no-such-post-${Q}`)}`);
+    assert.equal(unknownNoFlag.status, 404);
+    assert.deepEqual(unknownNoFlag.body, { error: 'Conversation not found' }, 'without the flag an unknown id is unchanged');
     // Empty on the real route: no matches is an answer with total 0 and a note, never failed.
     const none = await execute('room_search', { q: mark('s7none') });
     assert.deepEqual([none.total, none.results], [0, []]);
     assert.match(none.note, /No commons post matched/i);
     assert.notEqual(none.failed, true);
+    assert.equal('readHint' in none, false, 'an empty answer carries no read-in-full line');
+    assert.ok(!JSON.stringify(none).includes('To read one in full, call room_search with its id.'));
     // At most 10 newest matches, with the total of all matches: 11 commons posts, 10 newest ids returned newest first.
     const LIM = mark('s7limit');
     const limitIds = [];

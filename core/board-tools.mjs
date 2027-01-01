@@ -69,7 +69,10 @@ const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers',
 // #2752 part 2 review — one wording for the commons-only coverage line, and one multi-word hint shared by the
 // tool description and every answer to a multi-word query.
 const ROOM_COVERED = 'Searched: posts in the commons, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+const ROOM_FAILED_COVERED = 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.';
 const ROOM_MULTI_WORD_HINT = 'One distinctive word works best; several words are looked for side by side, in that order.';
+const ROOM_READ_HINT = 'To read one in full, call room_search with its id.';
+const ROOM_NOT_COMMONS = 'not a commons post I can open';
 
 export const BOARD_TOOLS = Object.freeze([
   {
@@ -146,13 +149,14 @@ export const BOARD_TOOLS = Object.freeze([
       // #2752 part 2 — the room's own word search, and ONLY the commons: never a talk-tagged post, a private chat, a
       // card, or a saved document. Read-only and granted per agent by name like every tool here.
       name: 'room_search',
-      description: 'Search the commons (what people and seats posted in the room) by words: the newest matching posts, at most 10, newest first, each with its id, author, time and a short excerpt, plus the total number of matching posts. It searches posts in the commons, including comments on cards; it does not search the cards themselves, saved documents, private talks, or private chats. ' + ROOM_MULTI_WORD_HINT + ' A search that could not run says it failed, never that the room is empty.',
+      description: 'Search the commons (what people and seats posted in the room) by words in `q`, or open ONE post in full by its `id` (from a previous result): give q or id, never both. With q it returns the newest matching posts, at most 10, newest first, each with its id, author, time and a short excerpt, plus the total number of matching posts. With id it opens that one post in full: the whole text, and the card number if it is a card comment. It searches posts in the commons, including comments on cards; it does not search the cards themselves, saved documents, private talks, or private chats. ' + ROOM_MULTI_WORD_HINT + ' A search that could not run says it failed, never that the room is empty.',
       parameters: {
         type: 'object',
         properties: {
-          q: { type: 'string', description: 'the word or phrase to find in the commons' },
+          q: { type: 'string', description: 'the word or phrase to find in the commons (give q or id, not both)' },
+          id: { type: 'string', description: 'one post id from a previous result, to open that post in full (give q or id, not both)' },
         },
-        required: ['q'],
+        required: [],
       },
     },
   },
@@ -883,16 +887,70 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         return { covered, ...out, results, note };
       }
       case 'room_search': {
-        // #2752 part 2 — READ-ONLY word search over commons posts only. The route enforces commons-only BEFORE its
-        // count and limit (`commonsOnly=1`), so talk posts can never crowd out a commons match, and `includeTotal=1`
-        // asks for the matching total in the same answer (X-Total-Count stays on the route for every other caller).
+        // #2752 part 2 — READ-ONLY word search over commons posts only, or open ONE commons post by id. With q, the
+        // route enforces commons-only BEFORE its count and limit (`commonsOnly=1`), so talk posts can never crowd out a
+        // commons match, and `includeTotal=1` asks for the matching total in the same answer (X-Total-Count stays on
+        // the route for every other caller). With id, `commonsOnly=1` makes the single-post route refuse a talk post
+        // and an unknown id alike, before giving any of it.
         const q = String(args?.q ?? '').trim();
-        if (!q) throw new Error('room_search needs a q — the word or phrase to find in the commons');
+        const id = typeof args?.id === 'string' ? args.id.trim() : (args?.id === undefined || args?.id === null ? '' : String(args.id).trim());
+        if (q && id) throw new Error('room_search takes words (q) or a post id (id), not both');
+        if (!q && !id) throw new Error('room_search needs words (q) or a post id (id)');
+        const attachedOf = (p) => (typeof p?.attachedTo === 'string' && p.attachedTo && p.attachedTo !== 'null' ? p.attachedTo : null);
+        if (id) {
+          const refused = () => ({
+            covered: ROOM_FAILED_COVERED,
+            failed: true,
+            error: ROOM_NOT_COMMONS,
+            total: null,
+            results: [],
+            note: `The room search failed: ${ROOM_NOT_COMMONS}. This says nothing about what is in the commons. Try again later.`,
+          });
+          if (id === '.' || id === '..') return refused();
+          let post;
+          try {
+            post = await get(`/api/conversations/${encodeURIComponent(id)}?commonsOnly=1`);
+          } catch {
+            return refused();
+          }
+          if (!post || typeof post !== 'object' || Array.isArray(post) || (typeof post.error === 'string' && post.error.trim())) return refused();
+          // fail closed on an older server that ignored commonsOnly and handed back a talk-tagged post
+          if (typeof post.conversation === 'string' && post.conversation) return refused();
+          const attachedTo = attachedOf(post);
+          let card;
+          if (attachedTo) {
+            try {
+              const found = await get(`/api/cards/${encodeURIComponent(attachedTo)}`);
+              if (found && found.shortId !== undefined && found.shortId !== null) card = found.shortId;
+            } catch { /* leave card off this post */ }
+          }
+          const whole = post.redacted === true ? '(taken out)' : (typeof post.body === 'string' ? post.body : post.body == null ? '' : String(post.body));
+          const LIMIT = 8000;
+          let text = whole;
+          let cut = false;
+          if (whole.length > LIMIT) {
+            let end = LIMIT;
+            const c = whole.charCodeAt(end - 1);
+            const next = whole.charCodeAt(end);
+            if (c >= 0xD800 && c <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) end -= 1;
+            text = whole.slice(0, end);
+            cut = true;
+          }
+          return {
+            covered: ROOM_COVERED,
+            id: post.id ?? id,
+            author: post.author ?? null,
+            at: post.createdAt ?? null,
+            ...(card !== undefined ? { card } : {}),
+            text,
+            ...(cut ? { truncated: true, note: 'The post is longer than 8,000 characters; the text is cut at 8,000 (truncated: true).' } : {}),
+          };
+        }
         const covered = ROOM_COVERED;
         const multiWord = q.split(/\s+/).length > 1;
         const hint = multiWord ? { hint: ROOM_MULTI_WORD_HINT } : {};
         const failed = (reason) => ({
-          covered: 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.',
+          covered: ROOM_FAILED_COVERED,
           failed: true,
           error: reason,
           total: null,
@@ -959,7 +1017,6 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         };
         // #2752 part 2 review — comments on a card carry its card number. Resolve each distinct attachedTo once; a
         // failed or shortId-less lookup just leaves that result without a card, never failing the whole search.
-        const attachedOf = (p) => (typeof p?.attachedTo === 'string' && p.attachedTo && p.attachedTo !== 'null' ? p.attachedTo : null);
         const distinctAttached = [...new Set(posts.map(attachedOf).filter(Boolean))];
         const cardByAttached = new Map();
         await Promise.all(distinctAttached.map(async (attachedTo) => {
@@ -982,6 +1039,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           covered,
           total,
           results,
+          ...(results.length > 0 ? { readHint: ROOM_READ_HINT } : {}),
           ...hint,
           ...(total === 0 ? { note: `No commons post matched ${JSON.stringify(q)}.` } : {}),
         };
