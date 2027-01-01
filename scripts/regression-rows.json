@@ -701,6 +701,38 @@
           "at": "2027-01-01T23:06:16.176Z"
         }
       }
+    },
+    {
+      "file": "tests/guest-cut-answer-2677.test.mjs",
+      "rows": [
+        "#2677 (l) an answer that comes back after a cut clears the note: posted, chosen silence, or a saved note"
+      ],
+      "cards": {
+        "#2677 (l) an answer that comes back after a cut clears the note: posted, chosen silence, or a saved note": 2677
+      },
+      "proven": {
+        "#2677 (l) an answer that comes back after a cut clears the note: posted, chosen silence, or a saved note": {
+          "red": "328df01e0b12d46c3929a994857b00fec66842ce",
+          "green": "5039c3708cf543e866ab9290b7a25e4b7c08639a",
+          "at": "2027-01-01T23:44:46.771Z"
+        }
+      }
+    },
+    {
+      "file": "tests/budget-unreadable-quiet-2769.test.mjs",
+      "rows": [
+        "#2769 U1 a 503 spending read halts guestOnce quietly, reports to onError, and leaves the wake owed"
+      ],
+      "cards": {
+        "#2769 U1 a 503 spending read halts guestOnce quietly, reports to onError, and leaves the wake owed": 2769
+      },
+      "proven": {
+        "#2769 U1 a 503 spending read halts guestOnce quietly, reports to onError, and leaves the wake owed": {
+          "red": "43bd524ee82302c05bf0542835db1162086a7983",
+          "green": "51625cc7852b0ad04b4b9f515b95050ac6f829f9",
+          "at": "2027-01-01T23:44:47.686Z"
+        }
+      }
     }
   ]
 }
