@@ -1539,19 +1539,13 @@ load();
   };
   const isBusyFailure = (status, j, reason, detail) => {
     if (Number(status) === 503) return true;
-    const text = [reason, detail, j && j.code, j && j.error, j && j.detail]
+    if (j && typeof j.code === 'string' && j.code.trim() === 'GRAPH_UNAVAILABLE') return true;
+    const text = [reason, detail, j && j.error, j && j.detail]
       .filter((v) => typeof v === 'string').join('\n');
-    return /503|GRAPH_UNAVAILABLE/i.test(text);
+    return /\bGRAPH_UNAVAILABLE\b|\banswered\s+503\b/.test(text);
   };
-  const showPreviewTooBusy = () => {
-    previewEl.textContent = PREVIEW_TOO_BUSY;
-    previewEl.className = 'export-preview';
-  };
-  const showPreviewFailure = (reason, detail) => {
+  const previewDetails = (reason, detail) => {
     const extra = typeof detail === 'string' && detail.trim() ? `\n${detail.trim().slice(0, 4000)}` : '';
-    previewEl.replaceChildren();
-    const main = document.createElement('span');
-    main.textContent = PREVIEW_DID_NOT_FINISH;
     const folded = document.createElement('details');
     const summary = document.createElement('summary');
     summary.textContent = 'Details';
@@ -1559,6 +1553,21 @@ load();
     body.className = 'export-preview-detail';
     body.textContent = `could not check the selection: ${reason}.${extra}`;
     folded.append(summary, body);
+    return folded;
+  };
+  const showPreviewTooBusy = (reason, detail) => {
+    previewEl.replaceChildren();
+    const main = document.createElement('span');
+    main.textContent = PREVIEW_TOO_BUSY;
+    previewEl.append(main);
+    if (typeof detail === 'string' && detail.trim()) previewEl.append(previewDetails(reason, detail));
+    previewEl.className = 'export-preview';
+  };
+  const showPreviewFailure = (reason, detail) => {
+    previewEl.replaceChildren();
+    const main = document.createElement('span');
+    main.textContent = PREVIEW_DID_NOT_FINISH;
+    const folded = previewDetails(reason, detail);
     const hint = document.createElement('span');
     hint.textContent = ` ${PREVIEW_RETRY_HINT}`;
     previewEl.append(main, folded, hint);
@@ -1586,7 +1595,7 @@ load();
       if (!r.ok) {
         const reason = typeof j.error === 'string' && j.error.trim() ? j.error.trim() : `the board answered ${r.status}`;
         const detail = typeof j.detail === 'string' ? j.detail : '';
-        if (isBusyFailure(r.status, j, reason, detail)) { showPreviewTooBusy(); return; }
+        if (isBusyFailure(r.status, j, reason, detail)) { showPreviewTooBusy(reason, detail); return; }
         showPreviewFailure(reason, detail);
         return;
       }
@@ -1607,7 +1616,7 @@ load();
     } catch (e) {
       if (seq !== previewSeq) return;
       const msg = e && e.message ? e.message : String(e);
-      if (isBusyFailure(0, null, msg, '')) showPreviewTooBusy();
+      if (isBusyFailure(0, null, msg, '')) showPreviewTooBusy(msg, '');
       else showPreviewFailure(msg, '');
     } finally {
       if (previewInFlight) {

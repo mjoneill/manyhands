@@ -155,8 +155,8 @@ test('#2835 a 503 or GRAPH_UNAVAILABLE failure shows exactly the busy sentence, 
       previews.push(req);
       calls++;
       if (calls === 1) return respondJson(req, 503, { error: 'the graph could not be read', code: 'GRAPH_UNAVAILABLE' });
-      if (calls === 2) return respondJson(req, 500, { error: 'script failed with 503 in the log', detail: 'more text' });
-      if (calls === 3) return respondJson(req, 500, { error: 'the preview did not run', detail: 'executor said GRAPH_UNAVAILABLE' });
+      if (calls === 2) return respondJson(req, 500, { error: '/api/conversations answered 503 — refusing to export commons as empty' });
+      if (calls === 3) return respondJson(req, 500, { error: 'executor said GRAPH_UNAVAILABLE' });
       return respondJson(req, 200, PASS);
     });
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
