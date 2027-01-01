@@ -15862,58 +15862,31 @@ const CONVERSATION_CONSUMED_FIELDS = new Set(['body', 'author', 'attachedTo', 'a
 const SILENT_REPLY_TEXT = 'NO_REPLY';
 const isSilentReplyText = (text) => typeof text === 'string' && text.trim() === SILENT_REPLY_TEXT;
 
-// #1623 — AN ANSWERED-POST ID IS LOGGED ONLY WHEN THE REQUEST EXPLICITLY NAMES ONE. Never
-// infer it from body text, attachedTo, a talk id or a requestId; never log the body or a
-// credential. A few spellings are accepted because this route has no prior answer-correlation
-// field of its own; each is an explicit id-shaped argument, not a content field.
-const EXPLICIT_ANSWERED_POST_KEYS = [
-  'answeredPostId', 'answeredPostID', 'answeredPost', 'answerTo', 'answerPostId', 'answerPost',
-  'replyTo', 'replyToId', 'replyToPostId', 'replyPostId', 'repliedTo', 'repliedToId',
-  'inReplyTo', 'inReplyToId', 'respondingTo', 'respondsTo',
-  'answeredMessageId', 'replyMessageId', 'messageId', 'message_id', 'wakeMessageId', 'wakeMessage',
-  'answered_post_id', 'answered_post', 'answer_to', 'reply_to', 'reply_to_id',
-  'reply_to_post_id', 'in_reply_to', 'in_reply_to_id',
-];
-function oneExplicitId(v) {
-  if (typeof v === 'string' && v.trim()) return v.trim();
-  if (v && typeof v === 'object' && !Array.isArray(v)) {
-    for (const k of ['id', 'postId', 'messageId', 'message_id']) {
-      if (typeof v[k] === 'string' && v[k].trim()) return v[k].trim();
-    }
-  }
-  return null;
-}
-function explicitAnsweredPostId(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  for (const k of EXPLICIT_ANSWERED_POST_KEYS) {
-    const id = oneExplicitId(body[k]);
-    if (id) return id;
-  }
-  for (const nested of [body.meta, body.reply]) {
-    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-      for (const k of EXPLICIT_ANSWERED_POST_KEYS) {
-        const id = oneExplicitId(nested[k]);
-        if (id) return id;
-      }
-    }
-  }
-  const answers = body.answers ?? body.answerIds;
-  if (typeof answers === 'string' && answers.trim()) return answers.trim();
-  if (Array.isArray(answers) && answers.length === 1) return oneExplicitId(answers[0]);
-  return null;
-}
+// #1623 — one self-contained line per suppression: time, the marker, seat, requestId only
+// when it has the allowed shape, and that nothing was posted or stored. Never log the
+// token/body or a credential, and never invent a correlation. The connector's reply request
+// id is `oc-reply-` + the first 40 characters of the sha256 hex of the answered post's id +
+// `-` + a number (src/runtime-dispatch.mjs:59) — 51 characters, so it fits the 64-character
+// limit and anyone can compute from a post's id which line to look for.
+const LOGGABLE_REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
 function logSilentReplySuppressed(body) {
   const rawSeat = typeof body?.author === 'string' ? seatKeyOf(body.author) : '';
   const seat = logToken(redactSecrets(rawSeat));
-  const answered = explicitAnsweredPostId(body);
-  // One line per suppression: time, seat, and an explicitly named answered-post id only.
-  // The token/body and any credential are never written to the board log.
+  const rawRequestId = body?.requestId;
+  const requestId = typeof rawRequestId === 'string' && LOGGABLE_REQUEST_ID.test(rawRequestId)
+    ? logToken(redactSecrets(rawRequestId))
+    : null;
   console.error(`${new Date().toISOString()} #1623 silent-reply suppressed seat=${seat}`
-    + (answered ? ` answeredPostId=${logToken(redactSecrets(answered))}` : ''));
+    + (requestId ? ` requestId=${requestId}` : '')
+    + ' nothing was posted or stored');
 }
 function suppressSilentReply(res, body) {
   logSilentReplySuppressed(body);
-  return sendJSON(res, 200, { posted: false, suppressed: true });
+  return sendJSON(res, 200, {
+    posted: false,
+    suppressed: true,
+    message: 'Nothing was posted: a reply that is only NO_REPLY means staying quiet.',
+  });
 }
 
 /**
@@ -17235,9 +17208,9 @@ async function handleCreateConversation(req, res) {
     if (typeof body.author !== 'string' || body.author.trim().length === 0) {
       return sendJSON(res, 400, { error: 'author is required (non-empty string)' });
     }
-    if (ANNOUNCE_EXECUTOR) return await createPostThroughGraph(res, body);   // #1574 R2 — the conversations unit ON
-    // #1623 — after required validation and before the document write, lock, nudge or notify.
+    // #1623 — after required validation, before either storage road: a silent reply stores nothing on either path.
     if (!hasAttachments && isSilentReplyText(body.body)) return suppressSilentReply(res, body);
+    if (ANNOUNCE_EXECUTOR) return await createPostThroughGraph(res, body);   // #1574 R2 — the conversations unit ON
     // #761 — resolve `attachedTo` INSIDE the lock, against the same board
     // snapshot the post is appended to. Resolving beforehand would let a card
     // be deleted between the check and the write, which is the check passing
@@ -17335,9 +17308,6 @@ async function createPostThroughGraph(res, body) {
   const attachments = sanitizeAttachments(body.attachments);
   const badSize = attachments.findIndex((a) => !validAttachmentSize(a.size));
   if (badSize >= 0) return sendJSON(res, 400, { error: `attachments[${badSize}].size must be a non-negative integer`, code: 'INVALID_ATTACHMENT_SIZE' });
-  // #1623 — graph path: after the route's required validation and idempotency/attachment argument checks, before any
-  // lock, reservation, counter advance, executor call or fanout. Nothing is written or reserved for a silent reply.
-  if (attachments.length === 0 && isSilentReplyText(body.body)) return suppressSilentReply(res, body);
   const postId = postWriteId(author, requestId);
   let talkWith = null;
   let nudge = null;   // #695 — the answer's advice, from the same snapshot draft() resolves against; never stored
