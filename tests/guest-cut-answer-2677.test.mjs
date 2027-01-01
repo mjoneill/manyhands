@@ -382,6 +382,143 @@ test('#2677 (i) a told guest whose model is down is told again on the wake after
   assert.doesNotMatch(joinedMessages(thirdCalls[0].messages), /last answer was cut off/i, 'the cleared note is not repeated');
 });
 
+test('#2677 (k) a cut whose retry comes back with nothing sets the cut note (empty reply or tool-call-not-run)', async () => {
+  for (const [label, retryOut] of [
+    ['empty reply', { text: '', stopReason: 'stop', usage: { promptTokens: 10, completionTokens: 0 } }],
+    ['tool-call-not-run', { text: '<tool_call>{"name":"card_get"}</tool_call>', stopReason: 'stop', usage: { promptTokens: 10, completionTokens: 2 } }],
+  ]) {
+    const ledgerFile = tmpFile('ledger.jsonl');
+    let calls = 0; const cutCalls = []; let cutState = false; const posts = [];
+    const r = await guestOnce({
+      agent: agentWithLimit(), wake: WAKE, ledgerFile,
+      callModel: async () => {
+        calls += 1;
+        if (calls === 1) throw cutError({ promptTokens: 30, completionTokens: 20 });
+        return retryOut;
+      },
+      post: async (p) => { posts.push(p); return { id: 'p1' }; },
+      priorCutAnswer: false,
+      onCutAnswer: async (shown) => { cutCalls.push(shown); cutState = shown ?? null; },
+    });
+    assert.equal(calls, 2, `${label}: one retry only`);
+    assert.equal(r.posted, false);
+    assert.equal(posts.length, 0, `${label}: nothing posted`);
+    assert.deepEqual(cutCalls, ['tokens'], `${label}: the cut note is set`);
+    assert.equal(cutState, 'tokens');
+  }
+});
+
+test('#2677 (l) an answer that comes back after a cut clears the note: posted, chosen silence, or a saved note', async () => {
+  // posted
+  {
+    const ledgerFile = tmpFile('ledger.jsonl');
+    let calls = 0; const cutCalls = []; let cutState = 'tokens'; const posts = [];
+    const r = await guestOnce({
+      agent: agentWithLimit(), wake: WAKE, ledgerFile,
+      callModel: async () => {
+        calls += 1;
+        if (calls === 1) throw cutError({ promptTokens: 30, completionTokens: 20 });
+        return reply('REPLY: here again.', { promptTokens: 20, completionTokens: 5 });
+      },
+      post: async (p) => { posts.push(p); return { id: 'p1' }; },
+      priorCutAnswer: 'tokens',
+      onCutAnswer: async (shown) => { cutCalls.push(shown); cutState = shown ?? null; },
+    });
+    assert.equal(r.posted, true);
+    assert.equal(posts.length, 1);
+    assert.deepEqual(cutCalls, [null], 'posted: cleared');
+    assert.equal(cutState, null);
+  }
+  // chosen silence: standalone NO_REPLY on the retry
+  {
+    const ledgerFile = tmpFile('ledger.jsonl');
+    let calls = 0; const cutCalls = []; let cutState = 'tokens'; const posts = [];
+    const r = await guestOnce({
+      agent: agentWithLimit(), wake: WAKE, ledgerFile,
+      callModel: async () => {
+        calls += 1;
+        if (calls === 1) throw cutError({ promptTokens: 30, completionTokens: 20 });
+        return reply('NO_REPLY', { promptTokens: 20, completionTokens: 2 });
+      },
+      post: async (p) => { posts.push(p); return { id: 'p1' }; },
+      priorCutAnswer: 'tokens',
+      onCutAnswer: async (shown) => { cutCalls.push(shown); cutState = shown ?? null; },
+    });
+    assert.equal(calls, 2);
+    assert.equal(r.posted, false);
+    assert.equal(r.declined, true);
+    assert.equal(posts.length, 0);
+    assert.deepEqual(cutCalls, [null], 'chosen silence: cleared, not set');
+    assert.equal(cutState, null);
+  }
+  // note saved without a post: REMEMBER-only on the retry
+  {
+    const ledgerFile = tmpFile('ledger.jsonl');
+    let calls = 0; const cutCalls = []; let cutState = 'tokens'; const posts = []; const wrote = [];
+    const r = await guestOnce({
+      agent: { ...agentWithLimit(), residency: 'resident' }, wake: WAKE, ledgerFile,
+      callModel: async () => {
+        calls += 1;
+        if (calls === 1) throw cutError({ promptTokens: 30, completionTokens: 20 });
+        return reply('REMEMBER: the room went quiet after midnight.', { promptTokens: 20, completionTokens: 8 });
+      },
+      writeMemory: async (m) => { wrote.push(m); return { id: 'note-1' }; },
+      post: async (p) => { posts.push(p); return { id: 'p1' }; },
+      priorCutAnswer: 'tokens',
+      onCutAnswer: async (shown) => { cutCalls.push(shown); cutState = shown ?? null; },
+    });
+    assert.equal(calls, 2);
+    assert.equal(r.posted, false);
+    assert.equal(r.reason, 'memory-only');
+    assert.equal(posts.length, 0, 'no post for a note-only answer');
+    assert.equal(wrote.length, 1, 'the note was saved');
+    assert.deepEqual(cutCalls, [null], 'note saved: cleared, not set');
+    assert.equal(cutState, null);
+  }
+});
+
+test('#2677 (m) a cut whose retry is a whole answer the board refuses does not set the cut note', async () => {
+  for (const prior of [false, 'tokens']) {
+    const ledgerFile = tmpFile('ledger.jsonl');
+    let calls = 0; const cutCalls = []; let cutState = prior;
+    const r = await guestOnce({
+      agent: agentWithLimit(), wake: WAKE, ledgerFile,
+      callModel: async () => {
+        calls += 1;
+        if (calls === 1) throw cutError({ promptTokens: 30, completionTokens: 20 });
+        return reply('REPLY: whole answer.', { promptTokens: 20, completionTokens: 5 });
+      },
+      post: async () => { throw new Error('board refused the post'); },
+      priorCutAnswer: prior,
+      onCutAnswer: async (shown) => { cutCalls.push(shown); cutState = shown ?? null; },
+    });
+    assert.equal(calls, 2);
+    assert.equal(r.posted, false);
+    assert.equal(r.reason, 'post-failed');
+    assert.equal(cutCalls.some((x) => x !== null && x !== undefined), false, 'onCutAnswer not called with a set value');
+    assert.deepEqual(cutCalls, [], 'onCutAnswer not called; the note is left as it was');
+    assert.equal(cutState, prior);
+  }
+});
+
+test('#2677 (n) a model failure with no cut leaves the cut note as it was and makes no onCutAnswer call', async () => {
+  for (const prior of [false, 'tokens']) {
+    const ledgerFile = tmpFile('ledger.jsonl');
+    const cutCalls = []; let cutState = prior;
+    const r = await guestOnce({
+      agent: agentWithLimit(), wake: WAKE, ledgerFile,
+      callModel: async () => { throw new Error('model down'); },
+      post: async () => ({ id: 'p1' }),
+      priorCutAnswer: prior,
+      onCutAnswer: async (shown) => { cutCalls.push(shown); cutState = shown ?? null; },
+    });
+    assert.equal(r.posted, false);
+    assert.equal(r.reason, 'model-failed');
+    assert.deepEqual(cutCalls, [], 'onCutAnswer not called');
+    assert.equal(cutState, prior, 'the prior cut note is unchanged');
+  }
+});
+
 test('#2677 (j) two rows with the same at, in both id orders, give no failed line', () => {
   const at = '2026-09-06T10:01:05.000Z';
   const wake = { kind: 'mention', messageId: 'm1' };

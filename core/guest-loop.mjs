@@ -1916,7 +1916,6 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   catch (e) {
     const row = { ...base, ...toolRecord, ok: false, error: `post failed: ${e?.message ?? e}`, stopReason: result.stopReason, usage: result.usage, latencyMs: Date.now() - started };
     await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
-    if (sawCut) await recordCutNotice(cutRetry?.endedBy === 'time' ? 'time' : 'tokens');
     return { posted: false, reason: 'post-failed', ledger: row };
   }
   // #1226 — the write to memory, AFTER the post: a memory failure must not
@@ -2170,8 +2169,11 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   row.recorded = recorded.recorded; row.ledgerId = recorded.id;
   if (recoveryFailed) log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${calledSpec.model} (recovery-failed: ${withheldStateOutcome})`);
   else log(`[#1201] ${agent.seatKey} answered ${wake.id ?? 'a mention'} via ${calledSpec.model} (${row.usage?.completionTokens ?? '?'} tokens, ${row.stopReason})`);
-  if (sawCut && !posted) await recordCutNotice(cutRetry?.endedBy === 'time' ? 'time' : 'tokens');
-  else if (posted && priorCut) await recordCutNotice(false);
+  // #2677 — an answer came back (posted; a chosen silence; or a note saved), so the cut note is cleared if one stood.
+  // The "gave nothing" ends above (failed retry, empty reply, tool-call-not-run) set it; a refused post and a model
+  // failure with no cut leave the note as it was.
+  const answerCameBack = Boolean(posted) || Boolean(declined) || reason === 'memory-only' || remember.length > 0;
+  if (answerCameBack && priorCut) await recordCutNotice(false);
   return { posted: Boolean(posted), ...(reason ? { reason } : {}), ...(declined ? { declined: true } : {}),
     postId: row.postId, ledger: row, text: publishBody, remember, claims: claimed,
     ...(recoveryFailed ? { recoveryFailed: true } : {}) };
