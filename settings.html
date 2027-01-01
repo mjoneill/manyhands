@@ -169,6 +169,8 @@ _exportStyle.textContent = `
   .export-preview { font-size: 12px; line-height: 1.45; margin: 6px 0 10px; }
   .export-preview.refuse { color: #b3261e; }
   .export-preview.pass { color: #1d6b3a; }
+  .export-preview details { margin-top: 4px; }
+  .export-preview-detail { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font: inherit; opacity: .85; }
   .export-check { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin: 8px 0 6px; }
   .export-check-warn { margin: 0; flex: 1 1 180px; font-size: 12px; line-height: 1.4; opacity: .8; }
 </style>
@@ -1523,35 +1525,69 @@ load();
   // identity, selection or raw mode invalidates the last answer, and previewSeq
   // keeps a stale in-flight answer from overwriting the newer state.
   let previewSeq = 0;
+  let previewInFlight = false;
+  const checkBtn = $('export-check');
   const PREVIEW_PROMPT = 'Press "Check this selection" to check the current choices against the scrub before exporting.';
+  const PREVIEW_BUSY_CHANGED = 'An earlier check is still finishing. Press Check this selection again once it finishes.';
+  const PREVIEW_TOO_BUSY = 'The board was too busy to check your selection. Nothing was exported. Try again in a minute.';
+  const PREVIEW_DID_NOT_FINISH = 'The check did not finish. Nothing was exported.';
+  const PREVIEW_RETRY_HINT = 'Press Check this selection to try again; if it keeps failing, tick fewer kinds or try again when the board is quiet.';
   const invalidatePreview = (text = PREVIEW_PROMPT) => {
     previewSeq++;
-    previewEl.textContent = text;
+    previewEl.textContent = previewInFlight ? PREVIEW_BUSY_CHANGED : text;
     previewEl.className = 'export-preview';
   };
-  const previewFailure = (reason, detail) => {
+  const isBusyFailure = (status, j, reason, detail) => {
+    if (Number(status) === 503) return true;
+    const text = [reason, detail, j && j.code, j && j.error, j && j.detail]
+      .filter((v) => typeof v === 'string').join('\n');
+    return /503|GRAPH_UNAVAILABLE/i.test(text);
+  };
+  const showPreviewTooBusy = () => {
+    previewEl.textContent = PREVIEW_TOO_BUSY;
+    previewEl.className = 'export-preview';
+  };
+  const showPreviewFailure = (reason, detail) => {
     const extra = typeof detail === 'string' && detail.trim() ? `\n${detail.trim().slice(0, 4000)}` : '';
-    return `could not check the selection: ${reason}. Nothing was exported. Press Check this selection to try again; if it keeps failing, tick fewer kinds or try again when the board is quiet.${extra}`;
+    previewEl.replaceChildren();
+    const main = document.createElement('span');
+    main.textContent = PREVIEW_DID_NOT_FINISH;
+    const folded = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Details';
+    const body = document.createElement('pre');
+    body.className = 'export-preview-detail';
+    body.textContent = `could not check the selection: ${reason}.${extra}`;
+    folded.append(summary, body);
+    const hint = document.createElement('span');
+    hint.textContent = ` ${PREVIEW_RETRY_HINT}`;
+    previewEl.append(main, folded, hint);
+    previewEl.className = 'export-preview';
   };
   const preview = async () => {
+    if (previewInFlight) return;
     const spaces = selectedSpaces();
     if (!spaces.length) { invalidatePreview('Tick at least one kind to include.'); return; }
     let seq = 0;
     try {
-      invalidatePreview('checking the selection against the scrub…');
-      seq = previewSeq;
       // #2724 — the preview route REQUIRES who is asking (it records nothing);
       // with no name chosen it is refused before the request is sent, with the
       // same sentence.
       const who = by();
       if (!who) { previewEl.textContent = IDENTITY_REQUIRED; previewEl.className = 'export-preview'; return; }
+      previewInFlight = true;
+      checkBtn.disabled = true;
+      seq = ++previewSeq;
+      previewEl.textContent = 'checking the selection against the scrub…';
+      previewEl.className = 'export-preview';
       const r = await fetch('/api/export/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: who, spaces, raw: rawBox.checked === true }) });
       const j = (await r.json().catch(() => ({}))) || {};
       if (seq !== previewSeq) return;
       if (!r.ok) {
         const reason = typeof j.error === 'string' && j.error.trim() ? j.error.trim() : `the board answered ${r.status}`;
-        previewEl.textContent = previewFailure(reason, j.detail);
-        previewEl.className = 'export-preview';
+        const detail = typeof j.detail === 'string' ? j.detail : '';
+        if (isBusyFailure(r.status, j, reason, detail)) { showPreviewTooBusy(); return; }
+        showPreviewFailure(reason, detail);
         return;
       }
       const n = Number(j.residue) || 0;
@@ -1570,13 +1606,23 @@ load();
       }
     } catch (e) {
       if (seq !== previewSeq) return;
-      previewEl.textContent = previewFailure(e && e.message ? e.message : String(e), '');
-      previewEl.className = 'export-preview';
+      const msg = e && e.message ? e.message : String(e);
+      if (isBusyFailure(0, null, msg, '')) showPreviewTooBusy();
+      else showPreviewFailure(msg, '');
+    } finally {
+      if (previewInFlight) {
+        previewInFlight = false;
+        checkBtn.disabled = false;
+        if (seq !== previewSeq) {
+          previewEl.textContent = PREVIEW_PROMPT;
+          previewEl.className = 'export-preview';
+        }
+      }
     }
   };
-  // #2835 — only a press of the button starts a check. Identity, kind and raw
-  // changes only invalidate the previous answer.
-  $('export-check').addEventListener('click', preview);
+  // #2835 — only a press of the button starts a check, and only one at a time:
+  // identity, kind and raw changes only invalidate the previous answer.
+  checkBtn.addEventListener('click', preview);
   { const identityBox = $('settings-by'); if (identityBox) identityBox.addEventListener('input', () => invalidatePreview()); }
 
   // #1825 — a count is text beside its box. null is "not read": the kind could not be read, so there is no number, and 0

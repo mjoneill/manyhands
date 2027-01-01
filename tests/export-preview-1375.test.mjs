@@ -86,6 +86,8 @@ test('#1375 an EMPTY board/selection previews as empty — through REST and onto
     const page = await browser.newPage();
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
     await chooseIdentity(page, 'ada');   // #2724 — the export panel names who asked; pick one first
+    await page.waitForSelector('#export-panel [data-export-include] input[type=checkbox]', { timeout: 15000 });
+    await page.click('#export-check');
     await page.waitForFunction(() => /nothing to export/i.test(document.querySelector('#export-panel [data-export-preview]')?.textContent || ''), { timeout: 8000 });
     const line = await page.$eval('#export-panel [data-export-preview]', (e) => e.textContent);
     assert.doesNotMatch(line, /will pass/i, line);
@@ -121,6 +123,7 @@ test('#1375 the PAGE says it before the press, from the live selection; a refusa
     await page.goto(`${server.baseUrl}/settings.html`, { waitUntil: 'networkidle0' });
     await chooseIdentity(page, 'ada');   // #2724 — the export panel names who asked; pick one first
     await page.waitForSelector('#export-panel [data-export-include] input[type=checkbox]', { timeout: 5000 });
+    await page.click('#export-check');
     // default ticks are the prose kinds: commons + cards + memories (+ decisions) → residue
     await page.waitForFunction(() => /refuse/i.test(document.querySelector('#export-panel [data-export-preview]')?.textContent || ''), { timeout: 8000 });
     const before = await page.$eval('#export-panel [data-export-preview]', (e) => e.textContent);
@@ -131,6 +134,8 @@ test('#1375 the PAGE says it before the press, from the live selection; a refusa
 
     // narrow the selection to cards only → the same line flips to "will pass"
     await page.$$eval('#export-panel [data-export-include] input[type=checkbox]', (els) => { for (const i of els) { if (i.checked !== (i.value === 'cards')) i.click(); } });
+    await page.waitForFunction(() => !document.getElementById('export-check')?.disabled, { timeout: 5000 });
+    await page.click('#export-check');
     await page.waitForFunction(() => /pass/i.test(document.querySelector('#export-panel [data-export-preview]')?.textContent || ''), { timeout: 8000 });
     const narrowed = await page.$eval('#export-panel [data-export-preview]', (e) => e.textContent);
     assert.match(narrowed, /pass/i, narrowed);
