@@ -49,18 +49,25 @@ const mark = (t) => `sandpiper-${t}-${process.pid}-${Date.now().toString(36)}`;
 const call = (seat, lookupResults, extra = {}) => ({ by: seat, agent: seat, model: 'm', protocol: 'openai-completions', at: new Date().toISOString(), ok: true, cost: 0,
   wake: { kind: 'mention', messageId: 'x' }, requestId: `rq-${seat}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, lookupResults, ...extra });
 
-async function world(body, { graphCalls = true } = {}) {
+async function world(body, { graphCalls = true, board = makeBoardFixture(), beforeRest } = {}) {
   const dsid = `l2657r-${process.pid}-${Date.now().toString(36)}`;
   const store = tmpStore('l2657r-store-');
   const exec = await startExecutor({ store, datasetId: dsid, create: true });
-  const rest = await startRestServer({ board: makeBoardFixture(), env: { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl,
-    SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_SMALLKINDS: '1', ...(graphCalls ? { SCRUM_GRAPH_UNIT_DELIVERIES: '1' } : {}) } });
-  const q = async (sparql, pub = false) => { const r = await fetch(`${exec.baseUrl}/query${pub ? '?dataset=public' : ''}`, { method: 'POST', headers: { 'content-type': 'application/sparql-query' }, body: sparql }); const t = await r.text(); assert.equal(r.status, 200, t); return JSON.parse(t).results.bindings; };
-  const holders = async (needle, pub = false) => (await q(`SELECT ?g ?s ?p WHERE { { ?s ?p ?o BIND("default" AS ?g) } UNION { GRAPH ?g { ?s ?p ?o } } FILTER(isLiteral(?o) && CONTAINS(STR(?o), ${JSON.stringify(needle)})) }`, pub)).map((b) => `${b.g.value} ${b.p.value}`);
-  const onDisk = (needle) => { const hits = []; const walk = (d) => { for (const f of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, f.name); if (f.isDirectory()) walk(p); else if (fs.readFileSync(p).includes(needle)) hits.push(p); } }; walk(path.dirname(rest.boardFile)); return hits; };
   const gc = createGraphClient({ baseUrl: exec.baseUrl, expectedDatasetId: dsid });
-  try { return await body({ base: rest.baseUrl, rest, q, holders, onDisk, gc }); }
-  finally { await rest.stop(); await killExecutor(exec); fs.rmSync(store, { recursive: true, force: true }); }
+  let rest = null;
+  try {
+    if (beforeRest) await beforeRest({ exec, gc, dsid });
+    rest = await startRestServer({ board, env: { SCRUM_ROSTER_FILE: ROSTER_FILE, SCRUM_GRAPH_DATASET_ID: dsid, SCRUM_GRAPH_EXECUTOR_URL: exec.baseUrl,
+      SCRUM_GRAPH_UNIT_CONVERSATIONS: '1', SCRUM_GRAPH_UNIT_SMALLKINDS: '1', ...(graphCalls ? { SCRUM_GRAPH_UNIT_DELIVERIES: '1' } : {}) } });
+    const q = async (sparql, pub = false) => { const r = await fetch(`${exec.baseUrl}/query${pub ? '?dataset=public' : ''}`, { method: 'POST', headers: { 'content-type': 'application/sparql-query' }, body: sparql }); const t = await r.text(); assert.equal(r.status, 200, t); return JSON.parse(t).results.bindings; };
+    const holders = async (needle, pub = false) => (await q(`SELECT ?g ?s ?p WHERE { { ?s ?p ?o BIND("default" AS ?g) } UNION { GRAPH ?g { ?s ?p ?o } } FILTER(isLiteral(?o) && CONTAINS(STR(?o), ${JSON.stringify(needle)})) }`, pub)).map((b) => `${b.g.value} ${b.p.value}`);
+    const onDisk = (needle) => { const hits = []; const walk = (d) => { for (const f of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, f.name); if (f.isDirectory()) walk(p); else if (fs.readFileSync(p).includes(needle)) hits.push(p); } }; walk(path.dirname(rest.boardFile)); return hits; };
+    return await body({ base: rest.baseUrl, rest, q, holders, onDisk, gc });
+  } finally {
+    if (rest) await rest.stop();
+    await killExecutor(exec);
+    fs.rmSync(store, { recursive: true, force: true });
+  }
 }
 
 test('S1 KEPT, PRIVATELY: once, in the private text graph, scrubbed, with the posts it held', { skip: SKIP, timeout: 180000 }, async () => {
@@ -337,6 +344,87 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.equal(capped.results.length, 10, 'at most 10 results');
     assert.deepEqual(capped.results.map((r) => r.id), limitIds.slice(1).reverse(), 'the 10 newest matches, newest first');
     for (const r of capped.results) assert.deepEqual([r.author, typeof r.at, typeof r.excerpt], ['ada', 'string', 'string']);
+  });
+});
+
+test('S7b DOCUMENT-RESIDENT, NOT-YET-GRAPH-HELD talk posts are filtered before counts/limits under cap pressure, with graph and fallback marker cases', { skip: SKIP, timeout: 240000 }, async () => {
+  const Q = mark('s7doc');
+  const longQuery = `${Q} ${'z'.repeat(210)}`;
+  assert.ok(longQuery.length > 200, 'the fallback query is over the graph fast path\'s 200-character pattern limit');
+  const EPOCH = '11111111-2222-4333-8444-555555555555';
+  const ENTITY = 'https://scrumboard.local/entity/';
+  const PERSON = 'https://scrumboard.local/person/';
+  const tag = `${process.pid}-${Date.now().toString(36)}`;
+  const DOC_TALK_MARK = `DOC-RESIDENT-TALK-${Q}`;
+  const GRAPH_TALK_MARK = `GRAPH-TALK-${Q}`;
+  const CHAT_MARK = `PRIVATE-CHAT-MARKER-${Q}`;
+  const LOOKUP_MARK = `KEPT-LOOKUP-ONLY-${Q}`;
+  // 11 document-resident talk posts newer than the matching commons post: if the document-side commonsOnly filter is
+  // removed from targetedPosts' docVisible match, these fill newest-10 and inflate the total, crowding the commons hit out.
+  const docTalkIds = Array.from({ length: 11 }, (_, i) => `doc-talk-${tag}-${i}`);
+  const graphTalkIds = Array.from({ length: 11 }, (_, i) => `graph-talk-${tag}-${i}`);
+  const docCommons = { id: `doc-commons-${tag}`, body: `DOC-COMMONS-HIT ${Q} ${longQuery}`, author: 'ada', attachedTo: null, attachments: [], mentions: [],
+    createdAt: '2027-01-01T00:00:10.000Z', postSeq: 10 };
+  const docPosts = [
+    docCommons,
+    ...docTalkIds.map((id, i) => ({ id, body: `${DOC_TALK_MARK} ${i} ${Q} ${longQuery}`, author: 'ada', attachedTo: null, conversation: `resident-talk-${tag}`,
+      attachments: [], mentions: [], createdAt: new Date(Date.UTC(2027, 0, 1, 0, 0, 21 + i)).toISOString(), postSeq: 21 + i })),
+  ];
+  const graphCommonsId = `graph-commons-${tag}`;
+  const graphPosts = [
+    { id: graphCommonsId, body: `GRAPH-COMMONS-HIT ${Q} ${longQuery}`, author: 'ada', createdAt: '2027-01-01T00:00:05.000Z', postSeq: 5 },
+    ...graphTalkIds.map((id, i) => ({ id, body: `${GRAPH_TALK_MARK} ${i} ${Q} ${longQuery}`, author: 'ada',
+      createdAt: new Date(Date.UTC(2027, 0, 1, 0, 2, 1 + i)).toISOString(), postSeq: 121 + i, conversation: `graph-talk-${tag}` })),
+  ];
+  const board = makeBoardFixture({ conversations: docPosts, postSeqEpoch: EPOCH, nextPostSeq: 200 });
+  await world(async ({ base, q }) => {
+    const callRest = async (method, route, body) => {
+      const r = await api(base, method, route, body);
+      if (r.status >= 400) throw Object.assign(new Error(`${method} ${route} → ${r.status}: ${r.body?.error ?? r.text}`), { status: r.status });
+      return r.body;
+    };
+    const execute = makeExecutor({ get: (p) => callRest('GET', p), post: (p, b) => callRest('POST', p, b), by: 'pip' });
+    // PRECONDITION: the server's document holds the talk posts, the graph does not yet hold them, and the graph holds its own.
+    const listed = (await callRest('GET', '/api/conversations?limit=200')).map((c) => c.id);
+    assert.ok(docTalkIds.every((id) => listed.includes(id)), 'CONTROL: the document-resident talk posts are served from the document');
+    assert.ok(graphTalkIds.every((id) => listed.includes(id)), 'CONTROL: the graph-held talk posts are served too');
+    const graphIds = (await q('SELECT ?s WHERE { ?s <https://scrumboard.local/ns#postSeq> ?n }')).map((b) => b.s.value.slice(ENTITY.length));
+    assert.ok(docTalkIds.every((id) => !graphIds.includes(id)), 'CONTROL: the document-resident talk posts are not yet graph-held');
+    assert.ok(graphTalkIds.every((id) => graphIds.includes(id)), 'CONTROL: the graph-held talk posts are graph-held');
+    // Marker cases in the private surfaces: a private chat message and a kept lookup result matching both queries.
+    assert.equal((await agent(base, 'pip')).status, 201);
+    assert.equal((await api(base, 'PATCH', '/api/agents/pip', { by: 'ada', chatBox: true })).status, 200);
+    const chat = await api(base, 'POST', '/api/seats/pip/chat', { by: 'ada', body: `${CHAT_MARK} ${longQuery}` });
+    assert.equal(chat.status, 201, chat.text);
+    const mc = await api(base, 'POST', '/api/model-calls', call('pip', [{ index: 0, hopId: 'h0', text: `${LOOKUP_MARK} ${longQuery}` }]));
+    assert.ok([200, 201].includes(mc.status), mc.text);
+    // FAST (targeted graph) path: only the two commons posts count, newest first, talk and private markers absent.
+    const fast = await execute('room_search', { q: Q });
+    assert.equal(fast.total, 2, 'the total counts only the matching commons posts, never document-resident or graph-held talk posts');
+    assert.deepEqual(fast.results.map((r) => r.id), [docCommons.id, graphCommonsId], 'both commons hits survive the cap; no talk post crowds either out');
+    assert.match(fast.covered, /Searched: commons posts only\./);
+    const fastText = JSON.stringify(fast);
+    for (const marker of [DOC_TALK_MARK, GRAPH_TALK_MARK, CHAT_MARK, LOOKUP_MARK]) assert.ok(!fastText.includes(marker), `fast room_search carries no ${marker}`);
+    for (const id of [...docTalkIds, ...graphTalkIds, chat.body.id]) assert.ok(!fastText.includes(id), `fast room_search carries no talk/private id ${id}`);
+    // FALLBACK path: the same long query is over 200 characters, so it goes through mergedConversations + JS filter.
+    const fallback = await execute('room_search', { q: longQuery });
+    assert.match(fallback.covered, /Searched: commons posts only\./);
+    assert.equal(fallback.total, 2, 'fallback also filters document-resident and graph-held talk posts before its total');
+    assert.deepEqual(fallback.results.map((r) => r.id), [docCommons.id, graphCommonsId], 'fallback keeps both commons hits under cap pressure');
+    const fallbackText = JSON.stringify(fallback);
+    for (const marker of [DOC_TALK_MARK, GRAPH_TALK_MARK, CHAT_MARK, LOOKUP_MARK]) assert.ok(!fallbackText.includes(marker), `fallback room_search carries no ${marker}`);
+    for (const id of [...docTalkIds, ...graphTalkIds, chat.body.id]) assert.ok(!fallbackText.includes(id), `fallback room_search carries no talk/private id ${id}`);
+  }, {
+    board,
+    beforeRest: async ({ gc }) => {
+      for (const p of graphPosts) {
+        const r = await gc.update({ kind: 'post.import', opId: `urn:ex:op/backfill/${p.id}`, actor: `${PERSON}board`, post: {
+          id: p.id, body: p.body, author: p.author, createdAt: p.createdAt, attachedTo: null, mentions: [], postSeq: p.postSeq,
+          ...(p.conversation ? { conversation: p.conversation } : {}),
+        } });
+        assert.equal(r.outcome, 'APPLIED', JSON.stringify(r));
+      }
+    },
   });
 });
 

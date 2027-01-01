@@ -420,3 +420,82 @@ test('#2752 room_search accepts valid zero and >10 totals, and asks for commonsO
   assert.equal(capped.covered, ROOM_COVERED);
   assert.equal('note' in capped, false, 'a non-empty answer carries no empty-room note');
 });
+
+const roomExcerpt = async (body, q, extra = {}) => {
+  const reply = { conversations: [roomPost('1', { body, ...extra })], total: 1 };
+  const out = await makeExecutor({ get: async () => reply, post: async () => ({}), by: 'pip' })('room_search', { q });
+  assert.notEqual(out.failed, true, 'the envelope is valid');
+  assert.equal(out.results.length, 1);
+  return out.results[0].excerpt;
+};
+const hasLoneSurrogate = (s) => {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xD800 && c <= 0xDBFF) {
+      const next = s.charCodeAt(i + 1);
+      if (!(next >= 0xDC00 && next <= 0xDFFF)) return true;
+      i += 1;
+    } else if (c >= 0xDC00 && c <= 0xDFFF) return true;
+  }
+  return false;
+};
+
+test('#2752 room_search excerpt centres on the first case-insensitive body match, with ellipses at both cut edges', async () => {
+  const middle = await roomExcerpt(`${'a'.repeat(300)}FiRsT-MaTcH${'b'.repeat(300)}SeCoNd-MaTcH`, 'first-match');
+  assert.ok(middle.length <= 160);
+  assert.ok(middle.startsWith('…'), 'cut before the match has a leading ellipsis');
+  assert.ok(middle.endsWith('…'), 'cut after the match has a trailing ellipsis');
+  assert.ok(middle.includes('FiRsT-MaTcH'), 'the first match, in its original case');
+  assert.ok(!middle.includes('SeCoNd-MaTcH'), 'not a later match');
+  const at = middle.indexOf('FiRsT-MaTcH');
+  const before = at - 1;   // minus the leading ellipsis
+  const after = (middle.length - 1) - (at + 'FiRsT-MaTcH'.length);
+  assert.ok(Math.abs(before - after) <= 1, `centred around the match: ${before} before, ${after} after`);
+});
+
+test('#2752 room_search excerpt at the end of the body has a leading ellipsis only and reaches the body end', async () => {
+  const end = await roomExcerpt(`${'a'.repeat(300)}END-TARGET`, 'end-target');
+  assert.ok(end.length <= 160);
+  assert.ok(end.startsWith('…'), 'cut before the match has a leading ellipsis');
+  assert.ok(end.endsWith('END-TARGET'), 'reaches the body end, so no trailing ellipsis');
+  assert.ok(!end.endsWith('…'));
+});
+
+test('#2752 room_search excerpt never splits a surrogate pair at either cut edge', async () => {
+  const leftEmojiBody = `${'a'.repeat(223)}😀${'a'.repeat(75)}NEEDLE${'b'.repeat(300)}`;
+  const left = await roomExcerpt(leftEmojiBody, 'needle');
+  assert.ok(left.includes('NEEDLE'));
+  assert.equal(hasLoneSurrogate(left), false, 'the leading cut moved off the surrogate pair');
+  assert.ok(left.length <= 160);
+  const rightEmojiBody = `${'a'.repeat(300)}NEEDLE${'b'.repeat(75)}😀${'b'.repeat(300)}`;
+  const right = await roomExcerpt(rightEmojiBody, 'needle');
+  assert.ok(right.includes('NEEDLE'));
+  assert.equal(hasLoneSurrogate(right), false, 'the trailing cut moved off the surrogate pair');
+  assert.ok(right.length <= 160);
+});
+
+test('#2752 room_search excerpt uses the opening for an author/display-name-only match and stays under 160 without splitting an emoji', async () => {
+  for (const [label, extra, q] of [
+    ['author only', { author: 'ada' }, 'ada'],
+    ['display name only', { author: 'lodger' }, 'marmalade'],
+  ]) {
+    const got = await roomExcerpt(`${'c'.repeat(158)}😀${'d'.repeat(200)}`, q, extra);
+    assert.ok(got.startsWith('c'), `${label}: opening, no leading ellipsis`);
+    assert.ok(got.endsWith('…'), `${label}: a long opening ends with an ellipsis`);
+    assert.ok(got.length <= 160, `${label}: 160 character ceiling`);
+    assert.equal(hasLoneSurrogate(got), false, `${label}: no split surrogate at the opening cut`);
+    assert.ok(!got.toLowerCase().includes(q), `${label}: the body carries no query text`);
+  }
+});
+
+test('#2752 room_search handles a body with no hit and a search with no matches without inventing an excerpt or a total', async () => {
+  const noHit = await roomExcerpt(`${'z'.repeat(300)}`, 'missing-word');
+  assert.ok(noHit.startsWith('z'), 'falls back to the opening');
+  assert.ok(noHit.endsWith('…'));
+  assert.ok(noHit.length <= 160);
+  const none = await makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' })('room_search', { q: 'no-such-word' });
+  assert.notEqual(none.failed, true);
+  assert.equal(none.total, 0);
+  assert.deepEqual(none.results, []);
+  assert.match(none.note, /No commons post matched/i);
+});

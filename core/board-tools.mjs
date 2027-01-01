@@ -920,9 +920,34 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         if (posts.length > 10 || posts.length !== Math.min(total, 10)) {
           return failed(`the board answered with ${posts.length} posts for a total of ${total}, which cannot be a complete page of up to 10`);
         }
+        // #2752 part 2 follow-up — an excerpt is at most 160 UTF-16 units, never splits a surrogate pair, and
+        // centres on the first case-insensitive body hit; an author/display-name-only match opens the body.
+        const EXCERPT_MAX = 160;
+        const isHigh = (c) => c >= 0xD800 && c <= 0xDBFF;
+        const isLow = (c) => c >= 0xDC00 && c <= 0xDFFF;
+        const cutEnd = (s, end) => (end > 0 && end < s.length && isHigh(s.charCodeAt(end - 1)) && isLow(s.charCodeAt(end)) ? end - 1 : end);
+        const cutStart = (s, start) => (start > 0 && start < s.length && isHigh(s.charCodeAt(start - 1)) && isLow(s.charCodeAt(start)) ? start + 1 : start);
         const excerpt = (body) => {
           const t = String(body ?? '').replace(/\s+/g, ' ').trim();
-          return t.length > 160 ? `${t.slice(0, 159)}…` : t;
+          if (t.length <= EXCERPT_MAX) return t;
+          const needle = q.toLowerCase();
+          const at = t.toLowerCase().indexOf(needle);
+          if (at < 0) return `${t.slice(0, cutEnd(t, EXCERPT_MAX - 1))}…`;
+          const budget = EXCERPT_MAX - 2;   // one ellipsis per cut edge
+          const center = at + Math.floor(Math.min(needle.length, budget) / 2);
+          let start = Math.max(0, Math.floor(center - budget / 2));
+          let end = Math.min(t.length, start + budget);
+          if (end - start < budget) start = Math.max(0, end - budget);
+          const leftCut = start > 0;
+          const rightCut = end < t.length;
+          const spare = EXCERPT_MAX - (leftCut ? 1 : 0) - (rightCut ? 1 : 0) - (end - start);
+          if (spare > 0) {
+            if (leftCut && !rightCut) start = Math.max(0, start - spare);
+            else end = Math.min(t.length, end + spare);
+          }
+          const from = cutStart(t, start);
+          const to = cutEnd(t, end);
+          return `${from > 0 ? '…' : ''}${t.slice(from, to)}${to < t.length ? '…' : ''}`;
         };
         const results = posts.slice(-10).slice().reverse().map((p) => ({
           id: p?.id ?? null,
