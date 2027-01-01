@@ -669,6 +669,38 @@
           "at": "2027-01-01T23:02:24.933Z"
         }
       }
+    },
+    {
+      "file": "tests/html-script-style-close-tag-2826.test.mjs",
+      "rows": [
+        "#2826 the card example: a script closed with a space before > is stripped"
+      ],
+      "cards": {
+        "#2826 the card example: a script closed with a space before > is stripped": 2826
+      },
+      "proven": {
+        "#2826 the card example: a script closed with a space before > is stripped": {
+          "red": "78f6409546339138576725d6d46b9ad36fe487e7",
+          "green": "d79a0bebcd36e0199094676626ab48ee0ed905e5",
+          "at": "2027-01-01T23:06:15.414Z"
+        }
+      }
+    },
+    {
+      "file": "tests/fanout-indented-maintenance-2827.test.mjs",
+      "rows": [
+        "#2827 an indented announcement is recognised inside the window"
+      ],
+      "cards": {
+        "#2827 an indented announcement is recognised inside the window": 2827
+      },
+      "proven": {
+        "#2827 an indented announcement is recognised inside the window": {
+          "red": "d79a0bebcd36e0199094676626ab48ee0ed905e5",
+          "green": "bf4b7eb46ba711082d14fddbe18ffcf823edfc52",
+          "at": "2027-01-01T23:06:16.176Z"
+        }
+      }
     }
   ]
 }
