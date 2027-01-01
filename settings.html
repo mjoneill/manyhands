@@ -169,6 +169,8 @@ _exportStyle.textContent = `
   .export-preview { font-size: 12px; line-height: 1.45; margin: 6px 0 10px; }
   .export-preview.refuse { color: #b3261e; }
   .export-preview.pass { color: #1d6b3a; }
+  .export-check { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin: 8px 0 6px; }
+  .export-check-warn { margin: 0; flex: 1 1 180px; font-size: 12px; line-height: 1.4; opacity: .8; }
 </style>
 <link rel="stylesheet" href="./core/header.css">
 <link rel="stylesheet" href="./core/constraints-view.css"><!-- #1350 what governs an agent -->
@@ -604,8 +606,13 @@ _exportStyle.textContent = `
       <div class="export-group" data-export-boundary>
         <h3>Boundary</h3>
         <p class="hint">How much is redacted before it leaves the room. Scrubbed is the default and it is fail-closed: an archive with residue is refused, not written.</p>
-        <!-- #1375 — computed from the LIVE selection, before the press: will the scrub pass it? -->
-        <p class="export-preview" data-export-preview aria-live="polite">checking the selection against the scrub…</p>
+        <!-- #1375 / #2835 — checks the scrub from the LIVE selection, before the export press,
+             but only when asked: a check reads the whole room, so it is never automatic. -->
+        <div class="export-check">
+          <button type="button" id="export-check" class="btn">Check this selection</button>
+          <p class="export-check-warn" data-export-check-warn>This reads the whole room and may slow the board for a few seconds.</p>
+        </div>
+        <p class="export-preview" data-export-preview aria-live="polite">Press "Check this selection" to check the current choices against the scrub before exporting.</p>
         <label class="export-row"><span>Un-scrubbed</span>
           <span><input id="export-raw" type="checkbox"> <span class="export-hint">in-room archive only</span></span>
         </label>
@@ -1509,51 +1516,68 @@ load();
   const selectedSpaces = () => [...kindsEl.querySelectorAll('input[type=checkbox]:checked')].map((b) => b.value);
   const splitText = (byKind) => Object.entries(byKind || {}).map(([k, n]) => `${k} ${n.toLocaleString()}`).join(' · ');
 
-  // #1375 — "how is it scrubbed if it just errors out?" The answer belongs on
-  // the page BEFORE the press: a dry run of the scrub over the current ticks.
-  // Debounced; the newest request wins so a stale answer never overwrites a
-  // fresh selection.
+  // #1375 / #2835 — "how is it scrubbed if it just errors out?" The answer is
+  // still available BEFORE the export press, from the live selection, but only
+  // when the person presses Check this selection: a check reads the whole room,
+  // so opening the page or changing a choice must never start one. A change to
+  // identity, selection or raw mode invalidates the last answer, and previewSeq
+  // keeps a stale in-flight answer from overwriting the newer state.
   let previewSeq = 0;
-  let previewTimer = null;
-  const preview = () => {
-    clearTimeout(previewTimer);
-    previewTimer = setTimeout(async () => {
-      const seq = ++previewSeq;
-      const spaces = selectedSpaces();
-      if (!spaces.length) { previewEl.textContent = 'Tick at least one kind to include.'; previewEl.className = 'export-preview'; return; }
+  const PREVIEW_PROMPT = 'Press "Check this selection" to check the current choices against the scrub before exporting.';
+  const invalidatePreview = (text = PREVIEW_PROMPT) => {
+    previewSeq++;
+    previewEl.textContent = text;
+    previewEl.className = 'export-preview';
+  };
+  const previewFailure = (reason, detail) => {
+    const extra = typeof detail === 'string' && detail.trim() ? `\n${detail.trim().slice(0, 4000)}` : '';
+    return `could not check the selection: ${reason}. Nothing was exported. Press Check this selection to try again; if it keeps failing, tick fewer kinds or try again when the board is quiet.${extra}`;
+  };
+  const preview = async () => {
+    const spaces = selectedSpaces();
+    if (!spaces.length) { invalidatePreview('Tick at least one kind to include.'); return; }
+    let seq = 0;
+    try {
+      invalidatePreview('checking the selection against the scrub…');
+      seq = previewSeq;
       // #2724 — the preview route REQUIRES who is asking (it records nothing);
       // with no name chosen it is refused before the request is sent, with the
       // same sentence.
       const who = by();
       if (!who) { previewEl.textContent = IDENTITY_REQUIRED; previewEl.className = 'export-preview'; return; }
-      previewEl.textContent = 'checking the selection against the scrub…'; previewEl.className = 'export-preview';
-      try {
-        const r = await fetch('/api/export/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: who, spaces, raw: rawBox.checked === true }) });
-        const j = await r.json().catch(() => ({}));
-        if (seq !== previewSeq) return;
-        if (!r.ok) { previewEl.textContent = `could not check the selection: ${j.error || r.status}`; previewEl.className = 'export-preview'; return; }
-        const n = Number(j.residue) || 0;
-        if (j.empty) { previewEl.textContent = 'Nothing to export in this selection yet.'; previewEl.className = 'export-preview'; return; }
-        if (j.mode === 'raw') {
-          previewEl.textContent = n
-            ? `Un-scrubbed: nothing is redacted. (Scrubbed would refuse this selection — ${n.toLocaleString()} term${n === 1 ? '' : 's'}: ${splitText(j.byKind)}.)`
-            : 'Un-scrubbed: nothing is redacted. (Scrubbed would also pass this selection.)';
-          previewEl.className = 'export-preview';
-        } else if (n) {
-          previewEl.textContent = `Scrubbed will REFUSE this selection: ${n.toLocaleString()} term${n === 1 ? '' : 's'} the rules recognise but cannot rewrite (${splitText(j.byKind)}). That is the scrub working. For your own archive, use un-scrubbed; to make it leave the room, untick the kinds that carry the residue or add rules.`;
-          previewEl.className = 'export-preview refuse';
-        } else {
-          previewEl.textContent = 'Scrubbed will pass this selection — zero residue against the current rules.';
-          previewEl.className = 'export-preview pass';
-        }
-      } catch (e) {
-        if (seq === previewSeq) { previewEl.textContent = `could not check the selection: ${e && e.message ? e.message : e}`; previewEl.className = 'export-preview'; }
+      const r = await fetch('/api/export/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: who, spaces, raw: rawBox.checked === true }) });
+      const j = (await r.json().catch(() => ({}))) || {};
+      if (seq !== previewSeq) return;
+      if (!r.ok) {
+        const reason = typeof j.error === 'string' && j.error.trim() ? j.error.trim() : `the board answered ${r.status}`;
+        previewEl.textContent = previewFailure(reason, j.detail);
+        previewEl.className = 'export-preview';
+        return;
       }
-    }, 250);
+      const n = Number(j.residue) || 0;
+      if (j.empty) { previewEl.textContent = 'Nothing to export in this selection yet.'; previewEl.className = 'export-preview'; return; }
+      if (j.mode === 'raw') {
+        previewEl.textContent = n
+          ? `Un-scrubbed: nothing is redacted. (Scrubbed would refuse this selection — ${n.toLocaleString()} term${n === 1 ? '' : 's'}: ${splitText(j.byKind)}.)`
+          : 'Un-scrubbed: nothing is redacted. (Scrubbed would also pass this selection.)';
+        previewEl.className = 'export-preview';
+      } else if (n) {
+        previewEl.textContent = `Scrubbed will REFUSE this selection: ${n.toLocaleString()} term${n === 1 ? '' : 's'} the rules recognise but cannot rewrite (${splitText(j.byKind)}). That is the scrub working. For your own archive, use un-scrubbed; to make it leave the room, untick the kinds that carry the residue or add rules.`;
+        previewEl.className = 'export-preview refuse';
+      } else {
+        previewEl.textContent = 'Scrubbed will pass this selection — zero residue against the current rules.';
+        previewEl.className = 'export-preview pass';
+      }
+    } catch (e) {
+      if (seq !== previewSeq) return;
+      previewEl.textContent = previewFailure(e && e.message ? e.message : String(e), '');
+      previewEl.className = 'export-preview';
+    }
   };
-  // #2724 — choosing a name re-runs the preview, so a person who picks one
-  // after the page refused to check sees the answer without touching a box.
-  { const identityBox = $('settings-by'); if (identityBox) identityBox.addEventListener('input', preview); }
+  // #2835 — only a press of the button starts a check. Identity, kind and raw
+  // changes only invalidate the previous answer.
+  $('export-check').addEventListener('click', preview);
+  { const identityBox = $('settings-by'); if (identityBox) identityBox.addEventListener('input', () => invalidatePreview()); }
 
   // #1825 — a count is text beside its box. null is "not read": the kind could not be read, so there is no number, and 0
   // would be a claim. A count taken without reading every row (deliveries and posts, PO 55038/55050) says so on hover, in
@@ -1579,8 +1603,7 @@ load();
       kindsEl.append(label);
       countEl.set(sp.space, { n, label });
     }
-    kindsEl.addEventListener('change', preview);
-    preview();
+    kindsEl.addEventListener('change', () => invalidatePreview());
     const u = Array.isArray(j.unregistered) ? j.unregistered : [];
     unregEl.textContent = u.length
       ? `Present but unregistered — not exportable until registered (#1215): ${u.map((x) => `${x.type} ×${x.count}`).join(', ')}`
@@ -1606,7 +1629,7 @@ load();
   rawBox.addEventListener('change', () => {
     rawAcknowledged = false;
     if (rawBox.checked) reveal(); else { rawConfirm.hidden = true; setStatus(''); }
-    preview();
+    invalidatePreview();
   });
   $('export-raw-ack').addEventListener('click', () => {
     rawAcknowledged = true; rawConfirm.hidden = true;
