@@ -332,8 +332,8 @@ test('#2752 board_search coverage absent coverage says nothing about new ones st
 // #2752 part 2 follow-up — room_search asks for commonsOnly=1 and includeTotal=1, so it must fail closed on any
 // response that is not that exact commons-only envelope. A bare array is an older server that may hold a talk post;
 // a missing/malformed total must never be filled in from the returned page length.
-const ROOM_COVERED = 'Searched: commons posts only. Not searched: cards, saved documents, private talks, and private chats.';
-const ROOM_FAILED_COVERED = 'Not searched: the commons posts (the search failed), cards, saved documents, private talks, and private chats.';
+const ROOM_COVERED = 'Searched: posts in the commons, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+const ROOM_FAILED_COVERED = 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.';
 const roomPost = (id, extra = {}) => ({ id, author: 'ada', createdAt: `2027-01-01T00:00:${String(id).padStart(2, '0').slice(-2)}Z`, body: `body ${id}`, ...extra });
 const roomFailed = (out, label) => {
   assert.equal(out.failed, true, `${label}: marked failed`);
@@ -498,4 +498,81 @@ test('#2752 room_search handles a body with no hit and a search with no matches 
   assert.equal(none.total, 0);
   assert.deepEqual(none.results, []);
   assert.match(none.note, /No commons post matched/i);
+});
+
+// #2752 part 2 review — the tool description carries the same scope wording and the multi-word hint.
+test('#2752 room_search description names comments on cards and the one-word/side-by-side sentence', () => {
+  const tool = BOARD_TOOLS.find((t) => t.function.name === 'room_search');
+  assert.ok(tool, 'room_search is on the surface');
+  assert.match(tool.function.description, /posts in the commons, including comments on cards/i);
+  assert.match(tool.function.description, /does not search the cards themselves, saved documents, private talks, or private chats/i);
+  assert.ok(tool.function.description.includes('One distinctive word works best; several words are looked for side by side, in that order.'));
+});
+
+// #2752 part 2 review — a multi-word query gets a hint on hit and no-hit answers; a one-word query gets none.
+test('#2752 room_search hints at side-by-side words only when the query has more than one word', async () => {
+  const SENTENCE = 'One distinctive word works best; several words are looked for side by side, in that order.';
+  const hasHint = (out) => Object.prototype.hasOwnProperty.call(out, 'hint');
+  const hit = async (q) => makeExecutor({ get: async () => ({ conversations: [roomPost('1', { body: `body ${q}` })], total: 1 }), post: async () => ({}), by: 'pip' })('room_search', { q });
+  const noneAt = async (q) => makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' })('room_search', { q });
+  for (const q of ['zebra', 'ZEBRA-HYPHEN']) {
+    const hitOne = await hit(q);
+    assert.notEqual(hitOne.failed, true);
+    assert.equal(hasHint(hitOne), false, `one-word hit ${q}: no hint`);
+    const noneOne = await noneAt(q);
+    assert.notEqual(noneOne.failed, true);
+    assert.equal(hasHint(noneOne), false, `one-word no-hit ${q}: no hint`);
+  }
+  for (const q of ['zebra crossing', '  zebra\tcrossing  ']) {
+    const hitTwo = await hit(q);
+    assert.notEqual(hitTwo.failed, true);
+    assert.equal(hitTwo.hint, SENTENCE, `two-word hit ${JSON.stringify(q)}: hint present`);
+    const noneTwo = await noneAt(q);
+    assert.notEqual(noneTwo.failed, true);
+    assert.equal(noneTwo.hint, SENTENCE, `two-word no-hit ${JSON.stringify(q)}: hint present`);
+  }
+  const failedTwo = await makeExecutor({ get: async () => { throw new Error('GET /api/conversations → 503'); }, post: async () => ({}), by: 'pip' })('room_search', { q: 'zebra crossing' });
+  assert.equal(failedTwo.failed, true);
+  assert.equal(failedTwo.hint, SENTENCE, 'two-word failed search: hint present');
+});
+
+// #2752 part 2 review — card comments carry the card's shortId; lookups are per distinct attachedTo and never fail the search.
+test('#2752 room_search adds card shortId to card-comment hits, omits it on board posts and failed lookups', async () => {
+  const CARD_UUID = '11111111-2222-4333-8444-555555555555';
+  const paths = [];
+  const get = async (p) => {
+    paths.push(p);
+    if (p.startsWith('/api/cards/')) return { shortId: 1234 };
+    return {
+      conversations: [
+        roomPost('1', { attachedTo: CARD_UUID }),
+        roomPost('2', { attachedTo: CARD_UUID }),
+        roomPost('3'),
+      ],
+      total: 3,
+    };
+  };
+  const out = await makeExecutor({ get, post: async () => ({}), by: 'pip' })('room_search', { q: 'card words' });
+  assert.notEqual(out.failed, true);
+  const byId = Object.fromEntries(out.results.map((r) => [r.id, r]));
+  assert.equal(byId['1'].card, 1234);
+  assert.equal(byId['2'].card, 1234);
+  assert.equal('card' in byId['3'], false, 'a board-level post has no card field');
+  const cardLookups = paths.filter((p) => p.startsWith('/api/cards/'));
+  assert.deepEqual(cardLookups, [`/api/cards/${CARD_UUID}`], 'one lookup per distinct attachedTo, not per post');
+
+  for (const [label, cardGet] of [
+    ['lookup fails', async () => { throw new Error('GET /api/cards/… → 500'); }],
+    ['lookup has no shortId', async () => ({})],
+  ]) {
+    const partialGet = async (p) => {
+      if (p.startsWith('/api/cards/')) return cardGet(p);
+      return { conversations: [roomPost('1', { attachedTo: CARD_UUID })], total: 1 };
+    };
+    const partial = await makeExecutor({ get: partialGet, post: async () => ({}), by: 'pip' })('room_search', { q: 'card words' });
+    assert.notEqual(partial.failed, true, `${label}: the search still succeeds`);
+    assert.equal(partial.results.length, 1, `${label}: the result is still returned`);
+    assert.equal(partial.results[0].id, '1');
+    assert.equal('card' in partial.results[0], false, `${label}: card is left off`);
+  }
 });

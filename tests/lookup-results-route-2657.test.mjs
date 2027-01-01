@@ -211,7 +211,7 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
   assert.ok(tool, 'room_search is on the surface');
   assert.deepEqual(tool.function.parameters.properties && Object.keys(tool.function.parameters.properties), ['q']);
   assert.deepEqual(tool.function.parameters.required, ['q']);
-  for (const word of [/commons/i, /cards/i, /documents/i, /private talks/i, /private chats/i]) assert.match(tool.function.description, word);
+  for (const word of [/commons/i, /comments on cards/i, /cards themselves/i, /documents/i, /private talks/i, /private chats/i, /side by side, in that order/i]) assert.match(tool.function.description, word);
   const existingGuestGrants = ['card_get', 'board_search', 'graph_query', 'predicate_list', 'kind_list', 'seat_declare', 'seat_clear', 'memory_update', 'link_decide', 'reactions_recent', 'reaction_add', 'witness_record', 'desk_rewrite'];
   assert.ok(!toolsFor({ toolGrants: existingGuestGrants }).some((t) => t.function.name === 'room_search'), 'not handed to existing guest grants');
   assert.deepEqual(toolsFor({}).map((t) => t.function.name), [], 'no grants, no tools');
@@ -222,7 +222,7 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
   assert.match(failed.note, /failed/i);
   assert.deepEqual(failed.results, []);
   assert.equal(failed.total, null, 'a failed search has no zero total that could read as empty');
-  assert.match(failed.covered, /commons posts/i);
+  assert.match(failed.covered, /posts in the commons/i);
   assert.doesNotMatch(failed.note, /No commons post matched/i);
   const seenUrls = [];
   const empty = await makeExecutor({
@@ -237,8 +237,8 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
   assert.deepEqual([empty.total, empty.results], [0, []]);
   assert.notEqual(empty.failed, true);
   assert.match(empty.note, /No commons post matched/i);
-  assert.match(empty.covered, /Searched: commons posts only\./);
-  assert.match(empty.covered, /Not searched: cards, saved documents, private talks, and private chats\./);
+  assert.match(empty.covered, /Searched: posts in the commons, including comments on cards\./);
+  assert.match(empty.covered, /Not searched: the cards themselves, saved documents, private talks, and private chats\./);
   await assert.rejects(() => makeExecutor({ get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip' })('room_search', {}), /needs a q/i);
 
   await world(async ({ base }) => {
@@ -290,8 +290,8 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.ok(!ordinary.some((p) => p.id === commons.body.id), 'CONTROL: without commons-only the commons hit is crowded out');
     // GRAPH (fast) path: the newest common match is returned with total 1, and the chat/lookup/talk markers and ids absent.
     const fast = await execute('room_search', { q: Q });
-    assert.match(fast.covered, /Searched: commons posts only\./);
-    assert.match(fast.covered, /Not searched: cards, saved documents, private talks, and private chats\./);
+    assert.match(fast.covered, /Searched: posts in the commons, including comments on cards\./);
+    assert.match(fast.covered, /Not searched: the cards themselves, saved documents, private talks, and private chats\./);
     assert.equal(fast.total, 1, 'total counts only the matching commons post: no talk posts, private chat or kept lookup');
     assert.equal(fast.results.length, 1);
     const hit = fast.results[0];
@@ -315,7 +315,7 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     // FALLBACK path: the same long query is over 200 characters so it goes through mergedConversations + JS filter;
     // the exclusion must still happen before matchTotal and limit.
     const fallback = await execute('room_search', { q: longQuery });
-    assert.match(fallback.covered, /Searched: commons posts only\./);
+    assert.match(fallback.covered, /Searched: posts in the commons, including comments on cards\./);
     assert.equal(fallback.total, 1, 'fallback route also excludes talk posts, private chat and kept lookup from its total');
     assert.deepEqual(fallback.results.map((p) => p.id), [commons.body.id]);
     const fallbackText = JSON.stringify(fallback);
@@ -402,13 +402,13 @@ test('S7b DOCUMENT-RESIDENT, NOT-YET-GRAPH-HELD talk posts are filtered before c
     const fast = await execute('room_search', { q: Q });
     assert.equal(fast.total, 2, 'the total counts only the matching commons posts, never document-resident or graph-held talk posts');
     assert.deepEqual(fast.results.map((r) => r.id), [docCommons.id, graphCommonsId], 'both commons hits survive the cap; no talk post crowds either out');
-    assert.match(fast.covered, /Searched: commons posts only\./);
+    assert.match(fast.covered, /Searched: posts in the commons, including comments on cards\./);
     const fastText = JSON.stringify(fast);
     for (const marker of [DOC_TALK_MARK, GRAPH_TALK_MARK, CHAT_MARK, LOOKUP_MARK]) assert.ok(!fastText.includes(marker), `fast room_search carries no ${marker}`);
     for (const id of [...docTalkIds, ...graphTalkIds, chat.body.id]) assert.ok(!fastText.includes(id), `fast room_search carries no talk/private id ${id}`);
     // FALLBACK path: the same long query is over 200 characters, so it goes through mergedConversations + JS filter.
     const fallback = await execute('room_search', { q: longQuery });
-    assert.match(fallback.covered, /Searched: commons posts only\./);
+    assert.match(fallback.covered, /Searched: posts in the commons, including comments on cards\./);
     assert.equal(fallback.total, 2, 'fallback also filters document-resident and graph-held talk posts before its total');
     assert.deepEqual(fallback.results.map((r) => r.id), [docCommons.id, graphCommonsId], 'fallback keeps both commons hits under cap pressure');
     const fallbackText = JSON.stringify(fallback);

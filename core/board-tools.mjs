@@ -66,6 +66,11 @@ const fmtBytes = (n) => n.toLocaleString('en-US');
 // #2676 — what missed_list can be narrowed to: ONE list, read by the catalog's enum and by the executor's check
 const MISSED_KINDS = ['all', 'posts', 'board', 'decisions', 'cards', 'blockers', 'asks'];
 
+// #2752 part 2 review — one wording for the commons-only coverage line, and one multi-word hint shared by the
+// tool description and every answer to a multi-word query.
+const ROOM_COVERED = 'Searched: posts in the commons, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.';
+const ROOM_MULTI_WORD_HINT = 'One distinctive word works best; several words are looked for side by side, in that order.';
+
 export const BOARD_TOOLS = Object.freeze([
   {
     type: 'function',
@@ -141,11 +146,11 @@ export const BOARD_TOOLS = Object.freeze([
       // #2752 part 2 — the room's own word search, and ONLY the commons: never a talk-tagged post, a private chat, a
       // card, or a saved document. Read-only and granted per agent by name like every tool here.
       name: 'room_search',
-      description: 'Search the commons (what people and seats posted in the room) by words: the newest matching commons posts, at most 10, newest first, each with its id, author, time and a short excerpt, plus the total number of matching commons posts. It searches commons posts only: it does not search cards, saved documents, private talks, or private chats. A search that could not run says it failed, never that the room is empty.',
+      description: 'Search the commons (what people and seats posted in the room) by words: the newest matching posts, at most 10, newest first, each with its id, author, time and a short excerpt, plus the total number of matching posts. It searches posts in the commons, including comments on cards; it does not search the cards themselves, saved documents, private talks, or private chats. ' + ROOM_MULTI_WORD_HINT + ' A search that could not run says it failed, never that the room is empty.',
       parameters: {
         type: 'object',
         properties: {
-          q: { type: 'string', description: 'the word or phrase to find in commons posts' },
+          q: { type: 'string', description: 'the word or phrase to find in the commons' },
         },
         required: ['q'],
       },
@@ -883,13 +888,16 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         // asks for the matching total in the same answer (X-Total-Count stays on the route for every other caller).
         const q = String(args?.q ?? '').trim();
         if (!q) throw new Error('room_search needs a q — the word or phrase to find in the commons');
-        const covered = 'Searched: commons posts only. Not searched: cards, saved documents, private talks, and private chats.';
+        const covered = ROOM_COVERED;
+        const multiWord = q.split(/\s+/).length > 1;
+        const hint = multiWord ? { hint: ROOM_MULTI_WORD_HINT } : {};
         const failed = (reason) => ({
-          covered: 'Not searched: the commons posts (the search failed), cards, saved documents, private talks, and private chats.',
+          covered: 'Not searched: posts in the commons (the search failed), the cards themselves, saved documents, private talks, and private chats.',
           failed: true,
           error: reason,
           total: null,
           results: [],
+          ...hint,
           note: `The room search failed: ${reason}. This says nothing about what is in the commons. Try again later.`,
         });
         let out;
@@ -949,16 +957,32 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           const to = cutEnd(t, end);
           return `${from > 0 ? '…' : ''}${t.slice(from, to)}${to < t.length ? '…' : ''}`;
         };
-        const results = posts.slice(-10).slice().reverse().map((p) => ({
-          id: p?.id ?? null,
-          author: p?.author ?? null,
-          at: p?.createdAt ?? null,
-          excerpt: p?.redacted === true ? '(taken out)' : excerpt(p?.body),
+        // #2752 part 2 review — comments on a card carry its card number. Resolve each distinct attachedTo once; a
+        // failed or shortId-less lookup just leaves that result without a card, never failing the whole search.
+        const attachedOf = (p) => (typeof p?.attachedTo === 'string' && p.attachedTo && p.attachedTo !== 'null' ? p.attachedTo : null);
+        const distinctAttached = [...new Set(posts.map(attachedOf).filter(Boolean))];
+        const cardByAttached = new Map();
+        await Promise.all(distinctAttached.map(async (attachedTo) => {
+          try {
+            const card = await get(`/api/cards/${encodeURIComponent(attachedTo)}`);
+            if (card && card.shortId !== undefined && card.shortId !== null) cardByAttached.set(attachedTo, card.shortId);
+          } catch { /* leave card off this result */ }
         }));
+        const results = posts.slice(-10).slice().reverse().map((p) => {
+          const attachedTo = attachedOf(p);
+          return {
+            id: p?.id ?? null,
+            author: p?.author ?? null,
+            at: p?.createdAt ?? null,
+            excerpt: p?.redacted === true ? '(taken out)' : excerpt(p?.body),
+            ...(attachedTo && cardByAttached.has(attachedTo) ? { card: cardByAttached.get(attachedTo) } : {}),
+          };
+        });
         return {
           covered,
           total,
           results,
+          ...hint,
           ...(total === 0 ? { note: `No commons post matched ${JSON.stringify(q)}.` } : {}),
         };
       }
