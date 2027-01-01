@@ -60,6 +60,12 @@ test('#2835 opening Settings and changing identity, kinds or raw sends no previe
     await sleep(600);
     assert.equal(previews.length, 0, 'opening, identity, kind and raw changes must never POST /api/export/preview');
 
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('#export-panel [data-export-include] input[type=checkbox]', { timeout: 15000 });
+    assert.equal(await page.$eval('#settings-by', (e) => e.value), 'ada');
+    await sleep(600);
+    assert.equal(previews.length, 0, 'reopening Settings with a remembered identity must not auto-check the preview');
+
     await page.click('#export-check');
     await page.waitForFunction(() => /will pass/i.test(document.querySelector('#export-panel [data-export-preview]')?.textContent || ''), { timeout: 8000 });
     await sleep(500);
