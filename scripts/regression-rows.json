@@ -587,6 +587,40 @@
           "at": "2027-01-01T17:36:40.709Z"
         }
       }
+    },
+    {
+      "file": "tests/leak-check-push-2434.test.mjs",
+      "rows": [
+        "#2828 K19 a test that leaves a read-only folder in the copy still gets its answer, the copy is deleted, and a folder it only links to is left alone"
+      ],
+      "cards": {
+        "#2828 K19 a test that leaves a read-only folder in the copy still gets its answer, the copy is deleted, and a folder it only links to is left alone": 2828
+      },
+      "proven": {
+        "#2828 K19 a test that leaves a read-only folder in the copy still gets its answer, the copy is deleted, and a folder it only links to is left alone": {
+          "red": "7c820573b32b525218388718269cb97421a68718",
+          "green": "e3fd819ec0e77ceea7fa2103d08a19e5dce23776",
+          "at": "2027-01-01T17:49:58.986Z"
+        }
+      }
+    },
+    {
+      "file": "tests/ci-verdict.test.mjs",
+      "rows": [
+        "#2828 ⛔ a passed code scan alone is not green: our own tests have no run yet, and it says so"
+      ],
+      "cards": {
+        "#2828 ⛔ a passed code scan alone is not green: our own tests have no run yet, and it says so": 2828
+      },
+      "proven": {
+        "#2828 ⛔ a passed code scan alone is not green: our own tests have no run yet, and it says so": {
+          "red": "eb4d1032b803ec5d97f4395c506894517320a4aa",
+          "green": "c6ede5b1b4c3944b572e021d4ac3fe3903e3fa72",
+          "at": "2027-01-01T17:49:59.801Z",
+          "redKind": "load",
+          "allowLoadRed": "The missing name is the workflow constant the fix adds, which another test in this file reads. Checked apart from it: the parent calls a commit with only a passed scan GREEN."
+        }
+      }
     }
   ]
 }
