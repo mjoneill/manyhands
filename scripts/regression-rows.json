@@ -637,6 +637,22 @@
           "at": "2027-01-01T19:54:34.700Z"
         }
       }
+    },
+    {
+      "file": "tests/export-preview-2835.test.mjs",
+      "rows": [
+        "#2835 opening Settings and changing identity, kinds or raw sends no preview; one press sends one"
+      ],
+      "cards": {
+        "#2835 opening Settings and changing identity, kinds or raw sends no preview; one press sends one": 2835
+      },
+      "proven": {
+        "#2835 opening Settings and changing identity, kinds or raw sends no preview; one press sends one": {
+          "red": "ac3ef50fab4f6015a03354eea8cd9a06c3401e06",
+          "green": "96745337d38b741dca63ee68d622f2961c8fbed6",
+          "at": "2027-01-01T22:33:49.264Z"
+        }
+      }
     }
   ]
 }
