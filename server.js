@@ -7159,10 +7159,12 @@ async function handleExportSpaces(req, res) {
     // collections out, and counting the document said 0 for 55k posts. A route that cannot be read is null ("not read").
     // Deliveries are the exception (PO 55038): walking their pages took 42.8 s on the live board, so they are counted by the
     // graph COUNT the exporter recounts with, and say so (`countedBy: 'graph'`).
+    // Model calls are the same exception: their route serves the whole ledger (entity JSON and all), while the graph COUNT of
+    // scrum:ModelCall — the registry's kind, written by modelcall.create and projectModelCall — counts those same rows.
     // The posts are the other exception (PO 55050): reading 55k of them in full, inside REST, stalled the event loop ~1.2 s,
     // so they are counted by the route's own X-Total-Count over a one-row read, and say so (`countedBy: 'route-total'`).
     const base = `http://127.0.0.1:${BOUND_PORT}`;
-    const BY_GRAPH = new Set(['deliveries']);
+    const BY_GRAPH = new Set(['deliveries', 'model-calls']);
     const BY_TOTAL = { commons: '/api/conversations?limit=1' };
     const { overrides, unread } = await readRouteSources(base, all.map((x) => x.space), { skip: [...BY_GRAPH, ...Object.keys(BY_TOTAL)] });
     const other = {};
