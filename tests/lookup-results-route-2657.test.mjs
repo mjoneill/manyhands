@@ -366,6 +366,7 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
       assert.equal(refused.failed, true, `${label}: failed-style answer`);
       assert.equal(refused.error, 'not a commons post I can open', `${label}: same message`);
       assert.match(refused.note, /not a commons post I can open/, `${label}: note says the same thing`);
+      assert.doesNotMatch(refused.note, /try again later/i, `${label}: no retry hint when trying again cannot help`);
       assert.match(refused.covered, /posts in the commons/i, `${label}: commons-only coverage kept`);
       assert.deepEqual(refused.results, [], `${label}: no results leak`);
       assert.equal(refused.total, null, `${label}: no total leak`);
@@ -413,6 +414,75 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.equal(capped.results.length, 10, 'at most 10 results');
     assert.deepEqual(capped.results.map((r) => r.id), limitIds.slice(1).reverse(), 'the 10 newest matches, newest first');
     for (const r of capped.results) assert.deepEqual([r.author, typeof r.at, typeof r.excerpt], ['ada', 'string', 'string']);
+  });
+});
+
+test('S7c room_search id and the commonsOnly route refuse a talk-tagged post still held only in the board file', { skip: SKIP, timeout: 180000 }, async () => {
+  const tag = `${process.pid}-${Date.now().toString(36)}`;
+  const talkPost = { id: `doc-talk-${tag}`, body: `DOC-ONLY-TALK-${tag}`, author: 'ada', conversation: `resident-talk-${tag}`,
+    attachedTo: null, attachments: [], mentions: [], createdAt: '2027-01-01T00:00:01.000Z', postSeq: 1 };
+  const commonsPost = { id: `doc-commons-${tag}`, body: `DOC-ONLY-COMMONS-${tag}`, author: 'ada', attachedTo: null, attachments: [],
+    mentions: [], createdAt: '2027-01-01T00:00:02.000Z', postSeq: 2 };
+  const board = makeBoardFixture({ conversations: [talkPost, commonsPost], postSeqEpoch: '11111111-2222-4333-8444-555555555555', nextPostSeq: 10 });
+  await world(async ({ base }) => {
+    const callRest = async (method, route, body) => {
+      const r = await api(base, method, route, body);
+      if (r.status >= 400) throw Object.assign(new Error(`${method} ${route} → ${r.status}: ${r.body?.error ?? r.text}`), { status: r.status });
+      return r.body;
+    };
+    const execute = makeExecutor({ get: (p) => callRest('GET', p), post: (p, b) => callRest('POST', p, b), by: 'pip' });
+    const listed = await callRest('GET', '/api/conversations?limit=200');
+    assert.ok(listed.some((p) => p.id === talkPost.id), 'CONTROL: the talk post is served from the board file');
+    assert.ok(listed.some((p) => p.id === commonsPost.id), 'CONTROL: the commons post is served from the board file');
+    const routeRead = await api(base, 'GET', `/api/conversations/${encodeURIComponent(talkPost.id)}?commonsOnly=1`);
+    assert.equal(routeRead.status, 404, routeRead.text);
+    assert.deepEqual(routeRead.body, { error: 'not a commons post I can open', code: 'NO_SUCH_COMMONS_POST' });
+    assert.ok(!routeRead.text.includes(talkPost.body), 'no talk text on the route');
+    const refused = await execute('room_search', { id: talkPost.id });
+    assert.equal(refused.failed, true, 'failed-style answer');
+    assert.equal(refused.error, 'not a commons post I can open');
+    assert.match(refused.note, /not a commons post I can open/);
+    assert.doesNotMatch(refused.note, /try again later/i, 'no retry hint when trying again cannot help');
+    assert.deepEqual(refused.results, []);
+    assert.equal(refused.total, null);
+    assert.ok(!JSON.stringify(refused).includes(talkPost.body), 'no talk text through the executor');
+    const opened = await execute('room_search', { id: commonsPost.id });
+    assert.notEqual(opened.failed, true, 'CONTROL: the commons post in the same file opens by id');
+    assert.equal(opened.id, commonsPost.id);
+    assert.equal(opened.text, commonsPost.body);
+  }, { board });
+});
+
+test('S7d room_search id and the commonsOnly route refuse a redacted post with the same not-a-commons-post answer', { skip: SKIP, timeout: 180000 }, async () => {
+  await world(async ({ base, gc }) => {
+    const callRest = async (method, route, body) => {
+      const r = await api(base, method, route, body);
+      if (r.status >= 400) throw Object.assign(new Error(`${method} ${route} → ${r.status}: ${r.body?.error ?? r.text}`), { status: r.status });
+      return r.body;
+    };
+    const execute = makeExecutor({ get: (p) => callRest('GET', p), post: (p, b) => callRest('POST', p, b), by: 'pip' });
+    const secret = `REDACTED-SECRET-${mark('s7d')}`;
+    const made = await api(base, 'POST', '/api/conversations', { author: 'ada', body: secret });
+    assert.equal(made.status, 201, made.text);
+    const id = made.body.id;
+    const before = await api(base, 'GET', `/api/conversations/${encodeURIComponent(id)}?commonsOnly=1`);
+    assert.equal(before.status, 200, before.text);
+    assert.equal(before.body.id, id);
+    const x = await gc.update({ kind: 'post.redact', opId: `urn:ex:op/redact/${id}`, actor: 'https://scrumboard.local/person/ada',
+      post: { id }, authorityRef: 'test', occurredAt: new Date().toISOString() });
+    assert.equal(x.outcome, 'APPLIED', JSON.stringify(x).slice(0, 300));
+    const routeRead = await api(base, 'GET', `/api/conversations/${encodeURIComponent(id)}?commonsOnly=1`);
+    assert.equal(routeRead.status, 404, routeRead.text);
+    assert.deepEqual(routeRead.body, { error: 'not a commons post I can open', code: 'NO_SUCH_COMMONS_POST' });
+    assert.ok(!routeRead.text.includes(secret), 'no redacted text on the route');
+    const refused = await execute('room_search', { id });
+    assert.equal(refused.failed, true, 'failed-style answer');
+    assert.equal(refused.error, 'not a commons post I can open');
+    assert.match(refused.note, /not a commons post I can open/);
+    assert.doesNotMatch(refused.note, /try again later/i, 'no retry hint when trying again cannot help');
+    assert.deepEqual(refused.results, []);
+    assert.equal(refused.total, null);
+    assert.ok(!JSON.stringify(refused).includes(secret), 'no redacted text through the executor');
   });
 });
 

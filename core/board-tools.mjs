@@ -898,24 +898,38 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
         if (!q && !id) throw new Error('room_search needs words (q) or a post id (id)');
         const attachedOf = (p) => (typeof p?.attachedTo === 'string' && p.attachedTo && p.attachedTo !== 'null' ? p.attachedTo : null);
         if (id) {
-          const refused = () => ({
+          // #2752 part 2 review — only an HTTP 404 (or an older server handing back a talk-tagged post) means "not a
+          // commons post I can open"; trying again won't help, so that answer carries no retry hint. A missing, failed
+          // or malformed reply is a failed READ, like the word search's failed() answer, and says to try again later.
+          const notCommons = () => ({
             covered: ROOM_FAILED_COVERED,
             failed: true,
             error: ROOM_NOT_COMMONS,
             total: null,
             results: [],
-            note: `The room search failed: ${ROOM_NOT_COMMONS}. This says nothing about what is in the commons. Try again later.`,
+            note: `The room search failed: ${ROOM_NOT_COMMONS}. This says nothing about what is in the commons.`,
           });
-          if (id === '.' || id === '..') return refused();
+          const failedRead = (reason) => ({
+            covered: ROOM_FAILED_COVERED,
+            failed: true,
+            error: reason,
+            total: null,
+            results: [],
+            note: `The room search failed: ${reason}. This says nothing about what is in the commons. Try again later.`,
+          });
+          if (id === '.' || id === '..') return notCommons();
           let post;
           try {
             post = await get(`/api/conversations/${encodeURIComponent(id)}?commonsOnly=1`);
-          } catch {
-            return refused();
+          } catch (e) {
+            const reason = String(e?.message ?? e);
+            if (e?.status === 404 || /→ 404$/.test(reason)) return notCommons();
+            return failedRead(reason);
           }
-          if (!post || typeof post !== 'object' || Array.isArray(post) || (typeof post.error === 'string' && post.error.trim())) return refused();
+          if (!post || typeof post !== 'object' || Array.isArray(post)) return failedRead('the board answered without a post');
+          if (typeof post.error === 'string' && post.error.trim()) return failedRead(post.error.trim());
           // fail closed on an older server that ignored commonsOnly and handed back a talk-tagged post
-          if (typeof post.conversation === 'string' && post.conversation) return refused();
+          if (typeof post.conversation === 'string' && post.conversation) return notCommons();
           const attachedTo = attachedOf(post);
           let card;
           if (attachedTo) {

@@ -667,19 +667,34 @@ test('#2752 room_search id cuts a body over 8,000 characters to 8,000 and says i
   }
 });
 
-test('#2752 room_search id refusal is the same failed-style answer on 404, network/5xx, and a talk-tagged reply', async () => {
-  const outcomes = [
-    await makeExecutor({ get: async () => { throw Object.assign(new Error('GET /api/conversations/x?commonsOnly=1 → 404: not a commons post I can open'), { status: 404 }); }, post: async () => ({}), by: 'pip' })('room_search', { id: 'x' }),
-    await makeExecutor({ get: async () => { throw new Error('network down'); }, post: async () => ({}), by: 'pip' })('room_search', { id: 'x' }),
-    await makeExecutor({ get: async () => ({ id: 'x', conversation: 'talk-secret', body: 'PRIVATE-TALK-TEXT' }), post: async () => ({}), by: 'pip' })('room_search', { id: 'x' }),
-  ];
-  for (const out of outcomes) {
-    roomFailed(out, 'id refusal');
-    assert.equal(out.error, 'not a commons post I can open');
-    assert.match(out.note, /not a commons post I can open/);
+test('#2752 room_search id refusal: 404s and a talk-tagged reply say not a commons post with no retry hint; network/5xx and bad replies are failed reads to try again later', async () => {
+  const exec = (get) => makeExecutor({ get, post: async () => ({}), by: 'pip' })('room_search', { id: 'x' });
+  const unknown = await exec(async () => { throw Object.assign(new Error('GET /api/conversations/x?commonsOnly=1 → 404: not a commons post I can open'), { status: 404 }); });
+  const talkReply = await exec(async () => ({ id: 'x', conversation: 'talk-secret', body: 'PRIVATE-TALK-TEXT' }));
+  for (const [label, out] of [['unknown id', unknown], ['talk-tagged reply', talkReply]]) {
+    roomFailed(out, label);
+    assert.equal(out.error, 'not a commons post I can open', `${label}: same message`);
+    assert.match(out.note, /not a commons post I can open/, `${label}: note says the same thing`);
+    assert.doesNotMatch(out.note, /try again later/i, `${label}: no retry hint when trying again cannot help`);
   }
-  assert.equal(new Set(outcomes.map((o) => JSON.stringify(o))).size, 1, 'all refusals answer alike');
-  assert.ok(outcomes.every((o) => !JSON.stringify(o).includes('PRIVATE-TALK-TEXT')), 'no talk text leaks');
+  assert.equal(JSON.stringify(talkReply), JSON.stringify(unknown), 'talk post and unknown id answer word for word alike');
+  assert.ok(!JSON.stringify(talkReply).includes('PRIVATE-TALK-TEXT'), 'no talk text leaks');
+
+  const failures = [
+    ['network failure', async () => { throw new Error('network down'); }, 'network down'],
+    ['503', async () => { throw Object.assign(new Error('GET /api/conversations/x?commonsOnly=1 → 503: graph unavailable'), { status: 503 }); }, 'GET /api/conversations/x?commonsOnly=1 → 503: graph unavailable'],
+    ['missing reply', async () => undefined, 'the board answered without a post'],
+    ['malformed reply', async () => ['not', 'a', 'post'], 'the board answered without a post'],
+    ['error reply', async () => ({ error: 'the board is busy' }), 'the board is busy'],
+  ];
+  for (const [label, get, reason] of failures) {
+    const out = await exec(get);
+    roomFailed(out, label);
+    assert.equal(out.error, reason, `${label}: the error is the reason`);
+    assert.ok(out.note.includes(reason), `${label}: note carries the reason`);
+    assert.match(out.note, /try again later/i, `${label}: a failed read says Try again later`);
+    assert.notEqual(out.error, 'not a commons post I can open', `${label}: not the 404 answer`);
+  }
 });
 
 test('#2752 room_search q answers with results carry the read-in-full line; empty answers do not', async () => {
