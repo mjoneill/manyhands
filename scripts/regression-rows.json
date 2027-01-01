@@ -632,9 +632,9 @@
       },
       "proven": {
         "#2832 F1 opening the next review adds an entry, and the finished one keeps its sha, reader, time and note": {
-          "red": "ab15addc5f8fe757342b7890e7bff35be3a7e286",
-          "green": "32f17e4607244b57fd3ce08bb3974156eda95f7f",
-          "at": "2027-01-01T19:30:39.087Z"
+          "red": "aa5e6759764556d13581dba0be952f9c9630cef3",
+          "green": "5f70f2729c0dc5419c4881f4cd795b9924dbabf8",
+          "at": "2027-01-01T19:54:34.700Z"
         }
       }
     }
