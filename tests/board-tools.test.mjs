@@ -639,8 +639,9 @@ test('#2752 room_search id opens one post in full and carries its card number wh
   assert.equal(failedCard.text, 'a card comment');
 });
 
-test('#2752 room_search id cuts a body over 8,000 characters to 8,000 and says it was cut', async () => {
+test('#2752 room_search id cuts a body over 8,000 characters to 8,000 and says it was cut and how long the whole post is', async () => {
   const body = `${'A'.repeat(8000)}TAIL`;
+  assert.equal(body.length, 8004);
   const out = await makeExecutor({
     get: async () => ({ id: 'long-1', author: 'ada', createdAt: '2027-01-01T00:00:00.000Z', body }),
     post: async () => ({}), by: 'pip',
@@ -649,6 +650,8 @@ test('#2752 room_search id cuts a body over 8,000 characters to 8,000 and says i
   assert.equal(out.text.length, 8000, 'cut to 8,000');
   assert.equal(out.text, body.slice(0, 8000));
   assert.equal(out.truncated, true);
+  assert.equal(out.wholeLength, 8004);
+  assert.equal(out.note, 'The post is longer than 8,000 characters; the text is cut at 8,000 of 8,004 characters (truncated: true).');
   assert.match(out.note, /cut|truncat/i);
   assert.ok(out.text.length <= 8000, 'marked length stays at most 8,000');
 
@@ -659,6 +662,8 @@ test('#2752 room_search id cuts a body over 8,000 characters to 8,000 and says i
     })('room_search', { id: 'ok-1' });
     assert.equal(whole.text, exact, 'a body of 8,000 or fewer characters is returned whole');
     assert.equal('truncated' in whole, false, 'no truncated flag');
+    assert.equal('wholeLength' in whole, false, 'no wholeLength field');
+    assert.equal('note' in whole, false, 'no cut note');
   }
 });
 

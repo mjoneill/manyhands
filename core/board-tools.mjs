@@ -943,7 +943,11 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
             at: post.createdAt ?? null,
             ...(card !== undefined ? { card } : {}),
             text,
-            ...(cut ? { truncated: true, note: 'The post is longer than 8,000 characters; the text is cut at 8,000 (truncated: true).' } : {}),
+            ...(cut ? {
+              truncated: true,
+              wholeLength: whole.length,
+              note: `The post is longer than 8,000 characters; the text is cut at 8,000 of ${whole.length.toLocaleString('en-US')} characters (truncated: true).`,
+            } : {}),
           };
         }
         const covered = ROOM_COVERED;

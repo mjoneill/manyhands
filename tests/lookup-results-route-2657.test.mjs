@@ -342,12 +342,16 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.equal(shortRead.at, commons.body.createdAt);
     assert.equal(shortRead.text, commons.body.body, 'a shorter body is returned whole');
     assert.equal('truncated' in shortRead, false, 'no truncated flag on a shorter body');
+    assert.equal('wholeLength' in shortRead, false, 'no wholeLength field on a shorter body');
+    assert.equal('note' in shortRead, false, 'no cut note on a shorter body');
     assert.match(shortRead.covered, /posts in the commons/i);
     const longRead = await execute('room_search', { id: longCommons.body.id });
     assert.equal(longRead.id, longCommons.body.id);
     assert.equal(longRead.text.length, 8000, 'a body over 8,000 characters comes back cut at 8,000');
     assert.equal(longRead.text, LONG_BODY.slice(0, 8000));
     assert.equal(longRead.truncated, true);
+    assert.equal(longRead.wholeLength, LONG_BODY.length, 'wholeLength is the exact whole body length');
+    assert.equal(longRead.note, `The post is longer than 8,000 characters; the text is cut at 8,000 of ${LONG_BODY.length.toLocaleString('en-US')} characters (truncated: true).`);
     assert.match(longRead.note, /cut|truncat/i);
     assert.ok(longRead.text.length <= 8000);
     assert.ok(!JSON.stringify(shortRead).includes(LONG_MARK));
