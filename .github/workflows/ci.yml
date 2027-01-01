@@ -76,13 +76,13 @@ jobs:
       # was tested. That is the tree that lands ONLY if the head is rebased onto current main and main fast-forwards
       # to it: the practice since 10-06 (not a written rule), though origin/main still holds 30 older merge commits. A head tested
       # alone says nothing about main + head if main has moved; rebase and re-run before landing.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # #1749 P4 — the cost rows run the BASE executor from history (`git show <base>:graph-executor/executor.py`);
           # a shallow checkout has no base commit, and every P4 row then fails its precondition
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # #2335: THE stated Node major. scripts/run-tests.sh runs tests under it, and scripts/node-major-check.mjs
           # checks every board launchd job that runs node against it (deploy.sh reports a mismatch, never fixes it).
@@ -101,7 +101,7 @@ jobs:
       - name: Allow Chromium's sandbox on the runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # #1690 (decision 45a5d8e4) — CI runs every test it can, so the graph executor's tests need its python.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Graph executor venv (pinned requirements)
@@ -157,8 +157,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           # #2335: THE stated Node major. scripts/run-tests.sh runs tests under it, and scripts/node-major-check.mjs
           # checks every board launchd job that runs node against it (deploy.sh reports a mismatch, never fixes it).
