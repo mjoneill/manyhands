@@ -70,8 +70,8 @@ async function openCommons(base, browser) {
 }
 /** the pill for a seat, opening the quiet expander when it sits behind it */
 async function pill(page, name) {
-  const has = () => page.evaluate((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.title === n), name);
-  if (!(await has())) { await page.click('.constellation-quiet'); await page.waitForFunction((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.title === n), { timeout: 3000 }, name); }
+  const has = () => page.evaluate((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.dataset.name === n), name);
+  if (!(await has())) { await page.click('.constellation-quiet'); await page.waitForFunction((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.dataset.name === n), { timeout: 3000 }, name); }
 }
 const soloSettled = (page) => page.waitForFunction(() => { const l = document.querySelector('.cv-solo-count'); return l && !/^Looking for /.test(l.textContent); }, { timeout: 5000 });
 
@@ -90,19 +90,19 @@ test('P1-P4 THE PAGE: the chat button, the newest post, your own message, and wh
     // P1 — the pill's button: "chat" for the seat with a chat page, and it goes there; "talk" for the others
     await pill(page, 'Pip'); await pill(page, 'Quill');
     const btn = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.constellation .mind')].map((m) => {
-      const b = m.querySelector('.mind-talk, .mind-chat'); return [m.title, b ? { text: b.textContent, href: b.getAttribute('href') } : null];
+      const b = m.querySelector('.mind-talk, .mind-chat'); return [m.dataset.name, b ? { text: b.textContent, href: b.getAttribute('href') } : null];
     })));
     assert.match(btn.Pip.text, /chat/); assert.doesNotMatch(btn.Pip.text, /talk/);
     assert.equal(btn.Pip.href, 'seat-chat.html?seat=pip');
     assert.match(btn.Quill.text, /talk/, 'a seat without a chat page keeps the talk door');
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('.constellation .mind[title="Pip"] .mind-chat')]);
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('.constellation .mind[data-name="Pip"] .mind-chat')]);
     assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, '/seat-chat.html?seat=pip', 'one click on the pill button lands on the chat');
     await page.goBack({ waitUntil: 'networkidle0' });
     await page.waitForSelector('.constellation .mind', { timeout: 5000 });
 
     // P2 — the filtered view opens at the newest post
     await pill(page, 'Pip');
-    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.title === 'Pip').click());
+    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.dataset.name === 'Pip').click());
     await soloSettled(page);
     const pos = await page.$eval('.cv-feed', (f) => ({ gap: f.scrollHeight - f.scrollTop - f.clientHeight, scrolls: f.scrollHeight > f.clientHeight + 50 }));
     assert.ok(pos.scrolls, 'the feed is taller than its box, so the position means something');
@@ -127,7 +127,7 @@ test('P1-P4 THE PAGE: the chat button, the newest post, your own message, and wh
     // P4 — a seat with no chat page and no wake rules on the board: a session seat
     await page.evaluate(() => document.querySelector('.cv-solo-clear').click());
     await pill(page, 'Quill');
-    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.title === 'Quill').click());
+    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.dataset.name === 'Quill').click());
     await page.waitForFunction(() => /Quill sees room posts while their session is running/.test(document.querySelector('.cv-solo-note')?.textContent || ''), { timeout: 5000 });
     assert.equal(await page.$$eval('.cv-solo-note a', (a) => a.length), 0, 'no chat link for a seat without a chat page');
     assert.deepEqual(errors, []);
@@ -163,7 +163,7 @@ test('P5 THE NEWEST POST HOLDS when the list moves without the reader and the ol
     await pill(page, 'Pip');
     const gaps = [];
     for (let k = 0; k < 3; k++) {
-      await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.title === 'Pip').click());
+      await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.dataset.name === 'Pip').click());
       await page.waitForSelector('.cv-solo-banner', { timeout: 5000 });
       await new Promise((r) => setTimeout(r, 200));
       // a wrapped line's height is added to the list and it moves up, with no reader input (a real scroll event)
@@ -184,7 +184,7 @@ test('P5 THE NEWEST POST HOLDS when the list moves without the reader and the ol
     assert.ok(gaps.every((g) => g < 40), `every opening at the newest post: ${gaps.join(', ')} px from the bottom`);
     // the READER scrolling up does stop it following: a later re-render must not pull them back down
     hold = 0;
-    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.title === 'Pip').click());
+    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.dataset.name === 'Pip').click());
     await soloSettled(page);
     await page.hover('.cv-feed');
     await page.mouse.wheel({ deltaY: -2000 });
@@ -210,7 +210,7 @@ test('P6 A JUMP STAYS, A SHRINK FOLLOWS: no input and no size change keeps the j
     await page.goto(`${base}/commons.html`, { waitUntil: 'networkidle0' });
     await page.waitForSelector('.constellation .mind', { timeout: 5000 });
     await pill(page, 'Pip');
-    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.title === 'Pip').click());
+    await page.evaluate(() => [...document.querySelectorAll('.constellation .mind')].find((m) => m.dataset.name === 'Pip').click());
     await soloSettled(page);
     await page.waitForFunction(() => /won't be woken/.test(document.querySelector('.cv-solo-note')?.textContent || ''), { timeout: 5000 });
     await new Promise((r) => setTimeout(r, 300));

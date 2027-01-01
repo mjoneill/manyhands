@@ -51,5 +51,13 @@ export function pageStatus(view, old, { fmt = nowTime } = {}) {
   return { state: view.state, text: nowWords(view, { fmt, place: 'page' }) };
 }
 
+/**
+ * The ring around a seat's dot (#2819), for a glance from across the room; the words are in `nowWords`. Only 'busy' turns.
+ * 'trouble' is a state somebody may have to look at, so it never looks like 'busy'; 'unknown' is a board that did not say.
+ */
+const RINGS = { working: 'busy', notes: 'busy', model: 'busy', waiting: 'waiting', quiet: 'none',
+  stuck: 'trouble', failed: 'trouble', lost: 'trouble', 'on-hold': 'trouble', stopped: 'trouble' };
+export const ringOf = (view) => RINGS[view?.state] ?? 'unknown';
+
 /** Whether a seat has something to say, so the room shows it even when it has not posted for a while. */
 export const hasNews = (view) => Boolean(view) && view.state !== 'quiet';

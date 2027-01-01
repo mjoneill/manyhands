@@ -6,7 +6,8 @@
  *   B2  the room and the seat's own page say the same through a turn; both change by themselves
  *   B3  private work: the page says it, the room's words do not change
  *   B4  a new state redraws only its own words: the keyboard stays where it was
- *   B5  a phone: the line wraps under the name, whole, and the page does not slide sideways
+ *   B5  a phone: the guest and the whole line fit on the screen, and the page does not slide sideways (the line is in the
+ *       popup since #2819, and tests/guest-ring-2819.test.mjs has the rest of it)
  *   B6  a page that is not looked at asks nothing, and asks once when it is looked at again
  *   B7  a board that cannot be read is "not known", never "nothing waiting"
  */
@@ -66,9 +67,10 @@ test('#2811 B1–B7 the line beside the name, in the room and on the seat\'s pag
 
       // B5
       await room.setViewport({ width: 340, height: 700 });
-      const box = await room.$eval(LINE, (e) => { const b = e.getBoundingClientRect(); const c = e.closest('.mind').getBoundingClientRect(); const nm = e.closest('.mind').querySelector('.mind-name').getBoundingClientRect(); return { right: b.right, top: b.top, chip: c.right, name: nm.bottom, cut: e.scrollWidth > e.clientWidth + 1, wide: innerWidth }; });
-      assert.ok(box.right <= box.wide && box.chip <= box.wide && !box.cut && box.top >= box.name - 2, JSON.stringify(box));
-      const adds = await room.$eval(LINE, (e) => { const w = () => document.documentElement.scrollWidth; const a = w(); e.style.display = 'none'; const b = w(); e.style.display = ''; return a - b; }); assert.ok(adds <= 0, `it widens the page by ${adds}`);
+      await room.hover('.mind[data-seat="pip"] .mind-name'); await room.waitForSelector('#seat-now-popup:not([hidden])', { timeout: 5000 });
+      const box = await room.$eval('#seat-now-popup', (e) => { const b = e.getBoundingClientRect(); const c = document.querySelector('.mind[data-seat="pip"]').getBoundingClientRect(); return { text: e.textContent, left: b.left, right: b.right, top: b.top, chip: c.right, under: c.bottom, cut: e.scrollWidth > e.clientWidth + 1, wide: innerWidth }; });
+      assert.match(box.text, /1 more message waiting$/); assert.ok(box.left >= 0 && box.right <= box.wide && box.chip <= box.wide && !box.cut && box.top >= box.under, JSON.stringify(box));
+      const adds = await room.$eval('#seat-now-popup', (e) => { const w = () => document.documentElement.scrollWidth; const a = w(); e.style.display = 'none'; const b = w(); e.style.display = ''; return a - b; }); assert.ok(adds <= 0, `it widens the page by ${adds}`);
       await room.setViewport({ width: 1100, height: 700 });
 
       // B3

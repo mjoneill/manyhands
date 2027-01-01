@@ -47,9 +47,9 @@ async function openCommons(server, browser) {
 }
 /** click a seat's chip by its display name, opening the quiet expander first if the chip is behind it */
 async function clickChip(page, name) {
-  const find = () => page.evaluate((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.title === n), name);
-  if (!(await find())) { await page.click('.constellation-quiet'); await page.waitForFunction((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.title === n), { timeout: 3000 }, name); }
-  await page.evaluate((n) => [...document.querySelectorAll('.constellation .mind')].find((m) => m.title === n).click(), name);
+  const find = () => page.evaluate((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.dataset.name === n), name);
+  if (!(await find())) { await page.click('.constellation-quiet'); await page.waitForFunction((n) => [...document.querySelectorAll('.constellation .mind')].some((m) => m.dataset.name === n), { timeout: 3000 }, name); }
+  await page.evaluate((n) => [...document.querySelectorAll('.constellation .mind')].find((m) => m.dataset.name === n).click(), name);
 }
 const feedText = (page) => page.$eval('.cv-feed', (e) => e.textContent);
 /** the solo's answer has landed: the count line exists and has left its pending text ("Looking for …"). Reading it sooner reads the pending
