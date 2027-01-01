@@ -507,6 +507,27 @@ test('#2752 room_search more-matches line says in that stretch only when since a
   }
 });
 
+// #2752 part 3 follow-up — an empty answer says "in that stretch" only when since and/or before is given.
+test('#2752 room_search empty answer says in that stretch only when since and/or before is given', async () => {
+  const exec = (args) => makeExecutor({
+    get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip',
+  })('room_search', args);
+  const plain = await exec({ q: 'zebra' });
+  assert.notEqual(plain.failed, true);
+  assert.deepEqual([plain.total, plain.results], [0, []]);
+  assert.equal(plain.note, 'No commons post matched "zebra".', 'no stretch: note unchanged');
+  for (const [label, bounds] of [
+    ['since only', { since: '2026-06-01' }],
+    ['before only', { before: '2026-07-01' }],
+    ['both', { since: '2026-06-01', before: '2026-07-01' }],
+  ]) {
+    const out = await exec({ q: 'zebra', ...bounds });
+    assert.notEqual(out.failed, true, `${label}: empty in a stretch is an answer`);
+    assert.deepEqual([out.total, out.results], [0, []], `${label}: empty`);
+    assert.equal(out.note, 'No commons post matched "zebra" in that stretch.', `${label}: note names the stretch`);
+  }
+});
+
 test('#2752 room_search refuses a bad order or bad since/before before any request, and forwards order/since/before as query params', async () => {
   let calls = 0;
   const exec = (args, reply = { conversations: [], total: 0 }) => makeExecutor({

@@ -236,7 +236,19 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
   assert.equal(emptyUrl.searchParams.get('includeTotal'), '1');
   assert.deepEqual([empty.total, empty.results], [0, []]);
   assert.notEqual(empty.failed, true);
-  assert.match(empty.note, /No commons post matched/i);
+  assert.equal(empty.note, 'No commons post matched "zebra".', 'empty without a stretch keeps the plain note');
+  for (const [label, bounds] of [
+    ['since only', { since: '2026-06-01' }],
+    ['before only', { before: '2026-07-01' }],
+    ['both', { since: '2026-06-01', before: '2026-07-01' }],
+  ]) {
+    const stretchEmpty = await makeExecutor({
+      get: async () => ({ conversations: [], total: 0 }), post: async () => ({}), by: 'pip',
+    })('room_search', { q: 'zebra', ...bounds });
+    assert.notEqual(stretchEmpty.failed, true, `${label}: empty in a stretch is an answer`);
+    assert.deepEqual([stretchEmpty.total, stretchEmpty.results], [0, []], `${label}: empty`);
+    assert.equal(stretchEmpty.note, 'No commons post matched "zebra" in that stretch.', `${label}: note says in that stretch`);
+  }
   assert.match(empty.covered, /Searched: posts in the commons, including comments on cards\./);
   assert.match(empty.covered, /Not searched: the cards themselves, saved documents, private talks, and private chats\./);
   assert.equal('readHint' in empty, false, 'an empty answer does not carry the read-in-full line');
@@ -399,9 +411,10 @@ test('S7 ROOM SEARCH: commons posts only — no private chat or kept lookup in r
     assert.equal(unknownNoFlag.status, 404);
     assert.deepEqual(unknownNoFlag.body, { error: 'Conversation not found' }, 'without the flag an unknown id is unchanged');
     // Empty on the real route: no matches is an answer with total 0 and a note, never failed.
-    const none = await execute('room_search', { q: mark('s7none') });
+    const noneQ = mark('s7none');
+    const none = await execute('room_search', { q: noneQ });
     assert.deepEqual([none.total, none.results], [0, []]);
-    assert.match(none.note, /No commons post matched/i);
+    assert.equal(none.note, `No commons post matched ${JSON.stringify(noneQ)}.`, 'empty without a stretch keeps the plain note');
     assert.notEqual(none.failed, true);
     assert.equal('readHint' in none, false, 'an empty answer carries no read-in-full line');
     assert.ok(!JSON.stringify(none).includes('To read one in full, call room_search with its id.'));
@@ -458,6 +471,12 @@ test('S7e room_search order=oldest with since/before narrows on the real route a
     assert.deepEqual(offset.results.map((r) => r.id), [first.id, second.id], 'offset/no-seconds bounds return them oldest first');
     assert.equal(offset.covered, 'Searched: posts in the commons from 2026-08-05T11:00+02:00 to 2026-08-20T21:00:00+02:00, including comments on cards. Not searched: the cards themselves, saved documents, private talks, and private chats.', 'offset bounds echo the caller\'s own strings');
     assert.ok(!JSON.stringify(oldest).includes(before.id) && !JSON.stringify(oldest).includes(after.id), 'posts outside the window are not returned');
+    // Empty inside a stretch on the real route says in that stretch; covered still names the stretch.
+    const noneInStretch = await execute('room_search', { q: M, since: '2026-10-01', before: '2026-11-01' });
+    assert.notEqual(noneInStretch.failed, true, 'empty in a stretch is an answer');
+    assert.deepEqual([noneInStretch.total, noneInStretch.results], [0, []], 'no matching posts inside the stretch');
+    assert.equal(noneInStretch.note, `No commons post matched ${JSON.stringify(M)} in that stretch.`, 'empty in a stretch says in that stretch');
+    assert.match(noneInStretch.covered, /from 2026-10-01 to 2026-11-01/, 'coverage still names the stretch');
   }, { board });
 });
 

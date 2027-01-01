@@ -1131,7 +1131,7 @@ export function makeExecutor({ get, post, put = null, del = null, patch = null, 
           ...(results.length > 0 ? { readHint: ROOM_READ_HINT } : {}),
           ...hint,
           ...(more !== undefined ? { more } : {}),
-          ...(total === 0 ? { note: `No commons post matched ${JSON.stringify(q)}.` } : {}),
+          ...(total === 0 ? { note: `No commons post matched ${JSON.stringify(q)}${since !== null || before !== null ? ' in that stretch' : ''}.` } : {}),
         };
       }
       case 'graph_query': {
