@@ -551,17 +551,17 @@ test('#2112 an everyday clear that leaves object out keeps the stored record (PO
   } finally { await s.stop(); }
 });
 
-test('#2112 reopening a recorded blocker drops its record: a named limit, not a carry (CONTROL)', async () => {
+test('#2112 a new wait beside a recorded blocker carries no record of its own, and the recorded one keeps its Action (#2832)', async () => {
   const s = await startRestServer({ board: board() });
   try {
     await api(s.baseUrl, 'PATCH', '/api/cards/1', {
       blockersUpsert: [{ person: 'ada', kind: 'review', status: 'cleared', object: SHA, note: 'ada said "read it"' }], by: 'bo',
     });
     await api(s.baseUrl, 'PATCH', '/api/cards/1', { blockersUpsert: [{ person: 'ada', status: 'open' }], by: 'bo' });
-    const [b] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;
-    assert.equal(b.object, undefined);
-    assert.equal(b.recordedBy, undefined);
-    assert.deepEqual(await clearingOf(s.baseUrl), []);
+    const [done, next] = (await api(s.baseUrl, 'GET', '/api/cards/1')).body.blockers;
+    assert.equal(done.object, SHA); assert.equal(done.recordedBy, 'bo');
+    assert.equal(next.status, 'open'); assert.equal(next.object, undefined); assert.equal(next.recordedBy, undefined);
+    assert.equal((await clearingOf(s.baseUrl)).length, 1);
   } finally { await s.stop(); }
 });
 

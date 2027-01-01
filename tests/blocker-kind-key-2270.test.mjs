@@ -85,7 +85,7 @@ test('#2270 K3 an upsert of one leaves the other untouched', () => withServer(as
   const r = await up(base, 'gizmo', { anyoneBut: 'gizmo', kind: 'review', status: 'open', note: 're-review' });
   assert.equal(r.status, 200, r.text);
   const bs = await blockers(base);
-  assert.equal(ofKind(bs, 'review')[0].status, 'open');
+  assert.deepEqual(ofKind(bs, 'review').map((b) => b.status), ['cleared', 'open'], 'the re-review is an entry of its own (#2832)');
   assert.deepEqual(ofKind(bs, 'permission')[0], before, 'the permission and its yes are exactly as they were');
 }));
 
