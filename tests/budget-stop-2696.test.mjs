@@ -6,7 +6,7 @@
  *   B1  THE RULE (pure): the limit reached says one line, the first time; a second run says nothing; starting again says one
  *       line and leaves a notice for the next turn. Spending that can't be read says nothing on the first run and one line on
  *       the second; a failed read that clears before it was said says nothing at all.
- *   B2  TWO REASONS, TWO WORDINGS: "today's limit of $5 is used up" and "I can't read what I've spent".
+ *   B2  TWO REASONS, TWO WORDINGS: "today's limit of $5 is used up" and "I couldn't get today's spending from the board".
  *   B3  THE CHAT PAGE says why, where it would only say "waiting".
  *   B4  THE NOTICE: the next page says it was stopped, from when to when and why, and counts what arrived, saying what it counts.
  *   B5  THE REAL RUNNER, each path: a guest woken by mentions, a guest that gets every room post, and a private chat. Each
@@ -58,7 +58,7 @@ test('B1 THE RULE: one line when it stops, none on the next run, one when it sta
 
 test('B2 TWO REASONS, TWO WORDINGS', () => {
   assert.match(stopLine('limit', 5, '2026-12-26T21:04:00.000Z'), /today's limit of \$5 is used up\. I'll start again at midnight UTC, in 2 hours 56 minutes, or sooner if the limit is raised\./);
-  assert.match(stopLine('unreadable', 5), /I can't read what I've spent.*I check again every minute/);
+  assert.match(stopLine('unreadable', 5), /I couldn't get today's spending from the board.*I check again every minute/);
   for (const r of ['limit', 'unreadable']) {
     const l = stopLine(r, 5);
     assert.match(l, /stay waiting/, 'it says what happens to waiting messages');

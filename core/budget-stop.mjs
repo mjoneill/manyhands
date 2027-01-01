@@ -24,7 +24,7 @@ export function budgetStopReason(check) {
 
 /** The words for a reason, as the seat says them. */
 export function stopWords(reason, budget) {
-  return reason === 'limit' ? `today's limit of ${USD(budget)} is used up` : "I can't read what I've spent today, so I can't check my limit";
+  return reason === 'limit' ? `today's limit of ${USD(budget)} is used up` : "I couldn't get today's spending from the board, so I can't check my limit";
 }
 
 /** #2696 review — how long, in words: "2 hours 56 minutes", "1 minute", "under a minute". */

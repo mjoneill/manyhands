@@ -1331,10 +1331,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   if (agent.budgetPerDay != null) {
     const b = await budgetCheck({ agent, spentToday: spentToday || (async () => { throw new Error('no ledger reader'); }) });
     if (!b.allowed) {
-      const body = b.reason === 'budget-breached'
-        ? `⛔ ${agent.seatKey} HALTED (#987): daily budget ${b.budget} reached (spent ${b.spent} over ${b.calls} call${b.calls === 1 ? '' : 's'} today). Not answering; a human raises the budget or waits for tomorrow.`
-        : `⛔ ${agent.seatKey} HALTED: ${b.reason}. A budget that cannot be checked is not a budget.`;
-      if (wake?.kind !== 'chat') { try { await post({ author: agent.seatKey, body }); } catch (e) { onError(`[#1202] halt post failed: ${e?.message ?? e}`); } }   // #2660 — never into the room for a chat wake
+      if (b.reason === 'budget-breached') {
+        const body = `⛔ ${agent.seatKey} HALTED (#987): daily budget ${b.budget} reached (spent ${b.spent} over ${b.calls} call${b.calls === 1 ? '' : 's'} today). Not answering; a human raises the budget or waits for tomorrow.`;
+        if (wake?.kind !== 'chat') { try { await post({ author: agent.seatKey, body }); } catch (e) { onError(`[#1202] halt post failed: ${e?.message ?? e}`); } }   // #2660 — never into the room for a chat wake
+      } else {
+        // #2769 — an unreadable budget stays quiet in the room; the runner's state file says it once after a second miss.
+        onError(`[#2769] ${agent.seatKey}: halted, nothing said in the room: ${b.reason}`);
+      }
       return { posted: false, halted: true, reason: b.reason, budget: b };
     }
   }
