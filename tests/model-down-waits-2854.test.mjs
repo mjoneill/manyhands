@@ -11,7 +11,8 @@
  *   D4  what is NOT a model that is down keeps its three tries: a 500, a busy minute, a call that spent something, a timeout
  *   D5  a mention is still owed; a private chat line waits as before, and the room hears nothing of it
  *   D6  SEAM — the real runner: five failed tries by a 503 and by a closed port, two messages still open, both answered after
- *   D7  SEAM — the real runner, a long outage: between tries nothing is called or claimed, and a try takes one message
+ *   D7  SEAM — the real runner, a long outage: between tries nothing is called or claimed, a try takes one message, and
+ *       once a try works the rest are handed over together
  *   D8  SEAM CONTROL — a model that answers 500 still closes the message after three tries
  */
 import { test } from 'node:test';
@@ -159,7 +160,7 @@ test('#2854 D6 SEAM — five failed tries, by a 503 and by a closed port, and bo
   assert.equal(said.filter((b) => b === 'Back, and I read it.').length, 1);
 }));
 
-test('#2854 D7 SEAM — a long outage: nothing is called or claimed between tries, and a try takes one message', { timeout: 120000 }, () => world(async ({ v, run, say, deliveries, open, state }) => {
+test('#2854 D7 SEAM — a long outage: nothing is called or claimed between tries, a try takes one message, and the rest come together after', { timeout: 120000 }, () => world(async ({ v, run, say, deliveries, open, state }) => {
   for (const b of ['gizmo, one', 'gizmo, two', 'gizmo, three']) await say(b);
   await run();
   const back = (s, ms) => ({ ...s, failureEpisode: { ...s.failureEpisode, since: new Date(Date.parse(s.failureEpisode.since) - ms).toISOString() } });
@@ -171,11 +172,20 @@ test('#2854 D7 SEAM — a long outage: nothing is called or claimed between trie
   assert.match(await run(), /on hold until .*the model isn't answering/);
   assert.deepEqual([v.calls(), (await deliveries()).map(claims)], [calls, before], 'nothing was called or claimed');
   v.set(503);
-  const s = state.read(); state.write({ ...s, failureEpisode: { ...s.failureEpisode, holdUntil: new Date(Date.now() - 1000).toISOString() } });
+  const stepOver = () => { const s = state.read(); state.write({ ...s, failureEpisode: { ...s.failureEpisode, holdUntil: new Date(Date.now() - 1000).toISOString() } }); };
+  stepOver();
   await run();
   const sum = (xs) => xs.reduce((a, b) => a + b, 0);
   assert.equal(sum((await deliveries()).map(claims)) - sum(before), 1, 'the next try took one message of three');
   assert.equal((await open()).length, 3, 'and all three still wait');
+  // the model is back: the first try that works takes one, and the next run takes all the rest in one turn
+  v.set('ok'); stepOver();
+  await run();
+  assert.equal((await open()).length, 2, 'the try that worked answered one');
+  const callsThen = v.calls();
+  await run();
+  assert.equal((await open()).length, 0, 'the rest were handed over together');
+  assert.equal(v.calls() - callsThen, 1, 'in one turn');
 }));
 
 test('#2854 D8 SEAM CONTROL — a model that answers 500 still closes the message after three tries', { timeout: 120000 }, () => world(async ({ v, run, say, open }) => {
