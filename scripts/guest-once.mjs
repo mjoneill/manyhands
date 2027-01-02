@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import { planHoldActive, planHoldApplies } from '../core/plan-hold.mjs';   // #2688, #2753
 import { budgetStopStep, stopNoticeText, nextMidnightUtc } from '../core/budget-stop.mjs';   // #2696
 import { usableBackup, toBackupLine, backupStart, isOnBackup } from '../core/backup-model.mjs';   // #2716, #2845
+import { createBackupDoor } from '../core/backup-switches.mjs';   // #2853
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -31,7 +32,7 @@ import { keepOutcomes, afterWrite, keptIds, markInFlight, recoverInFlight, notRe
 import { rowToBoard, refusalsSince } from '../core/model-call-row.mjs';
 import { handBackFromState, defaultWithheldStatePath } from '../core/withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { defaultWithheldLogPath } from '../core/withheld-log.mjs';   // #1952 — bounded local record of every withheld reply
-import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
+import { holdsAsDown, annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
 import { wakePostOf } from '../core/guest-loop.mjs';   // #2615
 import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
 import { scanWindowSince, fetchCommitWindow, COMMIT_TIP_PATH, mergeRecent } from '../core/guest-loop.mjs';   // #2627
@@ -208,12 +209,40 @@ const doing = dry || !SEAT_BEARER ? { check() {}, start() {}, modelWait() {}, en
   reread: () => rereadRoom(),
   log: (l) => console.error(`${l} (${agent.seatKey})`),
 });
+// #2853 — the one door to a backup that would take a private conversation outside: every model call of this run goes through
+// callSaying below, and every send of it is asked about here, at that moment.
+const agentPath = `/api/agents/${encodeURIComponent(agent.seatKey)}`;
+const door = createBackupDoor({ agent, owed: state.outageOver === true, log: (l) => console.error(`[#2853] ${agent.seatKey}: ${l}`),
+  read: async () => { const r = await fetch(`${BOARD}/api/agents?seat=${encodeURIComponent(agent.seatKey)}`, { signal: AbortSignal.timeout(5_000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return (await r.json())[0] ?? null; },
+  tell: async (body) => {
+    if (dry) return;
+    const r = await fetch(`${BOARD}${agentPath}/model-outage`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000) });
+    await r.arrayBuffer(); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  },
+  // merged into the file as it stands: the notes at the end of a run write it too, past this run's own copy
+  keepOwed: (v) => {
+    if (dry) return;
+    let saved = {}; try { saved = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* first wake */ }
+    const put = ({ outageOver: _prev, ...rest }) => (v ? { ...rest, outageOver: true } : rest);
+    state = put(state); writeStateAtomic(stateFile, put(saved));
+  } });
+const isOwnModel = (m) => m.model === agent.model.model && m.baseUrl === agent.model.baseUrl;
 /** A model call, inside what this run has left, with its wait for its turn said while it is open (#1228). A model without a
  *  gate is simply called. */
 const callSaying = async (model, messages, opts = {}) => {
   const timeoutMs = clock.limit(opts.timeoutMs);   // with no time left it throws, and the model is not asked
   return sayingModelWait(modelQueueFor(model), { say: (since) => doing.modelWait(since) },
-    () => callModel(model, messages, { ...opts, timeoutMs }));
+    async () => {
+      const began = new Date().toISOString();
+      try {
+        const out = await callModel(model, messages, { ...opts, timeoutMs, beforeSend: () => door.beforeSend(model) });
+        if (isOwnModel(model)) await door.ownAnswered();
+        return out;
+      } catch (e) {
+        if (isOwnModel(model)) await (e?.usage ? door.ownAnswered() : holdsAsDown(e) ? door.ownDown(began) : null);   // an answer that was cut is still an answer
+        throw e;
+      }
+    });
 };
 /** Every early end of a run goes through here, so the last report can land (2 s at most). */
 const leave = async () => { await doing.flush(); process.exit(0); };
@@ -1065,6 +1094,7 @@ const r = await guestOnce({
   // messages and tools BEFORE the key is added (core/handed-dump.mjs). Off by default.
   // #2530 — no key is read here: callModel takes it from the machine's model address list, for a listed address only.
   callModel: handedCapture((a, m, o) => callSaying(a, m, o)),
+  mayUseBackup: (spec) => door.allows(spec),   // #2853
   // #1196 — the executor, bound to THIS board and acting AS this seat. Without
   // it the loop has tools it cannot run, which is indistinguishable from having
   // no tools at all: guestOnce takes the single-call path and a grant on the

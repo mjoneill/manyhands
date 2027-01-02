@@ -35,7 +35,7 @@ import { scrubErrorText } from './secret-shapes.mjs';   // #2749 — one impleme
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError, downHold, modelProvider } from './plan-hold.mjs';   // #2688, #2753
-import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart, busyStep, busyKeys, BUSY_KEPT } from './backup-model.mjs';   // #2695, #2716
+import { backupDecision, primaryDue, PRIVATE_RETRY_MS, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart, busyStep, busyKeys, BUSY_KEPT } from './backup-model.mjs';   // #2695, #2716
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -1265,6 +1265,7 @@ export function failureNoticeDecision({ prior, key, at }) {
  * failed) is a real try. Unknown errors are a try too: the safe side is a line that closes after three, not one retried forever.
  */
 export function isModelDown(error) {
+  if (error?.code === 'BACKUP_NOT_ALLOWED') return true;   // #2853 — its own model is down and its backup may not be used: what was asked waits
   if (error?.usage) return false;
   // a refusal is "down" only when the provider says it will clear (overloaded, rate-limited); a 500 that comes back every
   // time is a try, or the line would block the seat for good (#2660 review)
@@ -1277,7 +1278,7 @@ export function isModelDown(error) {
   return code !== null && MODEL_UNREACHABLE.has(code);
 }
 /** #2854 — the failures that hold the room's messages: a model that is down. A busy minute (429) keeps its own short retry (#2688). */
-const holdsAsDown = (error) => isModelDown(error) && error?.status !== 429;
+export const holdsAsDown = (error) => isModelDown(error) && error?.status !== 429;
 const MODEL_UNREACHABLE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 /** #2169 — a refusal the provider will repeat (classifyStatus says refuse or retire): retrying it spends nothing and says it again. */
 export function isFailFastRefusal(error) {
@@ -1317,7 +1318,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, busyTries = null, onBusyTries = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, priorCutAnswer = false, onCutAnswer = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, mayUseBackup = async () => true, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, busyTries = null, onBusyTries = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, priorCutAnswer = false, onCutAnswer = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
@@ -1596,12 +1597,16 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   // While on the backup, the own model is tried at most once an hour, or once its provider's stated time has passed.
   // #838 — a backup its provider has said is gone (410) is not tried again while the record still names that same model
   const backupSpec = usableBackup(agent, backupEpisode);   // #2716 — the place rule is checked at run time too
+  // #2853 — a backup that takes a private conversation outside: may it be tried now? Asked at most once more after a no
+  let refusedNow = false;
+  const backupAllowed = async () => { if (!refusedNow) refusedNow = !(await mayUseBackup(backupSpec)); return !refusedNow; };
   if (!backupSpec && agent.backupModel?.spec && backupPlaceError(agent.model, agent.backupModel.spec, agent.backupModel.key)) onError(`[#2716] ${agent.seatKey}: its backup ${agent.backupModel.key} is outside its own model's private address (#2720), so the backup is not used`);
   const callNowMs = Date.parse(String(now())) || Date.now();
   // #2695 review — an episode is about ONE own model: when the seat has been given another, it is dropped (silently)
   let staleEpisode = false;
   if (backupEpisode?.since && backupEpisode.ownModel && backupEpisode.ownModel !== agent.model.model) { backupEpisode = null; staleEpisode = true; }
-  let calledSpec = (backupSpec && backupEpisode?.since && !primaryDue(backupEpisode, callNowMs)) ? backupSpec : agent.model;
+  const retryMs = agent.backupModel?.asks ? PRIVATE_RETRY_MS : undefined;
+  let calledSpec = (backupSpec && backupEpisode?.since && !primaryDue(backupEpisode, callNowMs, retryMs) && await backupAllowed()) ? backupSpec : agent.model;
   // #2844 — the second short refusal in a row for one of this wake's messages is the backup's, and so is one met while the
   // seat is on its backup already (the hourly try of its own model)
   const wakeKeys = busyKeys(wake); const wasBusy = Array.isArray(busyTries) ? busyTries : [];
@@ -1694,7 +1699,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     }
     // #2695 — the seat's own model refused in a way the backup answers: record the refused try, then the backup
     const d = (backupSpec && calledSpec === agent.model) ? decide(e) : { use: false };
-    if (!d.use) throw e;
+    if (!d.use || !(await backupAllowed())) throw e;
     const refusedRow = { ...base, ok: false, error: e?.message ?? String(e), latencyMs: Date.now() - started, usage: null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null, movedToBackup: backupSpec.model };
     await recordLedger({ sink: ledgerSink, file: ledgerFile, row: refusedRow, onError });
     log(`[#2695] ${agent.seatKey}: ${agent.model.model} refused (${d.why}); the backup ${backupSpec.model} answers this wake`);
@@ -1741,7 +1746,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // tokens, e.g. a plan that ran out after a lookup). No hold: the episode starts now and says so once, the message stays
     // owed, and the next run is answered by the backup. An open failure episode is closed without a line.
     const lateMove = backupSpec && calledSpec === agent.model ? decide(e, { ignoreUsage: true }) : { use: false };
-    if (lateMove.use) {
+    if (lateMove.use && await backupAllowed()) {
       const nowIso = new Date(callNowMs).toISOString();
       if (!backupEpisode?.since) {
         try { await post({ author: agent.seatKey, body: toBackupLine(agent, agent.model, backupSpec, lateMove.why) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup line was not posted (${x?.message ?? x})`); }
@@ -1766,8 +1771,9 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // set, and keeps the one the backup caused (both used up)
     // #2753 — and which provider: a hold follows its model's provider, so switching provider ends it while another model
     // on the same provider keeps it
-    const holdOf = backupSpec && calledSpec === backupSpec ? 'backup' : 'own';
-    const nextEpisode = hold ? { ...plainNext, ...(hold.until ? { holdUntil: hold.until } : {}), resetAround: hold.resetAround, holdOf, holdKind: hold.kind, holdProvider: modelProvider(calledSpec) } : plainNext;
+    const heldSpec = e?.code === 'BACKUP_NOT_ALLOWED' ? agent.model : calledSpec;   // #2853 — it waits for its own model, not for the backup
+    const holdOf = backupSpec && heldSpec === backupSpec ? 'backup' : 'own';
+    const nextEpisode = hold ? { ...plainNext, ...(hold.until ? { holdUntil: hold.until } : {}), resetAround: hold.resetAround, holdOf, holdKind: hold.kind, holdProvider: modelProvider(heldSpec) } : plainNext;
     // #2688 review — a failure that BECOMES a hold is said once even inside an open episode (a busy-minute 429 just before the
     // plan ran out shares its key, and would otherwise swallow the line); renewals of the hold say nothing new
     const sayIt = episode.post || Boolean(hold && !failureEpisode?.holdUntil && !failureEpisode?.holdKind);

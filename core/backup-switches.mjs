@@ -61,3 +61,51 @@ export function ownerAnswer(body, { pair, outage, at, by }) {
   if (!sameOutage(body.outage, outage, pair)) return refuse('OUTAGE_OVER', 'that outage is over, so there is nothing to allow');
   return { value: { answer: 'until-back', at, by, pair, outage: outage.id } };
 }
+
+/** A send to the backup that may not be made now. Nothing of this send has left; an earlier step of the same turn may have. */
+export class BackupNotAllowedError extends Error {
+  constructor(why) { super(`the backup may not be used now: ${why}`); this.name = 'BackupNotAllowedError'; this.code = 'BACKUP_NOT_ALLOWED'; }
+}
+/**
+ * THE RUNNER'S DOOR. `beforeSend(spec)` is awaited right before every send to a model, each retry and each step of a turn
+ * included: for a backup that would take a private conversation outside it reads the board again, and throws unless both
+ * switches say yes at that moment, in an outage the board knows of. Can't tell means no.
+ *
+ * It also keeps the board's record of that outage: `ownDown(since)` and `ownAnswered()`, after each call of the own model. An
+ * end the board has not heard is kept (`keepOwed`) and told first, and until it is told nothing is sent: otherwise an
+ * "until it is back" would still stand in the next outage.
+ *   read()      this agent's record, fresh     tell({ open, since? })   PUT /api/agents/:seat/model-outage
+ */
+export function createBackupDoor({ agent, read, tell, owed = false, keepOwed = () => {}, log = () => {} }) {
+  const asks = agent?.backupModel?.asks ?? null;
+  let open = Boolean(asks?.outage);
+  const end = async () => {
+    try { await tell({ open: false }); } catch (e) { log(`the board was not told that its own model answers again (${e?.message ?? e})`); return false; }
+    open = false; owed = false; keepOwed(false);
+    return true;
+  };
+  const no = (why) => { throw new BackupNotAllowedError(why); };
+  const door = {
+    async beforeSend(spec) {
+      if (!leavesPrivate(agent.model, spec)) return;
+      if (!asks) no('nobody was asked');
+      if (owed && !(await end())) no('the board has not heard that the last outage ended');
+      let now = null;
+      try { now = (await read())?.backupModel ?? null; } catch (e) { no(`the board could not be read (${e?.message ?? e})`); }
+      if (now?.asks?.on !== true || now.asks.pair !== asks.pair || !now.spec || now.spec.model !== spec.model || now.spec.baseUrl !== spec.baseUrl) no('the agent and the board\'s owner have not both said yes');
+      if (!now.asks.outage) no('the board does not know that its own model is down');
+    },
+    /** beforeSend, asked ahead of time: may this backup be tried at all? */
+    async allows(spec) { try { await door.beforeSend(spec); return true; } catch (e) { if (e?.code !== 'BACKUP_NOT_ALLOWED') throw e; log(e.message); return false; } },
+    async ownAnswered() {
+      if (!asks || (!open && !owed)) return;
+      if (!owed) { owed = true; keepOwed(true); }
+      await end();
+    },
+    async ownDown(since) {
+      if (!asks || (owed && !(await end())) || open) return;
+      try { await tell({ open: true, since }); open = true; } catch (e) { log(`the board was not told that its own model is down (${e?.message ?? e})`); }
+    },
+  };
+  return door;
+}

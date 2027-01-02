@@ -21,6 +21,8 @@ import { DEFAULT_OLLAMA_URL } from './model-adapter.mjs';   // #2716 review — 
 
 export const BUSY_LINE_MS = 10 * 60 * 1000;
 export const PRIMARY_RETRY_MS = 60 * 60 * 1000;
+/** #2853 — when the backup takes a private conversation outside, the own model is tried sooner, so it stops leaving soon. */
+export const PRIVATE_RETRY_MS = 5 * 60 * 1000;
 const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 
 /**
@@ -66,12 +68,12 @@ export const busyKeys = (wake) => (wake?.kind === 'schedule' ? ['schedule'] : Ar
 export const BUSY_KEPT = 200;
 
 /** While on the backup: is this wake one where the seat tries its own model first? */
-export function primaryDue(episode, nowMs = Date.now()) {
+export function primaryDue(episode, nowMs = Date.now(), everyMs = PRIMARY_RETRY_MS) {
   if (!episode) return true;
   const reset = Date.parse(episode.resetAround ?? '');
   if (Number.isFinite(reset) && nowMs >= reset) return true;
   const last = Date.parse(episode.lastPrimaryTryAt ?? '');
-  return !Number.isFinite(last) || nowMs - last >= PRIMARY_RETRY_MS;
+  return !Number.isFinite(last) || nowMs - last >= everyMs;
 }
 
 /** What is kept when a seat moves to its backup: one shape, for the answers and for the summaries (#2845). */
@@ -163,11 +165,12 @@ export function backupPlaceError(ownSpec, backupSpec, backupKey) {
  * time, not only when it was set — still a pair the place rule allows. A registered model's address can be changed after
  * the backup was chosen (PATCH /api/models/:key), so a check made only at set time would go stale. One function, used by
  * the loop and by the runner's hold rule, so the two never disagree about whether a backup will answer.
+ * #2853 — or a pair both switches say yes to, as the board read them for this run; each send asks again (backup-switches.mjs).
  */
 export function usableBackup(agent, backupEpisode = null) {
   const b = agent?.backupModel;
   if (!b || b.gone || !b.spec?.model) return null;
   if (backupEpisode?.gone === b.spec.model) return null;
-  if (backupPlaceError(agent.model, b.spec, b.key)) return null;
+  if (backupPlaceError(agent.model, b.spec, b.key) && b.asks?.on !== true) return null;
   return b.spec;
 }

@@ -678,6 +678,7 @@ export async function callModel(agent, messages, opts = {}) {
   const request = { url: base + path, headers, body, ...(limitMs ? { signal: AbortSignal.timeout(limitMs) } : {}) };
   const startedAt = Date.now();
   const send = async () => {
+    if (opts.beforeSend) await opts.beforeSend();   // #2853 — each try sends the conversation again, so each is asked about
     try { return await transport(request); }
     catch (e) {
       const ranOut = request.signal?.aborted === true;
