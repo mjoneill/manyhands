@@ -368,6 +368,7 @@
   "tests/cut-page-1438.test.mjs",
   "tests/person-words-route-2787.test.mjs",
   "tests/entry-backup-2845.test.mjs",
+  "tests/busy-twice-2844.test.mjs",
   "tests/entry-writer-1438.test.mjs",
   "tests/commons-hook-feed-integration-2771.test.mjs",
   "tests/model-call-totals-api-2770.test.mjs",

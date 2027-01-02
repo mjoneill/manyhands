@@ -35,7 +35,7 @@ import { scrubErrorText } from './secret-shapes.mjs';   // #2749 — one impleme
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError, modelProvider } from './plan-hold.mjs';   // #2688, #2753
-import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart } from './backup-model.mjs';   // #2695, #2716
+import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart, busyStep, busyKeys, BUSY_KEPT } from './backup-model.mjs';   // #2695, #2716
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -1129,6 +1129,7 @@ export function shouldMarkAnswered(result) {
   if (result.halted) return false;
   if (result.held) return false;   // #2688 — the model plan is used up: the mention is answered when it comes back
   if (result.movedToBackup) return false;   // #2695 review — the backup answers it on the next run
+  if (result.busyOnce) return false;   // #2844 — asked again on the next run, by the backup if the own model is still busy
   // #1254 — a DECLINE discharges the wake. Only a drop that was NOT a decline
   // (a real reply that lost its marker) is left owed for another attempt.
   if (result.declined === true) return true;
@@ -1312,7 +1313,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, priorCutAnswer = false, onCutAnswer = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, busyTries = null, onBusyTries = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, priorCutAnswer = false, onCutAnswer = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
@@ -1597,6 +1598,10 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   let staleEpisode = false;
   if (backupEpisode?.since && backupEpisode.ownModel && backupEpisode.ownModel !== agent.model.model) { backupEpisode = null; staleEpisode = true; }
   let calledSpec = (backupSpec && backupEpisode?.since && !primaryDue(backupEpisode, callNowMs)) ? backupSpec : agent.model;
+  // #2844 — the second short refusal in a row for one of this wake's messages is the backup's, and so is one met while the
+  // seat is on its backup already (the hourly try of its own model)
+  const wakeKeys = busyKeys(wake); const wasBusy = Array.isArray(busyTries) ? busyTries : [];
+  const decide = (e, opts) => busyStep(backupDecision(e, callNowMs, opts), Boolean(backupEpisode?.since) || wakeKeys.some((k) => wasBusy.includes(k)));
   let switched = null;   // { why, resetAround } when this wake moved to the backup
   let primaryTried = calledSpec === agent.model;
   const useSpec = (spec) => { calledSpec = spec; base.model = spec.model; base.protocol = spec.protocol; base.provider = spec.baseUrl || null; base.backupFor = spec !== agent.model ? agent.model.model : null; };
@@ -1684,7 +1689,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       }
     }
     // #2695 — the seat's own model refused in a way the backup answers: record the refused try, then the backup
-    const d = (backupSpec && calledSpec === agent.model) ? backupDecision(e, callNowMs) : { use: false };
+    const d = (backupSpec && calledSpec === agent.model) ? decide(e) : { use: false };
     if (!d.use) throw e;
     const refusedRow = { ...base, ok: false, error: e?.message ?? String(e), latencyMs: Date.now() - started, usage: null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null, movedToBackup: backupSpec.model };
     await recordLedger({ sink: ledgerSink, file: ledgerFile, row: refusedRow, onError });
@@ -1725,7 +1730,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // #2695 review — the seat's own model failed in a way the backup answers, but too late to redo this call (it had spent
     // tokens, e.g. a plan that ran out after a lookup). No hold: the episode starts now and says so once, the message stays
     // owed, and the next run is answered by the backup. An open failure episode is closed without a line.
-    const lateMove = backupSpec && calledSpec === agent.model ? backupDecision(e, callNowMs, { ignoreUsage: true }) : { use: false };
+    const lateMove = backupSpec && calledSpec === agent.model ? decide(e, { ignoreUsage: true }) : { use: false };
     if (lateMove.use) {
       const nowIso = new Date(callNowMs).toISOString();
       if (!backupEpisode?.since) {
@@ -1735,6 +1740,15 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       if (onBackupEpisode) { try { await onBackupEpisode(ep); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup episode was not recorded (${x?.message ?? x})`); } }
       if (failureEpisode && onFailureEpisode) { try { await onFailureEpisode(null); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not cleared (${x?.message ?? x})`); } }
       return { posted: false, reason: 'model-failed', ledger: row, movedToBackup: true };
+    }
+    // #2844 — the first short refusal: written down, and the message stays owed. Nothing is said: the next run answers it, and
+    // "name me again" would be untrue. If it can't be written down it ends as it always did, or it would be the first for ever.
+    if (lateMove.busy && onBusyTries) {
+      try {
+        await onBusyTries([...new Set([...wasBusy, ...wakeKeys])].slice(-BUSY_KEPT));
+        log(`[#2844] ${agent.seatKey}: ${agent.model.model} is busy; the next run asks again, and its backup answers if it still is`);
+        return { posted: false, reason: 'model-failed', ledger: row, busyOnce: true, modelDown: isModelDown(e) };
+      } catch (x) { onError(`[#2844] ${agent.seatKey}: the busy try was not recorded (${x?.message ?? x})`); }
     }
     const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
     const { holdUntil: _h, resetAround: _r, holdOf: _o, holdKind: _k, holdProvider: _p, ...plainNext } = episode.next;
@@ -1752,6 +1766,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     if (onFailureEpisode) { try { await onFailureEpisode(nextEpisode); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
     return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !sayIt, failFast: isFailFastRefusal(e), modelDown: isModelDown(e), ...(hold ? { held: true, holdUntil: hold.until, resetAround: hold.resetAround } : {}) };
   }
+  if (wasBusy.length && onBusyTries) { try { await onBusyTries(null); } catch (x) { onError(`[#2844] ${agent.seatKey}: the busy tries were not cleared (${x?.message ?? x})`); } }   // a call worked: the count starts again
   // #2695 — the room hears once when the seat moves to its backup and once when it moves back; an hourly try of its own
   // model that is refused says nothing, and only moves the time of the next try.
   if (backupSpec) {

@@ -8,7 +8,8 @@
  *   - a used-up plan or credit (a 402, or a 429 whose words say the allowance is used up or name a wait of more than ten
  *     minutes), or a provider that is down (a call that never connected, or a 502/503/504 after the adapter's retries):
  *     the same wake is answered by the backup;
- *   - a 429 that names a wait of ten minutes or less is a busy minute: no switch, the next wake tries again;
+ *   - a 429 that names a wait of ten minutes or less is a busy minute: no switch, the next wake tries the same message again.
+ *     The SECOND in a row for one message goes to the backup (#2844, busyStep); so does one met at the hourly try below;
  *   - a 429 that names no wait was already retried by the adapter: the backup answers;
  *   - a bad request, a refused key, a model that is not found or gone: never a switch, the seat's own problem to fix.
  * While on the backup the seat tries its own model at most once an hour, on a wake it was having anyway, and at once when
@@ -48,6 +49,21 @@ export function backupDecision(error, nowMs = Date.now(), { ignoreUsage = false 
   if (code && NEVER_CONNECTED.has(code)) return { use: true, why: 'its provider could not be reached' };
   return { use: false };
 }
+
+/**
+ * #2844 — A SHORT REFUSAL IS WAITED OUT ONCE. `d` is backupDecision's answer. A model that keeps saying "try again in a few
+ * seconds" never moved its seat: every wake asked it again, and the message was given up while the backup stood ready. The
+ * first one for a message leaves it owed (`busy`); the next, for the same message with no answer in between (`again`), is
+ * the backup's. It names no reset: the few seconds it asked for would bring the seat back, and away again, every minute.
+ */
+export function busyStep(d, again) {
+  if (d.use || d.waitMs == null) return d;
+  return again ? { use: true, why: 'it was too busy twice in a row' } : { use: false, busy: true };
+}
+/** The messages a wake is about, as busyStep counts them: a channel wake's posts, else the wake itself. A check-in has a new id each time. */
+export const busyKeys = (wake) => (wake?.kind === 'schedule' ? ['schedule'] : Array.isArray(wake?.messageIds) && wake.messageIds.length ? wake.messageIds : [wake?.id]).filter((x) => typeof x === 'string' && x);
+/** How many messages' first short refusals are kept: a few turns of a full channel batch. An answer clears them all. */
+export const BUSY_KEPT = 200;
 
 /** While on the backup: is this wake one where the seat tries its own model first? */
 export function primaryDue(episode, nowMs = Date.now()) {

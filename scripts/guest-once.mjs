@@ -987,6 +987,13 @@ const r = await guestOnce({
     state = ep ? { ...rest, backupEpisode: ep } : rest;
     writeStateAtomic(stateFile, state);
   },
+  // #2844 — the messages whose last try met a short "I'm busy", since the last call that worked
+  busyTries: state.busyTries ?? null,
+  onBusyTries: dry ? null : async (ids) => {
+    const { busyTries: _prev, ...rest } = state;
+    state = ids ? { ...rest, busyTries: ids } : rest;
+    writeStateAtomic(stateFile, state);
+  },
   onFailureEpisode: dry ? null : async (ep) => {
     const { failureEpisode: _prev, ...rest } = state;
     state = ep ? { ...rest, failureEpisode: ep } : rest;
