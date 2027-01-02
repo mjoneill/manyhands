@@ -14,6 +14,7 @@
  *   X8 while the backup answers, the own model is tried again after five minutes, not an hour
  *   X9 "always" needs no outage on record    X13 one answered step of a turn does not end the outage
  *   X11 a 502 or a 504 is an outage too; a busy minute is not    X12 a caller without the door is refused
+ *   X14 a reply that is empty, cut or runaway ends the outage too: the model is there
  *   X10 a summary of earlier conversation goes to the backup only while the owner says yes
  */
 import { test, after } from 'node:test';
@@ -249,6 +250,24 @@ test('X13 one step of a turn is not an answer: "until it is back" still stands w
   if (!farWith(w.hits, 'MARIGOLD')) out += await w.run();   // a turn already under way is finished by the backup on the next run
   assert.equal((await w.asks()).outage?.id, o.id, 'the same outage'); assert.ok(farWith(w.hits, 'MARIGOLD') >= 1, out);
 }, { owner: null, more: { toolGrants: ['card_get'] } }));
+
+test('X14 a reply to a message ends the outage even when it is empty, cut or runaway: an old "until it is back" is over', T, () => world(async (w) => {
+  const as = (text, finish, tokens) => { const [s, b] = said(text); return [s, { ...b, choices: [{ ...b.choices[0], finish_reason: finish }], usage: { ...b.usage, completion_tokens: tokens } }]; };
+  let last = null;
+  for (const [name, reply] of [['empty', as('', 'stop', 5)], ['cut', as('REPLY: from ne', 'length', 5)], ['runaway', as('REPLY: on and on', 'stop', 900_000)]]) {
+    w.ctl.own = () => DOWN; if (last) w.later(6); await w.ask(`MARIGOLD ${name}`); let out = await w.run();
+    const o = (await w.asks()).outage; assert.ok(o?.id && o.id !== last, `${name}: a new outage: ${out}`); last = o.id;
+    assert.equal(w.hits.far.length, 0, `${name}: the yes for an earlier outage sends nothing: ${out}`);
+    assert.equal((await w.ownerSays('until-back', o.id)).status, 200); assert.equal((await w.asks()).on, true, 'PRECONDITION: the yes stands');
+    let before = w.hits.own.length; w.ctl.own = () => [400, { error: { message: 'no' } }]; w.later(6); out = await w.run();
+    assert.ok(w.hits.own.length > before, `PRECONDITION: its own model was asked: ${out}`);
+    assert.equal((await w.asks()).outage?.id, o.id, `a failure that produced nothing ends nothing: ${out}`);
+    before = w.hits.own.length; w.ctl.own = () => reply; w.later(6); await w.ask(`TEASEL ${name}`); out = await w.run();
+    assert.ok(w.hits.own.length > before, `PRECONDITION: its own model was asked: ${out}`);
+    const now = await w.asks(); assert.equal(now.outage, null, `${name}: its own model is there again: ${out}`); assert.equal(now.on, false, `${name}: and the yes is over`);
+  }
+  assert.equal(w.hits.far.length, 0);
+}, { owner: null }));
 
 test('X6 the board never heard that the outage ended: nothing is sent until it has', T, () => world(async (w) => {
   await w.ask('MARIGOLD please'); await w.run();
