@@ -2342,13 +2342,36 @@ function cardMatchesActiveFilter(card) {
 }
 
 // ── localStorage Persistence ──
-function saveToLocalStorage() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cards));
-  } catch (e) {
-    // Storage full or unavailable — silently fail
-  }
+// #2840 — the copy of the board for when the server can't be reached. With every card in it, it was more than a browser
+// keeps for one site beside the unread badge's list. Left out: the Done cards, and each card's text and preview (the text
+// is fetched before the editor opens, as for any card). Nothing else, so no card comes back with a field it had missing. A
+// card the server hasn't confirmed is kept with its text, in Done too.
+function _boardCopy() {
+  const kept = cards.filter((c) => c && (c._unsynced || c.column !== 'done')).map((c) => {
+    if (c._unsynced) return c;
+    const { description, descriptionExcerpt, ...rest } = c;
+    return rest;
+  });
+  // one character above \xff makes some browsers store two bytes for every one; written as its JSON code it doesn't
+  return JSON.stringify(kept).replace(/[\u0100-\uffff]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
 }
+function saveToLocalStorage() {
+  const text = _boardCopy();
+  try { localStorage.setItem(STORAGE_KEY, text); } catch { _sayNotKept('a copy of the board for when the server can\'t be reached', text.length); }
+}
+// A refused save used to say nothing. Each is said once in a visit: what is on the server isn't affected.
+const _notKept = new Set();
+function _sayNotKept(what, size = null) {
+  if (_notKept.has(what)) return;
+  _notKept.add(what);
+  console.warn(`not kept in this browser: ${what}${size === null ? '' : ` (${size} characters)`}`);
+  _setSaveStatus('failed', `This browser has no room to keep ${what}. Everything on the server is safe.`);
+}
+window.addEventListener('manyhands:not-kept', (e) => {
+  _sayNotKept(e.detail && e.detail.what === 'unread' ? 'the list of posts you have seen, so each visit reads the whole room again' : 'something it needs', e.detail && e.detail.size);
+});
+// true while the board on screen is that copy, so a card that isn't here may well exist
+let _fromCopy = false;
 
 function loadFromLocalStorage() {
   try {
@@ -3431,7 +3454,7 @@ function renderCard(card) {
   if (blockedByList.length > 0) {
     const blockerDescs = blockedByList.map(sid => {
       const c = cards.find(cc => cc.shortId === sid);
-      return c ? `#${sid}: ${c.title}` : `#${sid} (not found)`;
+      return c ? `#${sid}: ${c.title}` : `#${sid} (${_fromCopy ? 'not in this browser\'s copy' : 'not found'})`;
     }).join('; ');
     blockedBadge = `<span class="relationship-badge-blocked" title="Blocked by ${escapeAttr(blockerDescs)}" aria-label="Blocked by ${escapeAttr(blockerDescs)}">●</span>`;
   }
@@ -4805,7 +4828,8 @@ function renderBoard() {
       if (colCards.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'empty-state';
-        empty.textContent = col.id === 'in-progress' ? 'Drop cards here' : 'No cards yet';
+        empty.textContent = col.id === 'done' && _fromCopy ? 'Done cards aren\'t kept for when the server is away'
+          : col.id === 'in-progress' ? 'Drop cards here' : 'No cards yet';
         body.appendChild(empty);
       } else {
         // #303-4 — in the backlog, fold cards untouched 30+ days behind a
@@ -6553,7 +6577,7 @@ async function pollBoardOnce() {
   const data = await loadFromJSONFile({ poll: true });   // #1582 — a poll never falls back to /api/load
   if (!data) return false;  // a failed read: serialPoll waits longer before the next (#2379)
   const newSig = boardSignature(data.cards, data.columns);
-  if (newSig === _boardRenderedSig) return;  // nothing changed server-side
+  if (newSig === _boardRenderedSig && !_fromCopy) return;  // nothing changed server-side
   if (shouldSkipBoardRender()) return;  // user is mid-action; defer until idle
   // Apply new state in place to preserve array identity for any references.
   const unresolved = _unresolvedCreates(cards);   // #1583 — never dropped by a poll
@@ -6568,6 +6592,7 @@ async function pollBoardOnce() {
   nextShortId = recomputeNextShortId(cards, data.nextShortId);
   _rebaseline(cards);   // #466 — the tab agrees with the server again
   _boardRenderedSig = newSig;
+  if (_fromCopy) { _fromCopy = false; _setSaveStatus('idle'); saveToLocalStorage(); }   // #2840 — the server is back
   renderBoard();
 }
 
@@ -7230,8 +7255,9 @@ if (_convsForm) {
     // #1585 — THE SERVER COULD NOT BE READ. Show this browser's cached board, and WRITE NOTHING: pushing the cache would
     // replace the server's newer state with whatever this tab last saw. The status line says the board is offline.
     restoreFromLocalStorage();
+    _fromCopy = true;
     nextShortId = recomputeNextShortId(cards, null);
-    _setSaveStatus('failed', 'Offline — the server could not be read. Showing the board as this browser last saw it; nothing is saved until you reload.');
+    _setSaveStatus('failed', 'Offline — the server could not be read. Showing the board as this browser last saw it, without the Done cards and without the cards\' texts. It comes back by itself when the server does.');
   }
   // Ensure columns has at least the defaults (no-op if already populated above)
   migrateColumnsIfNeeded();
@@ -7268,7 +7294,8 @@ if (_convsForm) {
         try { history.replaceState({}, '', location.pathname); } catch (e) { /* file:// */ }
         openCardDetail(_n, true);
       } else {
-        showUndoToast(`No card #${_n} on this board — it may live in the wiki, or have been deleted.`);
+        showUndoToast(_fromCopy ? `#${_n} isn't in the copy this browser keeps. It may be Done; it opens when the server is back.`
+          : `No card #${_n} on this board — it may live in the wiki, or have been deleted.`);
       }
     }
   } catch (_) { /* deep-link is best-effort */ }

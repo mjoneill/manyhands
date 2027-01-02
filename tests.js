@@ -20,6 +20,7 @@ function hideTestRunner() {
 
 // ── Test Framework ──
 const testResults = [];
+const movesByTests = new Set();   // #2840 — the ids of the moves the tests recorded as unconfirmed
 
 // Reset all four filter state variables to their defaults. Called automatically
 // before each test by the test() wrapper below — also exposed for any test
@@ -53,7 +54,8 @@ function test(name, fn) {
       // held as UNCONFIRMED and blocks whole-board saves, by design. That is
       // one test's state, not the next one's.
       _unconfirmedMoves.clear();
-      _writeMoveRecord({});
+      _fromCopy = false;   // #2840 — opened without a server, the page shows its copy; a test brings its own board
+      _forgetMoves(movesByTests);   // #2840 — only the tests' own: a person's may be waiting in this browser
       enableFetchMock({ ok: true, json: async () => ({ cards: [], lastUpdated: null }) });
       _fetchMockRefuseCreate = true;   // #1583 — see enableFetchMock
       try {
@@ -89,8 +91,12 @@ async function runTests() {
   // own are noted and removed afterwards. What the browser holds for a person is put back if a test's pretend server
   // settled it; a card added in another tab meanwhile is neither, and is left alone.
   const keptBefore = (() => { try { return Object.entries(localStorage).filter(([k]) => k === KEPT_CREATES_KEY || k.startsWith(KEPT_CREATE_PREFIX)); } catch { return []; } })();
+  const fromCopy = _fromCopy;
   const keep = _keepCreate; const keptByTests = new Set();
   _keepCreate = (card) => { keptByTests.add(card._requestId); return keep(card); };
+  // and the same for moves
+  const movesBefore = Object.entries(_readMoveRecord()); const record = _recordMove;
+  _recordMove = (requestId, entry) => { movesByTests.add(requestId); return record(requestId, entry); };
 
   // Sequential await — each test's wrapper is async (awaits the test body
   // AND pending saves). Without `await` here, async failures slipped through
@@ -116,8 +122,10 @@ async function runTests() {
   summary.innerHTML = `<span style="color:${color}">${passed} passed, ${failed} failed</span> - ${testResults.length} total`;
 
   // Clean up: remove any test data from real localStorage so the board stays clean
-  _keepCreate = keep;
+  _keepCreate = keep; _recordMove = record; _fromCopy = fromCopy;
   try {
+    _forgetMoves(movesByTests);
+    for (const [id, m] of movesBefore) if (!_readMoveRecord()[id]) _recordMove(id, m);
     localStorage.removeItem(STORAGE_KEY);
     for (const id of keptByTests) _forgetCreate(id);
     for (const [k, v] of keptBefore) if (localStorage.getItem(k) === null) localStorage.setItem(k, v);

@@ -26,6 +26,7 @@
  *   U19 a damaged entry, in either form, takes nothing else with it.
  *   U20 the page's built-in tests, opened on a real board, leave no card of theirs behind; a person's own stays, also one
  *       added in another tab while they run.
+ *   U22 the same for moves the server has not confirmed: the tests' own go, a person's stay.
  *   U21 a tab still running the page from before, beside a new one: its card is created once, and nothing stays behind.
  *
  * The real page, a real server, a real browser. Storage is filled with made-up text to just under the browser's own limit.
@@ -158,7 +159,7 @@ test('#2840 U1 the saved board copy does not fit: an unconfirmed new card surviv
 test('#2840 U2 not even the small entry fits: the saved board copy gives way to the unconfirmed card', async () => {
   await withBrowserServer(async ({ server, browser }) => {
     const page = await openBoard(browser, server.baseUrl); const net = await network(page);
-    assert.ok((await stored(page, COPY))?.length > 20000, 'precondition: a board copy is saved');
+    assert.ok((await stored(page, COPY))?.length > 10000, 'precondition: a board copy is saved');
     await fill(page, 0, true);
     net.create = 'lost';
     await addCardByForm(page, 'worth more than a copy');
@@ -526,5 +527,22 @@ test('#2840 U21 a tab still running the page from before, beside a new one: its 
     assert.deepEqual(await keptTitles(page), []);
     assert.equal((await serverCards(server.baseUrl)).filter((c) => c.title.startsWith('from the old page')).length, 1, 'one card on the server');
     assert.ok(net.asked.every((id) => oldNet.asked.includes(id)), 'always by the same request id');
+  }, opts());
+});
+
+test('#2840 U22 the built-in tests leave a person\'s unconfirmed moves as they were, and none of their own', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl);
+    await page.evaluate(() => { stopBoardPolling(); _recordMove('mine', { cardId: 'k1', touched: ['backlog'] }); _recordMove('mine-settled', { cardId: 'k2', touched: ['backlog'] }); });
+    await page.addScriptTag({ url: '/tests.js' });
+    const seen = await page.evaluate(async () => {
+      const seen = []; const now = () => seen.push(Object.keys(_readMoveRecord()).sort());
+      testResults.length = 0;
+      test('records a move', () => { now(); _recordMove('a test\'s', { cardId: 'x', touched: [] }); now(); _forgetMoves(['mine-settled']); });
+      test('starts without it', () => { now(); _recordMove('a last one', { cardId: 'x', touched: [] }); const o = _readMoveRecord(); o.meanwhile = { cardId: 'k3', touched: ['backlog'] }; localStorage.setItem(MOVE_RECORD_KEY, JSON.stringify(o)); });
+      await runTests(); now();
+      return seen;
+    });
+    assert.deepEqual(seen, [['mine', 'mine-settled'], ['a test\'s', 'mine', 'mine-settled'], ['mine'], ['meanwhile', 'mine', 'mine-settled']]);
   }, opts());
 });

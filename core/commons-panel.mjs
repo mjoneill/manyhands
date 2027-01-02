@@ -228,7 +228,11 @@ export function mountCommonsPanel(doc, opts = {}) {
   };
   const writeState = (st) => {
     mem = st;
-    try { if (storage) storage.setItem(UNREAD_KEY, JSON.stringify({ cursor: st.cursor, unread: [...st.unread], known: st.known.join('\n') })); } catch { /* private mode, quota: the session keeps counting */ }
+    const text = JSON.stringify({ cursor: st.cursor, unread: [...st.unread], known: st.known.join('\n') });
+    try { if (storage) storage.setItem(UNREAD_KEY, text); } catch {
+      // private mode, quota: the session keeps counting, and the page may say so (#2840)
+      const view = doc.defaultView; if (view && view.CustomEvent) view.dispatchEvent(new view.CustomEvent('manyhands:not-kept', { detail: { what: 'unread', size: text.length } }));
+    }
   };
   const gone = (c) => c && (c.redacted === true || c.op === 'redact');   // hidden from counts (decision dd472a5f)
   const GRACE_MS = 15 * 60 * 1000;   // decision edf8f91c: the once-per-browser migration window
