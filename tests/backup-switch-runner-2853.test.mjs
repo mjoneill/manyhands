@@ -155,6 +155,7 @@ test('X11 every failure a backup answers is an outage here too; a busy minute is
     w.ctl.own = () => [status, { error: { message: 'bad gateway' } }];
     await w.ask('MARIGOLD please'); const out = await w.run();
     assert.equal(farWith(w.hits, 'MARIGOLD'), 1, `${status}: ${out}`);
+    assert.ok((await w.asks()).outage?.id, `${status}: the board knows of the outage`);
   });
   // a busy model is not down, so there is no outage and nothing to ask about; the second in a row is the backup's (#2844) only under "always"
   for (const [owner, sent] of [[null, 0], ['always', 1]]) await world(async (w) => {
