@@ -85,6 +85,13 @@ async function runTests() {
   container.innerHTML = '';
   let passed = 0, failed = 0;
 
+  // #2840 — a card a test leaves behind as unconfirmed would be created on the real board by the next load, so the tests'
+  // own are noted and removed afterwards. What the browser holds for a person is put back if a test's pretend server
+  // settled it; a card added in another tab meanwhile is neither, and is left alone.
+  const keptBefore = (() => { try { return Object.entries(localStorage).filter(([k]) => k === KEPT_CREATES_KEY || k.startsWith(KEPT_CREATE_PREFIX)); } catch { return []; } })();
+  const keep = _keepCreate; const keptByTests = new Set();
+  _keepCreate = (card) => { keptByTests.add(card._requestId); return keep(card); };
+
   // Sequential await — each test's wrapper is async (awaits the test body
   // AND pending saves). Without `await` here, async failures slipped through
   // as unhandled rejections and were silently marked passed.
@@ -109,7 +116,12 @@ async function runTests() {
   summary.innerHTML = `<span style="color:${color}">${passed} passed, ${failed} failed</span> - ${testResults.length} total`;
 
   // Clean up: remove any test data from real localStorage so the board stays clean
-  try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(KEPT_CREATES_KEY); } catch(e) {}
+  _keepCreate = keep;
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    for (const id of keptByTests) _forgetCreate(id);
+    for (const [k, v] of keptBefore) if (localStorage.getItem(k) === null) localStorage.setItem(k, v);
+  } catch(e) {}
   cards.length = 0;
   renderBoard();
 }
@@ -1211,16 +1223,13 @@ test('dragover on a column adds .drag-over class', () => {
 /* ════════════════════════════════════════════════ TESTS - TDD Cycle 3: localStorage Persistence ════════════════════════════════════════════════ */
 
 // ── localStorage Mock ──
-const localStorageMock = (() => {
-  let store = {};
-  return {
-    getItem: (key) => store[key] || null,
-    setItem: (key, val) => { store[key] = val + ''; },
-    removeItem: (key) => { delete store[key]; },
-    clear: () => { store = {}; },
-    _store: () => store
-  };
-})();
+// Like the browser's own: what is kept can be listed with Object.keys, and the methods can't.
+const localStorageMock = Object.create({
+  getItem(key) { return Object.hasOwn(this, key) ? this[key] : null; },
+  setItem(key, val) { this[key] = `${val}`; },
+  removeItem(key) { delete this[key]; },
+  clear() { for (const key of Object.keys(this)) delete this[key]; },
+});
 
 let _realLocalStorage;
 function swapToMockLocalStorage() {

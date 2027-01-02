@@ -24,6 +24,9 @@
  *   U17 cards kept in the first form, all in one entry, are still picked up, and nothing of them stays behind.
  *   U18 and where there is no room to move such a card, it stays where it was and is still picked up.
  *   U19 a damaged entry, in either form, takes nothing else with it.
+ *   U20 the page's built-in tests, opened on a real board, leave no card of theirs behind; a person's own stays, also one
+ *       added in another tab while they run.
+ *   U21 a tab still running the page from before, beside a new one: its card is created once, and nothing stays behind.
  *
  * The real page, a real server, a real browser. Storage is filled with made-up text to just under the browser's own limit.
  */
@@ -451,5 +454,77 @@ test('#2840 U19 a damaged entry, in either form, takes nothing else with it', as
     net.away = false;
     await settled(page, 'first form 0'); await settled(page, 'first form 1');
     assert.deepEqual([...new Set(net.asked)].sort(), FIRST_FORM, 'only those are asked about');
+  }, opts());
+});
+
+test('#2840 U20 the built-in tests, opened on a real board, leave none of their cards behind, and a person\'s own stays', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    const other = await openBoard(browser, server.baseUrl); const otherNet = await network(other);
+    await noRetries(page);
+    net.create = 'lost'; otherNet.create = 'held';
+    await page.bringToFront();
+    await addCardByForm(page, 'a person\'s own');
+    await page.addScriptTag({ url: '/tests.js' });
+    await page.evaluate(() => {
+      testResults.length = 0;   // two of ours in place of theirs. The pretend server refuses the person's card, which is still being sent
+      const id = cards.find((c) => c.title === 'a person\'s own')._requestId;
+      test('waits until it is let go', async () => {
+        for (let i = 0; i < 100 && localStorage.getItem(`manyhands-unresolved-create:${id}`) !== null; i++) await new Promise((r) => setTimeout(r, 100));
+        window.letGo = localStorage.getItem(`manyhands-unresolved-create:${id}`) === null;
+      });
+      // and this one adds a card that never gets an answer
+      test('adds a card', async () => {
+        enableFetchMock(null, true);
+        addCard('left by a test', '', 'task', 'unassigned', []);
+        await new Promise((r) => { window.finishTheTest = r; });
+      });
+      window.theRun = runTests();
+    });
+    await page.waitForFunction(() => window.finishTheTest, { timeout: 15000 });
+    assert.equal(await page.evaluate(() => window.letGo), true, 'precondition: the pretend server\'s answer let go of the person\'s card');
+    assert.deepEqual(await keptTitles(page), ['left by a test'], 'precondition: the test\'s card is kept while it runs');
+    await other.bringToFront();
+    await addCardByForm(other, 'meanwhile');
+    await page.bringToFront();
+    await page.evaluate(() => { window.finishTheTest(); return window.theRun; });
+    assert.deepEqual(await keptTitles(page), ['a person\'s own', 'meanwhile']);
+    await other.close();
+    net.create = 'pass';
+    await reload(page);
+    await settled(page, 'a person\'s own'); await settled(page, 'meanwhile');
+    await page.waitForFunction(() => _pendingSaves.length === 0, { timeout: 15000 });
+    const titles = (await serverCards(server.baseUrl)).map((c) => c.title);
+    assert.equal(titles.filter((t) => t === 'a person\'s own').length, 1);
+    assert.equal(titles.includes('left by a test'), false, 'a test\'s card never reaches the real board');
+  }, opts());
+});
+
+/** The storage code of the page before this change, in the words it had: one entry for all. */
+const asBefore = (page) => page.evaluate((key) => {
+  const read = () => { try { const o = JSON.parse(localStorage.getItem(key)); return o && typeof o === 'object' ? o : {}; } catch { return {}; } };
+  window._keepCreate = (c) => { localStorage.setItem(key, JSON.stringify({ ...read(), [c._requestId]: c })); return true; };
+  window._forgetCreate = (id) => { const o = read(); delete o[id]; localStorage.setItem(key, JSON.stringify(o)); };
+}, KEPT);
+
+test('#2840 U21 a tab still running the page from before, beside a new one: its card is created once and nothing stays behind', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const old = await openBoard(browser, server.baseUrl); const oldNet = await network(old);
+    await asBefore(old); await noRetries(old);
+    oldNet.create = 'lost';
+    await addCardByForm(old, 'from the old page');
+    await unknown(old, 'from the old page');
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);   // opening it moves the card out, and settles it
+    await settled(page, 'from the old page');
+    await old.bringToFront();
+    await retitle(old, 'from the old page', 'from the old page, edited');   // the old page puts its card back in the shared entry
+    assert.ok((await stored(old, KEPT)).includes('edited'), 'precondition: it is back in the shared entry');
+    await old.close();
+    await page.bringToFront();
+    await reload(page);
+    await page.waitForFunction(() => _pendingSaves.length === 0 && !cards.some((c) => c._unsynced), { timeout: 30000 });
+    assert.deepEqual(await keptTitles(page), []);
+    assert.equal((await serverCards(server.baseUrl)).filter((c) => c.title.startsWith('from the old page')).length, 1, 'one card on the server');
+    assert.ok(net.asked.every((id) => oldNet.asked.includes(id)), 'always by the same request id');
   }, opts());
 });
