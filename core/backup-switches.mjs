@@ -72,7 +72,7 @@ export class BackupNotAllowedError extends Error {
  * switches say yes at that moment. Can't tell means no. ("Until it is back" is a yes only in its own outage; "always" needs none.)
  *
  * It also keeps the board's record of the outage: `ownDown(since)` when the own model fails, `ownAnswered()` when it has
- * answered a message or written a summary. One step of a turn is not an answer yet: the next step may still fail. An
+ * answered a message. One step of a turn is not an answer yet, and a summary is not a message. An
  * end the board has not heard is kept (`keepOwed`) and told first, and until it is told nothing is sent: otherwise an
  * "until it is back" would still stand in the next outage.
  *   read()      this agent's record, fresh     tell({ open, since? })   PUT /api/agents/:seat/model-outage

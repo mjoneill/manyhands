@@ -228,18 +228,19 @@ const door = createBackupDoor({ agent, owed: state.outageOver === true, log: (l)
   } });
 const isOwnModel = (m) => m.model === agent.model.model && m.baseUrl === agent.model.baseUrl;
 /** A model call, inside what this run has left, with its wait for its turn said while it is open (#1228). A model without a
- *  gate is simply called. */
-const callSaying = async (model, messages, opts = {}) => {
+ *  gate is simply called. `forMessage: false` is a summary: only an answered message ends an outage (#2853). No run gets
+ *  there today, as a summary follows an answered message; it is said here so that it stays so if that order ever changes. */
+const callSaying = async (model, messages, opts = {}, { forMessage = true } = {}) => {
   const timeoutMs = clock.limit(opts.timeoutMs);   // with no time left it throws, and the model is not asked
   return sayingModelWait(modelQueueFor(model), { say: (since) => doing.modelWait(since) },
     async () => {
       const began = new Date().toISOString();
       try {
         const out = await callModel(model, messages, { ...opts, timeoutMs, beforeSend: () => door.beforeSend(model) });
-        if (isOwnModel(model) && !out.toolCalls.length) await door.ownAnswered();   // a step that asks for a tool is not the answer yet
+        if (isOwnModel(model) && forMessage && !out.toolCalls.length) await door.ownAnswered();   // a step that asks for a tool is not the answer yet
         return out;
       } catch (e) {
-        if (isOwnModel(model)) await (e?.usage ? door.ownAnswered() : backupDecision(e).use ? door.ownDown(began) : null);   // an answer that was cut is still an answer
+        if (isOwnModel(model)) await (e?.usage ? (forMessage ? door.ownAnswered() : null) : backupDecision(e).use ? door.ownDown(began) : null);   // an answer that was cut is still an answer
         throw e;
       }
     });
@@ -1288,7 +1289,7 @@ async function writeOneEntry() {
     try {
       // #2811 — after a private turn the notes are private work too: the room is told of notes only after a room turn
       doing.start(turnOrigin, 'notes');
-      const out = await callSaying(spec, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }).finally(() => doing.end());
+      const out = await callSaying(spec, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }, { forMessage: false }).finally(() => doing.end());
       await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
       return out;
     } catch (e) {
