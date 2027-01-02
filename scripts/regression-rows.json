@@ -825,6 +825,22 @@
           "at": "2027-01-02T10:20:10.450Z"
         }
       }
+    },
+    {
+      "file": "tests/model-down-waits-2854.test.mjs",
+      "rows": [
+        "#2854 D6 SEAM — five failed tries, by a 503 and by a closed port, and both messages are still answered"
+      ],
+      "cards": {
+        "#2854 D6 SEAM — five failed tries, by a 503 and by a closed port, and both messages are still answered": 2854
+      },
+      "proven": {
+        "#2854 D6 SEAM — five failed tries, by a 503 and by a closed port, and both messages are still answered": {
+          "red": "da35c5c93c6cd078288f89bef74ce9bd6187c453",
+          "green": "59612d45602e023995a8082244aa4e2f552b30e2",
+          "at": "2027-01-02T13:28:56.741Z"
+        }
+      }
     }
   ]
 }
