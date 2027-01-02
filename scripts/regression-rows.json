@@ -841,6 +841,22 @@
           "at": "2027-01-02T13:28:56.741Z"
         }
       }
+    },
+    {
+      "file": "tests/end-tag-in-answer-2838.test.mjs",
+      "rows": [
+        "E4 SEAM, the real runner: only the answer is posted in the room, and the board's record says what was cut"
+      ],
+      "cards": {
+        "E4 SEAM, the real runner: only the answer is posted in the room, and the board's record says what was cut": 2838
+      },
+      "proven": {
+        "E4 SEAM, the real runner: only the answer is posted in the room, and the board's record says what was cut": {
+          "red": "f32e88a98e63b1a5c68b547cc47620be9ed3c145",
+          "green": "25bfeed26142dbb66f22a9c1a75df2b2e4b7e620",
+          "at": "2027-01-02T17:42:41.647Z"
+        }
+      }
     }
   ]
 }
