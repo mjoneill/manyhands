@@ -733,6 +733,22 @@
           "at": "2027-01-01T23:44:47.686Z"
         }
       }
+    },
+    {
+      "file": "tests/unconfirmed-card-kept-2840.test.mjs",
+      "rows": [
+        "#2840 U1 the saved board copy does not fit: an unconfirmed new card survives a reload, and is created once when the server is back"
+      ],
+      "cards": {
+        "#2840 U1 the saved board copy does not fit: an unconfirmed new card survives a reload, and is created once when the server is back": 2840
+      },
+      "proven": {
+        "#2840 U1 the saved board copy does not fit: an unconfirmed new card survives a reload, and is created once when the server is back": {
+          "red": "c63a2e22e834a202f0f857a60fed3d0e864d2809",
+          "green": "f7dd10847a91b2b8f300de0ce64558704c650132",
+          "at": "2027-01-02T00:59:24.614Z"
+        }
+      }
     }
   ]
 }
