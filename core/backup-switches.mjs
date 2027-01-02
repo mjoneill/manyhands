@@ -29,9 +29,9 @@ const given = (s, answers, pair) => (s && typeof s === 'object' && pair && s.pai
 const sameOutage = (id, outage, pair) => Boolean(id && outage?.id === id && outage.pair === pair);
 
 /** Where both switches stand now: `{ on, agent, owner }`. An "until it is back" from an outage that is over is no answer. */
-export function standing({ agent = null, owner = null, outage = null, pair = null } = {}) {
+export function standing({ agent = null, owner = null, outage = null, pair = null, ownerSeat = null } = {}) {
   const a = given(agent, AGENT_ANSWERS, pair);
-  let o = given(owner, OWNER_ANSWERS, pair);
+  let o = ownerSeat && owner?.by === ownerSeat ? given(owner, OWNER_ANSWERS, pair) : 'unanswered';   // only the owner the board names now
   if (o === 'until-back' && !sameOutage(owner.outage, outage, pair)) o = 'unanswered';
   return { on: a === 'yes' && (o === 'always' || o === 'until-back'), agent: a, owner: o };
 }

@@ -186,6 +186,7 @@ import { agentConstraints, unseenLayers } from './core/agent-constraints.mjs';  
 import { assembleMemories } from './core/memory-assemble.mjs';   // #1406
 import { appliedUnconfirmed } from './core/applied-read-back.mjs';   // #1868
 import { backupPlaceError } from './core/backup-model.mjs';   // #2716
+import { leavesPrivate, pairId, standing, openOutage, agentAnswer, ownerAnswer } from './core/backup-switches.mjs';   // #2853
 
 // #1582 — deliveries and model calls live in the graph. Read once, at boot; the refusal without the conversations unit
 // is beside that unit's own block (C7′).
@@ -5861,9 +5862,85 @@ function backupModelWire(data, e) {
   // #2716 review — the place rule, read where the backup is READ: a registered model's address can be moved after it was
   // chosen (PATCH /api/models/:key), so the wire answers for the pair as it stands now. A refused pair has no spec, so the
   // runner cannot call it, and the settings page shows the reason; the two read the same answer.
-  const refused = backupPlaceError(ownModelOf(data, e).spec, spec, m['scrum:modelKey']);   // #2722 — against the own model as it runs
-  if (refused) return { key: m['scrum:modelKey'], refused };
-  return { key: m['scrum:modelKey'], spec };
+  const own = ownModelOf(data, e).spec;   // #2722 — against the own model as it runs
+  if (!leavesPrivate(own, spec)) return { key: m['scrum:modelKey'], spec };
+  // #2853 — this backup would take a private conversation outside. Its details are handed over only while both switches say
+  // yes, for this pair, as the record stands at this read.
+  const { ownerSeat, problem } = boardOwner(data);
+  const pair = pairId({ seat: e['scrum:seatKey'], ownId: e['scrum:usesModel'] ?? null, own, backupId: m['@id'], backup: spec });
+  const given = e['scrum:backupAnswer'] ?? null, owned = e['scrum:backupOwnerAnswer'] ?? null;
+  const outage = e['scrum:modelOutage']?.pair === pair ? e['scrum:modelOutage'] : null;
+  const now = standing({ agent: given, owner: owned, outage, pair, ownerSeat });
+  const asks = { pair, on: now.on, agent: now.agent, agentAt: now.agent === 'unanswered' ? null : given.at, owner: now.owner, ownerAt: now.owner === 'unanswered' ? null : owned.at,
+    outage: outage ? { id: outage.id, since: outage.since } : null, ownerSeat, ...(problem ? { ownerProblem: problem } : {}) };
+  if (now.on) return { key: m['scrum:modelKey'], spec, asks };
+  return { key: m['scrum:modelKey'], refused: backupPlaceError(own, spec, m['scrum:modelKey']), asks };
+}
+/** #2853 — whose yes the owner's switch takes: the one person SCRUM_BOARD_OWNER names. Never guessed from the roster. */
+function boardOwner(data) {
+  const name = String(process.env.SCRUM_BOARD_OWNER ?? '').trim();
+  if (!name) return { ownerSeat: null, problem: 'this board has no owner set (SCRUM_BOARD_OWNER), so nobody can answer for the owner' };
+  if (!isHumanSeat(currentRoster(data), name)) return { ownerSeat: null, problem: `the owner this board is told of, ${JSON.stringify(name)}, is not a person in its roster, so nobody can answer for the owner` };
+  return { ownerSeat: name, problem: null };
+}
+/** One change to what an agent's record says about its backup. `change(asks, agent)` gives `{ set }`, `{ same: true }` or a refusal. */
+async function changeBackupRecord(seat, by, field, change) {
+  return withWriteLock(async () => {
+    const data = readBoard();
+    const agent = findAgent(data, seat);
+    if (!agent) return { status: 404, wire: { error: `no agent with seatKey "${seat}"` } };
+    const asks = backupModelWire(data, agent)?.asks ?? null;
+    const r = change(asks, agent[field] ?? null, data);
+    if (r.error) return { status: { BACKUP_ANSWER_INVALID: 400, NOT_THE_OWNER: 403 }[r.code] ?? 409, wire: { error: r.error, code: r.code } };
+    if (!r.same) {
+      const updated = { ...agent, [field]: r.value, dateModified: new Date().toISOString() };
+      data.agents = agentsOf(data).map((a) => (a['@id'] === agent['@id'] ? updated : a));
+      writeBoard(data, [agentEvent('update', updated, by)]);
+    }
+    return { status: 200, wire: r.wire ?? { asks: backupModelWire(data, findAgent(data, seat))?.asks ?? null } };
+  });
+}
+const BACKUP_BODY_MAX = 4_096;
+/** Who is asking, from proof alone (the board only observes sign-in): a seat's own act key, never a browser's session. */
+const seatByKey = (req) => { const b = req.authBinding; return b?.seat && b.via !== 'session' && b.scope === 'act' ? b.seat : null; };
+function refuseNotSelf(req, res, seat) {
+  const caller = seatByKey(req);
+  if (caller === seat) return false;
+  req.resume();
+  if (!caller) sendJSON(res, 401, { error: `this is ${seat}'s own to say, with its own key (Authorization: Bearer)`, code: 'AUTH_REQUIRED' });
+  else sendJSON(res, 403, { error: `this key is ${caller}'s; it cannot speak for ${seat}`, code: 'SEAT_NOT_SELF' });
+  return true;
+}
+async function backupRecordRoute(req, res, work) {
+  let body;
+  try { body = JSON.parse(await readBody(req, BACKUP_BODY_MAX)); } catch { return sendJSON(res, 400, { error: 'the body must be JSON', code: 'BACKUP_ANSWER_INVALID' }); }
+  try { const r = await work(body ?? {}); return sendJSON(res, r.status, r.wire); }
+  catch (e) { console.error(`[#2853] a backup record was not written: ${e.message}`); return sendJSON(res, 500, { error: 'it could not be written; nothing changed' }); }
+}
+/** PUT /api/agents/:seat/backup-answer { answer: yes|no, pair } — the agent's switch, by the agent alone. */
+function handleBackupAnswer(req, res, seat) {
+  if (refuseNotSelf(req, res, seat)) return;
+  return backupRecordRoute(req, res, (body) => changeBackupRecord(seat, seat, 'scrum:backupAnswer', (asks) => agentAnswer(body, { pair: asks?.pair ?? null, at: new Date().toISOString() })));
+}
+/** PUT /api/agents/:seat/backup-owner-answer { answer: until-back|always|no, pair, outage? } — by the board's owner, signed in. */
+function handleBackupOwnerAnswer(req, res, seat) {
+  const b = req.authBinding;
+  if (!(b?.via === 'session' && b.seat)) { req.resume(); return sendJSON(res, 401, { error: 'only the board\'s owner can answer this, signed in on this browser', code: 'OWNER_NOT_SIGNED_IN' }); }
+  return backupRecordRoute(req, res, (body) => changeBackupRecord(seat, b.seat, 'scrum:backupOwnerAnswer', (asks, _was, data) => {
+    const { ownerSeat, problem } = boardOwner(data);   // read inside the write, so the owner is the one named now
+    if (!ownerSeat) return { code: 'NO_BOARD_OWNER', error: problem };
+    if (ownerSeat !== b.seat) return { code: 'NOT_THE_OWNER', error: 'only the board\'s owner can answer this; this browser is signed in as someone else' };
+    return ownerAnswer(body, { pair: asks?.pair ?? null, outage: asks?.outage ? { ...asks.outage, pair: asks.pair } : null, at: new Date().toISOString(), by: b.seat });
+  }));
+}
+/** PUT /api/agents/:seat/model-outage { open, since? } — the agent's runner says its own model stopped answering, or answers again. */
+function handleModelOutage(req, res, seat) {
+  if (refuseNotSelf(req, res, seat)) return;
+  return backupRecordRoute(req, res, (body) => changeBackupRecord(seat, seat, 'scrum:modelOutage', (asks, was) => {
+    if (typeof body.open !== 'boolean') return { code: 'BACKUP_ANSWER_INVALID', error: 'open must be true (its own model stopped answering) or false (it answers again)' };
+    const value = body.open && asks ? openOutage(was, { pair: asks.pair, since: body.since }) : null;
+    return { value, same: value === was, wire: { outage: value ? { id: value.id, since: value.since } : null } };
+  }));
 }
 function modelToWire(e) {
   const { headers, error: headersError } = storedModelHeadersResult(e['scrum:headers'], `model ${JSON.stringify(e['scrum:modelKey'] ?? e['@id'])}`);
@@ -18533,6 +18610,9 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/agents$/,               fn: (req, res) => handleListAgents(req, res) },                       // #1199   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/agents$/,               fn: (req, res) => handleCreateAgent(req, res) },                      // #1199
   { method: 'PATCH',  re: /^\/api\/agents\/([^\/]+)$/,      fn: (req, res, m) => handlePatchAgent(req, res, decodeURIComponent(m[1])) },          // #1199
+  { method: 'PUT',    re: /^\/api\/agents\/([^\/]+)\/backup-answer$/, fn: (req, res, m) => handleBackupAnswer(req, res, decodeURIComponent(m[1])) },   // #2853
+  { method: 'PUT',    re: /^\/api\/agents\/([^\/]+)\/backup-owner-answer$/, fn: (req, res, m) => handleBackupOwnerAnswer(req, res, decodeURIComponent(m[1])) },   // #2853
+  { method: 'PUT',    re: /^\/api\/agents\/([^\/]+)\/model-outage$/, fn: (req, res, m) => handleModelOutage(req, res, decodeURIComponent(m[1])) },   // #2853
   { method: 'GET',    re: /^\/api\/agents\/([^\/]+)\/constraints$/, fn: (req, res, m) => handleAgentConstraints(req, res, decodeURIComponent(m[1])) }, // #1350   // #2770 limit: none
   { method: 'POST',   re: /^\/api\/agents\/([^\/]+)\/prompt$/, fn: (req, res, m) => handleAgentPromptVersion(req, res, decodeURIComponent(m[1])) }, // #1199
   { method: 'GET',    re: /^\/api\/model-calls$/,          fn: (req, res) => handleListModelCalls(req, res) },   // #1202   // #2770 limit: uses

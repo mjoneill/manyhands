@@ -14,7 +14,7 @@ const of = (x = {}) => pairId({ seat: 'pip', ownId: 'm/near', own: OWN, backupId
 const AT = '2027-01-02T12:00:00.000Z';
 const pair = of();
 const outage = { id: 'o1', since: AT, pair };
-const ON = Object.freeze({ pair, outage, agent: { answer: 'yes', at: AT, pair }, owner: { answer: 'always', at: AT, by: 'hu', pair } });
+const ON = Object.freeze({ pair, outage, ownerSeat: 'hu', agent: { answer: 'yes', at: AT, pair }, owner: { answer: 'always', at: AT, by: 'hu', pair } });
 
 test('S0 only a private own model with a backup outside it asks', () => {
   assert.equal(leavesPrivate(OWN, FAR), true);
@@ -36,6 +36,8 @@ test('S1 both yes: on. Either one missing, no, or unreadable: off, and it says w
   assert.deepEqual(off({ owner: { ...ON.owner, answer: 'yes' } }), ['yes', 'unanswered'], 'nor the other way round');
   for (const bad of ['yes', 7, true, [], {}]) { off({ agent: bad }); off({ owner: bad }); }
   assert.equal(standing({ ...ON, pair: null }).on, false, 'no pair to compare: off');
+  assert.deepEqual(off({ ownerSeat: 'hal' }), ['yes', 'unanswered'], 'the board has another owner now');
+  assert.deepEqual(off({ ownerSeat: null, owner: { ...ON.owner, by: null } }), ['yes', 'unanswered'], 'no owner named: no owner\'s yes');
   assert.equal(standing().on, false);
 });
 
