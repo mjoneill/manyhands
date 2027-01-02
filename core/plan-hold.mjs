@@ -73,6 +73,20 @@ function planHoldFromText(status, text, nowMs) {
   };
 }
 
+/**
+ * #2854 — A MODEL THAT IS DOWN IS A HOLD TOO, `kind: 'down'`: it can't be reached, or it answers "not available right now"
+ * (the caller decides which failures those are). Nothing says when it comes back, and it is often minutes, so the first five
+ * minutes of an outage hold nothing (`until` null: every run tries); after that it is one try every five minutes. Every try
+ * writes to the board, so a try a minute for a night would be hundreds of writes for one message.
+ * `episode` is the failure so far: its `since` is the outage's start when it is already a `down` one.
+ */
+export const DOWN_STEP_MS = 5 * 60 * 1000;
+export function downHold(episode, nowMs = Date.now()) {
+  const since = episode?.holdKind === 'down' ? Date.parse(episode.since ?? '') : NaN;
+  const long = Number.isFinite(since) && nowMs - since >= DOWN_STEP_MS;
+  return { until: long ? new Date(nowMs + DOWN_STEP_MS).toISOString() : null, resetAround: null, kind: 'down' };
+}
+
 /** Is the seat on hold now? Only a step that is still running and no longer than one step (a file is not trusted further). */
 export function planHoldActive(episode, nowMs = Date.now()) {
   const t = Date.parse(episode?.holdUntil ?? '');

@@ -29,7 +29,7 @@ const OPEN = new Set(['offered', 'queued']);
  */
 export const DELIVERY_MAX_ATTEMPTS = 3;
 const claims = (d) => (Array.isArray(d?.events) ? d.events : []).filter((e) => e?.state === 'claimed' || e?.state === 'runner-claimed').length;
-// #2688 — a try the model plan refused (the seat was put on hold) is not a try: the record waits for the plan to come back.
+// #2688, #2854 — a try made while the plan is used up or the model is down (the seat was put on hold) is not a try: the record waits.
 const heldTries = (d) => (Array.isArray(d?.events) ? d.events : []).filter((e) => e?.state === 'failed' && e?.reason === 'model-held').length;
 /** #2169, #2475 — the failures that are never handed out again, whatever tries are left. */
 export const FINAL_FAILURE_REASONS = new Set(['fail-fast', 'not-recovered']);

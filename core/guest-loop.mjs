@@ -34,7 +34,7 @@
 import { scrubErrorText } from './secret-shapes.mjs';   // #2749 — one implementation shared with server.js
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
-import { planHoldFromError, modelProvider } from './plan-hold.mjs';   // #2688, #2753
+import { planHoldFromError, downHold, modelProvider } from './plan-hold.mjs';   // #2688, #2753
 import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart, busyStep, busyKeys, BUSY_KEPT } from './backup-model.mjs';   // #2695, #2716
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -432,7 +432,7 @@ export function deliveryOutcome(r, deliveries) {
   // #2661 review — a note saved with nothing said is the seat's choice, settled as it is by mention (shouldMarkAnswered):
   // handing it over again would tell the seat "you chose not to reply" about a message it is asked to answer.
   if (r?.reason === 'memory-only') return { state: 'declined', reason: 'memory-only', ...modelCall };
-  // #2688 — the model plan is used up and the seat is on hold: `model-held` is not a try (isOpenDelivery), so nothing is used up.
+  // #2688, #2854 — the seat is on hold (its plan is used up, or its model is down): `model-held` is not a try (isOpenDelivery), so nothing is used up.
   if (r?.held) return { state: 'failed', reason: 'model-held', note: r?.reason ?? 'model-failed', ...modelCall };
   // #2169 — a refusal the provider will repeat is not retried: `fail-fast` makes the failure final (isOpenDelivery).
   if (r?.failFast) return { state: 'failed', reason: 'fail-fast', note: r?.reason ?? 'model-failed', ...modelCall };
@@ -1127,7 +1127,7 @@ export async function fetchBoundedChanges(get, since, { limit = 20 } = {}) {
 export function shouldMarkAnswered(result) {
   if (!result) return false;
   if (result.halted) return false;
-  if (result.held) return false;   // #2688 — the model plan is used up: the mention is answered when it comes back
+  if (result.held) return false;   // #2688, #2854 — the plan is used up, or the model is down: the mention is answered when it comes back
   if (result.movedToBackup) return false;   // #2695 review — the backup answers it on the next run
   if (result.busyOnce) return false;   // #2844 — asked again on the next run, by the backup if the own model is still busy
   // #1254 — a DECLINE discharges the wake. Only a drop that was NOT a decline
@@ -1221,7 +1221,9 @@ async function postFailureLine({ agent, wake, error, latencyMs, post, onError, h
   const cutWhy = cut === 'time'
     ? 'my answer ran out of time, so nothing was posted'
     : 'my answer ran too long, so nothing was posted';
-  const body = hold?.kind === 'credit'
+  const body = hold?.kind === 'down'   // #2854
+    ? `⏸ ${name}: my model isn't answering right now (${why}), so I'm on hold. I keep trying, every few minutes at most. Messages to me wait, and none is lost. I'll post once when my calls work again.`
+    : hold?.kind === 'credit'
     ? `⏸ ${name}: my model account has no credit left, so I'm on hold. I try again every hour, so I'll be back within an hour of credit being added. Messages to me wait, and none is lost. I'll post once when my calls work again.`
     : hold
     ? `⏸ ${name}: my model plan is used up, so I'm on hold. ${hold.resetAround ? `It resets around ${aroundText(hold.resetAround, nowMs)}` : 'I don\'t know when it resets'}; I try again every hour. Messages to me wait, and none is lost. I'll post once when my calls work again.`
@@ -1274,6 +1276,8 @@ export function isModelDown(error) {
   const code = typeof error?.cause?.code === 'string' ? error.cause.code : (typeof error?.code === 'string' ? error.code : null);
   return code !== null && MODEL_UNREACHABLE.has(code);
 }
+/** #2854 — the failures that hold the room's messages: a model that is down. A busy minute (429) keeps its own short retry (#2688). */
+const holdsAsDown = (error) => isModelDown(error) && error?.status !== 429;
 const MODEL_UNREACHABLE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 /** #2169 — a refusal the provider will repeat (classifyStatus says refuse or retire): retrying it spends nothing and says it again. */
 export function isFailFastRefusal(error) {
@@ -1725,7 +1729,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // second mention is a deliberate retry. A failure of the line itself is
     // logged and never thrown — the ledger row already holds the truth.
     // #2169 — but once per failure EPISODE, not once per wake: the same (provider, code) again is withheld and counted.
-    const episode = failureNoticeDecision({ prior: failureEpisode, key: failureEpisodeKey({ agent, error: e }), at: now() });
+    const nowMs = Date.parse(String(now())) || Date.now();
+    // #2854 — a model that is down. A private chat line already waits by its own rule (chatOutcomeOf), and the room is not told of it.
+    const down = wake?.kind !== 'chat' && holdsAsDown(e) ? downHold(failureEpisode, nowMs) : null;
+    const key = failureEpisodeKey({ agent, error: e });
+    // one outage is one episode, whatever shape its next failure takes (a closed port, then a 503 while it starts)
+    if (down && failureEpisode?.holdKind === 'down' && failureEpisode.provider === key.provider) key.code = failureEpisode.code;
+    const episode = failureNoticeDecision({ prior: failureEpisode, key, at: now() });
     // #2688 — a used-up plan puts the seat on hold for one step; the step rides the episode, so the recovery line ends both
     // #2695 review — the seat's own model failed in a way the backup answers, but too late to redo this call (it had spent
     // tokens, e.g. a plan that ran out after a lookup). No hold: the episode starts now and says so once, the message stays
@@ -1750,19 +1760,19 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
         return { posted: false, reason: 'model-failed', ledger: row, busyOnce: true, modelDown: isModelDown(e) };
       } catch (x) { onError(`[#2844] ${agent.seatKey}: the busy try was not recorded (${x?.message ?? x})`); }
     }
-    const hold = planHoldFromError(e, Date.parse(String(now())) || Date.now());
+    const hold = planHoldFromError(e, nowMs) ?? down;
     const { holdUntil: _h, resetAround: _r, holdOf: _o, holdKind: _k, holdProvider: _p, ...plainNext } = episode.next;
     // #2695 review — a hold says which model it came from: the runner passes over the own model's hold when a backup is
     // set, and keeps the one the backup caused (both used up)
     // #2753 — and which provider: a hold follows its model's provider, so switching provider ends it while another model
     // on the same provider keeps it
     const holdOf = backupSpec && calledSpec === backupSpec ? 'backup' : 'own';
-    const nextEpisode = hold ? { ...plainNext, holdUntil: hold.until, resetAround: hold.resetAround, holdOf, holdKind: hold.kind, holdProvider: modelProvider(calledSpec) } : plainNext;
+    const nextEpisode = hold ? { ...plainNext, ...(hold.until ? { holdUntil: hold.until } : {}), resetAround: hold.resetAround, holdOf, holdKind: hold.kind, holdProvider: modelProvider(calledSpec) } : plainNext;
     // #2688 review — a failure that BECOMES a hold is said once even inside an open episode (a busy-minute 429 just before the
     // plan ran out shares its key, and would otherwise swallow the line); renewals of the hold say nothing new
-    const sayIt = episode.post || Boolean(hold && !failureEpisode?.holdUntil);
+    const sayIt = episode.post || Boolean(hold && !failureEpisode?.holdUntil && !failureEpisode?.holdKind);
     const cutKind = cutFailure ? 'tokens' : (cutRetry?.endedBy === 'time' ? 'time' : false);
-    const failureLine = sayIt ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError, hold, nowMs: Date.parse(String(now())) || Date.now(), cut: cutKind }) : null;
+    const failureLine = sayIt ? await postFailureLine({ agent, wake, error: row.error, latencyMs: row.latencyMs, post, onError, hold, nowMs, cut: cutKind }) : null;
     if (onFailureEpisode) { try { await onFailureEpisode(nextEpisode); } catch (x) { onError(`[#2169] ${agent.seatKey}: failure episode not recorded (${x?.message ?? x})`); } }
     return { posted: false, reason: 'model-failed', ledger: row, failureLine, failureWithheld: !sayIt, failFast: isFailFastRefusal(e), modelDown: isModelDown(e), ...(hold ? { held: true, holdUntil: hold.until, resetAround: hold.resetAround } : {}) };
   }

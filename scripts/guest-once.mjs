@@ -302,7 +302,7 @@ if (state.failureEpisode?.holdUntil && !planHoldApplies(state.failureEpisode, ag
 const holdPassedOver = backupUsable && state.failureEpisode?.holdOf !== 'backup';
 if (planHoldActive(state.failureEpisode) && planHoldApplies(state.failureEpisode, agent) && !opt('--once-id') && !holdPassedOver) {
   const ep = state.failureEpisode;
-  const why = ep.holdKind === 'credit' ? 'the model account has no credit left' : `the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}`;   // #2744
+  const why = ep.holdKind === 'down' ? 'the model isn\'t answering' : ep.holdKind === 'credit' ? 'the model account has no credit left' : `the model plan is used up${ep.resetAround ? `; it resets around ${ep.resetAround}` : ''}`;   // #2744
   console.log(`[#2688] ${agent.seatKey}: on hold until ${ep.holdUntil} (${why}) — nothing claimed, nothing called`);
   look({ hold: 'on-hold', until: isoOf(ep.resetAround) });   // #2811
   await leave();
