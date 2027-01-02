@@ -2384,6 +2384,10 @@ function _writeKeptCreates(o) {
   try { localStorage.removeItem(STORAGE_KEY); localStorage.setItem(KEPT_CREATES_KEY, text); return true; } catch { return false; }
 }
 function _keepCreate(card) { return _writeKeptCreates({ ..._readKeptCreates(), [card._requestId]: card }); }
+// An edit or a move of such a card is kept at once: a reload takes the card from here, so an entry left as it was sent
+// would bring back the old words.
+function _keepIfUnconfirmed(card) { return _unresolvedCreates([card]).length > 0 && _keepCreate(card); }
+const RELOAD_LOSES_IT = ". Don't reload: this browser has no room to remember the card, so a reload would lose it.";
 function _forgetCreate(requestId) { const o = { ..._readKeptCreates() }; delete o[requestId]; _writeKeptCreates(o); }
 // The board copy is asked only until this page has written its own entry once: a copy that can no longer be replaced goes
 // out of date, and would bring back cards that were settled long ago.
@@ -3150,7 +3154,7 @@ function _persistNewCard(card, delays = CREATE_RETRY_DELAYS_MS) {
       const kept = _keepCreate(card);
       _setSaveStatus('failed', 'Not confirmed — no reply from the server, so it is unknown whether the new card was created. '
         + 'Moves are paused until it is confirmed; it will be checked again on your next change'
-        + (kept ? ', or reload to resync.' : ". Don't reload: this browser has no room to remember the card, so a reload would lose it."));
+        + (kept ? ', or reload to resync.' : RELOAD_LOSES_IT));
     }
     saveToLocalStorage();
     _replaceTile(provisionalId, card);
@@ -3796,6 +3800,7 @@ function _patchEditedCard(card, { reopenOnFailure }) {
     relationships: _writableRelationships(card.relationships),
   };
   const createInFlight = card._unsynced === 'pending' ? _createInFlight.get(card) : null;
+  _keepIfUnconfirmed(card);   // #2840
   const who = chosenIdentity();
   const p = (async () => {
     if (createInFlight) {
@@ -3811,7 +3816,8 @@ function _patchEditedCard(card, { reopenOnFailure }) {
       // Never created on the server: the edit is kept on this screen (it is
       // already in the card), and nothing pretends it was stored.
       _setSaveStatus('failed', card._unsynced === 'unknown'
-        ? 'Not saved — this card\'s creation is not confirmed yet. Your edit is on this screen; reload to resync before editing it.'
+        ? 'Not saved — this card\'s creation is not confirmed yet. Your edit is on this screen'
+          + (_keepIfUnconfirmed(card) ? '; reload to resync before editing it.' : RELOAD_LOSES_IT)
         : 'Not saved — this card was never created on the server; it and your edit exist only on this screen.');
       return false;
     }
@@ -5058,6 +5064,7 @@ function _persistMove(card, { after, shifts = [], touched = [], undoEntry = null
   const target = { column: card.column, order: card.order };
   const gen = _boardRereadGen;
   const createInFlight = card._unsynced === 'pending' ? _createInFlight.get(card) : null;
+  _keepIfUnconfirmed(card);   // #2840
   const who = chosenIdentity();
   const touchedCols = [...new Set([...touched, target.column].filter(Boolean))];
   const requestId = crypto.randomUUID();
@@ -5070,7 +5077,8 @@ function _persistMove(card, { after, shifts = [], touched = [], undoEntry = null
     if (gen !== _boardRereadGen) return false;   // the board was re-read under this move: its intent is stale
     if (card._unsynced) {
       _setSaveStatus('failed', card._unsynced === 'unknown'
-        ? 'Not moved on the server — this card\'s creation is not confirmed yet. The move is on this screen only; reload to resync.'
+        ? 'Not moved on the server — this card\'s creation is not confirmed yet. The move is on this screen only'
+          + (_keepIfUnconfirmed(card) ? '; reload to resync.' : RELOAD_LOSES_IT)
         : 'Not moved on the server — this card was never created there; it exists only on this screen.');
       return false;
     }

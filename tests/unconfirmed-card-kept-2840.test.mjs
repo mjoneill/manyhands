@@ -13,7 +13,12 @@
  *   U6  another tab saving the board does not drop this tab's card.
  *   U7  once the server has answered, yes or no, nothing stays behind.
  *   U8  a reload while the request is still on its way keeps the card too.
- *   U9  two unconfirmed cards are both kept, from one tab or from two.
+ *   U9  two unconfirmed cards, from two tabs, are both kept.
+ *   U10 an edit to an unconfirmed card is kept at once, not at the next retry.
+ *   U11 so is a move to another column.
+ *   U12 so is an edit made while the first request is still on its way.
+ *   U14 and so is a move made then.
+ *   U13 where nothing can be kept, the edit's and the move's messages don't offer a reload either.
  *
  * The real page, a real server, a real browser. Storage is filled with made-up text to just under the browser's own limit.
  */
@@ -77,6 +82,18 @@ const shows = (page, title, ms = 10000) => page.waitForFunction((t) => cards.som
 const settled = (page, title) => page.waitForFunction((t) => { const c = cards.filter((x) => x.title === t); return c.length === 1 && !c[0]._unsynced; }, { timeout: 30000 }, title);
 const unknown = (page, title) => page.waitForFunction((t) => cards.find((c) => c.title === t)?._unsynced === 'unknown', { timeout: 15000 }, title);
 
+/** The page asks again by itself every few seconds, and each time it keeps the card as it is then. Off, so that only the change under test can have kept it. */
+const noRetries = (page) => page.evaluate(() => { window._reconcileUnknownCreates = async () => {}; });
+const clickOn = (page, title, selector) => page.evaluate((t, sel) => document.querySelector(`.card[data-id="${cards.find((c) => c.title === t).id}"] ${sel}`).click(), title, selector);
+const retitle = async (page, from, to) => {
+  await clickOn(page, from, '.card-edit-btn');
+  await page.waitForSelector('.card .edit-title', { timeout: 5000 });
+  await setValue(page, '.card .edit-title', to);
+  await page.evaluate(() => document.querySelector('.card .btn-save-edit').click());
+};
+const status = (page) => page.$eval('.save-status__text', (el) => el.textContent);
+const says = (page, text) => page.waitForFunction((t) => document.querySelector('.save-status__text')?.textContent.startsWith(t), { timeout: 15000 }, text);
+
 async function survives(page, net, server, title) {
   net.away = true;
   await reload(page);
@@ -114,11 +131,10 @@ test('#2840 U2 not even the small entry fits: the saved board copy gives way to 
 test('#2840 U3 nothing can be kept: the page says not to reload; where the card is kept it still offers the reload', async () => {
   await withBrowserServer(async ({ server, browser }) => {
     const page = await openBoard(browser, server.baseUrl); const net = await network(page);
-    const status = () => page.$eval('.save-status__text', (el) => el.textContent);
     net.create = 'lost';
     await addCardByForm(page, 'kept');
     await unknown(page, 'kept');
-    assert.match(await status(), /or reload to resync/, 'kept: a reload is safe, and offered');
+    assert.match(await status(page), /or reload to resync/, 'kept: a reload is safe, and offered');
     net.create = 'pass';
     await page.evaluate(() => _reconcileUnknownCreates());
     await settled(page, 'kept');
@@ -126,8 +142,8 @@ test('#2840 U3 nothing can be kept: the page says not to reload; where the card 
     net.create = 'lost';
     await addCardByForm(page, 'only on this screen');
     await unknown(page, 'only on this screen');
-    assert.match(await status(), /Don't reload/, 'not kept: it says so');
-    assert.doesNotMatch(await status(), /reload to resync/);
+    assert.match(await status(page), /Don't reload/, 'not kept: it says so');
+    assert.doesNotMatch(await status(page), /reload to resync/);
   }, opts());
 });
 
@@ -232,5 +248,85 @@ test('#2840 U9 two unconfirmed cards, from two tabs, are both kept and both crea
     net.away = false; net.create = 'pass';
     await settled(page, 'first'); await settled(page, 'second');
     assert.deepEqual((await serverCards(server.baseUrl)).map((c) => c.title).filter((t) => t === 'first' || t === 'second').sort(), ['first', 'second']);
+  }, opts());
+});
+
+test('#2840 U10 an edit to an unconfirmed card survives a reload, without waiting for the next retry', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await fill(page, 8000, false);
+    net.create = 'lost';
+    await addCardByForm(page, 'old words');
+    await unknown(page, 'old words');
+    await noRetries(page);
+    await retitle(page, 'old words', 'new words');
+    await says(page, 'Not saved');
+    assert.match(await status(page), /reload to resync/, 'it is kept, so a reload is offered');
+    await survives(page, net, server, 'new words');
+    assert.equal((await serverCards(server.baseUrl)).some((c) => c.title === 'old words'), false);
+  }, opts());
+});
+
+test('#2840 U11 a move of an unconfirmed card to another column survives a reload, without waiting for the next retry', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await fill(page, 8000, false);
+    net.create = 'lost';
+    await addCardByForm(page, 'moved');
+    await unknown(page, 'moved');
+    await noRetries(page);
+    const column = () => page.evaluate(() => cards.find((c) => c.title === 'moved').column);
+    const before = await column();
+    await clickOn(page, 'moved', '.card-move-right');
+    await says(page, 'Not moved');
+    const after = await column();
+    assert.notEqual(after, before, 'precondition: it moved on the page');
+    assert.match(await status(page), /reload to resync/);
+    await survives(page, net, server, 'moved');
+    assert.equal((await serverCards(server.baseUrl)).find((c) => c.title === 'moved').column, after, 'created where it was moved to');
+  }, opts());
+});
+
+test('#2840 U12 an edit made while the first request is still on its way survives a reload', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await fill(page, 8000, false);
+    net.create = 'held';
+    await addCardByForm(page, 'first words');
+    await retitle(page, 'first words', 'second words');
+    assert.equal(await page.evaluate(() => cards.find((c) => c.title === 'second words')._unsynced), 'pending', 'precondition: no answer yet');
+    await survives(page, net, server, 'second words');
+  }, opts());
+});
+
+test('#2840 U13 nothing can be kept: neither the edit\'s message nor the move\'s offers a reload', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await fill(page, 0, false);
+    net.create = 'lost';
+    await addCardByForm(page, 'only here');
+    await unknown(page, 'only here');
+    await noRetries(page);
+    for (const [act, start] of [[() => retitle(page, 'only here', 'only here, edited'), 'Not saved'], [() => clickOn(page, 'only here, edited', '.card-move-right'), 'Not moved']]) {
+      await act();
+      await says(page, start);
+      assert.match(await status(page), /Don't reload/, start);
+      assert.doesNotMatch(await status(page), /reload to resync/, start);
+    }
+  }, opts());
+});
+
+test('#2840 U14 a move made while the first request is still on its way survives a reload', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await fill(page, 8000, false);
+    net.create = 'held';
+    await addCardByForm(page, 'moved early');
+    await clickOn(page, 'moved early', '.card-move-right');
+    const { column, state } = await page.evaluate(() => { const c = cards.find((x) => x.title === 'moved early'); return { column: c.column, state: c._unsynced }; });
+    assert.equal(state, 'pending', 'precondition: no answer yet');
+    assert.notEqual(column, 'backlog', 'precondition: it moved on the page');
+    await survives(page, net, server, 'moved early');
+    assert.equal((await serverCards(server.baseUrl)).find((c) => c.title === 'moved early').column, column);
   }, opts());
 });
