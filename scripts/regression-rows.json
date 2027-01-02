@@ -793,6 +793,22 @@
           "at": "2027-01-02T08:29:38.437Z"
         }
       }
+    },
+    {
+      "file": "tests/entry-backup-2845.test.mjs",
+      "rows": [
+        "B1 SEAM, the real runner: the summary finds the own model used up, and the backup writes it in the same run"
+      ],
+      "cards": {
+        "B1 SEAM, the real runner: the summary finds the own model used up, and the backup writes it in the same run": 2845
+      },
+      "proven": {
+        "B1 SEAM, the real runner: the summary finds the own model used up, and the backup writes it in the same run": {
+          "red": "8160c461e58a4aeff16f46ac26aecca689a5af97",
+          "green": "9abbd9b2e20493acc8a0cd955b3a176a4b3fd39f",
+          "at": "2027-01-02T09:55:50.797Z"
+        }
+      }
     }
   ]
 }
