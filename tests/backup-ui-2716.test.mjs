@@ -190,6 +190,33 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
 });
 
 
+// #2845 — the owner's rule: a model chosen as a backup does everything the own model does, so the care belongs where it is
+// chosen. Both places say so before anything is picked, for an agent with no backup, in the same words.
+test('U6 both places a backup is chosen say, before one is picked, what it does and who gets the conversation', { timeout: 60000 }, async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const base = server.baseUrl; await seedModels(base);
+    assert.equal((await create(base, 'pip', 'far-a')).status, 201);
+    const page = await browser.newPage();
+    await page.goto(`${base}/settings.html#agent-pip`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.agent-row[data-agent-seat="pip"] [data-agent-backup]', { timeout: 5000 });
+    await page.$eval('.agent-row[data-agent-seat="pip"] [data-agent-editor]', (d) => { d.open = true; });
+    await page.$eval('#agent-create', (b) => { b.closest('details').open = true; });
+    const read = (select) => page.$eval(select, (el) => {
+      const note = el.closest('label').querySelector('[data-backup-care]');
+      return { chosen: el.value, choices: el.options.length, shown: !!note && note.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && note.getBoundingClientRect().height > 0, words: note ? note.textContent.trim() : '' };
+    });
+    const seen = { 'an agent with no backup': await read('.agent-row[data-agent-seat="pip"] [data-agent-backup]'), 'a new agent': await read('#agent-backup') };
+    for (const [where, r] of Object.entries(seen)) {
+      assert.equal(r.chosen, '', `CONTROL: nothing is picked yet for ${where}`);
+      assert.ok(r.choices > 1, `CONTROL: there is a model to pick for ${where}`);
+      assert.ok(r.shown, `the words are on screen for ${where}`);
+      for (const words of [/trust with everything this agent sees/, /does everything the agent.s own model does/, /the company that runs it gets the agent.s conversations, private chat included/, /can also write summaries of older messages while the agent.s own model is still answering/]) assert.match(r.words, words, `${where}: ${r.words}`);
+    }
+    assert.equal(seen['a new agent'].words, seen['an agent with no backup'].words, 'the same words in both places');
+  });
+});
+
+
 // ── review of 60f681d1 (12-27): the fourth door ────────────────────────────────────────────────────────────────────────
 // A registered model's address can be changed after it was chosen as a backup (PATCH /api/models/:key), and nothing
 // looked again. The rule is now checked where the backup is USED, so it does not matter which door it came through.
