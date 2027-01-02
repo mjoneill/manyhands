@@ -177,26 +177,65 @@ export_prepare() {
   # node_modules and does not run. Found in the sandbox: mcp-server.mjs imports
   # @modelcontextprotocol/sdk and zod, and both live there.
   #
-  # ⇒ SYMLINK rather than copy: 212 packages, and they are the same bytes the
-  # clone already validated. A copy would double the disk and make every deploy
-  # slower for nothing.
+  # ⇒ COPY the finished package set for this exported lockfile from the deps
+  # store (#2543, core/deps-store.mjs) into the release, so every release owns
+  # its libraries. If the store has no finished set for this lockfile, fall back
+  # to the clone's own node_modules. The source's real path is resolved first:
+  # it may itself be a symlink into the store. Nothing is linked and nothing is
+  # installed or downloaded here; the checkout's node_modules is left alone.
   #
-  # ⚠️ `chmod -R` does NOT follow symlinks on macOS, so the lock below stops at
-  # the link and never recurses into the shared tree — which is what we want:
-  # locking node_modules would break the next `npm ci` in the clone.
-  [ -d "$CLONE/node_modules" ] || die "clone has no node_modules — run npm ci in $CLONE first"
-  # #1828 — ⛔ NOTHING HERE INSTALLS. The link serves whatever the clone last
-  # installed, so a deploy that ships a new package-lock.json used to restart
-  # the services onto the OLD tree (2026-11-07: lockfile 2.1.6, installed 2.0.12,
-  # inside an advisory) — and `npm audit` said 0, because it reads the lockfile.
-  # Compare the installed tree with the lockfile and refuse on any difference,
-  # before the swap. Refuse, not `npm ci`: the live services load from this
-  # same node_modules, and `npm ci` deletes it first.
+  # ⚠️ `cp -cR` (APFS clonefile) first; Linux has no `-c`, so on failure remove
+  # the half copy and fall back to `cp -R`.
+  deps_set=""
+  deps_store_mod=""
+  if [ -f "$staging/core/deps-store.mjs" ]; then deps_store_mod="$staging/core/deps-store.mjs"
+  elif [ -f "$CLONE/core/deps-store.mjs" ]; then deps_store_mod="$CLONE/core/deps-store.mjs"; fi
+  if [ -n "$deps_store_mod" ]; then
+    set +e
+    deps_set="$(node --input-type=module -e '
+      import fs from "node:fs";
+      import path from "node:path";
+      import { pathToFileURL } from "node:url";
+      const [mod, worktree] = process.argv.slice(1);
+      try {
+        const D = await import(pathToFileURL(path.resolve(mod)).href);
+        const dir = D.copyDir(D.defaultStore(), path.resolve(worktree));
+        if (fs.existsSync(path.join(dir, "node_modules")) && fs.existsSync(path.join(dir, "package-lock.json"))) process.stdout.write(path.join(dir, "node_modules"));
+      } catch {}
+    ' "$deps_store_mod" "$staging" 2>/dev/null)"
+    deps_set_rc=$?
+    set -e
+    [ "$deps_set_rc" -eq 0 ] || deps_set=""
+  fi
+  if [ -n "$deps_set" ]; then
+    deps_source="$deps_set"
+  else
+    deps_source="$CLONE/node_modules"
+  fi
+  if [ ! -e "$deps_source" ]; then
+    rm -rf "$staging"
+    die "no packages to serve: no finished set in the deps store for the exported lockfile, and the clone has no node_modules — production untouched.
+   Make the set for this lockfile without touching the checkout:
+     node scripts/deps-link.mjs --make --no-link $CLONE
+   Then run this deploy again."
+  fi
+  deps_source="$(node -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$deps_source")" \
+    || { rm -rf "$staging"; die "could not resolve the package source path — production untouched."; }
+  if ! cp -cR "$deps_source" "$staging/node_modules" 2>/dev/null; then
+    rm -rf "$staging/node_modules"
+    cp -R "$deps_source" "$staging/node_modules" \
+      || { rm -rf "$staging"; die "could not copy packages into the release — production untouched."; }
+  fi
+  # #1828 — ⛔ NOTHING HERE INSTALLS OR DOWNLOADS. A deploy that ships a new
+  # package-lock.json used to restart the services onto an OLD tree (2026-11-07:
+  # lockfile 2.1.6, installed 2.0.12, inside an advisory) — and `npm audit` said
+  # 0, because it reads the lockfile. Check the COPY against the EXPORTED
+  # lockfile (dev included) and refuse on any difference, before the swap.
   set +e
   # Check the EXPORTED lockfile with the EXPORTED checker: the clone's working
   # tree may hold an uncommitted lockfile that matches node_modules while the
   # commit being served does not.
-  deps_out="$(node "$staging/scripts/deploy-deps-check.mjs" "$CLONE" --lockfile "$staging/package-lock.json" @modelcontextprotocol/sdk @hono/node-server 2>&1)"
+  deps_out="$(node "$staging/scripts/deploy-deps-check.mjs" "$staging" --lockfile "$staging/package-lock.json" --include-dev @modelcontextprotocol/sdk @hono/node-server 2>&1)"
   deps_rc=$?
   set -e
   # The positive line is required too: a check that exits 0 having printed
@@ -210,26 +249,18 @@ export_prepare() {
   if [ "$deps_rc" -eq 2 ]; then
     rm -rf "$staging"
     printf '%s\n' "$deps_out" | sed 's/^/   /' >&2
-    die "could NOT check the installed packages against the lockfile being deployed — production untouched. A deploy that cannot look does not guess."
+    die "could NOT check the copied packages against the lockfile being deployed — production untouched. A deploy that cannot look does not guess."
   fi
   if [ "$deps_rc" -ne 0 ]; then
     rm -rf "$staging"
     printf '%s\n' "$deps_out" | sed 's/^/   /' >&2
-    die "the clone's installed packages do not match the package-lock.json being deployed — production untouched.
-   ⚠️ The running services load from $CLONE/node_modules (it is linked, and REST imports from it
-   at request time), and \`npm ci\` deletes that tree before reinstalling. Running it under live
-   services makes them fail until it finishes (measured 2026-11-07). Both jobs are KeepAlive, so
-   \`launchctl stop\` is undone by launchd within seconds: UNLOAD them, install, LOAD them, deploy:
-     launchctl bootout gui/\$(id -u)/com.scrumboard.rest
-     launchctl bootout gui/\$(id -u)/com.scrumboard.mcp
-     (cd $CLONE && npm ci)
-     launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/com.scrumboard.rest.plist
-     launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/com.scrumboard.mcp.plist
-     then run this deploy again (its restart needs both jobs loaded).
-   Any other job that runs from $SERVE (launchctl list | grep scrumboard) also loads from that tree."
+    die "the copied packages do not match the package-lock.json being deployed — production untouched.
+   The release never installs or downloads anything, and the checkout's node_modules is left alone.
+   Make the missing set for this lockfile, without touching the checkout:
+     node scripts/deps-link.mjs --make --no-link $CLONE
+   Then run this deploy again."
   fi
   printf '%s\n' "$deps_out" | sed 's/^/   /'
-  ln -s "$CLONE/node_modules" "$staging/node_modules"
 
   # #1831 — ⛔ A SERVICE THIS DEPLOY DOES NOT RESTART IS STILL RUNNING FROM
   # `.previous`. The rename below moves the live tree to `.previous` with every

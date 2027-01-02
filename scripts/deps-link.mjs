@@ -1,17 +1,23 @@
 #!/usr/bin/env node
 /**
  * #2543 — link this checkout's node_modules to the package copy for ITS lockfile (core/deps-store.mjs).
+ * #2830 — `--make --no-link` prepares a missing copy for the deploy without touching the checkout: the release copies
+ * the stored set into its own folder (deploy.sh never symlinks node_modules) and the checkout stays as it is.
  *
  *   node scripts/deps-link.mjs [<checkout>]          link the copy for this lockfile (refuses if none exists yet)
  *   node scripts/deps-link.mjs --make [<checkout>]   make that copy first if it's missing (npm ci beside every other
  *                                                    copy, install scripts off), then link it
+ *   node scripts/deps-link.mjs --make --no-link [<checkout>]
+ *                                                    make that copy and stop there; do not touch the checkout's node_modules
  *   node scripts/deps-link.mjs --list [<checkout>]   every copy, which worktrees of this repo link it, and the ones no
  *                                                    worktree of this repo links (for a person to trash; nothing is
  *                                                    removed). Another clone's links are not seen. Refuses outside a repo.
  *   node scripts/deps-link.mjs --status [<checkout>] one line: does a copy for this lockfile exist?
  *
  * Whoever lands a lockfile change runs `--make` on main's lockfile as part of that landing, so the next fresh worktree
- * only links. There is no scheduled job.
+ * only links. A deploy that finds no finished set for its lockfile refuses and names
+ * `node scripts/deps-link.mjs --make --no-link <clone>` (no service shutdown, no install in the clone). There is no
+ * scheduled job.
  *
  * Install scripts are OFF (`--ignore-scripts`). Two packages in the lockfile have one: fsevents (optional, macOS file
  * watching; nothing here needs it built) and puppeteer, whose script downloads a browser into the user's shared
@@ -29,8 +35,9 @@ import { defaultStore, make, link, list, statusLine, unfinished } from '../core/
 const args = process.argv.slice(2);
 const flag = (f) => { const i = args.indexOf(f); if (i === -1) return false; args.splice(i, 1); return true; };
 const doMake = flag('--make'); const doList = flag('--list'); const doStatus = flag('--status');
-if ([doMake, doList, doStatus].filter(Boolean).length > 1 || args.length > 1 || args.some((a) => a.startsWith('--'))) {
-  console.error('usage: deps-link.mjs [--make | --list | --status] [<checkout>]'); process.exit(2);
+const noLink = flag('--no-link');
+if ([doMake, doList, doStatus].filter(Boolean).length > 1 || args.length > 1 || args.some((a) => a.startsWith('--')) || (noLink && !doMake)) {
+  console.error('usage: deps-link.mjs [--make [--no-link] | --list | --status] [<checkout>]'); process.exit(2);
 }
 const checkout = path.resolve(args[0] ?? process.cwd());
 const store = defaultStore();
@@ -61,6 +68,7 @@ try {
     fs.writeFileSync(path.join(store, '.metadata_never_index'), '');   // keep Spotlight off thousands of package files
     const m = await make({ store, worktree: checkout, npmCi });
     console.log(m.made ? `made ${m.dir}` : `already there: ${m.dir}`);
+    if (noLink) process.exit(0);
   }
   const l = link({ store, worktree: checkout });
   console.log(l.linked ? `linked ${path.join(checkout, 'node_modules')} → ${path.join(l.dir, 'node_modules')}${l.was ? ` (was ${l.was})` : ''}` : `already linked to ${l.dir}`);

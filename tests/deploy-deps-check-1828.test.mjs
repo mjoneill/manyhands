@@ -1,8 +1,8 @@
 /**
  * #1828 — a deploy must not serve a dependency tree its lockfile does not
- * describe. deploy.sh symlinks the served tree's node_modules to the clone's and
- * installs nothing, so a new package-lock.json used to ship with the OLD packages
- * running under it — and `npm audit` reported clean, because it reads the lockfile.
+ * describe. deploy.sh copies the packages into the release and installs nothing,
+ * so a new package-lock.json used to ship with the OLD packages running under it
+ * — and `npm audit` reported clean, because it reads the lockfile.
  *
  * Rows: the pure check (match · behind · absent · dev skipped · optional-absent
  * skipped · nested · unreadable lockfile is an ERROR, never "no mismatches"),
@@ -110,9 +110,9 @@ test('#1828 SEAM — deploy.sh REFUSES when the installed tree is behind its loc
   const r = exportRun(fx);
   assert.notEqual(r.status, 0, 'a green deploy here is the bug');
   assert.match(r.stderr, /MISMATCH a: lockfile 2\.1\.6, installed 2\.0\.12/);
-  assert.match(r.stderr, /npm ci/, 'the refusal says what to run');
-  assert.match(r.stderr, /launchctl bootout gui\/\$\(id -u\)\/com\.scrumboard\.rest/, 'the jobs are KeepAlive: the text names bootout, not stop (npm ci under live services broke REST for ~1 min on 2026-11-07)');
-  assert.match(r.stderr, /launchctl bootstrap gui\/\$\(id -u\) ~\/Library\/LaunchAgents\/com\.scrumboard\.mcp\.plist/, 'and reloads them before the deploy, whose kickstart needs them loaded');
+  assert.match(r.stderr, /production untouched/);
+  assert.match(r.stderr, /node scripts\/deps-link\.mjs --make --no-link/, 'the refusal gives the safe way to make the missing set');
+  assert.doesNotMatch(r.stderr, /bootout/, 'no service shutdown advice (#2830)');
   assert.ok(!existsSync(join(fx.serve, 'DEPLOYED-SHA')), 'nothing was swapped in');
 });
 
