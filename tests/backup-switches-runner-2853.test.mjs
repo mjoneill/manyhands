@@ -175,6 +175,12 @@ test('X3 a switch turned off in the middle stops the very next send', T, async (
     w.ctl.far = async () => { await w.ownerSays('no'); return DOWN; };
     const out = await w.run();
     assert.equal(w.hits.far.length, 1, `it was not sent a second time: ${out}`);
+    // the same once the outage is long enough for a hold: what holds the message is its own model being down, not the
+    // backup, so once the backup is allowed again the very next run sends it
+    w.later(6); assert.equal((await w.ownerSays('always')).status, 200); await w.run();
+    assert.equal(w.hits.far.length, 2); assert.ok(Date.parse(w.state().failureEpisode.holdUntil) > Date.now(), 'PRECONDITION: a hold is on');
+    assert.equal((await w.ownerSays('always')).status, 200); w.ctl.far = () => said('REPLY: from far');
+    const next = await w.run(); assert.deepEqual(answered(await w.posts()), ['from far'], next);
   });
 });
 
