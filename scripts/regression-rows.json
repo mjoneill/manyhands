@@ -763,6 +763,36 @@
           "at": "2027-01-02T06:06:52.150Z"
         }
       }
+    },
+    {
+      "file": "tests/small-board-copy-2840.test.mjs",
+      "rows": [
+        "#2840 C7 no room for the copy, or for the badge's list: the page says so, once",
+        "#2840 C4 today's sizes fit together, the cards saved first",
+        "#2840 C4 today's sizes fit together, the list saved first"
+      ],
+      "cards": {
+        "#2840 C7 no room for the copy, or for the badge's list: the page says so, once": 2840,
+        "#2840 C4 today's sizes fit together, the cards saved first": 2840,
+        "#2840 C4 today's sizes fit together, the list saved first": 2840
+      },
+      "proven": {
+        "#2840 C7 no room for the copy, or for the badge's list: the page says so, once": {
+          "red": "7e5b94b8259b787d23d187a7458e7acc8a5e89dc",
+          "green": "ec0cce6f7512cc64f6ad065442ca753fe98bf08e",
+          "at": "2027-01-02T08:29:31.809Z"
+        },
+        "#2840 C4 today's sizes fit together, the cards saved first": {
+          "red": "7e5b94b8259b787d23d187a7458e7acc8a5e89dc",
+          "green": "ec0cce6f7512cc64f6ad065442ca753fe98bf08e",
+          "at": "2027-01-02T08:29:35.122Z"
+        },
+        "#2840 C4 today's sizes fit together, the list saved first": {
+          "red": "7e5b94b8259b787d23d187a7458e7acc8a5e89dc",
+          "green": "ec0cce6f7512cc64f6ad065442ca753fe98bf08e",
+          "at": "2027-01-02T08:29:38.437Z"
+        }
+      }
     }
   ]
 }
