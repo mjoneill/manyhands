@@ -8,6 +8,8 @@
  *   W1  second look refused by the guard: the red posts, names the file, says NOT CONFIRMED with the guard's line;
  *       meta.json: survivedIsolation null (neither survived nor a flake), isolationGuarded = the line
  *   W2  CONTROL: a second look that fails for real (exit 1) posts the red with no NOT CONFIRMED, survivedIsolation true
+ *   W4  (#2848) the failure is in a file that is no test file by its name, so there is nothing to look at again: the red
+ *       posts and says so. It used to start the second look with an empty list, which passed, and the red was dropped.
  *   W3  exit 75 with NO guard line is not the guard: no NOT CONFIRMED (an unknown non-zero is never waived)
  *
  * Fixture helpers are copied from tests/suite-watch-guard-abort-1799.test.mjs (the watch runs against fixture universes:
@@ -120,4 +122,15 @@ test('#2761 W3 exit 75 with no guard line is not the guard: the red is not calle
   assert.equal(t.posts.length, 1, t.out.slice(-1500));
   assert.doesNotMatch(t.posts[0], /NOT CONFIRMED/);
   assert.equal(metaOf(u).survivedIsolation, true);
+});
+
+test('#2848 W4 nothing to look at again: the red posts, unconfirmed, and no second look is started', async () => {
+  const u = universe({ isolationScript: 'process.exit(0);\n' });   // what an empty list gave: exit 0
+  fs.writeFileSync(path.join(u.dir, 'tests', 'shared.rows.mjs'), '');
+  const t = await tick(u, tap([file('tests/shared.rows.mjs'), tFail('breaks', 'tests/shared.rows.mjs'), file('tests/green.test.mjs'), tOk('g')], { tests: 2, pass: 1, fail: 1, skipped: 0, todo: 0 }), 1);
+  assert.equal(t.posts.length, 1, t.out.slice(-1500));
+  assert.match(t.posts[0], /is RED[^]*tests\/shared\.rows\.mjs/);
+  assert.match(t.posts[0], /NOT CONFIRMED: there was no second look, because none of the failing files is a test file that can run on its own\./);
+  const m = metaOf(u);
+  assert.equal(m.flake, false); assert.equal(m.survivedIsolation, false, 'no second look');
 });

@@ -310,7 +310,8 @@ let isolationGuarded = null;
  * variable that records the alarm decision.
  */
 const fullRunRed = red;
-if (red && !timedOut && files.length) {
+const again = files.filter((f) => /\.test\.mjs$/.test(f));   // #1637: checkout-relative paths already
+if (red && !timedOut && again.length) {
   // #746 — the isolation rerun is a SUBSET and calls run-test-files.mjs
   // directly, so run-tests.sh's opt-in never runs. Opt it in explicitly: this is
   // the one subset whose verdict is worth keeping, because it is the event that
@@ -321,7 +322,7 @@ if (red && !timedOut && files.length) {
   process.env.RUN_TESTS_PARENT_RUN_ID = runId;
   delete process.env.RUN_TESTS_RUN_ID; // the child mints its own
   const isolated = await runBoundedProcessTree({
-    file: 'node', args: ['scripts/run-test-files.mjs', ...files.filter((f) => /\.test\.mjs$/.test(f))],   // #1637: checkout-relative paths already
+    file: 'node', args: ['scripts/run-test-files.mjs', ...again],
     cwd: suiteDir, timeout: ISOLATION_TIMEOUT_MS,
     env: watchLock ? { RUN_TESTS_SUITE_TOKEN: watchLock.token } : undefined,
   });
@@ -446,6 +447,7 @@ if (red) {
         + `(${summary || 'summary unparsed'}). `
         + `Failing file(s): ${files.length ? files.join(', ') : 'unparsed — read the log'}. `
         + (isolationGuarded ? `NOT CONFIRMED: the second look (the failing files on their own) was stopped by the host guard because the host was busy — "${isolationGuarded.replace(/^# /, '').slice(0, 300)}" — so this red has not been fully checked in isolation. `
+          : files.length && !again.length ? 'NOT CONFIRMED: there was no second look, because none of the failing files is a test file that can run on its own. '   // #2848
           : '')
         + todoSentence
         + `A red suite invalidates every "no regressions" claim until it is green (the #465 lesson: `

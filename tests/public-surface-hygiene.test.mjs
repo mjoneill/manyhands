@@ -125,6 +125,9 @@ test('#837 no tracked source reaches for LIVE board, roster or home-directory da
       'spawns its OWN server on the production port on purpose, to prove a second '
       + 'instance refuses to start. The port number is the subject of the test, not '
       + 'an attempt to read the operator board.'],
+    ['tests/runner-refuses-non-files-2848.test.mjs',
+      'hands that address to a script that must refuse it. The refusal is the subject, '
+      + 'and the script runs with its network connections cut, so nothing is reached.'],
   ]);
 
   // ⚠️ THE LIVE-BOARD RULE APPLIES TO `tests/` ONLY, AND THE DISTINCTION IS REAL.

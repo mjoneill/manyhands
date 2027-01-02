@@ -271,6 +271,16 @@ function launch() {
 }
 
 process.stdout.write('TAP version 13\n');
+// #2848 — each argument is a file to run. Anything else handed to `node --test` leaves it without a file, and it then runs
+// every test file it can find in the folder. And no file at all is not a pass: a caller whose list came out empty would
+// read it as one.
+const notFiles = files.filter((f) => !fs.statSync(f, { throwIfNoEntry: false })?.isFile());
+if (notFiles.length || !files.length) {
+  if (!files.length) process.stdout.write('── REFUSED: no test file was given; no test has run (#2848) ──\n');
+  for (const f of notFiles) process.stdout.write(`── REFUSED: ${JSON.stringify(f)} is not an existing file; no test has run (#2848) ──\n`);
+  settleTmp();
+  process.exit(2);
+}
 // #1588 — the host-preservation guard: refuse to start into an overloaded host, and self-abort if it becomes one
 const guardCfg = hostGuardConfig();
 const atLaunch = launchCheck(guardCfg);
@@ -289,5 +299,5 @@ startGuard(guardCfg, {
     process.exit(HOST_GUARD_EXIT);
   },
 });
-if (!files.length) finish();
-else launch();
+process.stdout.write(`── starting ${files.length} test file${files.length === 1 ? '' : 's'} ──\n`);   // #2848 — said first, so that a run wider than meant is seen at once
+launch();

@@ -2,9 +2,9 @@
 /**
  * Scrum Board — Server Security Tests
  *
- * Tests server security posture against the RUNNING server.
- * Assumes server is already up on 127.0.0.1:3141.
- * Run: node server-security.test.js
+ * Tests server security posture against a TEST server that is already up. One step sends it an empty board, so it takes
+ * the address from SECURITY_TEST_URL and stops without one, or with the port a board in use has (#2848).
+ * Run: SECURITY_TEST_URL=http://127.0.0.1:<port> node server-security.test.cjs
  *
  * SECURITY NOTE: Tests 4-5 are EXPECTED TO FAIL on the current codebase.
  * These failures document known security gaps that need to be fixed
@@ -16,7 +16,12 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 
-const PORT = 3141;
+const TARGET = (() => { try { return new URL(process.env.SECURITY_TEST_URL || ''); } catch { return null; } })();
+if (!TARGET || !TARGET.port || TARGET.port === '3141') {
+  console.error('Nothing was run: set SECURITY_TEST_URL to the address of a test server, http://127.0.0.1:<port>, and not port 3141, where a board in use runs.');
+  process.exit(2);
+}
+const PORT = Number(TARGET.port);
 const PROJECT_DIR = path.dirname(__filename);
 const LOCALHOST = `http://127.0.0.1:${PORT}`;
 
@@ -87,7 +92,7 @@ async function runTests() {
   try {
     await makeRequest(`${LOCALHOST}/`);
   } catch (e) {
-    console.error('\n⚠️  Server not running on 127.0.0.1:3141. Start it first.');
+    console.error('\n⚠️  Server not running on ' + LOCALHOST + '. Start it first.');
     process.exit(1);
   }
 
