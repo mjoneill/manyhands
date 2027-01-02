@@ -809,6 +809,22 @@
           "at": "2027-01-02T09:55:50.797Z"
         }
       }
+    },
+    {
+      "file": "tests/busy-twice-2844.test.mjs",
+      "rows": [
+        "D1 TWICE IN A ROW: the first leaves the message owed and says nothing; the second is answered by the backup in that wake"
+      ],
+      "cards": {
+        "D1 TWICE IN A ROW: the first leaves the message owed and says nothing; the second is answered by the backup in that wake": 2844
+      },
+      "proven": {
+        "D1 TWICE IN A ROW: the first leaves the message owed and says nothing; the second is answered by the backup in that wake": {
+          "red": "b6744b4526fdf1e72353903c77ad7921a8cd34eb",
+          "green": "0fe750259097f3f9081ad134358d38e852318ef7",
+          "at": "2027-01-02T10:20:10.450Z"
+        }
+      }
     }
   ]
 }
