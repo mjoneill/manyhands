@@ -18,11 +18,13 @@
  *     address is a hash of exactly its calls, so a rebuilt set that is not the cut is caught before any paid call.
  *   - ONE TRY. A refused entry is recorded as skipped with checkEntry's code; it is never tried again. A call that
  *     fails (the provider, the network) records nothing, so the cut stays pending and is tried on a later wake.
+ *   - THE SEAT'S BACKUP WRITES IT (#2845) when the own model is used up or down, or allows less room than it asks for.
  */
 import { pageTurnRows, wakeUnit } from './guest-chat.mjs';
 import { checkEntry, writerMessages, renderEntry } from './cut-entries.mjs';
 import { cutIriOf } from './cut-record.mjs';
 import { writable } from './cut-entries-read.mjs';
+import { backupDecision } from './backup-model.mjs';   // #2845
 
 /** Entries stop above this share of the seat's day's limit (the card's starting number). */
 export const ENTRY_STOP_AT = 0.8;
@@ -48,6 +50,52 @@ export const ranOut = (e) => ['length', 'max_tokens'].includes(e?.stopReason);
 export const timedOut = (e) => [e, e?.cause].some((x) => x?.name === 'TimeoutError');
 /** Is this cut's next call the one that asks for less thinking? `lastTry` is the runner's saved {cut, at, ranOut?, less?}. */
 export const lessNext = ({ lastTry = null, cut } = {}) => lastTry?.cut === cut?.iri && Boolean(lastTry?.ranOut || lastTry?.less);
+/**
+ * #2845 — the room a refused call was told it may have, as a number, or null when the refusal is about anything else. A summary
+ * asks for more than a turn, so a model can refuse it while the seat's answers work; "fewer max_tokens, you can only afford N"
+ * (a 402) is that too. The number is the largest one in the refusal below what was asked; words that name none are not a limit.
+ * A model whose whole room, page and answer together, is too small says so as its "maximum context length": that number.
+ */
+export function roomAllowed(e, asked = ENTRY_CALL.maxTokens) {
+  const words = String(e?.message ?? '');
+  if (e?.code !== 'REFUSED' || ![400, 402, 413, 422].includes(e.status)) return null;
+  const whole = /\bmaximum context length (?:is|of) (\d[\d,]*)/i.exec(words);
+  if (whole) return Number(whole[1].replace(/,/g, ''));
+  if (!/\bmax_(?:completion_|output_)?tokens\b/i.test(words)) return null;
+  const said = (words.match(/\d[\d,]*/g) ?? []).map((x) => Number(x.replace(/,/g, ''))).filter((n) => n >= 1000 && n < asked);
+  return said.length ? Math.max(...said) : null;
+}
+/**
+ * #2845 — ONE SUMMARY, FROM THE OWN MODEL OR THE BACKUP. The backup answers the failures it answers for a turn (#2695's rule,
+ * backupDecision), in the same run; and a summary the own model has no room for. While the seat is on its backup it is asked
+ * first, and the own model not at all: the answers try that once an hour.
+ * `ask(spec)` makes and records one call. `clear()` is the last look, taken again before the second call: the first may have
+ * been retried for a while. `moved(d)` is called once the backup HAS answered a failure that means the seat moved; no room is
+ * not one. `note` gets what the log says: {by: 'backup' when the last call was the backup's, ownRoom, backupRoom, stopped}.
+ */
+export async function askWriter({ own, backup = null, onBackup = false, ask, clear = async () => true, moved = async () => {}, note = {} }) {
+  const fromBackup = async () => {
+    note.by = 'backup';
+    try { return await ask(backup); }
+    catch (e) { const room = roomAllowed(e); if (room !== null) note.backupRoom = room; throw e; }
+  };
+  if (backup && onBackup) return fromBackup();
+  try { return await ask(own); }
+  catch (e) {
+    const room = roomAllowed(e);
+    if (room !== null) note.ownRoom = room;
+    const d = room === null ? backupDecision(e) : { use: true };
+    if (!backup || !d.use) throw e;
+    let look; try { look = await clear(); } catch { look = 'last-look-unreadable'; }
+    if (look !== true) { note.stopped = look; throw e; }
+    const reply = await fromBackup();
+    if (room === null) await moved(d);
+    return reply;
+  }
+}
+/** What `note` adds to the run's log line: codes and numbers only, never a provider's words. */
+export const noteText = (n) => [n.by && `by=${n.by}`, (n.ownRoom || n.backupRoom) && `asked=${ENTRY_CALL.maxTokens}`, n.ownRoom && `own-allows=${n.ownRoom}`, n.backupRoom && `backup-allows=${n.backupRoom}`,
+  n.stopped && `backup-not-asked=${n.stopped}`].filter(Boolean).map((x) => ` ${x}`).join('');
 /** How many times one wake tries to save a paid-for entry (or its skip) before giving up. */
 export const ENTRY_SAVE_TRIES = 3;
 /** The reasons a cut is skipped for good, as recorded on the cut (the page's wording for each is in cut-entries.mjs). */

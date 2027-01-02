@@ -162,6 +162,17 @@ test('U3 the settings page: set, change and remove a backup; create with one; th
     await page.waitForFunction((sel) => { const e = document.querySelector(sel); return e && !e.hidden; }, { timeout: 5000 }, `${row('twin')} [data-agent-answering]`);
     const twin = await page.$eval(`${row('twin')} [data-agent-answering]`, (e) => e.textContent);
     assert.match(twin, /can't tell/, twin); assert.doesNotMatch(twin, /its own model, /);
+    // #2845: the newest call is a summary its backup wrote, for lack of room; its answers still come from its own model
+    assert.equal((await create(base, 'scribe', 'far-a', { backupModelKey: 'far-b' })).status, 201);
+    for (const [model, kind] of [['far-a-1', 'mention'], ['far-b-1', 'cut-entry']]) {
+      assert.ok((await api(base, 'POST', '/api/model-calls', { by: 'scribe', agent: 'scribe', model, protocol: 'openai-completions', ok: true, tokensIn: 1, tokensOut: 1, latencyMs: 5, wake: { kind, messageId: null } })).status < 300);
+    }
+    const newest = (await api(base, 'GET', '/api/model-calls?agent=scribe&page=1&limit=10')).body.calls[0];
+    assert.deepEqual([newest.model, newest.wake?.kind], ['far-b-1', 'cut-entry'], 'CONTROL: the summary is the newest call');
+    await page.goto('about:blank');
+    await page.goto(`${base}/settings.html#agent-scribe`, { waitUntil: 'networkidle0' });
+    await page.waitForFunction((sel) => { const e = document.querySelector(sel); return e && !e.hidden; }, { timeout: 5000 }, `${row('scribe')} [data-agent-answering]`);
+    assert.match(await page.$eval(`${row('scribe')} [data-agent-answering]`, (e) => e.textContent), /^Answering now: its own model, far-a /);
     // review of 60f681d1: a backup chosen while local, its address then moved elsewhere: the row says it is not used, and why
     assert.equal((await create(base, 'homely', 'near-a', { backupModelKey: 'near-b' })).status, 201);
     assert.equal((await api(base, 'PATCH', '/api/models/near-b', { by: 'ada', baseUrl: 'https://far-b.invalid/v1' })).status, 200);

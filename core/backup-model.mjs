@@ -58,6 +58,12 @@ export function primaryDue(episode, nowMs = Date.now()) {
   return !Number.isFinite(last) || nowMs - last >= PRIMARY_RETRY_MS;
 }
 
+/** What is kept when a seat moves to its backup: one shape, for the answers and for the summaries (#2845). */
+export const backupStart = ({ agent, backup, d, at }) => ({ since: at, why: d.why, backupModel: backup.modelKey || backup.model, ownModel: agent.model.model, lastPrimaryTryAt: at, resetAround: d.resetAround ?? null });
+
+/** Is the seat on its backup now? An episode is about ONE own model: one about another is over. */
+export const isOnBackup = (agent, episode) => Boolean(episode?.since) && (!episode.ownModel || episode.ownModel === agent.model.model);
+
 const nameOf = (spec) => spec?.modelKey || spec?.model || 'its model';
 
 /** The room's line when the seat moves to its backup. */

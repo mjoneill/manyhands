@@ -1195,7 +1195,7 @@ async function showAnswering(row, a) {
   if (!a.backupModel.spec) return;
   try {
     const out = await fetch(`/api/model-calls?agent=${encodeURIComponent(a.seatKey)}&page=1&limit=10`).then((r) => r.json());
-    const last = (out.calls || []).find((c) => c.ok !== false && c.model);
+    const last = (out.calls || []).find((c) => c.ok !== false && c.model && c.wake?.kind !== 'cut-entry');   // #2845 — a summary is not an answer, and can go to the backup alone
     if (!last) { el.textContent = 'No call has been answered yet.'; el.hidden = false; return; }
     const keyOf = (id) => (MODELS.find((m) => m.model === id) || {}).key || id;
     const ownId = a.model && a.model.model;

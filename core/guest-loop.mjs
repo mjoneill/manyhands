@@ -35,7 +35,7 @@ import { scrubErrorText } from './secret-shapes.mjs';   // #2749 — one impleme
 import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError, modelProvider } from './plan-hold.mjs';   // #2688, #2753
-import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError } from './backup-model.mjs';   // #2695, #2716
+import { backupDecision, primaryDue, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart } from './backup-model.mjs';   // #2695, #2716
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -1758,7 +1758,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     const nowIso = new Date(callNowMs).toISOString();
     let ep = backupEpisode;
     if (switched && !backupEpisode?.since) {
-      ep = { since: nowIso, why: switched.why, backupModel: backupSpec.modelKey || backupSpec.model, ownModel: agent.model.model, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? null };
+      ep = backupStart({ agent, backup: backupSpec, d: switched, at: nowIso });
       try { await post({ author: agent.seatKey, body: toBackupLine(agent, agent.model, backupSpec, switched.why) }); } catch (x) { onError(`[#2695] ${agent.seatKey}: the backup line was not posted (${x?.message ?? x})`); }
     } else if (switched) {
       ep = { ...backupEpisode, ownModel: agent.model.model, lastPrimaryTryAt: nowIso, resetAround: switched.resetAround ?? null };   // a stated time is used once (review)

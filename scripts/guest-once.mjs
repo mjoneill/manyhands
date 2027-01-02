@@ -21,7 +21,7 @@
 import fs from 'node:fs';
 import { planHoldActive, planHoldApplies } from '../core/plan-hold.mjs';   // #2688, #2753
 import { budgetStopStep, stopNoticeText, nextMidnightUtc } from '../core/budget-stop.mjs';   // #2696
-import { usableBackup } from '../core/backup-model.mjs';   // #2716
+import { usableBackup, toBackupLine, backupStart, isOnBackup } from '../core/backup-model.mjs';   // #2716, #2845
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -45,7 +45,7 @@ import { createSeatReporter, turnEnding } from '../core/seat-reporter.mjs';   //
 import { runClock } from '../core/guest-loop.mjs';   // #1228
 import { modelQueueFor, sayingModelWait } from '../core/model-wait.mjs';   // #1228
 import { makePatientGet } from '../core/patient-get.mjs';   // #2671
-import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry, lessNext, tryAfter, ENTRY_CALL, ENTRY_LESS } from '../core/entry-writer.mjs';   // #1438
+import { dayStop, entryAllowed, nextCut, recentEntries, writeEntry, retryDue, lastLook, noteTry, lessNext, tryAfter, ENTRY_CALL, ENTRY_LESS, askWriter, noteText } from '../core/entry-writer.mjs';   // #1438
 import { recordLedger, postsOfCalls } from '../core/guest-loop.mjs';   // #1438 — the entry call's own ledger row; the posts a cut's calls carried
 
 // #2289 — every line this runner writes starts with an ISO-8601 UTC time. launchd sends stdout and stderr to one log
@@ -1244,14 +1244,14 @@ async function writeOneEntry() {
     const r = await fetch(`${BOARD}/api/seats/${encodeURIComponent(seat)}/cuts/${which}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by: seat, ...body }), signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error(`POST /api/seats/:seat/cuts/${which} → ${r.status} ${(await r.json().catch(() => null))?.code ?? ''}`.trim());
   };
-  const call = async (messages) => {
+  const ask = async (spec, messages) => {
     const started = Date.now();
-    const row = { ledger: 'pre-P6', agent: seat, model: agent.model.model, protocol: agent.model.protocol, provider: agent.model.baseUrl || null, backupFor: null,
+    const row = { ledger: 'pre-P6', agent: seat, model: spec.model, protocol: spec.protocol, provider: spec.baseUrl || null, backupFor: spec === agent.model ? null : agent.model.model,
       promptVersion: agent.promptVersion ?? null, wake: { kind: 'cut-entry', messageId: null, cut: cut.iri }, postId: null, postedText: null };
     try {
       // #2811 — after a private turn the notes are private work too: the room is told of notes only after a room turn
       doing.start(turnOrigin, 'notes');
-      const out = await callSaying(agent.model, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }).finally(() => doing.end());
+      const out = await callSaying(spec, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }).finally(() => doing.end());
       await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
       return out;
     } catch (e) {
@@ -1267,6 +1267,16 @@ async function writeOneEntry() {
     const found = w.complete ? findMentions(w.messages, seat, { since: NOW, residents }) : [];
     return { complete: w.complete, count: found.length, times: found.map((m) => m.createdAt) };
   } }) : 'no-time-left');
+  // #2845 — the backup writes it when the own model can't (askWriter)
+  const backup = usableBackup(agent, saved?.backupEpisode ?? null);
+  const note = {};
+  // the summary was the first call to find the own model used up: said and kept as an answer would say and keep it
+  const moved = async (d) => {
+    const nowIso = new Date().toISOString();
+    try { await post({ author: seat, body: toBackupLine(agent, agent.model, backup, d.why) }); } catch (x) { console.error(`[#2695] ${seat}: the backup line was not posted (${x?.message ?? x})`); }
+    try { writeStateAtomic(stateFile, { ...JSON.parse(fs.readFileSync(stateFile, 'utf8')), backupEpisode: backupStart({ agent, backup, d, at: nowIso }) }); } catch (x) { console.error(`[#2695] ${seat}: the backup episode was not recorded (${x?.message ?? x})`); }
+  };
+  const call = (messages) => askWriter({ own: agent.model, backup, onBackup: isOnBackup(agent, saved?.backupEpisode), ask: (spec) => ask(spec, messages), clear: stillClear, moved, note });
   const beforeCall = () => noteTry({ read: () => fs.readFileSync(stateFile, 'utf8'), write: (v) => writeStateAtomic(stateFile, v), cut: cut.iri, less });
   const done = await writeEntry({ seat, cut, rows, posts, unreadable, recent: recentEntries(cuts, cut), callModel: call, write: send('entry'), skip: send('skip'), stillClear, beforeCall, less });
   // which cut and how it went, by code and numbers only: a refusal's detail quotes the entry, and the log is not private
@@ -1274,7 +1284,7 @@ async function writeOneEntry() {
   const numbers = done.why === 'turns-unmatched' || done.why === 'posts-unreadable' ? `: ${done.detail}`
     : done.size ? `: ${['tokens', 'words', 'lines', 'cited'].filter((k) => done.size[k] != null).map((k) => `${k}=${done.size[k]}`).join(' ')}`
       : done.fault ? `: fault=${done.fault.code} ${['line', 'lines', 'bad', 'words', 'turn', 'turns'].filter((k) => done.fault[k] != null).map((k) => `${k}=${done.fault[k]}`).join(' ')}` : '';
-  console.log(`[#1438] ${seat}: cut ${cut.iri.split('/').pop()}: ${done.done} (${why})${numbers}${less ? ' effort=low' : ''}`);
+  console.log(`[#1438] ${seat}: cut ${cut.iri.split('/').pop()}: ${done.done} (${why})${numbers}${less ? ' effort=low' : ''}${noteText(note)}`);
   // a call that never got an answer: this cut waits an hour (kept in the state file, which outlives a restart)
   let now = null; try { now = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { now = null; }
   if (now) {
