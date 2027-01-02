@@ -36,6 +36,7 @@ import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError, downHold, modelProvider } from './plan-hold.mjs';   // #2688, #2753
 import { backupDecision, primaryDue, PRIVATE_RETRY_MS, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart, busyStep, busyKeys, BUSY_KEPT } from './backup-model.mjs';   // #2695, #2716
+import { leavesPrivate } from './backup-switches.mjs';   // #2853
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -1278,7 +1279,7 @@ export function isModelDown(error) {
   return code !== null && MODEL_UNREACHABLE.has(code);
 }
 /** #2854 — the failures that hold the room's messages: a model that is down. A busy minute (429) keeps its own short retry (#2688). */
-export const holdsAsDown = (error) => isModelDown(error) && error?.status !== 429;
+const holdsAsDown = (error) => isModelDown(error) && error?.status !== 429;
 const MODEL_UNREACHABLE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 /** #2169 — a refusal the provider will repeat (classifyStatus says refuse or retire): retrying it spends nothing and says it again. */
 export function isFailFastRefusal(error) {
@@ -1318,7 +1319,7 @@ export function contextHoldDecision({ unreadable, holds = 0, max = CONTEXT_HOLD_
   return { hold: false, holds: 0 };   // the bound is reached: answer (with the notice), and start counting again
 }
 
-export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, mayUseBackup = async () => true, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, busyTries = null, onBusyTries = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, priorCutAnswer = false, onCutAnswer = null }) {
+export async function guestOnce({ agent, wake, changes = () => [], memories = null, desk = null, rulings = null, reactions = null, openGoals = null, priorRefusals = null, priorWithheld = null, withheldStateFile = null, withheldLogFile = null, writeMemory = null, claimCard = null, callModel, mayUseBackup = null, execute = null, maxHops = undefined, post, ledgerFile = ledgerFilePath(), ledgerSink = null, spentToday = null, now = () => new Date().toISOString(), log = () => {}, onError = () => {}, preparePost = null, failureEpisode = null, onFailureEpisode = null, chat = null, asks = null, seen = null, stopNotice = '', backupEpisode = null, onBackupEpisode = null, busyTries = null, onBusyTries = null, cutRetryTimeoutMs = CUT_RETRY_TIMEOUT_MS, priorCutAnswer = false, onCutAnswer = null }) {
   if (!agent?.seatKey) throw new Error('guestOnce: agent.seatKey is required — a post with no seat is actor:null forever (#1193)');
   if (!agent?.model?.model || !agent?.model?.protocol) throw new Error('guestOnce: agent.model {model, protocol} is required');
   // #2660 review — A CHAT WAKE TOUCHES NONE OF THE ROOM'S LOCAL STATE. The withheld files (#1428/#1952) keep a seat's room
@@ -1599,7 +1600,8 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
   const backupSpec = usableBackup(agent, backupEpisode);   // #2716 — the place rule is checked at run time too
   // #2853 — a backup that takes a private conversation outside: may it be tried now? Asked at most once more after a no
   let refusedNow = false;
-  const backupAllowed = async () => { if (!refusedNow) refusedNow = !(await mayUseBackup(backupSpec)); return !refusedNow; };
+  const may = mayUseBackup ?? (async (spec) => !leavesPrivate(agent.model, spec));   // a caller with no door of its own: no
+  const backupAllowed = async () => { if (!refusedNow) refusedNow = !(await may(backupSpec)); return !refusedNow; };
   if (!backupSpec && agent.backupModel?.spec && backupPlaceError(agent.model, agent.backupModel.spec, agent.backupModel.key)) onError(`[#2716] ${agent.seatKey}: its backup ${agent.backupModel.key} is outside its own model's private address (#2720), so the backup is not used`);
   const callNowMs = Date.parse(String(now())) || Date.now();
   // #2695 review — an episode is about ONE own model: when the seat has been given another, it is dropped (silently)

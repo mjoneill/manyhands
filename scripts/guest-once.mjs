@@ -21,7 +21,7 @@
 import fs from 'node:fs';
 import { planHoldActive, planHoldApplies } from '../core/plan-hold.mjs';   // #2688, #2753
 import { budgetStopStep, stopNoticeText, nextMidnightUtc } from '../core/budget-stop.mjs';   // #2696
-import { usableBackup, toBackupLine, backupStart, isOnBackup } from '../core/backup-model.mjs';   // #2716, #2845
+import { usableBackup, backupDecision, toBackupLine, backupStart, isOnBackup } from '../core/backup-model.mjs';   // #2716, #2845
 import { createBackupDoor } from '../core/backup-switches.mjs';   // #2853
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
@@ -32,7 +32,7 @@ import { keepOutcomes, afterWrite, keptIds, markInFlight, recoverInFlight, notRe
 import { rowToBoard, refusalsSince } from '../core/model-call-row.mjs';
 import { handBackFromState, defaultWithheldStatePath } from '../core/withheld-state.mjs';   // #1428 — private per-seat withheld recovery
 import { defaultWithheldLogPath } from '../core/withheld-log.mjs';   // #1952 — bounded local record of every withheld reply
-import { holdsAsDown, annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
+import { annotateTalks, contextHoldDecision, usesBoardContext } from '../core/guest-loop.mjs';   // #1446; #2288
 import { wakePostOf } from '../core/guest-loop.mjs';   // #2615
 import { findMentions, findWakes, pairCapSuppressed, DEFAULT_PAIR_CAP_PER_HOUR, guestOnce, fetchBoundedChanges, shouldMarkAnswered, mentionScanPath, fetchMentionWindow, advanceScan, settlePending, sweepDue, sweepSince, captureSweep, withSweepAttempt, acquireLock, releaseLock, effectiveWakeOn, budgetCheck, deliveryOutcome, bindingRulings, reactionsWindow, advanceReactionsCursor } from '../core/guest-loop.mjs';
 import { scanWindowSince, fetchCommitWindow, COMMIT_TIP_PATH, mergeRecent } from '../core/guest-loop.mjs';   // #2627
@@ -239,7 +239,7 @@ const callSaying = async (model, messages, opts = {}) => {
         if (isOwnModel(model)) await door.ownAnswered();
         return out;
       } catch (e) {
-        if (isOwnModel(model)) await (e?.usage ? door.ownAnswered() : holdsAsDown(e) ? door.ownDown(began) : null);   // an answer that was cut is still an answer
+        if (isOwnModel(model)) await (e?.usage ? door.ownAnswered() : backupDecision(e).use ? door.ownDown(began) : null);   // an answer that was cut is still an answer
         throw e;
       }
     });

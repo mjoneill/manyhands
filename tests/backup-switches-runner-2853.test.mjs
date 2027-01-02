@@ -13,6 +13,7 @@
  *   X7 a private chat line: the outage is recorded, the line waits, and the room hears nothing
  *   X8 while the backup answers, the own model is tried again after five minutes, not an hour
  *   X9 a runner without its own key: nothing is sent
+ *   X11 a 502 or a 504 is an outage too; a busy minute is not    X12 a caller without the door is refused
  *   X10 a summary of earlier conversation goes to the backup only while both say yes
  */
 import { test, after } from 'node:test';
@@ -28,6 +29,7 @@ import { startRestServer, makeBoardFixture } from './helpers/harness.mjs';
 import { HAVE_PY, tmpStore, startExecutor, killExecutor } from './helpers/graph-executor-proc.mjs';
 import { mintToken, hashToken } from '../core/credentials.mjs';
 import { placeOf } from '../core/backup-model.mjs';
+import { guestOnce } from '../core/guest-loop.mjs';
 
 const SKIP = HAVE_PY ? false : 'UNAVAILABLE: no python with pyoxigraph (a skip is not a pass)';
 const T = { skip: SKIP, timeout: 300_000 };
@@ -127,6 +129,18 @@ async function world(body, { owner = 'always', agent = 'yes', more = {} } = {}) 
     fs.rmSync(store, { recursive: true, force: true });
   }
 }
+/** guestOnce as another program might call it: the board said yes when the record was read, and nothing asks again. */
+async function guestOnceWithoutDoor() {
+  const own = { model: 'near-model', protocol: 'openai-completions', baseUrl: 'http://127.0.0.1:9/v1' }, spec = { model: 'far-model', protocol: 'openai-completions', baseUrl: 'https://models.example/v1' };
+  const called = [];
+  const go = (backup, asks) => guestOnce({ agent: { seatKey: 'pip', name: 'Pip', residency: 'guest', contextPolicy: 'artifact-only', model: own, backupModel: { key: 'b', spec: backup, ...(asks ? { asks } : {}) } },
+    wake: { kind: 'mention', id: 'w1', author: 'ada', body: '@pip hello', createdAt: ISO(0) }, post: async () => ({ id: 'p1' }), ledgerSink: async () => {},
+    callModel: async (m) => { called.push(m.model); if (m.model === own.model) throw Object.assign(new Error('down'), { code: 'REFUSED', status: 503 }); return { text: 'REPLY: hi', stopReason: 'stop', usage: null }; } });
+  await go(spec, { on: true, pair: 'x' });
+  assert.deepEqual(called, ['near-model']);
+  called.length = 0; await go({ ...spec, baseUrl: 'http://127.0.0.1:10/v1' });
+  assert.deepEqual(called, ['near-model', 'far-model'], 'control: a backup that stays here needs no door');
+}
 const farWith = (hits, word) => hits.far.filter((t) => t.includes(word)).length;
 const answered = (list) => list.filter((b) => /from (far|near)/.test(b));
 
@@ -137,6 +151,21 @@ test('X1 both yes: the backup answers, and the message is really with it', T, ()
   assert.deepEqual(answered(await w.posts()), ['from far'], out);
   const o = (await w.asks()).outage; assert.ok(o?.id, 'and the board knows its own model stopped answering');
 }));
+
+test('X11 every failure a backup answers is an outage here too; a busy minute is not', T, async () => {
+  for (const status of [502, 504]) await world(async (w) => {
+    w.ctl.own = () => [status, { error: { message: 'bad gateway' } }];
+    await w.ask('MARIGOLD please'); const out = await w.run();
+    assert.equal(farWith(w.hits, 'MARIGOLD'), 1, `${status}: ${out}`);
+  });
+  await world(async (w) => {
+    w.ctl.own = () => [429, { error: { message: 'busy, try again in 20 seconds' } }];
+    await w.ask('MARIGOLD please'); await w.run(); const out = await w.run();   // the second in a row moves other agents to their backup (#2844)
+    assert.equal(w.hits.far.length, 0, out); assert.equal((await w.asks()).outage, null, 'busy is not down');
+  });
+});
+
+test('X12 a caller with no door of its own is refused', () => guestOnceWithoutDoor());
 
 test('X2 one yes short: nothing is sent, and the message waits', T, async () => {
   const cases = [['the agent said no', { agent: 'no' }], ['the owner said no', { owner: 'no' }], ['the agent has not answered', { agent: null }], ['the owner has not answered', { owner: null }],
