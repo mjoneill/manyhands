@@ -1966,6 +1966,9 @@ const JSON_ENDPOINTS = { load: '/api/load' };   // #1585 — the page no longer 
 
 // ── localStorage Key ──
 const STORAGE_KEY = 'manyhands';
+// #2840 — new cards whose save was never confirmed, by request id, apart from the copy of the whole board above: that copy
+// can be too big for the browser to keep, and these must not go with it.
+const KEPT_CREATES_KEY = 'manyhands-unresolved-creates';
 
 // ── Data Store ──
 const cards = [];
@@ -2366,6 +2369,33 @@ function loadFromLocalStorage() {
 function _unresolvedCreates(list) {
   return (list || []).filter((c) => c && c._requestId && (c._unsynced === 'pending' || c._unsynced === 'unknown'));
 }
+// #2840 — { requestId: card }, or null where nothing was ever written here (this browser last ran a page that kept them
+// inside the board copy). An entry is written and forgotten by its own id, so two tabs never drop each other's.
+function _readKeptCreates() {
+  let raw = null;
+  try { raw = localStorage.getItem(KEPT_CREATES_KEY); } catch { return null; }
+  if (raw === null) return null;
+  try { const o = JSON.parse(raw); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; }
+}
+// true when it was kept. With no room left, the board copy gives way: the server has that, and nobody else has these.
+function _writeKeptCreates(o) {
+  const text = JSON.stringify(o);
+  try { localStorage.setItem(KEPT_CREATES_KEY, text); return true; } catch { /* no room, or no storage at all */ }
+  try { localStorage.removeItem(STORAGE_KEY); localStorage.setItem(KEPT_CREATES_KEY, text); return true; } catch { return false; }
+}
+function _keepCreate(card) { return _writeKeptCreates({ ..._readKeptCreates(), [card._requestId]: card }); }
+function _forgetCreate(requestId) { const o = { ..._readKeptCreates() }; delete o[requestId]; _writeKeptCreates(o); }
+// The board copy is asked only until this page has written its own entry once: a copy that can no longer be replaced goes
+// out of date, and would bring back cards that were settled long ago.
+function _persistedUnresolvedCreates() {
+  let kept = _readKeptCreates();
+  if (kept === null) {
+    kept = Object.fromEntries(_unresolvedCreates(loadFromLocalStorage()).map((c) => [c._requestId, c]));
+    _writeKeptCreates(kept);
+  }
+  // a create cannot still be in flight across a reload: it may have committed, so it is asked about again
+  return _unresolvedCreates(Object.values(kept)).map((c) => ({ ...c, _unsynced: 'unknown' }));
+}
 function _carryUnresolvedCreates(from) {
   const carried = _unresolvedCreates(from);
   for (const c of carried) {
@@ -2376,14 +2406,10 @@ function _carryUnresolvedCreates(from) {
 }
 
 function restoreFromLocalStorage() {
-  const saved = loadFromLocalStorage();
+  const unresolved = _persistedUnresolvedCreates();
+  const saved = loadFromLocalStorage().filter((c) => _unresolvedCreates([c]).length === 0);   // those come from their own entry
   cards.length = 0; // Clear without reassigning
-  saved.forEach(c => {
-    // #1583 — a create cannot still be in flight across a reload: a card
-    // stored as 'pending' was never confirmed either way.
-    if (c && c._unsynced === 'pending') c._unsynced = 'unknown';   // it may have committed: ask again before any whole-board save
-    cards.push(c);
-  });
+  cards.push(...saved, ...unresolved);
 }
 
 // ── JSON File Sync ──
@@ -3056,6 +3082,7 @@ function _persistNewCard(card, delays = CREATE_RETRY_DELAYS_MS) {
   // ⛔ PERSISTED BEFORE THE FIRST SEND. A reload or crash while this request
   // is on the wire must still know which request to ask about; otherwise a
   // committed card is unreconcilable and the next whole-board save deletes it.
+  _keepCreate(card);
   saveToLocalStorage();
   const body = {
     requestId: card._requestId,
@@ -3105,6 +3132,7 @@ function _persistNewCard(card, delays = CREATE_RETRY_DELAYS_MS) {
       if (out.kind !== 'unknown') break;
     }
     clearTimeout(pendingTimer);
+    if (out.kind !== 'unknown') _forgetCreate(body.requestId);   // #2840 — the server answered: nothing left to ask
     if (out.kind === 'created') {
       _adoptCreatedCard(card, out.server, provisionalId, provisionalShortId);
       _setSaveStatus('saved', 'Saved');
@@ -3119,8 +3147,10 @@ function _persistNewCard(card, delays = CREATE_RETRY_DELAYS_MS) {
       // missing. Whole-board saves stay blocked until this is resolved,
       // because a save that omits a committed card deletes it.
       card._unsynced = 'unknown';
+      const kept = _keepCreate(card);
       _setSaveStatus('failed', 'Not confirmed — no reply from the server, so it is unknown whether the new card was created. '
-        + 'Moves are paused until it is confirmed; it will be checked again on your next change, or reload to resync.');
+        + 'Moves are paused until it is confirmed; it will be checked again on your next change'
+        + (kept ? ', or reload to resync.' : ". Don't reload: this browser has no room to remember the card, so a reload would lose it."));
     }
     saveToLocalStorage();
     _replaceTile(provisionalId, card);
@@ -7163,12 +7193,12 @@ if (_convsForm) {
   // then pop, which reads as a bug.
   populateRosterUI();
 
-  const persistedUnresolved = _unresolvedCreates(loadFromLocalStorage());   // #1583 — read BEFORE anything overwrites it
+  const persistedUnresolved = _persistedUnresolvedCreates();   // #1583 — read BEFORE anything overwrites it
   const jsonResult = await loadFromJSONFile();
   if (jsonResult && jsonResult.cards && jsonResult.cards.length > 0) {
     cards.length = 0;
     jsonResult.cards.forEach(c => cards.push(c));
-    _carryUnresolvedCreates(persistedUnresolved.map((c) => ({ ...c, _unsynced: 'unknown' })));
+    _carryUnresolvedCreates(persistedUnresolved);
     // Restore columns from JSON if present
     if (Array.isArray(jsonResult.columns) && jsonResult.columns.length > 0) {
       columns.length = 0;

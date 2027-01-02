@@ -109,7 +109,7 @@ async function runTests() {
   summary.innerHTML = `<span style="color:${color}">${passed} passed, ${failed} failed</span> - ${testResults.length} total`;
 
   // Clean up: remove any test data from real localStorage so the board stays clean
-  try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
+  try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(KEPT_CREATES_KEY); } catch(e) {}
   cards.length = 0;
   renderBoard();
 }
