@@ -187,6 +187,7 @@ export_prepare() {
   # ⚠️ `cp -cR` (APFS clonefile) first; Linux has no `-c`, so on failure remove
   # the half copy and fall back to `cp -R`.
   deps_set=""
+  deps_store_root=""
   deps_store_mod=""
   if [ -f "$staging/core/deps-store.mjs" ]; then deps_store_mod="$staging/core/deps-store.mjs"
   elif [ -f "$CLONE/core/deps-store.mjs" ]; then deps_store_mod="$CLONE/core/deps-store.mjs"; fi
@@ -206,6 +207,20 @@ export_prepare() {
     deps_set_rc=$?
     set -e
     [ "$deps_set_rc" -eq 0 ] || deps_set=""
+    set +e
+    deps_store_root="$(node --input-type=module -e '
+      import fs from "node:fs";
+      import path from "node:path";
+      import { pathToFileURL } from "node:url";
+      try {
+        const D = await import(pathToFileURL(path.resolve(process.argv[1])).href);
+        const s = path.resolve(D.defaultStore());
+        process.stdout.write(fs.existsSync(s) ? fs.realpathSync(s) : s);
+      } catch {}
+    ' "$deps_store_mod" 2>/dev/null)"
+    deps_store_rc=$?
+    set -e
+    [ "$deps_store_rc" -eq 0 ] || deps_store_root=""
   fi
   if [ -n "$deps_set" ]; then
     deps_source="$deps_set"
@@ -214,13 +229,19 @@ export_prepare() {
   fi
   if [ ! -e "$deps_source" ]; then
     rm -rf "$staging"
-    die "no packages to serve: no finished set in the deps store for the exported lockfile, and the clone has no node_modules — production untouched.
+    die "no packages to serve: no finished set in the deps store (${deps_store_root:-the deps store}) for the exported lockfile, and the clone has no node_modules to copy from ($CLONE/node_modules) — production untouched.
    Make the set for this lockfile without touching the checkout:
      node scripts/deps-link.mjs --make --no-link $CLONE
    Then run this deploy again."
   fi
   deps_source="$(node -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$deps_source")" \
     || { rm -rf "$staging"; die "could not resolve the package source path — production untouched."; }
+  deps_set_dir=""
+  if [ -n "$deps_store_root" ]; then
+    case "$deps_source" in
+      "$deps_store_root"/*/node_modules) deps_set_dir="${deps_source%/node_modules}" ;;
+    esac
+  fi
   if ! cp -cR "$deps_source" "$staging/node_modules" 2>/dev/null; then
     rm -rf "$staging/node_modules"
     cp -R "$deps_source" "$staging/node_modules" \
@@ -249,18 +270,29 @@ export_prepare() {
   if [ "$deps_rc" -eq 2 ]; then
     rm -rf "$staging"
     printf '%s\n' "$deps_out" | sed 's/^/   /' >&2
-    die "could NOT check the copied packages against the lockfile being deployed — production untouched. A deploy that cannot look does not guess."
+    die "could NOT check the copied packages (copied from $deps_source) against the lockfile being deployed — production untouched. A deploy that cannot look does not guess."
   fi
   if [ "$deps_rc" -ne 0 ]; then
     rm -rf "$staging"
     printf '%s\n' "$deps_out" | sed 's/^/   /' >&2
-    die "the copied packages do not match the package-lock.json being deployed — production untouched.
+    if [ -n "$deps_set_dir" ]; then
+      die "the copied packages do not match the package-lock.json being deployed (copied from $deps_source) — production untouched.
+   The release never installs or downloads anything, and the checkout's node_modules is left alone.
+   The copied set is the deps store's set for this lockfile:
+     $deps_set_dir
+   Move that set aside first, then make it again without touching the checkout:
+     mv $deps_set_dir $deps_set_dir.damaged
+     node scripts/deps-link.mjs --make --no-link $CLONE
+   Then run this deploy again."
+    fi
+    die "the copied packages do not match the package-lock.json being deployed (copied from $deps_source) — production untouched.
    The release never installs or downloads anything, and the checkout's node_modules is left alone.
    Make the missing set for this lockfile, without touching the checkout:
      node scripts/deps-link.mjs --make --no-link $CLONE
    Then run this deploy again."
   fi
   printf '%s\n' "$deps_out" | sed 's/^/   /'
+  say "   deps: copied from $deps_source"
 
   # #1831 — ⛔ A SERVICE THIS DEPLOY DOES NOT RESTART IS STILL RUNNING FROM
   # `.previous`. The rename below moves the live tree to `.previous` with every

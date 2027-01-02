@@ -268,3 +268,55 @@ test('#2830 ROW 7 --make --no-link makes the set and leaves the checkout node_mo
   const notWithMake = spawnSync(process.execPath, [DEPS_LINK, '--no-link', '--list', checkout], { env, encoding: 'utf8' });
   assert.equal(notWithMake.status, 2, notWithMake.stdout + notWithMake.stderr);
 });
+
+test('#2830 a stored set with one library at the wrong version is refused, names the set and how to move it aside; following the advice makes a new set and the deploy copies it', () => {
+  const specs = { good: '1.0.0', bad: '2.0.0' };
+  const fx = fixture({ specs, installed: { good: '0.0.1', bad: '0.0.1' } });
+  const setDir = storeSet(fx.store, fx.clone, specs);
+  const realSet = fs.realpathSync(setDir);
+  fs.writeFileSync(path.join(setDir, 'node_modules', 'bad', 'package.json'), JSON.stringify({ name: 'bad', version: '0.0.1' }));
+
+  const refused = deploy(fx);
+  assert.notEqual(refused.status, 0, 'a stored set with a wrong version must be refused');
+  assert.match(refused.stderr, /MISMATCH bad: lockfile 2\.0\.0, installed 0\.0\.1/);
+  assert.ok(refused.stderr.includes(realSet), 'the refusal names the stored set path');
+  assert.ok(refused.stderr.includes(`mv ${realSet} ${realSet}.damaged`), 'the refusal says to move the set aside');
+  assert.ok(refused.stderr.includes(`node scripts/deps-link.mjs --make --no-link ${fx.clone}`), 'the refusal gives the make command');
+  assert.match(refused.stderr, /production untouched/);
+  assert.equal(fs.existsSync(fx.serve), false, 'nothing was served');
+  assert.equal(stagingLeft(fx), false, 'no staging folder is left behind');
+
+  // Follow the advice: move the damaged set aside, then make the set again with a stub npm ci.
+  assert.equal(spawnSync('mv', [realSet, `${realSet}.damaged`]).status, 0);
+  assert.equal(fs.existsSync(realSet), false);
+  assert.equal(fs.existsSync(`${realSet}.damaged`), true);
+  const bin = path.join(fx.dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const fakeNpm = path.join(bin, 'npm');
+  fs.writeFileSync(fakeNpm, [
+    '#!/usr/bin/env node',
+    'const fs = require("node:fs");',
+    'const path = require("node:path");',
+    'const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));',
+    'for (const [rel, e] of Object.entries(lock.packages)) {',
+    '  if (!rel.startsWith("node_modules/")) continue;',
+    '  fs.mkdirSync(rel, { recursive: true });',
+    '  fs.writeFileSync(path.join(rel, "package.json"), JSON.stringify({ version: e.version }));',
+    '}',
+    '',
+  ].join('\n'));
+  fs.chmodSync(fakeNpm, 0o755);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, MANYHANDS_DEPS_STORE: fx.store };
+  const made = spawnSync(process.execPath, [path.join(fx.clone, 'scripts', 'deps-link.mjs'), '--make', '--no-link', fx.clone], { cwd: fx.clone, env, encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stdout + made.stderr);
+  assert.match(made.stdout, /made /);
+  assert.equal(versionIn(D.copyDir(fx.store, fx.clone), 'bad'), '2.0.0', 'the new set matches the lockfile');
+
+  const again = deploy(fx);
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.ok(again.stdout.includes(`copied from ${realSet}/node_modules`), 'the success output names the folder copied from');
+  const rel = releaseDir(fx);
+  assert.ok(fs.lstatSync(path.join(rel, 'node_modules')).isDirectory(), 'the new release owns a real node_modules folder');
+  assert.equal(versionIn(rel, 'bad'), '2.0.0');
+  assert.equal(versionIn(rel, 'good'), '1.0.0');
+});
