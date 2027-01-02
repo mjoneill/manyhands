@@ -1637,7 +1637,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       // #1294 — CARRY THE LOOP'S USAGE. This line said `usage: null`, so even
       // once runToolLoop summed it the ledger would still record nothing:
       // tokens null ⇒ cost 0 ⇒ `spent >= budget` never true.
-      result = { text: loop.text, stopReason: 'stop', usage: loop.usage ?? null };
+      result = { text: loop.text, stopReason: 'stop', usage: loop.usage ?? null, anomalies: loop.anomalies ?? [] };   // #2838 — the notes too: dropped here, a seat with lookups never recorded one
       hops = loop.hops; lookupResults = loop.results ?? []; modelCalls = loop.modelCalls; stoppedBecause = loop.stoppedBecause; finalTurn = loop.finalTurn ?? null;
       // #1444 — a closing answer that IS a decline is classified by the same
       // predicate the publish gate uses, so the row and the room agree.
@@ -1667,7 +1667,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
       // or the retry — only the fixed instruction and the retry's own answer do.
       sawCut = true;
       const cutRow = { ...base, ok: false, error: e?.message ?? String(e), latencyMs: Date.now() - started,
-        usage: e?.usage ?? null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null,
+        usage: e?.usage ?? null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null, anomalies: e?.anomalies ?? [],
         modelCalls: Number.isInteger(e?.modelCalls) ? e.modelCalls : 1 };
       cutLookups = {
         ...(Array.isArray(e?.hops) ? { toolHops: e.hops } : {}),
@@ -1716,7 +1716,7 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     // wake's summed usage and hops; without them a failed row is blind exactly
     // where the question lives ("did it spend its whole budget thinking?").
     const row = reuseCutRow ? preRecordedCut : { ...base, ok: false, error: e?.message ?? String(e), latencyMs: Date.now() - started,
-      usage: e?.usage ?? null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null,
+      usage: e?.usage ?? null, stopReason: e?.stopReason ?? null, attempts: e?.attempts ?? null, anomalies: e?.anomalies ?? [],
       ...(Array.isArray(e?.hops) ? { toolHops: e.hops, modelCalls: e.modelCalls ?? null } : {}),
       ...(sawCut ? { modelCalls: 1, ...(cutRetry ? { cutRetry } : {}), ...cutLookups } : {}) };
     if (!reuseCutRow) await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
@@ -1845,13 +1845,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
           // #1294 — the retry is a SECOND PAID TURN. Keeping only the first
           // call's usage under-bills exactly the wakes that cost most: the
           // ones that needed a nudge and then went and did the work.
-          result = { text: again.text, stopReason: 'stop', usage: sumUsage(result?.usage, again.usage) };
+          result = { text: again.text, stopReason: 'stop', usage: sumUsage(result?.usage, again.usage), anomalies: [...new Set([...(result?.anomalies ?? []), ...(again.anomalies ?? [])])] };
           narrationRetry.outcome = 'looked';
         } else if (String(again.text || '').trim()) {
           // #1294 — the retry is a SECOND PAID TURN. Keeping only the first
           // call's usage under-bills exactly the wakes that cost most: the
           // ones that needed a nudge and then went and did the work.
-          result = { text: again.text, stopReason: 'stop', usage: sumUsage(result?.usage, again.usage) };
+          result = { text: again.text, stopReason: 'stop', usage: sumUsage(result?.usage, again.usage), anomalies: [...new Set([...(result?.anomalies ?? []), ...(again.anomalies ?? [])])] };
           narrationRetry.outcome = 'answered-without-looking';
         }
       } catch (e) {
@@ -1891,13 +1891,13 @@ export async function guestOnce({ agent, wake, changes = () => [], memories = nu
     }
     const row = { ...base, ...toolRecord, ok: false, error: `the closing reply was only a tool call (${unrunCalls.join(', ')}), which did not run; nothing was posted`,
       withheldReason: 'tool-call-not-run', ...(withheldStateOutcome ? { withheldStateOutcome } : {}),
-      stopReason: result?.stopReason ?? null, usage: result?.usage ?? null, latencyMs: Date.now() - started };
+      stopReason: result?.stopReason ?? null, usage: result?.usage ?? null, anomalies: result?.anomalies ?? [], latencyMs: Date.now() - started };
     await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
     if (sawCut) await recordCutNotice(cutRetry?.endedBy === 'time' ? 'time' : 'tokens');
     return { posted: false, reason: 'tool-call-not-run', ledger: row };
   }
   if (!text && !remember.length) {
-    const row = { ...base, ...toolRecord, ok: false, error: 'empty reply', stopReason: result?.stopReason ?? null, usage: result?.usage ?? null, latencyMs: Date.now() - started };
+    const row = { ...base, ...toolRecord, ok: false, error: 'empty reply', stopReason: result?.stopReason ?? null, usage: result?.usage ?? null, anomalies: result?.anomalies ?? [], latencyMs: Date.now() - started };
     await recordLedger({ sink: ledgerSink, file: ledgerFile, row, onError });
     if (sawCut) await recordCutNotice(cutRetry?.endedBy === 'time' ? 'time' : 'tokens');
     return { posted: false, reason: 'empty-reply', ledger: row };

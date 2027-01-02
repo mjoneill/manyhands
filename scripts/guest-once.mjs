@@ -1290,10 +1290,10 @@ async function writeOneEntry() {
       // #2811 — after a private turn the notes are private work too: the room is told of notes only after a room turn
       doing.start(turnOrigin, 'notes');
       const out = await callSaying(spec, messages, { ...ENTRY_CALL, ...(less ? ENTRY_LESS : {}) }, { forMessage: false }).finally(() => doing.end());
-      await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
+      await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: true, error: null, stopReason: out?.stopReason ?? null, usage: out?.usage ?? null, anomalies: out?.anomalies ?? [], latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
       return out;
     } catch (e) {
-      await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: false, error: String(e?.message ?? e).slice(0, 200), usage: e?.usage ?? null, stopReason: e?.stopReason ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
+      await recordLedger({ sink: ledgerSink, file: ledgerFile, row: { ...row, ok: false, error: String(e?.message ?? e).slice(0, 200), usage: e?.usage ?? null, anomalies: e?.anomalies ?? [], stopReason: e?.stopReason ?? null, latencyMs: Date.now() - started, at: new Date().toISOString() }, onError: (m) => console.error(m) });
       throw e;
     }
   };

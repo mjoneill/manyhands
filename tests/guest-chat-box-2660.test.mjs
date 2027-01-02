@@ -352,3 +352,15 @@ test('G15 (#2661) A NOTE SAVED WITH NOTHING SAID SETTLES A DELIVERY: it is not h
   await run();
   assert.equal(v.calls.length, n, 'not handed over again');
 }, { channel: true }));
+
+test('G16 (#2838) THINKING THAT ARRIVES IN FRONT OF THE ANSWER IS NOT POSTED in the chat, and no log or record holds it', { skip: SKIP, timeout: 240000 }, () => withBoard(async ({ base, v, line, chat, state, run }) => {
+  const front = `quoting it in backticks. MUSING about ada.${['<', 'think>'].join('/')}`;   // the end tag is put together, never written out
+  v.ctl.say = `${front}\n\nREPLY: only this`;
+  const id = await line('a quiet question for pip');
+  const r = await run();
+  const s = await state(id); assert.equal(s.state, 'replied');
+  assert.equal((await chat()).find((m) => m.id === s.settledBy).body, 'only this');
+  const calls = await api(base, 'GET', '/api/model-calls?agent=pip&page=1&limit=10');
+  assert.deepEqual(calls.body.calls.map((c) => c.anomalies), [[`thinking-cut-from-answer:${front.length}`]]);
+  for (const text of [JSON.stringify(await chat()), calls.text, r.out + r.err]) assert.doesNotMatch(text, /MUSING/);
+}));

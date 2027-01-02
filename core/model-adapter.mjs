@@ -548,6 +548,20 @@ const PROTOCOLS = {
   },
 };
 
+// Put together here, never written out: a model that reads the tag may quote it, which is what sets #2838 off.
+const END_TAG = ['<', 'think>'].join('/');
+/**
+ * #2838 — A provider splits a model's words into thinking and answer at the first end tag. When the thinking itself quotes
+ * that tag, the rest of it and the real end tag arrive as the answer, and were posted. What comes after the LAST tag is the
+ * answer, in backticks or not. An answer without the tag is returned exactly as it came. `cut` counts characters.
+ */
+function afterLastEndTag(text) {
+  const at = typeof text === 'string' ? text.lastIndexOf(END_TAG) : -1;
+  if (at < 0) return { text, cut: 0 };
+  const from = at + END_TAG.length;
+  return { text: text.slice(from).trimStart(), cut: from };
+}
+
 export const PROTOCOL_NAMES = Object.freeze(Object.keys(PROTOCOLS));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -716,6 +730,11 @@ export async function callModel(agent, messages, opts = {}) {
     // that must branch on `undefined` to ask "did it call a tool" will forget to,
     // and a forgotten branch here loses the call silently.
     if (!Array.isArray(out.toolCalls)) out.toolCalls = [];
+    // #2838 — before every check below, so a reply with nothing after the tag is an ordinary empty one. The record says how
+    // much was cut, on a turn that fails too, and never the words.
+    const anomalies = [];
+    const came = out.text; const answer = afterLastEndTag(came);
+    if (answer.cut) { out.text = answer.text; anomalies.push(`thinking-cut-from-answer:${answer.cut}`); }
 
     // ── ASSERTIONS, in the order that makes the failure most informative ──
 
@@ -747,7 +766,7 @@ export async function callModel(agent, messages, opts = {}) {
           : `expected "stop", got ${JSON.stringify(out.stopReason)}. A non-stop finish is a `
             + 'configuration failure — the answer is truncated, not complete.';
       throw new ModelAssertionError('stopReason', detail, {
-        stopReason: out.stopReason, usage: out.usage, attempts: attempt,
+        stopReason: out.stopReason, usage: out.usage, attempts: attempt, anomalies,
         producedNothing, reasoned,
         // A truncated answer is EVIDENCE, not garbage: carry an excerpt so the
         // caller can see where it stopped without re-running a 46-second call.
@@ -758,11 +777,11 @@ export async function callModel(agent, messages, opts = {}) {
     // 2. The runaway guard, applied to what actually came back. The budget is
     //    sized to THIS prompt, which is why it catches a repetition loop that
     //    maxTokens sails past.
-    const produced = out.usage.completionTokens ?? approxTokens(out.text);
+    const produced = out.usage.completionTokens ?? approxTokens(came);   // #2838 — all of it was generated, the cut part too
     if (produced > budget) {
       // #1435 — a failed call still spent tokens; the row must be able to say how many.
       const err = new RunawayGenerationError(produced, budget, promptTokens);
-      err.usage = out.usage; err.stopReason = out.stopReason ?? null; err.attempts = attempt;
+      err.usage = out.usage; err.stopReason = out.stopReason ?? null; err.attempts = attempt; err.anomalies = anomalies;
       throw err;
     }
 
@@ -781,7 +800,6 @@ export async function callModel(agent, messages, opts = {}) {
     //    ⛔ Refuse only what is actually unusable — empty text (below) or a
     //    provider error (above). A refusal must never fire on a row that has
     //    an answer in it.
-    const anomalies = [];
     if (agent.thinking && out.usage.reasoningTokens === 0) anomalies.push('zero-reasoning-tokens');
 
     // 4. Empty text is a failure with a name, not an empty string handed on.
@@ -795,7 +813,7 @@ export async function callModel(agent, messages, opts = {}) {
         'the provider returned success and no text. An empty answer and a failed call are '
         + 'different facts and the caller must be able to tell them apart.',
         // #1435 — the finish reason too: "empty with stop" and "empty at length" are different facts.
-        { usage: out.usage, attempts: attempt, stopReason: out.stopReason ?? null });
+        { usage: out.usage, attempts: attempt, stopReason: out.stopReason ?? null, anomalies });
     }
 
     return { ...out, raw: res.body, attempts: attempt, anomalies };

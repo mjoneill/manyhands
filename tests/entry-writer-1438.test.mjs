@@ -873,3 +873,34 @@ test('E27 GONE IS A 404 BY STATUS when the reader attaches one: the page reader\
   const r2 = await postsOfCalls({ get: async () => { throw err(503, 'GET /api/conversations/x → 404'); }, calls: [{ wake: { kind: 'mention', messageId: 'q' } }] });
   assert.deepEqual(r2.unreadable, ['q']);
 });
+
+test('E32 (#2838) THINKING IN FRONT OF A SUMMARY is not kept, and the call\'s record says how much was cut, also when nothing was left', { skip: SKIP, timeout: 400000 }, async () => {
+  const END = ['<', 'think>'].join('/');   // put together, never written out
+  const b = await board(); let summary = '';
+  const srv = http.createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
+    const writer = /You are writing one short entry/.test(String(JSON.parse(raw).messages?.[0]?.content ?? ''));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: writer ? summary : `REPLY ${'y'.repeat(2400)}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5 } }));
+  }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e32-1438-'));
+  try {
+    const base = b.srv.baseUrl; const cutAs = `thinking-cut-from-answer:${'MUSING'.length + END.length}`;
+    for (const [seat, after, ok] of [['pip', '- ada asked and was answered (turn 1)', true], ['quill', '', false]]) {
+      summary = `MUSING${END}${after}`;
+      await newSeat(base, seat, { model: 'fake', protocol: 'openai-completions', baseUrl: `http://127.0.0.1:${srv.address().port}` }, { entriesSince: '2026-01-01T00:00:00.000Z' });
+      const env = { ...process.env, SCRUM_BOARD_URL: base, SCRUM_GUEST_STATE_FILE: path.join(dir, `${seat}.state.json`) };
+      let all = ''; let cuts = [];
+      for (let i = 1; i <= 8 && !cuts.length; i++) {
+        await api(base, 'POST', '/api/conversations', { author: 'ada', body: `@${seat} QUESTION-${i}` });
+        const p = spawn(process.execPath, [new URL('../scripts/guest-once.mjs', import.meta.url).pathname, '--seat', seat], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+        p.stdout.on('data', (x) => { all += x; }); p.stderr.on('data', (x) => { all += x; }); assert.equal(await new Promise((r) => p.on('close', r)), 0, all);
+        cuts = (await api(base, 'GET', `/api/seats/${seat}/cuts`)).body.cuts;
+      }
+      const rows = (await api(base, 'GET', `/api/model-calls?agent=${seat}`)).body.calls.filter((c) => c.wake?.kind === 'cut-entry');
+      assert.ok(rows.length, `CONTROL, ${seat}: a summary was asked for\n${all}`); assert.equal(rows[0].ok, ok); assert.deepEqual(rows[0].anomalies, [cutAs]);
+      if (ok) { assert.equal(cuts[0].state, 'written', all); assert.match(cuts[0].text, /^- ada asked and was answered/); }
+      assert.doesNotMatch(JSON.stringify([cuts, rows]) + all, /MUSING/);
+    }
+  } finally { await new Promise((r) => srv.close(r)); await b.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -132,6 +132,7 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
       if (e && typeof e === 'object') {
         addUsage(e.usage);
         e.usage = seen.size ? { ...usage } : (e.usage ?? null);
+        e.anomalies = [...new Set([...anomalies, ...(e.anomalies ?? [])])];   // #2838 — like the usage: what earlier hops saw is kept
         e.hops = hops; e.modelCalls = modelCalls + 1;
         e.messages = convo; e.results = results;
       }
@@ -229,6 +230,7 @@ export async function runToolLoop({ agent, messages, tools = [], execute, callMo
       if (e && typeof e === 'object') {
         addUsage(e.usage);
         e.usage = seen.size ? { ...usage } : (e.usage ?? null);
+        e.anomalies = [...new Set([...anomalies, ...(e.anomalies ?? [])])];   // #2838 — like the usage: what earlier hops saw is kept
         e.hops = hops; e.modelCalls = modelCalls + 1;
         e.messages = convo; e.results = results;
       }
