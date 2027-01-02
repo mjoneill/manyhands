@@ -74,7 +74,7 @@ export const ROUTE_TEMPLATES = Object.freeze(new Set([
   'POST /api/door',   // #2586
   'POST /api/session', 'DELETE /api/session',   // #1906 — a browser signs in with a one-time code; signs out
   'POST /api/tending-config', 'POST /api/tending/mints', 'POST /api/tending/order', 'POST /api/tending/shuffle',
-  'POST /api/tending/claims', 'POST /api/tending/whispers', 'POST /api/tending/windows', 'POST /api/wakes', 'POST /api/seats/:p/fetched', 'POST /api/seats/:p/now', 'PUT /api/agents/:p/backup-answer', 'PUT /api/agents/:p/backup-owner-answer', 'PUT /api/agents/:p/model-outage',
+  'POST /api/tending/claims', 'POST /api/tending/whispers', 'POST /api/tending/windows', 'POST /api/wakes', 'POST /api/seats/:p/fetched', 'POST /api/seats/:p/now', 'PUT /api/agents/:p/backup-owner-answer', 'PUT /api/agents/:p/model-outage',
   'PUT /api/seats/:p/state',
   'POST /api/ceremony-bells', 'PATCH /api/ceremony-bells', 'POST /api/ceremony-bells/events',   // #1815
   'POST /api/seats/:p/chat', 'POST /api/seats/:p/chat/outcomes',   // #2660

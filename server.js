@@ -186,7 +186,7 @@ import { agentConstraints, unseenLayers } from './core/agent-constraints.mjs';  
 import { assembleMemories } from './core/memory-assemble.mjs';   // #1406
 import { appliedUnconfirmed } from './core/applied-read-back.mjs';   // #1868
 import { backupPlaceError } from './core/backup-model.mjs';   // #2716
-import { leavesPrivate, pairId, standing, openOutage, agentAnswer, ownerAnswer } from './core/backup-switches.mjs';   // #2853
+import { leavesPrivate, pairId, standing, openOutage, ownerAnswer } from './core/backup-switch.mjs';   // #2853
 
 // #1582 — deliveries and model calls live in the graph. Read once, at boot; the refusal without the conversations unit
 // is beside that unit's own block (C7′).
@@ -5864,14 +5864,14 @@ function backupModelWire(data, e) {
   // runner cannot call it, and the settings page shows the reason; the two read the same answer.
   const own = ownModelOf(data, e).spec;   // #2722 — against the own model as it runs
   if (!leavesPrivate(own, spec)) return { key: m['scrum:modelKey'], spec };
-  // #2853 — this backup would take a private conversation outside. Its details are handed over only while both switches say
-  // yes, for this pair, as the record stands at this read.
+  // #2853 — this backup would take a private conversation outside. Its details are handed over only while the owner's
+  // switch says yes, for this pair, as the record stands at this read.
   const { ownerSeat, problem } = boardOwner(data);
   const pair = pairId({ seat: e['scrum:seatKey'], ownId: e['scrum:usesModel'] ?? null, own, backupId: m['@id'], backup: spec });
-  const given = e['scrum:backupAnswer'] ?? null, owned = e['scrum:backupOwnerAnswer'] ?? null;
+  const owned = e['scrum:backupOwnerAnswer'] ?? null;
   const outage = e['scrum:modelOutage']?.pair === pair ? e['scrum:modelOutage'] : null;
-  const now = standing({ agent: given, owner: owned, outage, pair, ownerSeat });
-  const asks = { pair, on: now.on, agent: now.agent, agentAt: now.agent === 'unanswered' ? null : given.at, owner: now.owner, ownerAt: now.owner === 'unanswered' ? null : owned.at,
+  const now = standing({ owner: owned, outage, pair, ownerSeat });
+  const asks = { pair, on: now.on, owner: now.owner, ownerAt: now.owner === 'unanswered' ? null : owned.at,
     outage: outage ? { id: outage.id, since: outage.since } : null, ownerSeat, ...(problem ? { ownerProblem: problem } : {}) };
   if (now.on) return { key: m['scrum:modelKey'], spec, asks };
   return { key: m['scrum:modelKey'], refused: backupPlaceError(own, spec, m['scrum:modelKey']), asks };
@@ -5882,6 +5882,24 @@ function boardOwner(data) {
   if (!name) return { ownerSeat: null, problem: 'this board has no owner set (SCRUM_BOARD_OWNER), so nobody can answer for the owner' };
   if (!isHumanSeat(currentRoster(data), name)) return { ownerSeat: null, problem: `the owner this board is told of, ${JSON.stringify(name)}, is not a person in its roster, so nobody can answer for the owner` };
   return { ownerSeat: name, problem: null };
+}
+/**
+ * A yes is for one exact pair, and it does not outlive it: the write that gives an agent another pair, or none, clears the
+ * answer and the outage in that same write, so the same pair chosen again later asks again. A registered model's record
+ * belongs to every agent on it, so a write to one looks at them all (`only`: one agent). Returns those it cleared, already in `data`.
+ */
+function clearSwitchOfOldPair(data, only = null) {
+  const cleared = [];
+  data.agents = agentsOf(data).map((a) => {
+    const kept = ['scrum:backupOwnerAnswer', 'scrum:modelOutage'].filter((f) => a?.[f]);
+    if (!kept.length || (only && a['@id'] !== only)) return a;
+    const pair = backupModelWire(data, a)?.asks?.pair ?? null;
+    if (kept.every((f) => a[f].pair === pair)) return a;
+    const now = { ...a, ...Object.fromEntries(kept.map((f) => [f, null])), dateModified: new Date().toISOString() };
+    cleared.push(now);
+    return now;
+  });
+  return cleared;
 }
 /** One change to what an agent's record says about its backup. `change(asks, agent)` gives `{ set }`, `{ same: true }` or a refusal. */
 async function changeBackupRecord(seat, by, field, change) {
@@ -5916,11 +5934,6 @@ async function backupRecordRoute(req, res, work) {
   try { body = JSON.parse(await readBody(req, BACKUP_BODY_MAX)); } catch { return sendJSON(res, 400, { error: 'the body must be JSON', code: 'BACKUP_ANSWER_INVALID' }); }
   try { const r = await work(body ?? {}); return sendJSON(res, r.status, r.wire); }
   catch (e) { console.error(`[#2853] a backup record was not written: ${e.message}`); return sendJSON(res, 500, { error: 'it could not be written; nothing changed' }); }
-}
-/** PUT /api/agents/:seat/backup-answer { answer: yes|no, pair } — the agent's switch, by the agent alone. */
-function handleBackupAnswer(req, res, seat) {
-  if (refuseNotSelf(req, res, seat)) return;
-  return backupRecordRoute(req, res, (body) => changeBackupRecord(seat, seat, 'scrum:backupAnswer', (asks) => agentAnswer(body, { pair: asks?.pair ?? null, at: new Date().toISOString() })));
 }
 /** PUT /api/agents/:seat/backup-owner-answer { answer: until-back|always|no, pair, outage? } — by the board's owner, signed in. */
 function handleBackupOwnerAnswer(req, res, seat) {
@@ -6067,7 +6080,7 @@ async function handlePatchModel(req, res, key) {
       if (!m) return { status: 404, wire: { error: `no model with key "${key}"` } };
       const updated = { ...m, ...patch, dateModified: new Date().toISOString() };
       data.models = modelsOf(data).map((x) => (x['@id'] === m['@id'] ? updated : x));
-      writeBoard(data, [modelEvent('update', updated, by)]);
+      writeBoard(data, [modelEvent('update', updated, by), ...clearSwitchOfOldPair(data).map((a) => agentEvent('update', a, by))]);   // #2853
       // #2530; #2722 review — a moved record moves every agent that follows it: name them
       // (not a retired one: it makes no calls — review of 59cc4b76)
       const usedBy = agentsOf(data).filter((a) => a && a['scrum:usesModel'] === m['@id'] && a['scrum:state'] !== 'retired').map((a) => a['scrum:seatKey']).filter(Boolean);
@@ -6626,6 +6639,7 @@ async function handlePatchAgent(req, res, seat) {
       }
       const warning = reconcilePromptGrants(data, updated, updated.dateModified); // #1242
       data.agents = agentsOf(data).map((a) => (a['@id'] === agent['@id'] ? updated : a));
+      Object.assign(updated, clearSwitchOfOldPair(data, updated['@id'])[0]);   // #2853
       writeBoard(data, [agentEvent('update', updated, by), ...releasedEvents]);
       // #2530; #2722 review — the addresses it really calls, before and after: a registered model is read from its record,
       // so comparing the stored copies would miss a real move (record moved, then a switch to the copy's old address)
@@ -18610,7 +18624,6 @@ const API_ROUTES = [
   { method: 'GET',    re: /^\/api\/agents$/,               fn: (req, res) => handleListAgents(req, res) },                       // #1199   // #2770 limit: refuses
   { method: 'POST',   re: /^\/api\/agents$/,               fn: (req, res) => handleCreateAgent(req, res) },                      // #1199
   { method: 'PATCH',  re: /^\/api\/agents\/([^\/]+)$/,      fn: (req, res, m) => handlePatchAgent(req, res, decodeURIComponent(m[1])) },          // #1199
-  { method: 'PUT',    re: /^\/api\/agents\/([^\/]+)\/backup-answer$/, fn: (req, res, m) => handleBackupAnswer(req, res, decodeURIComponent(m[1])) },   // #2853
   { method: 'PUT',    re: /^\/api\/agents\/([^\/]+)\/backup-owner-answer$/, fn: (req, res, m) => handleBackupOwnerAnswer(req, res, decodeURIComponent(m[1])) },   // #2853
   { method: 'PUT',    re: /^\/api\/agents\/([^\/]+)\/model-outage$/, fn: (req, res, m) => handleModelOutage(req, res, decodeURIComponent(m[1])) },   // #2853
   { method: 'GET',    re: /^\/api\/agents\/([^\/]+)\/constraints$/, fn: (req, res, m) => handleAgentConstraints(req, res, decodeURIComponent(m[1])) }, // #1350   // #2770 limit: none

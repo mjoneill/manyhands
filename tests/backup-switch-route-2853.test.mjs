@@ -1,5 +1,5 @@
 /**
- * #2853 — THE BOARD KEEPS THE TWO SWITCHES AND THE OUTAGE, and hands a runner the backup's details only while both say yes.
+ * #2853 — THE BOARD KEEPS THE OWNER'S SWITCH AND THE OUTAGE, and hands a runner the backup's details only while it says yes.
  * The world is the live board's shape: sign-in is only observed (SCRUM_AUTH empty), so each route checks for itself who is
  * asking. `hu` and `hal` are people, `hu` owns the board; `pip` is the agent, `pop` another one. Nothing here calls a model.
  *
@@ -18,7 +18,7 @@ import { mintToken, hashToken } from '../core/credentials.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const T = { timeout: 120000 };
-const FIX = fs.mkdtempSync(path.join(os.tmpdir(), 'switches-2853-'));
+const FIX = fs.mkdtempSync(path.join(os.tmpdir(), 'switch-2853-'));
 after(() => fs.rmSync(FIX, { recursive: true, force: true }));
 const ROSTER = path.join(FIX, 'roster.json');
 const person = (name, kind) => ({ name, glyph: name[0], color: '#c4a07c', ...(kind ? { kind } : {}) });
@@ -52,39 +52,33 @@ async function world(srv) {
   await ok(call(srv, 'POST', '/api/agents', { by: 'hu', seatKey: 'pip', name: 'Pip', modelKey: 'near', backupModelKey: 'far', residency: 'guest', prompt: 'you are pip' }), 201);
   await ok(call(srv, 'PATCH', '/api/models/far', { by: 'hu', baseUrl: FAR }), 200);
 }
-const agentSays = (srv, body, who = { key: KEY.pip }) => call(srv, 'PUT', '/api/agents/pip/backup-answer', body, who);
 const ownerSays = (srv, body, who) => call(srv, 'PUT', '/api/agents/pip/backup-owner-answer', body, who);
 const outage = (srv, body, who = { key: KEY.pip }) => call(srv, 'PUT', '/api/agents/pip/model-outage', body, who);
 
-test('W1 the details are handed over only while both switches say yes', T, async () => {
+test('W1 the details are handed over only while the owner\'s switch says yes', T, async () => {
   const srv = await start();
   try {
     await world(srv);
     let b = await backupOf(srv);
     assert.equal(b.spec, undefined, 'nobody has answered'); assert.match(b.refused, /private address/);
-    assert.deepEqual([b.asks.on, b.asks.agent, b.asks.owner, b.asks.outage, b.asks.ownerSeat], [false, 'unanswered', 'unanswered', null, 'hu']);
+    assert.deepEqual([b.asks.on, b.asks.owner, b.asks.outage, b.asks.ownerSeat], [false, 'unanswered', null, 'hu']);
     const { pair } = b.asks;
     const hu = await signIn(srv, 'hu');
-    assert.equal((await agentSays(srv, { answer: 'yes', pair })).status, 200);
-    assert.equal((await backupOf(srv)).spec, undefined, 'the agent alone is not enough');
     assert.equal((await ownerSays(srv, { answer: 'always', pair }, { cookie: hu })).status, 200);
     b = await backupOf(srv);
-    assert.equal(b.spec?.baseUrl, FAR, 'both: the details are there'); assert.equal(b.refused, undefined); assert.equal(b.asks.on, true);
-    for (const [off, on] of [[() => agentSays(srv, { answer: 'no', pair }), () => agentSays(srv, { answer: 'yes', pair })],
-      [() => ownerSays(srv, { answer: 'no', pair }, { cookie: hu }), () => ownerSays(srv, { answer: 'always', pair }, { cookie: hu })]]) {
-      for (let i = 0; i < 2; i += 1) {   // changed back, and back again: where it stands is what counts
-        assert.equal((await off()).status, 200); assert.equal((await backupOf(srv)).spec, undefined);
-        assert.equal((await on()).status, 200); assert.equal((await backupOf(srv)).spec?.baseUrl, FAR);
-      }
+    assert.equal(b.spec?.baseUrl, FAR, 'yes: the details are there'); assert.equal(b.refused, undefined); assert.equal(b.asks.on, true);
+    for (let i = 0; i < 2; i += 1) {   // changed back, and back again: where it stands is what counts
+      assert.equal((await ownerSays(srv, { answer: 'no', pair }, { cookie: hu })).status, 200); assert.equal((await backupOf(srv)).spec, undefined);
+      assert.equal((await ownerSays(srv, { answer: 'always', pair }, { cookie: hu })).status, 200); assert.equal((await backupOf(srv)).spec?.baseUrl, FAR);
     }
     assert.equal((await call(srv, 'PATCH', '/api/models/far', { by: 'hu', baseUrl: 'https://elsewhere.example/v1' })).status, 200);
     b = await backupOf(srv);
-    assert.equal(b.spec, undefined, 'the backup moved: both yeses were for another pair'); assert.deepEqual([b.asks.agent, b.asks.owner], ['unanswered', 'unanswered']);
-    assert.equal((await agentSays(srv, { answer: 'yes', pair })).body.code, 'BACKUP_PAIR_CHANGED');
+    assert.equal(b.spec, undefined, 'the backup moved: the yes was for another pair'); assert.equal(b.asks.owner, 'unanswered');
+    assert.equal((await ownerSays(srv, { answer: 'always', pair }, { cookie: hu })).body.code, 'BACKUP_PAIR_CHANGED');
   } finally { await srv.stop(); }
 });
 
-test('W2 only the signed-in owner can answer for the owner, and only the agent\'s own key for the agent', T, async () => {
+test('W2 only the signed-in owner can answer, and only the agent\'s own key can say how its model is', T, async () => {
   const srv = await start();
   try {
     await world(srv);
@@ -97,19 +91,16 @@ test('W2 only the signed-in owner can answer for the owner, and only the agent\'
     await refused(ownerSays(srv, always, { key: KEY.hu }), 401, 'OWNER_NOT_SIGNED_IN');   // the owner's own key is not a person at a browser
     await refused(ownerSays(srv, always, { key: KEY.pip }), 401, 'OWNER_NOT_SIGNED_IN');
     await refused(ownerSays(srv, always, { cookie: hal }), 403, 'NOT_THE_OWNER');
-    const yes = { answer: 'yes', pair };
-    await refused(agentSays(srv, yes, {}), 401, 'AUTH_REQUIRED');
-    await refused(agentSays(srv, { ...yes, by: 'pip' }, {}), 401, 'AUTH_REQUIRED');
-    await refused(agentSays(srv, yes, { key: KEY.pop }), 403, 'SEAT_NOT_SELF');
-    await refused(agentSays(srv, yes, { cookie: hu }), 401, 'AUTH_REQUIRED');
     await refused(outage(srv, { open: true }, {}), 401, 'AUTH_REQUIRED');
+    await refused(outage(srv, { open: true, by: 'pip' }, {}), 401, 'AUTH_REQUIRED');
+    await refused(outage(srv, { open: true }, { cookie: hu }), 401, 'AUTH_REQUIRED');
     await refused(outage(srv, { open: true }, { key: KEY.pop }), 403, 'SEAT_NOT_SELF');
     const b = await backupOf(srv);
-    assert.deepEqual([b.asks.agent, b.asks.owner, b.asks.outage], ['unanswered', 'unanswered', null], 'nothing was written');
+    assert.deepEqual([b.asks.owner, b.asks.outage], ['unanswered', null], 'nothing was written');
     const field = await call(srv, 'PATCH', '/api/agents/pip', { by: 'hu', backupOwnerAnswer: { answer: 'always', pair, by: 'hu' } });
     assert.equal(field.status, 400, 'nor through the agent\'s ordinary settings');
     // control: the same bodies from the right ones are taken
-    assert.equal((await ownerSays(srv, always, { cookie: hu })).status, 200); assert.equal((await agentSays(srv, yes)).status, 200);
+    assert.equal((await ownerSays(srv, always, { cookie: hu })).status, 200); assert.equal((await outage(srv, { open: true })).status, 200);
     assert.equal((await backupOf(srv)).asks.on, true);
   } finally { await srv.stop(); }
 });
@@ -136,7 +127,6 @@ test('W4 "until it is back" ends with its outage, is refused when late, and surv
     await world(srv);
     const { pair } = (await backupOf(srv)).asks;
     let hu = await signIn(srv, 'hu');
-    await agentSays(srv, { answer: 'yes', pair });
     const since = new Date(Date.now() - 20 * 60_000).toISOString();
     const first = await outage(srv, { open: true, since });
     assert.equal(first.status, 200, JSON.stringify(first.body)); assert.equal(first.body.outage.since, since);
@@ -166,8 +156,8 @@ test('W5 the record of an answer holds no address, and nothing is kept for a pai
   try {
     await world(srv);
     const { pair } = (await backupOf(srv)).asks;
-    await agentSays(srv, { answer: 'yes', pair, note: 'SECRET-WORDS' });
-    await ownerSays(srv, { answer: 'always', pair, note: 'SECRET-WORDS' }, { cookie: await signIn(srv, 'hu') });
+    const hu = await signIn(srv, 'hu');
+    await ownerSays(srv, { answer: 'always', pair, note: 'SECRET-WORDS' }, { cookie: hu });
     await outage(srv, { open: true, note: 'SECRET-WORDS' });
     assert.equal((await backupOf(srv)).asks.on, true, 'PRECONDITION: they were kept');
     const e = JSON.parse(fs.readFileSync(srv.boardFile, 'utf8'));
@@ -177,7 +167,52 @@ test('W5 the record of an answer holds no address, and nothing is kept for a pai
     assert.equal((await call(srv, 'PATCH', '/api/models/far', { by: 'hu', baseUrl: 'http://127.0.0.1:10/v1' })).status, 200);
     const b = await backupOf(srv);
     assert.equal(b.asks, undefined, 'both private: nothing to ask'); assert.equal(b.spec?.baseUrl, 'http://127.0.0.1:10/v1');
-    assert.equal((await agentSays(srv, { answer: 'yes', pair })).body.code, 'BACKUP_PAIR_CHANGED');
+    assert.equal((await ownerSays(srv, { answer: 'always', pair }, { cookie: hu })).body.code, 'BACKUP_PAIR_CHANGED');
     assert.equal((await outage(srv, { open: true })).body.outage, null, 'an outage is kept only where it is asked about');
+  } finally { await srv.stop(); }
+});
+
+/** What the record of `seat` keeps of its switch and outage, as the board's file has it. */
+function kept(srv, seat) {
+  const e = JSON.parse(fs.readFileSync(srv.boardFile, 'utf8'));
+  const a = [...(e['@graph'] ?? []), ...(e.agents ?? [])].find((x) => x?.['scrum:seatKey'] === seat && 'scrum:backupModel' in x);
+  assert.ok(a, `PRECONDITION: ${seat} is in the file`);
+  return ['scrum:backupOwnerAnswer', 'scrum:modelOutage'].filter((f) => a[f]);
+}
+test('W6 the write that changes the pair clears the answer and the outage, for every agent it touches: the same pair back asks again', T, async () => {
+  const srv = await start();
+  try {
+    await world(srv);
+    const ok = async (method, p, body) => { const r = await call(srv, method, p, { by: 'hu', ...body }); assert.ok(r.status < 300, `${p} ${JSON.stringify(r.body)}`); };
+    const far = (baseUrl) => ok('PATCH', '/api/models/far', { baseUrl });
+    const HERE = 'http://127.0.0.1:10/v1';
+    await far(HERE);
+    await ok('POST', '/api/agents', { seatKey: 'pop', name: 'Pop', modelKey: 'near', backupModelKey: 'far', residency: 'guest', prompt: 'you are pop' });
+    await far(FAR);
+    const hu = await signIn(srv, 'hu');
+    const asksOf = async (seat) => (await call(srv, 'GET', '/api/agents')).body.find((a) => a.seatKey === seat).backupModel?.asks;
+    const allOn = async () => { for (const seat of ['pip', 'pop']) {
+      const { pair } = await asksOf(seat); const put = async (what, body, who) => { const r = await call(srv, 'PUT', `/api/agents/${seat}/${what}`, body, who); assert.equal(r.status, 200, JSON.stringify(r.body)); };
+      await put('model-outage', { open: true }, { key: KEY[seat] }); await put('backup-owner-answer', { answer: 'always', pair }, { cookie: hu });
+      assert.equal((await asksOf(seat)).on, true, 'PRECONDITION: on'); assert.equal(kept(srv, seat).length, 2);
+    } };
+    const asksAgain = async (seat, how) => { const a = await asksOf(seat); assert.deepEqual([a.on, a.owner, a.outage], [false, 'unanswered', null], `${seat}, ${how}`); };
+
+    await allOn();
+    await ok('PATCH', '/api/agents/pip', { chatBox: true }); await ok('PATCH', '/api/models/far', { timeoutMs: 30000 });
+    assert.equal((await asksOf('pip')).on, true, 'control: a write that leaves the pair alone leaves the switch alone');
+
+    await ok('PATCH', '/api/agents/pip', { backupModelKey: null });
+    assert.deepEqual(kept(srv, 'pip'), [], 'the backup taken away: cleared in that write'); assert.equal(kept(srv, 'pop').length, 2, 'another agent keeps its own');
+    await far(HERE);
+    assert.deepEqual(kept(srv, 'pop'), [], 'the address moved: cleared in that write');
+    await ok('PATCH', '/api/agents/pip', { backupModelKey: 'far' }); await far(FAR);
+    await asksAgain('pip', 'the backup chosen again'); await asksAgain('pop', 'the address moved back');
+
+    await allOn();   // the address of the model both agents run on
+    await ok('PATCH', '/api/models/near', { baseUrl: 'http://127.0.0.1:11/v1' });
+    assert.deepEqual([kept(srv, 'pip'), kept(srv, 'pop')], [[], []]);
+    await ok('PATCH', '/api/models/near', { baseUrl: 'http://127.0.0.1:9/v1' });
+    await asksAgain('pip', 'its own model moved and moved back'); await asksAgain('pop', 'its own model moved and moved back');
   } finally { await srv.stop(); }
 });

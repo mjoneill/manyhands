@@ -1,11 +1,12 @@
 /**
- * #2853 — TWO SWITCHES BEFORE A PRIVATE CONVERSATION LEAVES.
+ * #2853 — ONE SWITCH BEFORE A PRIVATE CONVERSATION LEAVES, AND IT IS THE BOARD OWNER'S.
  *
- * An agent whose own model is on a private address may have a backup outside it. That backup answers only while both
- * switches say yes: the agent's own, and the board owner's. WHERE EACH STANDS WHEN IT IS NEEDED IS WHAT COUNTS: there is no
- * history to weigh, and no special case for changing one. Anything missing, unreadable or about another pair means no.
+ * An agent whose own model is on a private address may have a backup outside it. That backup answers only while the owner's
+ * switch says yes. WHERE IT STANDS WHEN IT IS NEEDED IS WHAT COUNTS: there is no history to weigh, and no special case for
+ * changing it. Anything missing, unreadable or about another pair means no. (The agent is asked before such a backup is set
+ * up, in plain words, by people: nothing here records it or checks it.)
  *
- * A switch is an answer, when it was given, and the PAIR it is for: this agent, its own model and its backup, each by its
+ * The switch is an answer, when it was given, and the PAIR it is for: this agent, its own model and its backup, each by its
  * record, address and model. The pair is a digest, so an answer never holds an address. "Until it is back" also names the
  * outage it was given in. The board gives each outage its own id, so that answer cannot come on again in a later one.
  *
@@ -23,17 +24,15 @@ export function pairId({ seat, ownId, own, backupId, backup }) {
   return crypto.createHash('sha256').update(JSON.stringify([seat, part(ownId, own), part(backupId, backup)])).digest('hex');
 }
 
-const AGENT_ANSWERS = ['yes', 'no'];
-const OWNER_ANSWERS = ['until-back', 'always', 'no'];
-const given = (s, answers, pair) => (s && typeof s === 'object' && pair && s.pair === pair && answers.includes(s.answer) ? s.answer : 'unanswered');
+const ANSWERS = ['until-back', 'always', 'no'];
+const given = (s, pair) => (s && typeof s === 'object' && pair && s.pair === pair && ANSWERS.includes(s.answer) ? s.answer : 'unanswered');
 const sameOutage = (id, outage, pair) => Boolean(id && outage?.id === id && outage.pair === pair);
 
-/** Where both switches stand now: `{ on, agent, owner }`. An "until it is back" from an outage that is over is no answer. */
-export function standing({ agent = null, owner = null, outage = null, pair = null, ownerSeat = null } = {}) {
-  const a = given(agent, AGENT_ANSWERS, pair);
-  let o = ownerSeat && owner?.by === ownerSeat ? given(owner, OWNER_ANSWERS, pair) : 'unanswered';   // only the owner the board names now
+/** Where the switch stands now: `{ on, owner }`. An "until it is back" from an outage that is over is no answer. */
+export function standing({ owner = null, outage = null, pair = null, ownerSeat = null } = {}) {
+  let o = ownerSeat && owner?.by === ownerSeat ? given(owner, pair) : 'unanswered';   // only the owner the board names now
   if (o === 'until-back' && !sameOutage(owner.outage, outage, pair)) o = 'unanswered';
-  return { on: a === 'yes' && (o === 'always' || o === 'until-back'), agent: a, owner: o };
+  return { on: o === 'always' || o === 'until-back', owner: o };
 }
 
 /** The outage now open for this pair: the one on the record, or a new one. `since` is the runner's; it is never in the future. */
@@ -44,19 +43,10 @@ export function openOutage(prior, { pair, since, nowMs = Date.now() }) {
 }
 
 const refuse = (code, error) => ({ code, error });
-function checked(body, answers, pair) {
-  if (!answers.includes(body?.answer)) return refuse('BACKUP_ANSWER_INVALID', `answer must be one of ${answers.join(', ')}`);
-  if (!pair || body.pair !== pair) return refuse('BACKUP_PAIR_CHANGED', 'this answer is not for the models this agent has now; read the question again');
-  return null;
-}
-/** The agent's own answer, as it is kept: `{ value }`, or `{ code, error }`. */
-export function agentAnswer(body, { pair, at }) {
-  return checked(body, AGENT_ANSWERS, pair) ?? { value: { answer: body.answer, at, pair } };
-}
-/** The owner's answer. "Until it is back" is taken only for the outage that is still open. */
+/** The owner's answer, as it is kept: `{ value }`, or `{ code, error }`. "Until it is back" is taken only for the outage that is still open. */
 export function ownerAnswer(body, { pair, outage, at, by }) {
-  const bad = checked(body, OWNER_ANSWERS, pair);
-  if (bad) return bad;
+  if (!ANSWERS.includes(body?.answer)) return refuse('BACKUP_ANSWER_INVALID', `answer must be one of ${ANSWERS.join(', ')}`);
+  if (!pair || body.pair !== pair) return refuse('BACKUP_PAIR_CHANGED', 'this answer is not for the models this agent has now; read the question again');
   if (body.answer !== 'until-back') return { value: { answer: body.answer, at, by, pair } };
   if (!sameOutage(body.outage, outage, pair)) return refuse('OUTAGE_OVER', 'that outage is over, so there is nothing to allow');
   return { value: { answer: 'until-back', at, by, pair, outage: outage.id } };
@@ -68,8 +58,8 @@ export class BackupNotAllowedError extends Error {
 }
 /**
  * THE RUNNER'S DOOR. `beforeSend(spec)` is awaited right before every send to a model, each retry and each step of a turn
- * included: for a backup that would take a private conversation outside it reads the board again, and throws unless both
- * switches say yes at that moment. Can't tell means no. ("Until it is back" is a yes only in its own outage; "always" needs none.)
+ * included: for a backup that would take a private conversation outside it reads the board again, and throws unless the
+ * owner's switch says yes at that moment. Can't tell means no. ("Until it is back" is a yes only in its own outage; "always" needs none.)
  *
  * It also keeps the board's record of the outage: `ownDown(since)` when the own model fails, `ownAnswered()` when it has
  * answered a message. One step of a turn is not an answer yet, and a summary is not a message. An
@@ -93,7 +83,7 @@ export function createBackupDoor({ agent, read, tell, owed = false, keepOwed = (
       if (owed && !(await end())) no('the board has not heard that the last outage ended');
       let now = null;
       try { now = (await read())?.backupModel ?? null; } catch (e) { no(`the board could not be read (${e?.message ?? e})`); }
-      if (now?.asks?.on !== true || now.asks.pair !== asks.pair || !now.spec || now.spec.model !== spec.model || now.spec.baseUrl !== spec.baseUrl) no('the agent and the board\'s owner have not both said yes');
+      if (now?.asks?.on !== true || now.asks.pair !== asks.pair || !now.spec || now.spec.model !== spec.model || now.spec.baseUrl !== spec.baseUrl) no('the board\'s owner has not said yes');
     },
     /** beforeSend, asked ahead of time: may this backup be tried at all? */
     async allows(spec) { try { await door.beforeSend(spec); return true; } catch (e) { if (e?.code !== 'BACKUP_NOT_ALLOWED') throw e; log(e.message); return false; } },

@@ -1,11 +1,11 @@
 /**
- * #2853 — THE REAL RUNNER SENDS NOTHING OUTSIDE WITHOUT BOTH YESES. A real board (real graph, real keys, a signed-in owner),
+ * #2853 — THE REAL RUNNER SENDS NOTHING OUTSIDE WITHOUT THE OWNER'S YES. A real board (real graph, real keys, a signed-in owner),
  * the real scripts/guest-once.mjs, an own model on this machine that can be taken down, and a backup "outside": a dotted
  * public-looking name over https that only the runner resolves to this machine, so a call that should not be made WOULD arrive.
  * Every "nothing was sent" row starts from X1's world, in which the message does go to the backup.
  *
- *   X1 both yes: the backup answers, and the message is really with it
- *   X2 the agent says no; the owner says no; neither has answered; the backup moved: nothing is sent, and the message waits
+ *   X1 yes: the backup answers, and the message is really with it
+ *   X2 the owner says no; has not answered; the backup moved: nothing is sent, and the message waits
  *   X3 a switch turned off after the run began, before the call; between two steps of one turn; between two tries of one call
  *   X4 a board that can't be read at that moment: nothing is sent
  *   X5 "until it is back": sent during the outage; the own model answers one message; down again: nothing is sent
@@ -14,7 +14,7 @@
  *   X8 while the backup answers, the own model is tried again after five minutes, not an hour
  *   X9 "always" needs no outage on record    X13 one answered step of a turn does not end the outage
  *   X11 a 502 or a 504 is an outage too; a busy minute is not    X12 a caller without the door is refused
- *   X10 a summary of earlier conversation goes to the backup only while both say yes
+ *   X10 a summary of earlier conversation goes to the backup only while the owner says yes
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,8 +51,8 @@ const readAll = (req) => new Promise((r) => { const c = []; req.on('data', (d) =
 const said = (content, extra = {}) => [200, { choices: [{ message: { role: 'assistant', content, ...extra }, finish_reason: extra.tool_calls ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 5 } }];
 const DOWN = [503, { error: { message: 'model is loading' } }];
 
-/** One world: the board, both models, and both switches on ("always") unless told otherwise. */
-async function world(body, { owner = 'always', agent = 'yes', more = {} } = {}) {
+/** One world: the board, both models, and the owner's "always" unless told otherwise. */
+async function world(body, { owner = 'always', more = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(SHARED, 'w-')); const store = tmpStore('switch-run-2853-store-');
   const file = (name, text) => { const f = path.join(dir, name); fs.writeFileSync(f, text, { mode: 0o600 }); return f; };
   const tok = { ada: mintToken(), pip: mintToken() };
@@ -101,9 +101,7 @@ async function world(body, { owner = 'always', agent = 'yes', more = {} } = {}) 
     await api('PATCH', '/api/models/far', { by: 'ada', baseUrl: FAR });
     const asks = async () => (await api('GET', '/api/agents?seat=pip'))[0].backupModel.asks;
     const { pair } = await asks();
-    const agentSays = (answer) => api('PUT', '/api/agents/pip/backup-answer', { answer, pair }, 'pip');
     const ownerSays = async (answer, outage) => call('PUT', '/api/agents/pip/backup-owner-answer', { answer, pair, outage }, { cookie });
-    if (agent) await agentSays(agent);
     if (owner) assert.equal((await ownerSays(owner)).status, 200);
     const stateFile = path.join(dir, 'pip.state.json');
     const list = file('model-addresses.json', JSON.stringify({ addresses: [{ url: `http://127.0.0.1:${own.port}` }, { url: `https://${STAND_IN}:${far.port}` }] }));
@@ -122,7 +120,7 @@ async function world(body, { owner = 'always', agent = 'yes', more = {} } = {}) 
       return { ...s, ...(s.failureEpisode ? { failureEpisode: shift(s.failureEpisode) } : {}), ...(s.backupEpisode ? { backupEpisode: shift(s.backupEpisode) } : {}) };
     });
     const ask = (text, seat = 'ada') => api('POST', '/api/conversations', { author: seat, body: `@pip ${text}` }, seat);
-    return await body({ ctl, hits, api, call, asks, agentSays, ownerSays, run, posts, state, later, ask });
+    return await body({ ctl, hits, api, call, asks, ownerSays, run, posts, state, later, ask });
   } finally {
     for (const s of [px, own, far]) if (s) await s.stop();
     if (rest) await rest.stop(); if (exec) killExecutor(exec);
@@ -144,7 +142,7 @@ async function guestOnceWithoutDoor() {
 const farWith = (hits, word) => hits.far.filter((t) => t.includes(word)).length;
 const answered = (list) => list.filter((b) => /from (far|near)/.test(b));
 
-test('X1 both yes: the backup answers, and the message is really with it', T, () => world(async (w) => {
+test('X1 yes: the backup answers, and the message is really with it', T, () => world(async (w) => {
   await w.ask('MARIGOLD please');
   const out = await w.run();
   assert.equal(farWith(w.hits, 'MARIGOLD'), 1, out);
@@ -168,8 +166,8 @@ test('X11 every failure a backup answers is an outage here too; a busy minute is
 
 test('X12 a caller with no door of its own is refused', () => guestOnceWithoutDoor());
 
-test('X2 one yes short: nothing is sent, and the message waits', T, async () => {
-  const cases = [['the agent said no', { agent: 'no' }], ['the owner said no', { owner: 'no' }], ['the agent has not answered', { agent: null }], ['the owner has not answered', { owner: null }],
+test('X2 without the yes: nothing is sent, and the message waits', T, async () => {
+  const cases = [['the owner said no', { owner: 'no' }], ['the owner has not answered', { owner: null }],
     ['the backup moved', {}, async (w) => w.api('PATCH', '/api/models/far', { by: 'ada', model: 'far-model-2' })]];
   for (const [name, how, then] of cases) await world(async (w) => {
     if (then) await then(w);
@@ -194,7 +192,7 @@ test('X3 a switch turned off in the middle stops the very next send', T, async (
   });
   await world(async (w) => {   // between two steps of one turn
     await w.ask('MARIGOLD please');
-    w.ctl.far = async () => { await w.agentSays('no'); return said('', { tool_calls: [{ id: 't1', type: 'function', function: { name: 'card_get', arguments: '{"id":1}' } }] }); };
+    w.ctl.far = async () => { await w.ownerSays('no'); return said('', { tool_calls: [{ id: 't1', type: 'function', function: { name: 'card_get', arguments: '{"id":1}' } }] }); };
     const out = await w.run();
     assert.equal(w.hits.far.length, 1, `one step went out, the next did not: ${out}`); assert.deepEqual(answered(await w.posts()), []);
     w.ctl.own = () => said('REPLY: from near'); w.later(6); await w.run();
@@ -288,14 +286,14 @@ test('X8 while the backup answers, the own model is tried again after five minut
   assert.equal(w.hits.own.length, tried + 1); assert.equal(farWith(w.hits, 'FENNEL'), 0);
 }));
 
-test('X9 both said yes, "always": that is enough, and no outage on record is needed', T, () => world(async (w) => {
+test('X9 "always" is enough, and no outage on record is needed', T, () => world(async (w) => {
   await w.ask('MARIGOLD please');
   const out = await w.run({ SCRUM_SEAT_TOKEN_FILE: '' });   // without its own key it can't tell the board of the outage
   assert.equal((await w.asks()).outage, null, 'PRECONDITION: no outage on record');
   assert.equal(farWith(w.hits, 'MARIGOLD'), 1, out);
 }));
 
-test('X10 a summary goes to the backup only while both say yes', T, async () => {
+test('X10 a summary goes to the backup only while the owner says yes', T, async () => {
   const SUMMARY = /You are writing one short entry/;
   // long answers from its own model fill the page until a summary is due; the own model is down only for the summary
   const untilDue = async (w, meanwhile = async () => {}, answer = DOWN) => {
@@ -309,7 +307,7 @@ test('X10 a summary goes to the backup only while both say yes', T, async () => 
     return out;
   };
   const more = { contextPolicy: 'artifact-only' };
-  await world(async (w) => { const out = await untilDue(w); assert.equal(w.hits.far.filter((t) => SUMMARY.test(t)).length, 1, `both yes: the backup wrote it: ${out}`); }, { more });
+  await world(async (w) => { const out = await untilDue(w); assert.equal(w.hits.far.filter((t) => SUMMARY.test(t)).length, 1, `yes: the backup wrote it: ${out}`); }, { more });
   await world(async (w) => { const out = await untilDue(w); assert.equal(w.hits.far.length, 0, out); }, { more, owner: 'no' });
   await world(async (w) => {   // turned off while the own model was being asked for it
     const out = await untilDue(w, () => w.ownerSays('no')); assert.equal(w.hits.far.length, 0, out);

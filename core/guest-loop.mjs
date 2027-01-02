@@ -36,7 +36,7 @@ import { guestNotesLookup } from './memory-assemble.mjs';
 import { openGoalsText } from './goal-command.mjs';   // #2448
 import { planHoldFromError, downHold, modelProvider } from './plan-hold.mjs';   // #2688, #2753
 import { backupDecision, primaryDue, PRIVATE_RETRY_MS, toBackupLine, backFromBackupLine, usableBackup, backupPlaceError, backupStart, busyStep, busyKeys, BUSY_KEPT } from './backup-model.mjs';   // #2695, #2716
-import { leavesPrivate } from './backup-switches.mjs';   // #2853
+import { leavesPrivate } from './backup-switch.mjs';   // #2853
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';

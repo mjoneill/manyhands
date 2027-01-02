@@ -165,7 +165,7 @@ export function backupPlaceError(ownSpec, backupSpec, backupKey) {
  * time, not only when it was set — still a pair the place rule allows. A registered model's address can be changed after
  * the backup was chosen (PATCH /api/models/:key), so a check made only at set time would go stale. One function, used by
  * the loop and by the runner's hold rule, so the two never disagree about whether a backup will answer.
- * #2853 — or a pair both switches say yes to, as the board read them for this run; each send asks again (backup-switches.mjs).
+ * #2853 — or a pair the owner's switch says yes to, as the board read it for this run; each send asks again (backup-switch.mjs).
  */
 export function usableBackup(agent, backupEpisode = null) {
   const b = agent?.backupModel;

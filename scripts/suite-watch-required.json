@@ -376,5 +376,5 @@
   "tests/seat-now-route-2811.test.mjs",
   "tests/seat-now-runner-2811.test.mjs",
   "tests/seat-now-page-2811.test.mjs",
-  "tests/backup-switches-runner-2853.test.mjs"
+  "tests/backup-switch-runner-2853.test.mjs"
 ]

@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import { planHoldActive, planHoldApplies } from '../core/plan-hold.mjs';   // #2688, #2753
 import { budgetStopStep, stopNoticeText, nextMidnightUtc } from '../core/budget-stop.mjs';   // #2696
 import { usableBackup, backupDecision, toBackupLine, backupStart, isOnBackup } from '../core/backup-model.mjs';   // #2716, #2845
-import { createBackupDoor } from '../core/backup-switches.mjs';   // #2853
+import { createBackupDoor } from '../core/backup-switch.mjs';   // #2853
 import { planBacklog, channelBatchSize, settledOutcome } from '../core/channel-backlog.mjs';   // #2688
 import path from 'node:path';
 import crypto from 'node:crypto';
