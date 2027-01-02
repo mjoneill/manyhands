@@ -1202,9 +1202,11 @@ async function showAnswering(row, a) {
     // review of 9777331c — the call records only the model id, so when both use the same id the page cannot tell them apart
     if (a.backupModel.spec.model === ownId) { el.textContent = `Last answer ${when(last.at)} came from ${last.model}, which is the id of both its own model and its backup, so this page can't tell which one answered.`; el.hidden = false; return; }
     const onBackup = last.model === a.backupModel.spec.model;   // (a refused backup has no spec, and never reaches here)
+    // #2845 — a summary the own model has no room for is written by the backup while the answers stay
+    const summaryOnBackup = (out.calls || []).find((c) => c.ok !== false && c.wake?.kind === 'cut-entry')?.model === a.backupModel.spec.model;
     el.textContent = onBackup
       ? `Answering now: its backup, ${keyOf(last.model)} (last answer ${when(last.at)}). It goes back to its own model when that works again.`
-      : `Answering now: its own model, ${keyOf(last.model)} (last answer ${when(last.at)}).`;
+      : `Answering now: its own model, ${keyOf(last.model)} (last answer ${when(last.at)}).${summaryOnBackup ? ` Its latest conversation summary was written by its backup, ${keyOf(a.backupModel.spec.model)}.` : ''}`;
     el.hidden = false;
   } catch { /* a read that fails shows nothing, never a guess */ }
 }

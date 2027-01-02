@@ -1204,7 +1204,7 @@ if (!dry && chatSettings(agent).on) {
 }
 // #1438 — THE ENTRY WRITER, after the seat has answered, its state is saved and its cuts are sent: turns come first, so
 // an entry never makes a turn wait or be refused. At most ONE entry a wake, the oldest pending cut made since the writer
-// was switched on (`entriesSince`), on the seat's own model and its own daily limit (core/entry-writer.mjs). Its call is
+// was switched on (`entriesSince`), on the seat's model or its backup (#2845) and its own daily limit (core/entry-writer.mjs). Its call is
 // recorded as its own kind ('cut-entry', no text), so its cost shows apart from turns.
 if (!dry && chatSettings(agent).on && typeof agent.entriesSince === 'string') {
   try { await writeOneEntry(); } catch (e) { console.error(`[#1438] ${agent.seatKey}: the entry writer stopped (${e?.message ?? e}); the cut stays as it was`); }
