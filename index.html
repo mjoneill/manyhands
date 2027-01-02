@@ -1966,8 +1966,11 @@ const JSON_ENDPOINTS = { load: '/api/load' };   // #1585 — the page no longer 
 
 // ── localStorage Key ──
 const STORAGE_KEY = 'manyhands';
-// #2840 — new cards whose save was never confirmed, by request id, apart from the copy of the whole board above: that copy
-// can be too big for the browser to keep, and these must not go with it.
+// #2840 — new cards whose save was never confirmed, apart from the copy of the whole board above: that copy can be too big
+// for the browser to keep, and these must not go with it. Each has an entry of its own, this prefix and its request id.
+const KEPT_CREATE_PREFIX = 'manyhands-unresolved-create:';
+// Their first form, all of them in one entry. It is emptied into the above on load, and its being there at all says that
+// the board copy has been asked.
 const KEPT_CREATES_KEY = 'manyhands-unresolved-creates';
 
 // ── Data Store ──
@@ -2369,36 +2372,40 @@ function loadFromLocalStorage() {
 function _unresolvedCreates(list) {
   return (list || []).filter((c) => c && c._requestId && (c._unsynced === 'pending' || c._unsynced === 'unknown'));
 }
-// #2840 — { requestId: card }, or null where nothing was ever written here (this browser last ran a page that kept them
-// inside the board copy). An entry is written and forgotten by its own id, so two tabs never drop each other's.
-function _readKeptCreates() {
-  let raw = null;
-  try { raw = localStorage.getItem(KEPT_CREATES_KEY); } catch { return null; }
-  if (raw === null) return null;
-  try { const o = JSON.parse(raw); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; }
+// #2840 — each such card is written and removed under its own key, so keeping or settling one leaves the others alone. In
+// one shared entry, read and written back whole, a card stored by another tab in between was lost.
+function _readEntry(key) {
+  try { const o = JSON.parse(localStorage.getItem(key)); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; }
 }
 // true when it was kept. With no room left, the board copy gives way: the server has that, and nobody else has these.
-function _writeKeptCreates(o) {
+function _writeEntry(key, o) {
   const text = JSON.stringify(o);
-  try { localStorage.setItem(KEPT_CREATES_KEY, text); return true; } catch { /* no room, or no storage at all */ }
-  try { localStorage.removeItem(STORAGE_KEY); localStorage.setItem(KEPT_CREATES_KEY, text); return true; } catch { return false; }
+  try { localStorage.setItem(key, text); return true; } catch { /* no room, or no storage at all */ }
+  try { localStorage.removeItem(STORAGE_KEY); localStorage.setItem(key, text); return true; } catch { return false; }
 }
-function _keepCreate(card) { return _writeKeptCreates({ ..._readKeptCreates(), [card._requestId]: card }); }
+function _keepCreate(card) { return _writeEntry(KEPT_CREATE_PREFIX + card._requestId, card); }
 // An edit or a move of such a card is kept at once: a reload takes the card from here, so an entry left as it was sent
 // would bring back the old words.
 function _keepIfUnconfirmed(card) { return _unresolvedCreates([card]).length > 0 && _keepCreate(card); }
 const RELOAD_LOSES_IT = ". Don't reload: this browser has no room to remember the card, so a reload would lose it.";
-function _forgetCreate(requestId) { const o = { ..._readKeptCreates() }; delete o[requestId]; _writeKeptCreates(o); }
+function _forgetCreate(requestId) {
+  try { localStorage.removeItem(KEPT_CREATE_PREFIX + requestId); } catch { /* no storage at all */ }
+  const first = _readEntry(KEPT_CREATES_KEY);   // only where there was no room to move it out
+  if (requestId in first) { delete first[requestId]; _writeEntry(KEPT_CREATES_KEY, first); }
+}
 // The board copy is asked only until this page has written its own entry once: a copy that can no longer be replaced goes
 // out of date, and would bring back cards that were settled long ago.
 function _persistedUnresolvedCreates() {
-  let kept = _readKeptCreates();
-  if (kept === null) {
-    kept = Object.fromEntries(_unresolvedCreates(loadFromLocalStorage()).map((c) => [c._requestId, c]));
-    _writeKeptCreates(kept);
-  }
+  let asked = true;
+  try { asked = localStorage.getItem(KEPT_CREATES_KEY) !== null; } catch { /* no storage at all */ }
+  const earlier = _unresolvedCreates(asked ? Object.values(_readEntry(KEPT_CREATES_KEY)) : loadFromLocalStorage());
+  // its own entry first, and only then out of the old place: a page closed in between has it twice, never not at all
+  const noRoom = earlier.filter((c) => !_keepCreate(c));
+  if (!asked || earlier.length) _writeEntry(KEPT_CREATES_KEY, Object.fromEntries(noRoom.map((c) => [c._requestId, c])));
+  let own = [];
+  try { own = Object.keys(localStorage).filter((k) => k.startsWith(KEPT_CREATE_PREFIX)).map(_readEntry); } catch { /* no storage at all */ }
   // a create cannot still be in flight across a reload: it may have committed, so it is asked about again
-  return _unresolvedCreates(Object.values(kept)).map((c) => ({ ...c, _unsynced: 'unknown' }));
+  return _unresolvedCreates([...own, ...noRoom]).map((c) => ({ ...c, _unsynced: 'unknown' }));
 }
 function _carryUnresolvedCreates(from) {
   const carried = _unresolvedCreates(from);

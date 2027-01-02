@@ -19,6 +19,11 @@
  *   U12 so is an edit made while the first request is still on its way.
  *   U14 and so is a move made then.
  *   U13 where nothing can be kept, the edit's and the move's messages don't offer a reload either.
+ *   U15 one tab saves its card at the very moment another is saving its own: both are kept.
+ *   U16 one tab saves its card at the very moment another lets go of its own: it is kept.
+ *   U17 cards kept in the first form, all in one entry, are still picked up, and nothing of them stays behind.
+ *   U18 and where there is no room to move such a card, it stays where it was and is still picked up.
+ *   U19 a damaged entry, in either form, takes nothing else with it.
  *
  * The real page, a real server, a real browser. Storage is filled with made-up text to just under the browser's own limit.
  */
@@ -27,7 +32,7 @@ import assert from 'node:assert/strict';
 import { makeBoardFixture, withBrowserServer } from './helpers/harness.mjs';
 import { clickWhenOnTop } from './helpers/click-on-top.mjs';
 
-const COPY = 'manyhands'; const KEPT = 'manyhands-unresolved-creates';
+const COPY = 'manyhands'; const KEPT = 'manyhands-unresolved-creates';   // KEPT: the first form, one entry for all; now each card has its own
 const ts = '2026-09-01T00:00:00.000Z';
 const card = (n) => ({
   id: `k${n}`, shortId: n, title: `card ${n}`, description: 'd'.repeat(600), type: 'task', column: 'backlog', order: n,
@@ -62,6 +67,37 @@ const fill = (page, room, keepCopy) => page.evaluate((left, keep, key) => {
   localStorage.setItem('made-up', 'x'.repeat(lo - left));
 }, room, keepCopy, COPY);
 const stored = (page, key) => page.evaluate((k) => localStorage.getItem(k), key);
+/** The titles of every card kept as unconfirmed, whichever way it is stored. */
+const keptTitles = (page) => page.evaluate((copy) => Object.keys(localStorage).filter((k) => k !== copy && k.startsWith('manyhands-unresolved-create'))
+  .flatMap((k) => { const o = JSON.parse(localStorage.getItem(k)); return o.title ? [o.title] : Object.values(o).map((c) => c.title); }).sort(), COPY);
+/**
+ * Two tabs, the second opened by the first, so the first can make the second act at an exact moment: just before the first
+ * tab's own write (`on: 'keep'`) or removal (`on: 'forget'`) of its card `mine`, the second adds a card by its form.
+ * Both tabs run the page's own code; only the moment is chosen.
+ */
+const twoTabs = async (browser, baseUrl) => {
+  const page = await openBoard(browser, baseUrl); const net = await network(page);
+  const opened = new Promise((r) => page.once('popup', r));
+  await page.evaluate(() => { window.secondTab = window.open('/'); });
+  const other = await opened; const otherNet = await network(other);
+  await other.waitForFunction(() => typeof cards !== 'undefined' && cards.length >= 40, { timeout: 10000 });
+  await page.bringToFront();
+  return { page, net, other, otherNet };
+};
+const actAtTheMoment = (page, { on, mine, theirs }) => page.evaluate((when, own, title) => {
+  const { setItem, removeItem } = Storage.prototype; window.moment = null;
+  const act = () => {
+    const d = window.secondTab.document; const el = d.getElementById('card-title');
+    el.value = title; el.dispatchEvent(new Event('input')); d.getElementById('btn-add-card').click();
+    window.moment = Object.keys(localStorage).filter((k) => k.startsWith('manyhands-unresolved-create')).some((k) => localStorage.getItem(k).includes(title));
+  };
+  const isKept = (k) => k.startsWith('manyhands-unresolved-create');
+  Storage.prototype.setItem = function (k, v) {
+    if (window.moment === null && isKept(k) && v.includes(own) === (when === 'keep')) act();
+    return setItem.call(this, k, v);
+  };
+  Storage.prototype.removeItem = function (k) { if (window.moment === null && when === 'forget' && isKept(k)) act(); return removeItem.call(this, k); };
+}, on, mine, theirs);
 const serverCards = async (baseUrl) => (await (await fetch(`${baseUrl}/api/cards?limit=100`)).json()).cards;
 /** net.create: 'pass' | 'lost' (never reaches the server) | 'held' (no answer yet) | 'refused'. net.away: every API request fails. */
 const network = async (page) => {
@@ -202,7 +238,7 @@ test('#2840 U6 another tab that saves the board does not drop this tab\'s unconf
 test('#2840 U7 once the server has answered, yes or no, nothing stays behind', async () => {
   await withBrowserServer(async ({ server, browser }) => {
     const page = await openBoard(browser, server.baseUrl); const net = await network(page);
-    const kept = async () => Object.keys(JSON.parse((await stored(page, KEPT)) ?? 'null') ?? { missing: 1 });
+    const kept = () => keptTitles(page);
     net.create = 'lost';
     await addCardByForm(page, 'yes');
     await unknown(page, 'yes');
@@ -328,5 +364,92 @@ test('#2840 U14 a move made while the first request is still on its way survives
     assert.notEqual(column, 'backlog', 'precondition: it moved on the page');
     await survives(page, net, server, 'moved early');
     assert.equal((await serverCards(server.baseUrl)).find((c) => c.title === 'moved early').column, column);
+  }, opts());
+});
+
+test('#2840 U15 one tab saves its card at the very moment another is saving its own: both are kept', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const { page, net, other, otherNet } = await twoTabs(browser, server.baseUrl);
+    net.create = 'held'; otherNet.create = 'held';   // no answer, so neither tab writes its card a second time
+    await actAtTheMoment(page, { on: 'keep', mine: 'first tab', theirs: 'second tab' });
+    await addCardByForm(page, 'first tab');
+    assert.equal(await page.evaluate(() => window.moment), true, 'precondition: the second tab\'s card was stored just before the first tab wrote');
+    assert.deepEqual(await keptTitles(page), ['first tab', 'second tab']);
+    await other.close();
+    net.away = true;
+    await reload(page);
+    assert.ok(await shows(page, 'first tab') && await shows(page, 'second tab'), 'both are on the page after a reload with the server away');
+  }, opts());
+});
+
+test('#2840 U16 one tab saves its card at the very moment another lets go of its own: it is kept', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const { page, net, other, otherNet } = await twoTabs(browser, server.baseUrl);
+    otherNet.create = 'held';
+    await actAtTheMoment(page, { on: 'forget', mine: 'first tab', theirs: 'second tab' });
+    await addCardByForm(page, 'first tab');
+    await settled(page, 'first tab');
+    assert.equal(await page.evaluate(() => window.moment), true, 'precondition: the second tab\'s card was stored just before the first tab let go');
+    assert.deepEqual(await keptTitles(page), ['second tab']);
+    await other.close();
+    net.away = true;
+    await reload(page);
+    assert.ok(await shows(page, 'second tab'), 'it is on the page after a reload with the server away');
+  }, opts());
+});
+
+const FIRST_FORM = ['11111111-2222-4333-8444-555555555555', '66666666-2222-4333-8444-555555555555'];
+const keepInTheFirstForm = (page) => page.evaluate((kept, ids) => {
+  const made = (id, n) => ({ ...JSON.parse(JSON.stringify(cards[0])), id: `first-form-${n}`, shortId: 41 + n, title: `first form ${n}`, _requestId: id, _unsynced: 'unknown' });
+  localStorage.setItem(kept, JSON.stringify(Object.fromEntries(ids.map((id, n) => [id, made(id, n)]))));
+}, KEPT, FIRST_FORM);
+
+test('#2840 U17 cards kept in the first form, all in one entry, are still picked up, and nothing of them stays behind', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await keepInTheFirstForm(page);
+    net.away = true;
+    await reload(page);
+    assert.ok(await shows(page, 'first form 0') && await shows(page, 'first form 1'));
+    assert.deepEqual(await keptTitles(page), ['first form 0', 'first form 1'], 'each is kept once, not in both forms');
+    assert.equal(await stored(page, KEPT), '{}', 'nothing is left in the shared entry');
+    net.away = false;
+    await settled(page, 'first form 0'); await settled(page, 'first form 1');
+    assert.deepEqual([...new Set(net.asked)].sort(), FIRST_FORM);
+    assert.deepEqual(await keptTitles(page), []);
+  }, opts());
+});
+
+test('#2840 U18 no room to move a card kept in the first form: it stays where it was, is picked up, and goes once settled', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await keepInTheFirstForm(page);
+    await fill(page, 20, false);
+    net.away = true;
+    await reload(page);
+    assert.ok(await shows(page, 'first form 0') && await shows(page, 'first form 1'));
+    assert.deepEqual(await keptTitles(page), ['first form 0', 'first form 1']);
+    net.away = false;
+    await settled(page, 'first form 0'); await settled(page, 'first form 1');
+    assert.deepEqual(await keptTitles(page), []);
+  }, opts());
+});
+
+test('#2840 U19 a damaged entry, in either form, takes nothing else with it', async () => {
+  await withBrowserServer(async ({ server, browser }) => {
+    const page = await openBoard(browser, server.baseUrl); const net = await network(page);
+    await keepInTheFirstForm(page);
+    await page.evaluate((kept) => {
+      localStorage.setItem(kept, JSON.stringify({ broken: null, odd: 'text', ...JSON.parse(localStorage.getItem(kept)) }));
+      localStorage.setItem('manyhands-unresolved-create:cut', '{"title":"cut o');
+      localStorage.setItem('manyhands-unresolved-create:empty', 'null');
+    }, KEPT);
+    net.away = true;
+    await reload(page);
+    assert.ok(await shows(page, 'first form 0') && await shows(page, 'first form 1'), 'the sound ones are on the page');
+    assert.ok(await shows(page, 'card 1'), 'and so is the board');
+    net.away = false;
+    await settled(page, 'first form 0'); await settled(page, 'first form 1');
+    assert.deepEqual([...new Set(net.asked)].sort(), FIRST_FORM, 'only those are asked about');
   }, opts());
 });
