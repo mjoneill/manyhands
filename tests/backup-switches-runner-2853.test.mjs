@@ -13,6 +13,7 @@
  *   X7 a private chat line: the outage is recorded, the line waits, and the room hears nothing
  *   X8 while the backup answers, the own model is tried again after five minutes, not an hour
  *   X9 a runner without its own key: nothing is sent
+ *   X10 a summary of earlier conversation goes to the backup only while both say yes
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -246,3 +247,24 @@ test('X9 a runner without its own key can\'t say when the outage ends: nothing i
   const out = await w.run({ SCRUM_SEAT_TOKEN_FILE: '' });
   assert.ok(w.hits.own.length, out); assert.equal(w.hits.far.length, 0, out);
 }));
+
+test('X10 a summary goes to the backup only while both say yes', T, async () => {
+  const SUMMARY = /You are writing one short entry/;
+  // long answers from its own model fill the page until a summary is due; the own model is down only for the summary
+  const untilDue = async (w, meanwhile = async () => {}) => {
+    await w.api('PATCH', '/api/agents/pip', { by: 'ada', chatBudgetTokens: 4000, entriesSince: '2026-01-01T00:00:00.000Z' });
+    const due = () => w.hits.own.some((t) => SUMMARY.test(t));
+    w.ctl.own = async (n) => { if (!SUMMARY.test(w.hits.own[n - 1])) return said(`REPLY: from near ${'y'.repeat(2400)}`); await meanwhile(); return DOWN; };
+    w.ctl.far = () => said('- ada asked and was answered (turn 1)');
+    let out = '';
+    for (let i = 1; i <= 14 && !due(); i += 1) { await w.ask(`question ${i}`); out = await w.run(); }
+    assert.ok(due(), `PRECONDITION: a summary was due: ${out}`);
+    return out;
+  };
+  const more = { contextPolicy: 'artifact-only' };
+  await world(async (w) => { const out = await untilDue(w); assert.equal(w.hits.far.filter((t) => SUMMARY.test(t)).length, 1, `both yes: the backup wrote it: ${out}`); }, { more });
+  await world(async (w) => { const out = await untilDue(w); assert.equal(w.hits.far.length, 0, out); }, { more, owner: 'no' });
+  await world(async (w) => {   // turned off while the own model was being asked for it
+    const out = await untilDue(w, () => w.ownerSays('no')); assert.equal(w.hits.far.length, 0, out);
+  }, { more });
+});
