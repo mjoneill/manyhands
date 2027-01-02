@@ -269,6 +269,32 @@ test('#2830 ROW 7 --make --no-link makes the set and leaves the checkout node_mo
   assert.equal(notWithMake.status, 2, notWithMake.stdout + notWithMake.stderr);
 });
 
+test('#2830 clone node_modules links to a stored set for another lockfile: refused, advises making the missing set, no mv advice for the healthy set', () => {
+  const specs = { lib: '1.0.0' };
+  const other = { lib: '2.0.0' };
+  const fx = fixture({ specs, installed: other });
+  // Make a finished set for an ANOTHER lockfile in the store.
+  const lockNow = fs.readFileSync(path.join(fx.clone, 'package-lock.json'));
+  fs.writeFileSync(path.join(fx.clone, 'package-lock.json'), lockfile(other));
+  const otherSet = fs.realpathSync(storeSet(fx.store, fx.clone, other));
+  fs.writeFileSync(path.join(fx.clone, 'package-lock.json'), lockNow);
+  // The clone's node_modules links into that other lockfile's stored set; there is no set for this lockfile.
+  fs.rmSync(path.join(fx.clone, 'node_modules'), { recursive: true, force: true });
+  fs.symlinkSync(path.join(otherSet, 'node_modules'), path.join(fx.clone, 'node_modules'));
+
+  const r = deploy(fx);
+  assert.notEqual(r.status, 0, 'a set for another lockfile must be refused');
+  assert.match(r.stderr, /MISMATCH lib: lockfile 1\.0\.0, installed 2\.0\.0/);
+  assert.ok(r.stderr.includes(`node scripts/deps-link.mjs --make --no-link ${fx.clone}`), 'the refusal advises making the missing set');
+  assert.doesNotMatch(r.stderr, /Move that set aside/, 'the healthy set for another lockfile is not called damaged');
+  assert.doesNotMatch(r.stderr, /\.damaged/, 'no mv advice for the healthy set');
+  assert.doesNotMatch(r.stderr, /deps store's set for this lockfile/);
+  assert.ok(!r.stderr.includes(`mv ${otherSet}`), 'does not tell anyone to move the other lockfile\'s set');
+  assert.match(r.stderr, /production untouched/);
+  assert.equal(fs.existsSync(fx.serve), false, 'nothing was served');
+  assert.equal(stagingLeft(fx), false, 'no staging folder is left behind');
+});
+
 test('#2830 a stored set with one library at the wrong version is refused, names the set and how to move it aside; following the advice makes a new set and the deploy copies it', () => {
   const specs = { good: '1.0.0', bad: '2.0.0' };
   const fx = fixture({ specs, installed: { good: '0.0.1', bad: '0.0.1' } });
