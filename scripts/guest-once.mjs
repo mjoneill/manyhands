@@ -236,7 +236,7 @@ const callSaying = async (model, messages, opts = {}) => {
       const began = new Date().toISOString();
       try {
         const out = await callModel(model, messages, { ...opts, timeoutMs, beforeSend: () => door.beforeSend(model) });
-        if (isOwnModel(model)) await door.ownAnswered();
+        if (isOwnModel(model) && !out.toolCalls.length) await door.ownAnswered();   // a step that asks for a tool is not the answer yet
         return out;
       } catch (e) {
         if (isOwnModel(model)) await (e?.usage ? door.ownAnswered() : backupDecision(e).use ? door.ownDown(began) : null);   // an answer that was cut is still an answer

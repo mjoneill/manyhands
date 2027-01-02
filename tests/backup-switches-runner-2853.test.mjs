@@ -12,7 +12,7 @@
  *   X6 the board never heard that the outage ended: nothing is sent until it has
  *   X7 a private chat line: the outage is recorded, the line waits, and the room hears nothing
  *   X8 while the backup answers, the own model is tried again after five minutes, not an hour
- *   X9 a runner without its own key: nothing is sent
+ *   X9 "always" needs no outage on record    X13 one answered step of a turn does not end the outage
  *   X11 a 502 or a 504 is an outage too; a busy minute is not    X12 a caller without the door is refused
  *   X10 a summary of earlier conversation goes to the backup only while both say yes
  */
@@ -158,11 +158,12 @@ test('X11 every failure a backup answers is an outage here too; a busy minute is
     await w.ask('MARIGOLD please'); const out = await w.run();
     assert.equal(farWith(w.hits, 'MARIGOLD'), 1, `${status}: ${out}`);
   });
-  await world(async (w) => {
+  // a busy model is not down, so there is no outage and nothing to ask about; the second in a row is the backup's (#2844) only under "always"
+  for (const [owner, sent] of [[null, 0], ['always', 1]]) await world(async (w) => {
     w.ctl.own = () => [429, { error: { message: 'busy, try again in 20 seconds' } }];
-    await w.ask('MARIGOLD please'); await w.run(); const out = await w.run();   // the second in a row moves other agents to their backup (#2844)
-    assert.equal(w.hits.far.length, 0, out); assert.equal((await w.asks()).outage, null, 'busy is not down');
-  });
+    await w.ask('MARIGOLD please'); await w.run(); const out = await w.run();
+    assert.equal(w.hits.far.length, sent, `${owner}: ${out}`); assert.equal((await w.asks()).outage, null, 'busy is not down');
+  }, { owner });
 });
 
 test('X12 a caller with no door of its own is refused', () => guestOnceWithoutDoor());
@@ -240,6 +241,16 @@ test('X5 "until it is back": its own model answers once, and nothing is sent in 
   const next = (await w.asks()).outage; assert.ok(next?.id && next.id !== o.id, 'a new outage, which asks again');
 }, { owner: null }));
 
+test('X13 one step of a turn is not an answer: "until it is back" still stands when the next step fails', T, () => world(async (w) => {
+  await w.ask('MARIGOLD please'); await w.run();
+  const o = (await w.asks()).outage; assert.equal((await w.ownerSays('until-back', o.id)).status, 200);
+  const before = w.hits.own.length; w.later(6);
+  w.ctl.own = (n) => (n === before + 1 ? said('', { tool_calls: [{ id: 't1', type: 'function', function: { name: 'card_get', arguments: '{"id":1}' } }] }) : DOWN);
+  let out = await w.run(); assert.ok(w.hits.own.length >= before + 2, `PRECONDITION: one step answered, the next did not: ${out}`);
+  if (!farWith(w.hits, 'MARIGOLD')) out += await w.run();   // a turn already under way is finished by the backup on the next run
+  assert.equal((await w.asks()).outage?.id, o.id, 'the same outage'); assert.ok(farWith(w.hits, 'MARIGOLD') >= 1, out);
+}, { owner: null, more: { toolGrants: ['card_get'] } }));
+
 test('X6 the board never heard that the outage ended: nothing is sent until it has', T, () => world(async (w) => {
   await w.ask('MARIGOLD please'); await w.run();
   const o = (await w.asks()).outage;
@@ -277,19 +288,20 @@ test('X8 while the backup answers, the own model is tried again after five minut
   assert.equal(w.hits.own.length, tried + 1); assert.equal(farWith(w.hits, 'FENNEL'), 0);
 }));
 
-test('X9 a runner without its own key can\'t say when the outage ends: nothing is sent', T, () => world(async (w) => {
+test('X9 both said yes, "always": that is enough, and no outage on record is needed', T, () => world(async (w) => {
   await w.ask('MARIGOLD please');
-  const out = await w.run({ SCRUM_SEAT_TOKEN_FILE: '' });
-  assert.ok(w.hits.own.length, out); assert.equal(w.hits.far.length, 0, out);
+  const out = await w.run({ SCRUM_SEAT_TOKEN_FILE: '' });   // without its own key it can't tell the board of the outage
+  assert.equal((await w.asks()).outage, null, 'PRECONDITION: no outage on record');
+  assert.equal(farWith(w.hits, 'MARIGOLD'), 1, out);
 }));
 
 test('X10 a summary goes to the backup only while both say yes', T, async () => {
   const SUMMARY = /You are writing one short entry/;
   // long answers from its own model fill the page until a summary is due; the own model is down only for the summary
-  const untilDue = async (w, meanwhile = async () => {}) => {
+  const untilDue = async (w, meanwhile = async () => {}, answer = DOWN) => {
     await w.api('PATCH', '/api/agents/pip', { by: 'ada', chatBudgetTokens: 4000, entriesSince: '2026-01-01T00:00:00.000Z' });
     const due = () => w.hits.own.some((t) => SUMMARY.test(t));
-    w.ctl.own = async (n) => { if (!SUMMARY.test(w.hits.own[n - 1])) return said(`REPLY: from near ${'y'.repeat(2400)}`); await meanwhile(); return DOWN; };
+    w.ctl.own = async (n) => { if (!SUMMARY.test(w.hits.own[n - 1])) return said(`REPLY: from near ${'y'.repeat(2400)}`); await meanwhile(); return answer; };
     w.ctl.far = () => said('- ada asked and was answered (turn 1)');
     let out = '';
     for (let i = 1; i <= 14 && !due(); i += 1) { await w.ask(`question ${i}`); out = await w.run(); }
@@ -302,4 +314,11 @@ test('X10 a summary goes to the backup only while both say yes', T, async () => 
   await world(async (w) => {   // turned off while the own model was being asked for it
     const out = await untilDue(w, () => w.ownerSays('no')); assert.equal(w.hits.far.length, 0, out);
   }, { more });
+  // its own model answers, and only has no room for a summary: no outage, so nobody is asked, and "always" is what counts
+  const NO_ROOM = [400, { error: { message: "This model's maximum context length is 8192 tokens" } }];
+  await world(async (w) => {
+    const out = await untilDue(w, undefined, NO_ROOM); assert.equal((await w.asks()).outage, null);
+    assert.equal(w.hits.far.filter((t) => SUMMARY.test(t)).length, 1, `always: the backup wrote it: ${out}`);
+  }, { more });
+  await world(async (w) => { const out = await untilDue(w, undefined, NO_ROOM); assert.equal(w.hits.far.length, 0, out); assert.equal((await w.asks()).outage, null); }, { more, owner: null });
 });
